@@ -40,9 +40,13 @@ only one of its arguments is not read-only (`ticket_proposals` withdraws,
 
 Claude Code hides MCP tools behind its ToolSearch, which costs a request. The
 Lookout's credential carries `lookout: true` (`session_facade.rs`), and its
-`tools/list` marks the few tools it uses all the time (`LOOKOUT_LOADED` in
-`mcp.rs`) with `_meta["anthropic/alwaysLoad"]`. Nobody else's does: each such
-schema is in every request of the session.
+`tools/list` marks the few tools it uses all the time (`LOADED` in
+`mcp/assistant.rs`) with `_meta["anthropic/alwaysLoad"]`. Nobody else's does:
+each such schema is in every request of the session, so `spawn_agent`,
+`send_message` and `close_session` are shown to it in a short form (calls are
+still checked against the whole schema). The Fleet Manager and worker tools are
+not offered to it at all (`HIDDEN`). Its `close_session` first stops a session
+it started; for anyone else, and any other session, one at work is refused.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
 session unless `sessionId` names another. `create_pull_request` (operator)
@@ -219,8 +223,7 @@ The app's `@` menu offers sessions by these rules (`apps/native/src/workspace/se
 
 - A session's own credential may call `get_conversation` with `hub: <peer>`, one hop.
   What a linked hub is itself linked to is not known here.
-- A stopped session reads back only for Claude and Codex: the other adapters keep no
-  `replay_transcript`, so their conversation goes with the live log.
+- A stopped session reads back whatever its provider, from its saved chat.
 - Pi gets no facade and the hub starts no OpenCode. A session whose tools must ask
   (`settings.toolsAsk`) gets one only on Claude and Codex. An ACP agent gets the tools only when
   it says it takes HTTP MCP servers; the engine logs that and no row reports it.

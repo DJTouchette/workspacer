@@ -1117,17 +1117,26 @@ pub(super) async fn logs(
     let mut watch = Watch::open(&target, None).await?;
     if logs.last {
         let text = last_reply(watch.conversation(&id, None).await?);
+        let last = State::of(&picked.row, &Value::Null).left(&picked.row);
+        let failed = last.filter(|turn| turn.outcome.fell_short());
+        let failed = failed.map(|turn| transcript::line(turn.why(), 400));
         if args.json {
-            print_json(out, &json!({"sessionId":id,"reply":text}))?;
+            let mut said = json!({"sessionId":id,"reply":text});
+            if let Some(why) = failed {
+                said["turnFailed"] = why.into();
+            }
+            print_json(out, &said)?;
             return Ok(0);
         }
+        let failed = failed.map(|why| format!("{}'s last turn failed: {why}", picked.short));
         let Some(text) = text else {
-            return Err(stop(
-                exit::FAILED,
-                format!("{} has not replied to its last message", picked.short),
-            ));
+            let none = || format!("{} has not replied to its last message", picked.short);
+            return Err(stop(exit::FAILED, failed.unwrap_or_else(none)));
         };
         writeln!(out, "{}", transcript::clean(&text).trim_end())?;
+        if let Some(failed) = failed {
+            writeln!(err, "{failed}")?;
+        }
         return Ok(0);
     }
     let read = watch.conversation(&id, None).await?;

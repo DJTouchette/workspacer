@@ -77,6 +77,12 @@
       "pointer": "/inputSchema/properties/contextWindow/description",
       "before": "canonical context-window override in tokens; pair with modelIdentity",
       "after": "canonical context-window override in tokens; pair with modelIdentity. Explicit null resets the inherited request to the provider default"
+    },
+    {
+      "tool": "get_conversation",
+      "pointer": "/inputSchema/properties/lastMessage/description",
+      "before": "as { seq, lastMessage }",
+      "after": "as { seq, lastMessage }, with turnFailed (why) when its last turn failed"
     }
   ],
   "guidance": [

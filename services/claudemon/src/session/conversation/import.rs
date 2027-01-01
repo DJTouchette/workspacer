@@ -16,8 +16,10 @@ use anyhow::{bail, Context, Result};
 use dashmap::{DashMap, Entry};
 
 use super::decisions::time_of;
+use super::doubles::{self, Replayed};
 use super::file::{for_each_line, record_id, FileReader, Gain, Held, Joining, Place};
 use super::source::Cursor;
+use super::stored::source_of;
 use super::{
     reactions, ConversationDelta, ConversationItem, ConversationStore, Decision, Preambles,
 };
@@ -31,6 +33,8 @@ pub(super) mod tests;
 /// this many bytes.
 const PART_ITEMS: usize = 500;
 const PART_BYTES: u64 = 4 * 1024 * 1024;
+/// An older engine's items are at the end of a chat until this one adds to it.
+const LATEST: usize = 20;
 /// How long one part may take to get to disk.
 const WRITE_WAIT: Duration = Duration::from_secs(60);
 
@@ -45,6 +49,8 @@ pub struct History {
     pub decisions: Vec<Decision>,
     /// Nobody waits: rest as long as it works.
     pub slowly: bool,
+    /// Somebody needs all of it: what cannot be written stays in memory.
+    pub hold: bool,
 }
 
 /// The import of all earlier sessions (`daemon::chat_import`): what it is at,
@@ -57,13 +63,15 @@ pub(super) struct All {
     asked: tokio::sync::Notify,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
-    /// Sessions being deleted: their files may still be there, and are not to
-    /// bring the chat back. A delete that a crash cut off is finished by
-    /// `Db::finish_deletes`, before anything is imported.
+    /// Sessions deleted since the engine started and not used again: their
+    /// files may still be there, and are not to bring the chat back, for
+    /// whoever looked the session up before that too. A delete that a crash cut
+    /// off is finished by `Db::finish_deletes`, before anything is imported.
     pub(super) deleting: DashMap<String, ()>,
-    /// Held while a chat is opened by who runs its session, and by an import
-    /// for each step it takes only if nobody does. So what an import added is
-    /// there to be seen by who opens the chat, and nothing comes after.
+    /// Held while a chat is opened by who runs its session or begins to be
+    /// deleted, and by an import for each step it takes only if neither was. So
+    /// what an import added is there to be seen by who opens the chat, or to be
+    /// deleted, and nothing comes after.
     pub(super) step: Mutex<()>,
 }
 
@@ -102,6 +110,10 @@ impl ConversationStore {
     /// Keep why `session_id`'s import left no chat, or that it left one
     /// (blocking).
     pub fn note_import(&self, session_id: &str, note: Option<ImportNote>) {
+        let _step = self.all_imports.step();
+        if note.is_some() && self.is_deleting(session_id) {
+            return;
+        }
         let notes = &self.all_imports.notes;
         match notes.entry(session_id.to_owned()) {
             Entry::Occupied(noted) if note.is_none() => drop(noted.remove()),
@@ -111,10 +123,16 @@ impl ConversationStore {
         self.write_note(session_id, note.as_ref());
     }
 
-    /// The session is gone, or in use again: whatever its import came to is of
-    /// no matter (blocking).
+    /// The deleted session's id is used again (blocking).
+    pub fn used_again(&self, session_id: &str) {
+        if self.all_imports.deleting.remove(session_id).is_some() {
+            self.forget_import(session_id);
+        }
+    }
+
+    /// The session is gone: whatever its import came to is of no matter
+    /// (blocking).
     pub fn forget_import(&self, session_id: &str) {
-        self.all_imports.deleting.remove(session_id);
         if self.all_imports.notes.remove(session_id).is_some() {
             self.write_note(session_id, None);
         }
@@ -189,7 +207,7 @@ impl ConversationStore {
         key: &str,
         provider: &str,
         path: &Path,
-        reader: impl FnOnce() -> Box<dyn FileReader>,
+        reader: impl Fn() -> Box<dyn FileReader>,
         history: &History,
     ) -> Result<Imported> {
         if self.is_driven(key) {
@@ -221,9 +239,49 @@ impl ConversationStore {
     /// that cannot be read.
     pub fn is_up_to(&self, key: &str, path: &Path) -> std::io::Result<bool> {
         match self.saved_place(key).and_then(|place| place.file) {
-            Some(place) => place.is_all_of(path),
+            Some(place) => Ok(place.is_all_of(path)? && self.replayed(key, LATEST).is_empty()),
             None => std::fs::metadata(path).map(|_| false),
         }
+    }
+
+    /// What an older engine added to the chat `key` as it resumed the session,
+    /// if any of that is among its `last` items.
+    fn replayed(&self, key: &str, last: usize) -> Vec<Replayed> {
+        let (session_id, agent_id) = owner(key);
+        let rows = (self.saver()).map(|saver| saver.db.unnamed(session_id, agent_id, last));
+        doubles::replayed(rows.and_then(Result::ok).unwrap_or_default())
+    }
+
+    /// Take those of them out of a chat nobody runs that are `there` anyway
+    /// (blocking). How many that were.
+    pub(crate) fn drop_replayed(
+        &self,
+        key: &str,
+        there: impl Fn(&Replayed) -> bool,
+    ) -> Result<usize> {
+        let replayed = self.replayed(key, usize::MAX);
+        let (out, kept): (Vec<_>, Vec<_>) = replayed.iter().partition(|one| there(one));
+        let _step = self.all_imports.step();
+        let Some(saver) = self.saver().filter(|_| !self.logs.contains_key(key)) else {
+            return Ok(0);
+        };
+        if replayed.is_empty() {
+            return Ok(0);
+        }
+        let out: Vec<u64> = out.iter().map(|one| one.id).collect();
+        let kept = kept.iter();
+        let kept: Vec<_> = kept
+            .filter_map(|one| Some((one.id, source_of(&one.item)?)))
+            .collect();
+        tracing::info!(session = %key, out = out.len(), kept = kept.len(), "an older engine had added to a chat again what it has");
+        saver.db.writer().name(key, &out, &kept)?;
+        Ok(out.len())
+    }
+
+    /// Whether an import of the chat `key` had to stop halfway (blocking).
+    pub fn is_part(&self, key: &str) -> bool {
+        let file = self.saved_place(key).and_then(|place| place.file);
+        file.is_some_and(|file| file.part)
     }
 
     /// How much of its files the chat `key` holds.
@@ -244,7 +302,7 @@ impl ConversationStore {
         key: &str,
         provider: &str,
         path: &Path,
-        reader: impl FnOnce() -> Box<dyn FileReader>,
+        reader: impl Fn() -> Box<dyn FileReader>,
         history: &History,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Imported> {
@@ -257,26 +315,20 @@ impl ConversationStore {
         {
             return Ok(Imported::Whole);
         }
-        if self.is_deleting(owner(key).0) {
-            return Ok(Imported::Not);
-        }
         // What a life that just ended has left to write.
-        if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) {
+        if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) && !history.hold {
             bail!(self.not_written());
         }
+        let there = doubles::in_file(&self.replayed(key, usize::MAX), path, reader())?;
+        self.drop_replayed(key, |one| there.contains(&one.id))?;
         let step = self.all_imports.step();
         let place = self.saved_place(key).unwrap_or_default();
         let fresh = saver.head(key).is_none_or(|head| head.first_seq.is_none());
         let end = self.load_end(key, super::file::LAST_WORDS);
-        if self.is_driven(key) {
+        if self.is_driven(key) || self.is_deleting(owner(key).0) {
             return Ok(Imported::Not);
         }
         self.open_log(key, provider, history.cwd.as_deref(), end, true);
-        // A delete that began before that did not find the log.
-        if self.is_deleting(owner(key).0) {
-            self.end_saved(key);
-            return Ok(Imported::Not);
-        }
         drop(step);
         let result = Joining::begin(path, reader(), &place, self.held(key))
             .map_err(Into::into)
@@ -288,7 +340,7 @@ impl ConversationStore {
         }
         drop(step);
         let result = result?;
-        if !self.flush_chats(WRITE_WAIT) {
+        if !self.flush_chats(WRITE_WAIT) && !history.hold {
             bail!(self.not_written());
         }
         Ok(result)
@@ -317,7 +369,7 @@ impl ConversationStore {
         let (mut from, mut last) = (joining.start(), joining.end);
         let mut gains = Vec::new();
         let mut items = 0;
-        let mut runs = false;
+        let (mut runs, mut writes) = (false, true);
         let mut error = None;
         // Lines are read on while a part is written, never more than one ahead.
         loop {
@@ -337,18 +389,28 @@ impl ConversationStore {
             from = end;
             last = last.max(end);
             items = 0;
-            let place = joining.place(path, if done { len } else { 0 })?;
+            let mut place = joining.place(path, if done { len } else { 0 })?;
+            if let Some(file) = &mut place.file {
+                file.part = !done;
+            }
             let step = self.all_imports.step();
             if !self.is_importing(key) {
                 runs = true;
                 break;
             }
-            self.take_in(key, std::mem::take(&mut gains), Some(place), history, fresh);
+            let gains = std::mem::take(&mut gains);
+            self.take_in(key, gains, Some((place, done)), history, fresh);
             drop(step);
             if done {
                 break;
             }
-            if !self.flush_chats(WRITE_WAIT) {
+            // Asked once: each time waits for the disk.
+            writes = writes && self.flush_chats(WRITE_WAIT);
+            let holds = || {
+                let held = self.logs.get(key).map_or(0, |log| log.items.len());
+                history.hold && held + 2 * PART_ITEMS < super::saving::MAX_UNSAVED_ITEMS
+            };
+            if !writes && !holds() {
                 error = Some(self.not_written());
                 break;
             }
@@ -411,7 +473,10 @@ impl ConversationStore {
         };
         let tip = resume_at.map(record_id);
         let tip = tip.or_else(|| self.saved_place(from)?.tip);
-        let cursor = Cursor::of_files(Place { tip, file: None });
+        let cursor = Cursor::of_files(Place {
+            tip,
+            ..Place::default()
+        });
         let mut writer = saver.db.writer();
         writer.copy(from, to, below, Some(&cursor.to_json()))?;
         saver.index.written();
@@ -422,10 +487,15 @@ impl ConversationStore {
     pub(super) fn held(&self, key: &str) -> Held {
         let mut held = Held::default();
         let (session_id, agent_id) = owner(key);
+        let looked_for = self.saved_place(key).and_then(|place| place.sent);
+        let looked_for = looked_for.unwrap_or(0);
+        // Asked before the store is, so none is missed.
+        let saved = |log: &super::TailLog| Some(log.saved.as_ref()?.written());
+        let in_store = self.logs.get(key).and_then(|log| saved(&log)).unwrap_or(0);
         if let Some(saver) = self.saver() {
             let known = saver.db.sources(session_id, agent_id).unwrap_or_default();
-            held.known = known.iter().map(|id| record_id(id)).collect();
-            let sent = saver.db.sent_messages(session_id, agent_id);
+            held.know(known);
+            let sent = saver.db.sent_messages(session_id, agent_id, looked_for);
             for body in sent.unwrap_or_default() {
                 if let Ok(item) = super::stored::decode("user_message", &body) {
                     held.sent(&item);
@@ -433,40 +503,58 @@ impl ConversationStore {
             }
         }
         if let Some(log) = self.logs.get(key) {
-            let written = log.saved.as_ref().map_or(0, |saved| saved.written());
-            let unwritten = log.item_ids.partition_point(|id| *id <= written);
+            let after = in_store.max(looked_for);
+            let unwritten = log.item_ids.partition_point(|id| *id <= after);
             log.items[unwritten..]
                 .iter()
                 .for_each(|item| held.sent(item));
-            held.know(&log.items);
+            let there = log.item_ids.partition_point(|id| *id <= in_store);
+            held.know(log.items[there..].iter().filter_map(source_of));
             let recent = log.items.len().saturating_sub(super::file::LAST_WORDS);
             held.hear(&log.items[recent..]);
+            let place = log.saved.as_ref().and_then(|saved| saved.cursor.as_ref());
+            if let Some(at) = place.and_then(|cursor| cursor.files.at) {
+                let since = log.item_ids.partition_point(|id| *id <= at);
+                held.heard_since(&log.items[since.max(recent)..]);
+            }
         }
         held
     }
 
     /// Add what was read in a file to the chat, all of it or none, and that it
-    /// holds its files up to `place`. `fresh`: it began with this file.
+    /// holds its files up to `place`, and whether that is all of them. `fresh`:
+    /// it began with this file.
     pub(super) fn take_in(
         &self,
         key: &str,
         gains: Vec<Gain>,
-        place: Option<Place>,
+        place: Option<(Place, bool)>,
         history: &History,
         fresh: bool,
     ) {
         self.set_mid_record(key, true);
         let mut new = Vec::new();
         for gain in gains {
-            if let Some(back) = &gain.took_back {
+            if !gain.took_back.is_empty() {
                 self.add(key, std::mem::take(&mut new), history, fresh);
-                self.go_back(key, back);
             }
+            // One that shows nothing itself is not in the chat.
+            gain.took_back.iter().any(|back| self.go_back(key, back));
             new.extend(gain.items);
         }
         self.add(key, new, history, fresh);
         self.set_mid_record(key, false);
-        let Some(place) = place else { return };
+        let Some((mut place, all)) = place else {
+            return;
+        };
+        if all {
+            place.all_found(self.seq(key));
+        }
+        if !self.is_importing(key) {
+            place.at.get_or_insert(self.seq(key));
+            // Before the log is locked: its driver locks in this order too.
+            self.reads_files(key, &place);
+        }
         let Some(mut log) = self.logs.get_mut(key) else {
             return;
         };
@@ -533,8 +621,9 @@ impl ConversationStore {
         }
     }
 
-    /// The user went back to before the message `back`.
-    fn go_back(&self, key: &str, back: &super::TakenBack) {
+    /// The user went back to before the message `back`. Whether the chat
+    /// had it.
+    fn go_back(&self, key: &str, back: &super::TakenBack) -> bool {
         let is_it = |item: &ConversationItem| match item {
             ConversationItem::UserMessage {
                 uuid, receipt_uuid, ..
@@ -546,7 +635,7 @@ impl ConversationStore {
         };
         let delta = {
             let Some(mut log) = self.logs.get_mut(key) else {
-                return;
+                return false;
             };
             let mut kept = log.items.iter().position(is_it);
             if kept.is_none() {
@@ -557,9 +646,14 @@ impl ConversationStore {
                     let found = saver.db.find(session_id, agent_id, &source, command);
                     found.ok().flatten()
                 });
+                let first = log.item_ids.first().copied();
                 let (Some(id), Some(saved)) = (id, &mut log.saved) else {
-                    return;
+                    return false;
                 };
+                // One the log would have is gone from it, and soon from the store.
+                if first.map_or(saved.older.is_none(), |first| id >= first) {
+                    return false;
+                }
                 saved.cut_from(id);
                 saved.older = saved.older.filter(|older| *older < id);
                 kept = Some(0);
@@ -567,6 +661,7 @@ impl ConversationStore {
             self.keep_first(key, &mut log, kept.unwrap_or(0))
         };
         self.broadcast(delta);
+        true
     }
 
     /// Put `known` decisions back among `items`, which are about to enter the

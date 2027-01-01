@@ -818,7 +818,7 @@
             "type": "string"
           },
           "lastMessage": {
-            "description": "return just the session's FINAL assistant message as { seq, lastMessage } — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
+            "description": "return just the session's FINAL assistant message as { seq, lastMessage }, with turnFailed (why) when its last turn failed — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
             "type": "boolean"
           },
           "limit": {
@@ -3616,7 +3616,7 @@
             "type": "string"
           },
           "lastMessage": {
-            "description": "return just the session's FINAL assistant message as { seq, lastMessage } — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
+            "description": "return just the session's FINAL assistant message as { seq, lastMessage }, with turnFailed (why) when its last turn failed — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
             "type": "boolean"
           },
           "limit": {
@@ -3994,7 +3994,7 @@
             "type": "string"
           },
           "lastMessage": {
-            "description": "return just the session's FINAL assistant message as { seq, lastMessage } — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
+            "description": "return just the session's FINAL assistant message as { seq, lastMessage }, with turnFailed (why) when its last turn failed — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
             "type": "boolean"
           },
           "limit": {

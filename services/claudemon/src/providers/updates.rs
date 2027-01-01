@@ -44,6 +44,9 @@ pub enum AgentUpdate {
     /// A driver-authored notice for the conversation (never coalesced with
     /// the agent's text) — [`ConversationItem::AssistantNotice`].
     Notice(String),
+    /// The turn that ends now fell short though nothing failed: the agent
+    /// refused, or came to a limit. A notice says so, and the turn's end.
+    CutShort(String),
     /// A complete assistant message that asks the user questions without
     /// blocking the turn (Codex `request_user_input_async`). Lands as
     /// [`ConversationItem::AssistantQuestions`]; never parks a pending card.
@@ -58,14 +61,7 @@ pub enum AgentUpdate {
     UserMessage { id: String, text: String },
     /// A fragment of the model's reasoning for the block `item_id` — lands as
     /// a [`ConversationItem::Reasoning`] fragment (never assistant text).
-    /// `complete` marks the provider's finished copy of a block (Codex's
-    /// completed `reasoning` item): it is dropped when deltas for the same
-    /// id already streamed, so the block is never shown twice.
-    Reasoning {
-        item_id: String,
-        text: String,
-        complete: bool,
-    },
+    Reasoning { item_id: String, text: String },
     /// The provider started (`true`) or finished (`false`) compacting the
     /// conversation — the session row's `compacting` flag. A finish without
     /// a boundary (a failed compaction) only clears the flag.
@@ -306,11 +302,13 @@ pub(crate) fn conversation_item_at(
             item_id: item_id.clone(),
             timestamp: now,
         }),
-        AgentUpdate::Notice(text) => Some(ConversationItem::AssistantNotice {
-            text: text.clone(),
-            notice: true,
-            timestamp: now,
-        }),
+        AgentUpdate::Notice(text) | AgentUpdate::CutShort(text) => {
+            Some(ConversationItem::AssistantNotice {
+                text: text.clone(),
+                notice: true,
+                timestamp: now,
+            })
+        }
         AgentUpdate::UserText(text) => Some(ConversationItem::UserMessage {
             text: text.clone(),
             uuid: None,
@@ -641,6 +639,10 @@ fn apply_updates_current(
                 // renders known item kinds, so ride it in as assistant text with
                 // a clear marker rather than a bespoke variant it would drop.
                 tracing::warn!(session = %session_id, error = %msg, "managed session error");
+                // Codex reports a failure by itself, then with the turn's end.
+                if items.is_empty() && conv.ends_in_error(session_id, msg) {
+                    continue;
+                }
                 // The trailing newline is load-bearing, not cosmetic: the
                 // conversation store COALESCES consecutive assistant_text
                 // items, so an error followed by the turn's real reply ran
@@ -674,16 +676,8 @@ fn apply_updates_current(
             }
             AgentUpdate::Plan(p) => plan = Some(p.clone()),
             AgentUpdate::Subagent(update) => subagents.push(update.clone()),
-            AgentUpdate::Reasoning {
-                item_id,
-                text,
-                complete,
-            } => {
-                let streamed = *complete
-                    && (items.iter().any(|i| {
-                        matches!(i, ConversationItem::Reasoning { item_id: id, .. } if id == item_id)
-                    }) || conv.has_reasoning(session_id, item_id));
-                if !text.is_empty() && !streamed {
+            AgentUpdate::Reasoning { item_id, text } => {
+                if !text.is_empty() {
                     // Fragments of one block in one batch are one item.
                     match items.last_mut() {
                         Some(ConversationItem::Reasoning {
@@ -738,6 +732,7 @@ fn apply_updates_current(
             AgentUpdate::AssistantText(_)
             | AgentUpdate::AssistantQuestions { .. }
             | AgentUpdate::Notice(_)
+            | AgentUpdate::CutShort(_)
             | AgentUpdate::UserText(_)
             | AgentUpdate::UserMessage { .. }
             | AgentUpdate::ToolUse { .. }
@@ -749,6 +744,9 @@ fn apply_updates_current(
                         | AgentUpdate::ToolResult { .. }
                 ) {
                     fault = Some(None);
+                }
+                if let AgentUpdate::CutShort(why) = update {
+                    fault = Some(Some(why));
                 }
                 if let Some(item) = conversation_item(update) {
                     items.push(item);

@@ -723,6 +723,73 @@ fn error_marker_matches_the_cross_language_contract() {
     }
 }
 
+#[test]
+fn a_notice_that_the_chat_ends_in_is_not_said_again() {
+    let conv = ConversationStore::new();
+    let texts = || {
+        let items = conv.snapshot("s").unwrap().1.into_iter();
+        let texts = items.filter_map(|item| match item {
+            ConversationItem::AssistantNotice { text, .. } => Some(text),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>()
+    };
+    for text in ["it stopped", "one is lost", "it stopped", "one is lost"] {
+        say(&conv, "s", text.into());
+    }
+    assert_eq!(texts(), ["it stopped", "one is lost"]);
+    conv.push(
+        "s",
+        vec![ConversationItem::UserMessage {
+            text: "Go on".into(),
+            uuid: None,
+            receipt_uuid: None,
+            message_id: None,
+            timestamp: None,
+        }],
+    );
+    say(&conv, "s", "it stopped".into());
+    assert_eq!(texts(), ["it stopped", "one is lost", "it stopped"]);
+}
+
+#[test]
+fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
+    use crate::session::state::TurnOutcome;
+    for (reason, words) in [
+        ("refusal", Some("refused")),
+        ("max_tokens", Some("token limit")),
+        ("max_turn_requests", Some("model requests")),
+        ("end_turn", None),
+        ("cancelled", None),
+    ] {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed("s", "/tmp/proj", "acp");
+        let mut mode = SessionMode::Input;
+        let mut acc = UsageAcc::new();
+        let mut says = |updates| {
+            apply_updates(&store, &conv, "s", updates, &mut mode, &mut acc);
+        };
+        let half = AgentUpdate::AssistantText("Half an answ".into());
+        says(vec![AgentUpdate::Busy, half]);
+        let cut = cut_short("Agent", reason).into_iter();
+        says(cut.chain([AgentUpdate::Idle]).collect());
+        let turn = store.get("s").unwrap().last_turn.unwrap();
+        let items = conv.snapshot("s").unwrap().1;
+        let notice = items.iter().find_map(|item| match item {
+            ConversationItem::AssistantNotice { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(turn.reason.as_deref(), notice, "{reason}");
+        let Some(words) = words else {
+            assert_eq!(turn.outcome, TurnOutcome::Finished);
+            continue;
+        };
+        assert_eq!(turn.outcome, TurnOutcome::Failed);
+        assert!(notice.unwrap().contains(words), "{notice:?}");
+    }
+}
+
 /// DEFECT 2 — "the session state lies". A `Busy` update (the CLI's
 /// `system`/`status:requesting` and `stream_event`/`message_start` frames
 /// both translate to one) arriving while an approval is parked used to
@@ -1014,29 +1081,22 @@ fn apply_updates_plan_stores_state_and_pushes_conversation_item() {
         .any(|i| matches!(i, ConversationItem::Plan { steps, .. } if steps.len() == 2)));
 }
 
-/// Reasoning lands as its own items; a provider's completed copy of a
-/// block that already streamed is dropped.
+/// Reasoning lands as its own items, one for each block.
 #[test]
-fn apply_updates_reasoning_streams_and_never_repeats_a_block() {
+fn apply_updates_reasoning_streams_into_an_item_for_each_block() {
     let store = SessionStore::new();
     let conv = ConversationStore::new();
     store.register_managed("s-r", "/tmp/proj", "codex");
     let mut mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
-    let reasoning = |id: &str, text: &str, complete| AgentUpdate::Reasoning {
+    let reasoning = |id: &str, text: &str| AgentUpdate::Reasoning {
         item_id: id.into(),
         text: text.into(),
-        complete,
     };
     let mut apply = |updates| apply_updates(&store, &conv, "s-r", updates, &mut mode, &mut acc);
-    apply(vec![
-        reasoning("r1", "Plan", false),
-        reasoning("r1", "ning.", false),
-    ]);
-    apply(vec![reasoning("r1", "Planning.", true)]);
-    // A block that never streamed is shown from its completed item.
-    apply(vec![reasoning("r2", "Whole block.", true)]);
-    apply(vec![reasoning("r3", "", false)]);
+    apply(vec![reasoning("r1", "Plan"), reasoning("r1", "ning.")]);
+    apply(vec![reasoning("r2", "Whole block.")]);
+    apply(vec![reasoning("r3", "")]);
     let (_, items) = conv.snapshot("s-r").unwrap();
     let texts: Vec<_> = items
         .iter()

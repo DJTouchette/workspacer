@@ -68,6 +68,8 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
                 .or_else(|| params.get("text").and_then(Value::as_str))
             {
                 if !text.is_empty() {
+                    let id = params.get("itemId").and_then(Value::as_str);
+                    out.extend(id.map(|id| AgentUpdate::Message(id.to_owned())));
                     out.push(AgentUpdate::AssistantText(text.to_string()));
                 }
             }
@@ -92,7 +94,6 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
                     out.push(AgentUpdate::Reasoning {
                         item_id: item_id.to_string(),
                         text: delta.to_string(),
-                        complete: false,
                     });
                 }
             }
@@ -107,7 +108,6 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
                     out.push(AgentUpdate::Reasoning {
                         item_id: item_id.to_string(),
                         text: "\n\n".to_string(),
-                        complete: false,
                     });
                 }
             }
@@ -299,10 +299,10 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
 /// `item/completed` emits the matching [`AgentUpdate::ToolResult`] — the
 /// completed `ThreadItem` carries the output fields (`aggregatedOutput` /
 /// `exitCode` / mcp `result`), which never appear on the started one.
-/// Assistant text arrives via `item/agentMessage/delta`, so completed
-/// agentMessage items are not re-emitted — except an async one, which never
-/// streams (see [`async_agent_message`]).
-pub(super) fn translate_item(method: &str, item: &Value, out: &mut Vec<AgentUpdate>) {
+/// Assistant text and reasoning stream, and what is missing at their end is
+/// for [`super::messages::Messages`]; an async message never streams (see
+/// [`async_agent_message`]).
+pub(crate) fn translate_item(method: &str, item: &Value, out: &mut Vec<AgentUpdate>) {
     let ty = item
         .get("type")
         .and_then(Value::as_str)
@@ -338,43 +338,6 @@ pub(super) fn translate_item(method: &str, item: &Value, out: &mut Vec<AgentUpda
                 legacy: false,
             },
         });
-        return;
-    }
-    // `ThreadItem::Reasoning {id, summary[], content[]}`. Its text normally
-    // streams first (`item/reasoning/summaryTextDelta`); the completed item
-    // is the whole block, kept only when nothing streamed for its id. The
-    // summary is preferred; raw `content` only stands in when there is no
-    // summary at all (raw reasoning is opt-in on codex's side).
-    if ty == "reasoning" {
-        if method == "item/completed" {
-            let join = |key: &str| {
-                item.get(key)
-                    .and_then(Value::as_array)
-                    .map(|parts| {
-                        parts
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .filter(|p| !p.trim().is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n")
-                    })
-                    .unwrap_or_default()
-            };
-            let summary = join("summary");
-            let text = if summary.is_empty() {
-                join("content")
-            } else {
-                summary
-            };
-            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-            if !text.is_empty() && !id.is_empty() {
-                out.push(AgentUpdate::Reasoning {
-                    item_id: id.to_string(),
-                    text,
-                    complete: true,
-                });
-            }
-        }
         return;
     }
     // `ThreadItem::Sleep {id, durationMs}`: Persistent mode's interruptible
@@ -447,7 +410,7 @@ pub(super) fn translate_item_started(
         "commandExecution" => {
             let input = item
                 .get("command")
-                .cloned()
+                .and_then(command_as_written)
                 .map(|c| json!({ "command": c }))
                 .unwrap_or(Value::Null);
             out.push(AgentUpdate::ToolUse {
@@ -477,16 +440,11 @@ pub(super) fn translate_item_started(
                 .unwrap_or(Value::Null);
             out.push(AgentUpdate::ToolUse { id, name, input });
         }
-        "webSearch" => {
-            let input = item
-                .get("query")
-                .cloned()
-                .map(|q| json!({ "query": q }))
-                .unwrap_or(Value::Null);
+        "imageView" => {
             out.push(AgentUpdate::ToolUse {
                 id,
-                name: "web_search".into(),
-                input,
+                name: "view_image".into(),
+                input: json!({ "path": item["path"] }),
             });
         }
         "collabAgentToolCall" => {
@@ -502,6 +460,24 @@ pub(super) fn translate_item_started(
             });
         }
         _ => {}
+    }
+}
+
+/// The text of `ThreadItem::Reasoning {id, summary[], content[]}`: the summary,
+/// or the raw `content` when there is none (raw reasoning is opt-in on codex's
+/// side).
+pub(super) fn reasoning_text(item: &Value) -> String {
+    let join = |key: &str| {
+        let parts = item[key].as_array().into_iter().flatten();
+        let parts = parts.filter_map(Value::as_str);
+        let parts: Vec<&str> = parts.filter(|part| !part.trim().is_empty()).collect();
+        parts.join("\n\n")
+    };
+    let summary = join("summary");
+    if summary.is_empty() {
+        join("content")
+    } else {
+        summary
     }
 }
 
@@ -523,26 +499,7 @@ pub(super) fn async_agent_message(id: String, item: &Value) -> Option<AgentUpdat
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let questions: Vec<AsyncQuestion> = item
-        .get("questions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|q| {
-            let title = q.get("title").and_then(Value::as_str)?.trim();
-            (!title.is_empty()).then(|| AsyncQuestion {
-                title: title.to_string(),
-                options: q
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-            })
-        })
-        .collect();
+    let questions = async_questions(item);
     if questions.is_empty() {
         return (!text.is_empty()).then_some(AgentUpdate::AssistantText(text));
     }
@@ -551,6 +508,23 @@ pub(super) fn async_agent_message(id: String, item: &Value) -> Option<AgentUpdat
         questions,
         item_id: (!id.is_empty()).then_some(id),
     })
+}
+
+/// The questions a message asks, on the wire and in a rollout.
+pub(crate) fn async_questions(item: &Value) -> Vec<AsyncQuestion> {
+    let questions = item["questions"].as_array().into_iter().flatten();
+    questions
+        .filter_map(|question| {
+            let title = question["title"].as_str()?.trim();
+            let options = question["options"].as_array().into_iter().flatten();
+            (!title.is_empty()).then(|| AsyncQuestion {
+                title: title.to_string(),
+                options: options
+                    .filter_map(|option| Some(option.as_str()?.to_owned()))
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 /// Map a completed item to the `ToolResult` joined to the started `ToolUse` by
@@ -570,9 +544,12 @@ pub(super) fn translate_item_completed(
         "failed" | "declined"
     );
     match ty {
-        // Streamed messages already arrived as deltas; only an async one has
-        // to be emitted from the completed item.
-        "agentMessage" => out.extend(async_agent_message(id, item)),
+        "agentMessage" => {
+            if let Some(update) = async_agent_message(id.clone(), item) {
+                out.extend((!id.is_empty()).then_some(AgentUpdate::Message(id)));
+                out.push(update);
+            }
+        }
         "commandExecution" => {
             let mut content = item
                 .get("aggregatedOutput")
@@ -603,7 +580,9 @@ pub(super) fn translate_item_completed(
                         .iter()
                         .filter_map(|c| {
                             let path = c.get("path").and_then(Value::as_str)?;
-                            let mark = match c.get("kind").and_then(Value::as_str) {
+                            let kind = c.get("kind")?;
+                            let kind = kind.get("type").unwrap_or(kind);
+                            let mark = match kind.as_str() {
                                 Some("add") => "A",
                                 Some("delete") => "D",
                                 _ => "M",
@@ -637,7 +616,15 @@ pub(super) fn translate_item_completed(
                 is_error: failed || is_error,
             });
         }
-        "webSearch" => {
+        "webSearch" | "imageView" => {
+            // Only now is it known what was searched for.
+            if ty == "webSearch" {
+                out.push(AgentUpdate::ToolUse {
+                    id: id.clone(),
+                    name: "web_search".into(),
+                    input: json!({ "query": item["query"] }),
+                });
+            }
             // No result payload on the wire — the empty result still marks the
             // call complete in the GUI card.
             out.push(AgentUpdate::ToolResult {
@@ -788,9 +775,9 @@ pub(super) fn collab_input(item: &Value) -> Value {
         "tool": item.get("tool").cloned().unwrap_or(Value::Null),
         "receiverThreadIds": item.get("receiverThreadIds").cloned().unwrap_or(Value::Null),
     });
-    for key in ["prompt", "model", "reasoningEffort"] {
-        if let Some(value) = item.get(key) {
-            input[key] = value.clone();
+    for key in ["prompt", "model"] {
+        if let Some(value) = item[key].as_str().filter(|value| !value.is_empty()) {
+            input[key] = json!(value);
         }
     }
     input
@@ -950,6 +937,33 @@ pub(super) fn mcp_result_text(item: &Value) -> (String, bool) {
     (result.to_string(), false)
 }
 
+/// The command as the model wrote it, which is all a rollout has of it: without
+/// the shell Codex runs it in (`/bin/bash -lc '…'`).
+pub(crate) fn command_as_written(command: &Value) -> Option<String> {
+    let (whole, parts) = match command {
+        Value::String(command) => (command.clone(), shell_words::split(command).ok()),
+        Value::Array(parts) => {
+            let parts: Option<Vec<&str>> = parts.iter().map(Value::as_str).collect();
+            let parts = parts?;
+            (
+                parts.join(" "),
+                Some(parts.into_iter().map(str::to_owned).collect()),
+            )
+        }
+        _ => return None,
+    };
+    let is_shell = |path: &str| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let name = name.strip_suffix(".exe").unwrap_or(name);
+        ["bash", "sh", "zsh", "dash", "powershell", "pwsh"].contains(&name)
+    };
+    let is_how = |how: &str| ["-lc", "-c", "-Command"].contains(&how);
+    match parts.as_deref() {
+        Some([shell, how, script]) if is_shell(shell) && is_how(how) => Some(script.clone()),
+        _ => Some(whole),
+    }
+}
+
 /// The command string for an approval request, whether it's a plain string or a
 /// list of argv parts.
 pub(super) fn command_text(params: &Value) -> Option<String> {
@@ -983,11 +997,10 @@ mod tests {
 
     // ── Reasoning, compaction and history controls ──────────────────────
 
-    fn reasoning(id: &str, text: &str, complete: bool) -> AgentUpdate {
+    fn reasoning(id: &str, text: &str) -> AgentUpdate {
         AgentUpdate::Reasoning {
             item_id: id.into(),
             text: text.into(),
-            complete,
         }
     }
 
@@ -1001,7 +1014,7 @@ mod tests {
                 "item/reasoning/summaryTextDelta",
                 &json!({"threadId":"t","turnId":"u","itemId":"rs_1","delta":"Weighing","summaryIndex":0}),
             ),
-            vec![reasoning("rs_1", "Weighing", false)]
+            vec![reasoning("rs_1", "Weighing")]
         );
         assert!(translate(
             "item/reasoning/summaryPartAdded",
@@ -1013,7 +1026,7 @@ mod tests {
                 "item/reasoning/summaryPartAdded",
                 &json!({"threadId":"t","turnId":"u","itemId":"rs_1","summaryIndex":1}),
             ),
-            vec![reasoning("rs_1", "\n\n", false)]
+            vec![reasoning("rs_1", "\n\n")]
         );
         assert!(translate(
             "item/reasoning/textDelta",
@@ -1022,21 +1035,18 @@ mod tests {
         .is_empty());
     }
 
-    /// The completed `reasoning` item is the whole block (dropped downstream
-    /// when deltas already streamed it): summary first, raw content only
-    /// when there is no summary, nothing for an empty block.
+    /// The whole of a block: its summary, its raw content only when there is
+    /// no summary, nothing for an empty one.
     #[test]
     fn completed_reasoning_prefers_summary_over_content() {
-        let done = |item: Value| translate("item/completed", &json!({ "item": item }));
-        assert_eq!(
-            done(json!({"type":"reasoning","id":"rs_1","summary":["A","B"],"content":["raw"]})),
-            vec![reasoning("rs_1", "A\n\nB", true)]
-        );
-        assert_eq!(
-            done(json!({"type":"reasoning","id":"rs_2","summary":[],"content":["raw"]})),
-            vec![reasoning("rs_2", "raw", true)]
-        );
-        assert!(done(json!({"type":"reasoning","id":"rs_3","summary":[],"content":[]})).is_empty());
+        let text = |summary: &[&str], content: &[&str]| {
+            reasoning_text(
+                &json!({"type":"reasoning","id":"rs_1","summary":summary,"content":content}),
+            )
+        };
+        assert_eq!(text(&["A", "B"], &["raw"]), "A\n\nB");
+        assert_eq!(text(&[], &["raw"]), "raw");
+        assert_eq!(text(&[], &[]), "");
         assert!(translate(
             "item/started",
             &json!({"item":{"type":"reasoning","id":"rs_1","summary":[],"content":[]}})
@@ -1234,7 +1244,7 @@ mod tests {
             vec![AgentUpdate::ToolUse {
                 id: "i1".into(),
                 name: "shell".into(),
-                input: json!({ "command": ["bash", "-c", "ls"] }),
+                input: json!({ "command": "ls" }),
             }]
         );
     }
@@ -1342,15 +1352,24 @@ mod tests {
     }
 
     #[test]
-    fn web_search_completed_emits_empty_result() {
+    fn a_web_search_is_shown_once_it_says_what_it_searched_for() {
+        let p = json!({ "item": { "type": "webSearch", "id": "w1", "query": "" } });
+        assert_eq!(translate("item/started", &p), vec![]);
         let p = json!({ "item": { "type": "webSearch", "id": "w1", "query": "rust patterns" } });
         assert_eq!(
             translate("item/completed", &p),
-            vec![AgentUpdate::ToolResult {
-                tool_use_id: "w1".into(),
-                content: String::new(),
-                is_error: false,
-            }]
+            vec![
+                AgentUpdate::ToolUse {
+                    id: "w1".into(),
+                    name: "web_search".into(),
+                    input: json!({ "query": "rust patterns" }),
+                },
+                AgentUpdate::ToolResult {
+                    tool_use_id: "w1".into(),
+                    content: String::new(),
+                    is_error: false,
+                }
+            ]
         );
     }
 

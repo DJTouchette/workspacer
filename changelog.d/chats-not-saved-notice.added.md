@@ -1,1 +1,1 @@
-- The app and the phone page say so when chats cannot be saved, and why.
+- The app, the terminal app and the phone page say so when chats cannot be saved, and why.

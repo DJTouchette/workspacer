@@ -932,6 +932,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         },
         crate::store::RestoredSession {
@@ -950,6 +951,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         },
         crate::store::RestoredSession {
@@ -968,6 +970,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         },
         crate::store::RestoredSession {
@@ -986,6 +989,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         },
     ]);
@@ -1090,6 +1094,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         transport: None,
         conversation_on_record: false,
         surfaced_at: None,
+        subagents: Vec::new(),
         last_turn: None,
     }]);
 
@@ -1131,6 +1136,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         },
         // Same id as the live one — must NOT overwrite it back to stopped.
@@ -1150,6 +1156,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         },
     ]);
@@ -1202,6 +1209,7 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
         transport: None,
         conversation_on_record: false,
         surfaced_at: None,
+        subagents: Vec::new(),
         last_turn: None,
     }]);
 

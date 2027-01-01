@@ -11,34 +11,22 @@ use serde_json::json;
 
 use super::*;
 use crate::providers::adapter::session_adapter;
-use crate::session::conversation::{child_chat, ConversationItem, Deleted, ReplayedLog};
-use crate::session::{transcript, Provider, SessionMode, Transport};
+use crate::session::conversation::{child_chat, ConversationItem, Deleted};
+use crate::session::{transcript, Provider, SessionMode};
 use crate::store::chats::ImportNote;
 
-#[derive(Debug, Deserialize)]
-pub(super) struct TranscriptQuery {
-    /// Fallback working directory for sessions this daemon isn't tracking:
-    /// with `?cwd=`, an unknown id is resolved against the on-disk JSONL at
-    /// `~/.claude/projects/<encoded-cwd>/<id>.jsonl` instead of 404ing, so
-    /// clients can fetch historical transcripts recorded before the daemon
-    /// started (e.g. a timeline replaying an old session).
-    pub(super) cwd: Option<String>,
-}
-
 /// `GET /sessions/:id/transcript`: the session's chat as the messages of a
-/// Claude transcript, one for each of its items. `?cwd=` is where to find the
-/// file of a conversation Workspacer never had, which is only read here.
+/// Claude transcript, one for each of its items.
 pub(super) async fn get_transcript(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
     State(db): State<Db>,
     Path(id): Path<String>,
-    Query(q): Query<TranscriptQuery>,
 ) -> impl IntoResponse {
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    let chat = whole_conversation(&store, &conv, &db, &id).await;
+    let chat = retained_conversation(&store, &conv, &db, &id).await;
     match chat.snapshot(&id).await {
         Ok(Some(items)) if !items.is_empty() => return Json(as_transcript(items)).into_response(),
         Ok(_) => {}
@@ -47,18 +35,7 @@ pub(super) async fn get_transcript(
     if store.get(&id).is_some() || history_session(&db, &id).await.is_some() {
         return Json(transcript::Transcript::default()).into_response();
     }
-    let Some(cwd) = q.cwd.filter(|c| !c.is_empty()) else {
-        return (StatusCode::NOT_FOUND, "session not found").into_response();
-    };
-    // Confined to the projects root.
-    let read = tokio::task::spawn_blocking(move || transcript::read_for_session(&cwd, &id)).await;
-    match read.map_err(anyhow::Error::from).and_then(|read| read) {
-        Ok(read) => Json(read).into_response(),
-        Err(err) => {
-            tracing::warn!(?err, "outside transcript read failed");
-            (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
-        }
-    }
+    (StatusCode::NOT_FOUND, "session not found").into_response()
 }
 
 fn as_transcript(items: Vec<ConversationItem>) -> transcript::Transcript {
@@ -298,8 +275,7 @@ pub(super) async fn forget_session(
             Deleted::Later(why) => {
                 let saves = |row: &crate::store::history::HistoryRow| {
                     let provider = Provider::from(row.provider());
-                    crate::providers::adapter::managed_adapter(&provider)
-                        .is_some_and(|adapter| adapter.saves_chats())
+                    crate::providers::adapter::managed_adapter(&provider).is_some()
                 };
                 row.as_ref().is_none_or(saves).then_some(why)
             }
@@ -452,21 +428,29 @@ pub(super) fn clip_chars(text: &mut String, chars: usize) {
     }
 }
 
-/// A session's conversation for a read: the engine's own (the live log, and
-/// the saved chat behind it or without it), or a finished transcript's replay.
-pub(super) enum Retained {
-    Live(ConversationStore),
-    Replayed(ReplayedLog),
+const NOT_READ: &str = "this chat could not be read from its transcript";
+
+/// A session's conversation for a read: the live log, and the saved chat
+/// behind it or without it.
+pub(super) struct Retained {
+    conv: ConversationStore,
+    /// Only a part of it is there, and why.
+    part: Option<String>,
 }
 
 impl Retained {
+    fn whole(&self) -> anyhow::Result<()> {
+        match &self.part {
+            Some(why) => Err(anyhow::anyhow!("{NOT_READ}: {why}")),
+            None => Ok(()),
+        }
+    }
+
     /// Every item there is of it here. An error is a saved chat that cannot be
     /// read.
     pub(super) async fn snapshot(&self, id: &str) -> anyhow::Result<Option<Vec<ConversationItem>>> {
-        Ok(match self {
-            Self::Live(conv) => whole_chat(conv, id).await?.map(|chat| chat.items),
-            Self::Replayed(log) => Some(log.snapshot(id).1),
-        })
+        self.whole()?;
+        Ok(whole_chat(&self.conv, id).await?.map(|chat| chat.items))
     }
 
     /// Off the async workers when it has to be read from the store. An error is
@@ -478,55 +462,31 @@ impl Retained {
         before: Option<u64>,
         limit: Option<usize>,
     ) -> anyhow::Result<Option<crate::session::conversation::ConversationWindow>> {
-        Ok(match self {
-            Self::Live(conv) => {
-                use crate::session::conversation::Memory;
-                if let Memory::Whole(window) = conv.window_in_memory(id, since, before, limit) {
-                    return Ok(Some(window));
-                }
-                let (conv, id) = (conv.clone(), id.to_owned());
-                tokio::task::spawn_blocking(move || conv.read_window(&id, since, before, limit))
-                    .await??
-            }
-            Self::Replayed(log) => Some(log.snapshot_window(id, since, before, limit)),
-        })
-    }
-
-    /// The file a replay was read from, as it was just before the read.
-    pub(super) fn replayed_from(&self) -> Option<&crate::session::conversation::ReplayKeyOf> {
-        match self {
-            Self::Live(_) => None,
-            Self::Replayed(log) => log.source(),
+        use crate::session::conversation::Memory;
+        self.whole()?;
+        if let Memory::Whole(window) = self.conv.window_in_memory(id, since, before, limit) {
+            return Ok(Some(window));
         }
-    }
-
-    /// The conversation's earlier part exists but was not read: this is a
-    /// view of its end (a long Codex rollout's tail).
-    pub(super) fn omits_older(&self) -> bool {
-        matches!(self, Self::Replayed(log) if log.omits_older())
+        let (conv, id) = (self.conv.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || conv.read_window(&id, since, before, limit)).await?
     }
 
     /// Some of the conversation's beginning is known to be missing from
     /// [`Self::snapshot`].
     pub(super) fn truncated(&self, id: &str) -> bool {
-        match self {
-            Self::Live(conv) => conv.history_truncated(id),
-            Self::Replayed(log) => log.omits_older(),
-        }
+        self.conv.history_truncated(id)
     }
 
     pub(super) async fn summary_source(
         &self,
         id: &str,
     ) -> anyhow::Result<crate::session::summary_source::SummarySource> {
-        match self {
-            Self::Live(conv) if !conv.has_conversation(id) && conv.has_saved(id) => {
-                let (saved, owned) = (conv.clone(), id.to_owned());
-                tokio::task::spawn_blocking(move || saved.summary_source(&owned)).await?
-            }
-            Self::Live(conv) => conv.summary_source(id),
-            Self::Replayed(log) => Ok(log.summary_source(id)),
+        self.whole()?;
+        if self.conv.has_conversation(id) || !self.conv.has_saved(id) {
+            return self.conv.summary_source(id);
         }
+        let (saved, owned) = (self.conv.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || saved.summary_source(&owned)).await?
     }
 }
 
@@ -564,163 +524,27 @@ fn withheld(
         None => Provider::from(db.history_row(id).ok()??.provider()),
     };
     crate::providers::adapter::managed_adapter(&provider)
-        .is_some_and(|adapter| adapter.saves_chats())
+        .is_some()
         .then(|| anyhow::anyhow!("this chat cannot be read now: {why}"))
-}
-
-/// `id`'s whole conversation, for a reader that must not work from a view's
-/// tail (a handoff brief is built from everything that happened). Where
-/// [`retained_conversation`] would serve only the end of a long Codex
-/// rollout, the rollout is read whole instead; still read-only, never stored.
-pub(super) async fn whole_conversation(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-) -> Retained {
-    let retained = retained_conversation(store, conv, db, id).await;
-    if !retained.omits_older() {
-        return retained;
-    }
-    let owned = id.to_owned();
-    let whole = tokio::task::spawn_blocking(move || {
-        let path = crate::providers::codex_rollout::thread_for(&owned)
-            .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))?;
-        Some(crate::providers::codex_rollout::replay_conversation(&path))
-    })
-    .await
-    .ok()
-    .flatten()
-    .filter(|items| !items.is_empty());
-    match whole {
-        Some(items) => Retained::Replayed(
-            ReplayedLog::new(
-                std::sync::Arc::new(items),
-                launch_preambles(conv, db, id).await,
-            )
-            .with_decisions(&decisions(db, id).await),
-        ),
-        // The rollout went away between the two reads: the tail is what is left.
-        None => retained,
-    }
 }
 
 /// `id`'s conversation: the one answer every reader in the engine works from.
 /// It is the live log, and the saved chat behind it or without it, which is
 /// first brought up to what the provider's file has beyond it (a session from
 /// before chats were saved, or that went on outside of Workspacer).
-/// A Codex chat is not saved yet: without a log it is replayed from its
-/// rollout. One read whole is pushed into `conv` (its tailer never refills it);
-/// the tail of a long one is served read-only, so a resume or a fork never
-/// inherits a cut log.
 pub(super) async fn retained_conversation(
     store: &SessionStore,
     conv: &ConversationStore,
     db: &Db,
     id: &str,
 ) -> Retained {
-    let live = Retained::Live(conv.clone());
-    // What went wrong is kept (`ConversationStore::import_note`); the chat is
-    // as far as it was saved.
-    let _ = crate::daemon::chat_import::bring_up(store, conv, db, id).await;
-    if conv.has_conversation(id) || conv.has_saved(id) {
-        return live;
+    // What went wrong is kept (`ConversationStore::import_note`). A chat that
+    // was whole is shown as it is then.
+    let brought = crate::daemon::chat_import::bring_up_whole(conv, db, id, store.get(id)).await;
+    Retained {
+        conv: conv.clone(),
+        part: brought.err().filter(|_| conv.is_part(id)),
     }
-    if store
-        .get(id)
-        .is_some_and(|state| state.provider.is_claude())
-    {
-        return live;
-    }
-    // Only the path that leaves the live log: a replay or a history lookup.
-    let started = std::time::Instant::now();
-    let retained = replayed_conversation(store, conv, db, id).await;
-    tracing::debug!(
-        session = %id,
-        replayed = matches!(retained, Retained::Replayed(_)),
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        "retained conversation"
-    );
-    retained
-}
-
-async fn replayed_conversation(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-) -> Retained {
-    // Every replay below is a provider transcript, whose user messages may
-    // carry the launch preamble a driver prepended: take it back off with
-    // what the engine recorded for this session (`session::launch_preamble`).
-    let preambles = launch_preambles(conv, db, id).await;
-    let decided = decisions(db, id).await;
-    if !conv.has_conversation(id) {
-        // Sidecar, rollout lookup and rollout read are all blocking fs.
-        let owned = id.to_owned();
-        let read = tokio::task::spawn_blocking(move || {
-            let path = crate::providers::codex_rollout::thread_for(&owned)
-                .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))?;
-            Some(codex_view(&path))
-        })
-        .await
-        .ok()
-        .flatten();
-        match read {
-            // A short rollout was read whole: it IS the session's log, kept
-            // (its tailer never refills it) for the resume and fork to come.
-            Some(CodexView::Whole(items)) if !items.is_empty() => {
-                if conv.launch_preambles(id).is_none() {
-                    conv.set_launch_preambles(id, preambles.clone());
-                }
-                conv.set_decisions(id, decided.clone());
-                conv.push(id, items);
-            }
-            // Only the end of a long one: served, never stored. A resume
-            // finds no log and seeds the whole rollout; a fork replays it.
-            Some(CodexView::Tail(items, source)) if !items.is_empty() => {
-                return Retained::Replayed(
-                    ReplayedLog::new(items, preambles)
-                        .with_decisions(&decided)
-                        .tail_of_longer()
-                        .from_source(source),
-                );
-            }
-            _ => {}
-        }
-    }
-    if !conv.has_conversation(id) && store.get(id).is_none_or(|s| s.mode == SessionMode::Stopped) {
-        // History: an evicted session, or one whose provider transcript is
-        // gone, reads from its original when present and otherwise its copy.
-        let (db, owned) = (db.clone(), id.to_owned());
-        let found = tokio::task::spawn_blocking(move || {
-            crate::store::history::readable_transcript(&db, &owned)
-                .map(|(path, row)| (Some(path), row))
-                .or_else(|| db.history_row(&owned).ok().flatten().map(|row| (None, row)))
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some((path, row)) = found {
-            let adapter = crate::providers::adapter::adapter_for(
-                &Provider::from(row.provider()),
-                &Transport::from(row.transport()),
-            );
-            let Some(path) = path else {
-                return Retained::Live(conv.clone());
-            };
-            let source = stamp_of(&path).await;
-            let replay = adapter.replay_transcript(&path).await;
-            if !replay.is_empty() {
-                return Retained::Replayed(
-                    ReplayedLog::new(std::sync::Arc::new(replay), preambles)
-                        .with_decisions(&decided)
-                        .from_source(source),
-                );
-            }
-        }
-    }
-    Retained::Live(conv.clone())
 }
 
 /// Whether `id` is a stopped Claude session that never wrote a transcript,
@@ -771,88 +595,16 @@ fn recorded_in(path: &std::path::Path, uuid: &str) -> Option<bool> {
     (any && !named).then_some(false)
 }
 
-/// A stopped Codex session's rollout as its view reads it. A tail carries
-/// the rollout's (path, length, mtime) from before it was read.
-enum CodexView {
-    Whole(Vec<ConversationItem>),
-    Tail(
-        std::sync::Arc<Vec<ConversationItem>>,
-        Option<crate::session::conversation::ReplayKeyOf>,
-    ),
-}
-
-/// The (path, length, mtime) of a file about to be replayed (blocking fs,
-/// off the runtime).
-async fn stamp_of(path: &std::path::Path) -> Option<crate::session::conversation::ReplayKeyOf> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || crate::session::conversation::replay_stamp(&path))
-        .await
-        .ok()
-        .flatten()
-}
-
-/// Read `path` for a view (blocking). A tail is kept in the replay cache
-/// under the file's (path, len, mtime):
-/// every poll of the view would otherwise read and parse it again.
-fn codex_view(path: &std::path::Path) -> CodexView {
-    use crate::session::conversation::{cached_replay, remember_replay};
-    let key = crate::session::conversation::replay_stamp(path);
-    if let Some(items) = key.as_ref().and_then(cached_replay) {
-        return CodexView::Tail(items, key);
-    }
-    let recent = crate::providers::codex_rollout::replay_recent(path);
-    if recent.whole {
-        return CodexView::Whole(recent.items);
-    }
-    let items = std::sync::Arc::new(recent.items);
-    if let Some(key) = key.clone() {
-        remember_replay(key, recent.bytes, items.clone());
-    }
-    CodexView::Tail(items, key)
-}
-
-/// The launch preambles known for `id`: the live registry's, else the
-/// store's (a stopped session's, or any after a daemon restart).
-pub(super) async fn launch_preambles(
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-) -> crate::session::launch_preamble::Preambles {
-    if let Some(known) = conv.launch_preambles(id) {
-        return known;
-    }
-    let (db, owned) = (db.clone(), id.to_owned());
-    tokio::task::spawn_blocking(move || db.launch_preambles(&owned))
-        .await
-        .unwrap_or_default()
-}
-
-/// What the store recorded as decided in `id` (see
-/// [`crate::session::conversation::Decision`]).
-async fn decisions(db: &Db, id: &str) -> Vec<crate::session::conversation::Decision> {
-    let (db, owned) = (db.clone(), id.to_owned());
-    tokio::task::spawn_blocking(move || db.decisions(&owned))
-        .await
-        .unwrap_or_default()
-}
-
-/// Keep `id`'s reactions on their messages as `source` names those.
-pub(super) async fn settle_reactions(
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-    source: &Retained,
-) {
+/// Keep `id`'s reactions on their messages as its log names those.
+pub(super) async fn settle_reactions(conv: &ConversationStore, db: &Db, id: &str) {
     if conv.reactions(id).is_empty() {
         return;
     }
-    let items = match source {
-        // A saved chat's messages keep the ids they were given. What a live
-        // log let go of was settled while it held it.
-        Retained::Live(conv) => conv.snapshot(id).map(|(_, items)| items),
-        Retained::Replayed(log) => Some(log.snapshot(id).1),
+    // A saved chat's messages keep the ids they were given. What a live log
+    // let go of was settled while it held it.
+    let Some((_, items)) = conv.snapshot(id) else {
+        return;
     };
-    let Some(items) = items else { return };
     let moved = conv.settle_reactions(id, &items);
     if moved.is_empty() {
         return;
@@ -880,30 +632,22 @@ pub(super) async fn get_conversation(
     Path(id): Path<String>,
     Query(q): Query<ConversationQuery>,
 ) -> impl IntoResponse {
-    // The disk-fallback below joins `id` into the codex-threads root
-    // (codex_rollout::thread_for → threads_dir()/{id}.json, then read_to_string),
-    // so a traversal-shaped id (`../../../../etc`) escapes that root and reaches
-    // the filesystem. Gate it up front, exactly as the id-bearing, fs-touching
-    // siblings get_transcript and post_handoff do — an empty snapshot is not a
-    // license to skip the check the twin routes enforce.
+    // Bringing a chat up joins `id` into the codex-threads root
+    // (`codex_rollout::thread_for`), so a traversal-shaped id
+    // (`../../../../etc`) would reach the filesystem outside of it.
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    // What decides the file a replay reads, taken before it is chosen: the
-    // name of a replayed reply (`idle_epoch`) must not claim a row that
-    // changed while the read was being served.
-    let facts = crate::session::conversation::RowFacts::of(&store, &id);
     let recorded = match q.message.as_deref().filter(|uuid| !uuid.is_empty()) {
         Some(uuid) => message_recorded(&store, &id, uuid).await,
         None => None,
     };
-    // Replay before either projection, without first cloning the full log.
     let source = retained_conversation(&store, &conv, &db, &id).await;
     let source = &source;
-    // A page or a first read: a log rebuilt from the provider's transcript
-    // may name a message otherwise than the log it was reacted to in.
+    // A page or a first read: a log may name a message otherwise than the one
+    // it was reacted to in.
     if q.since.is_none() {
-        settle_reactions(&conv, &db, &id, source).await;
+        settle_reactions(&conv, &db, &id).await;
     }
     if let Some(version) = q.summary_source {
         if version != 1 {
@@ -922,14 +666,14 @@ pub(super) async fn get_conversation(
     let Some(mut window) = window else {
         // Not an empty chat: one that is there and could not be read.
         if let Some(ImportNote::Failed(why)) = conv.import_note(&id) {
-            let why = format!("this chat could not be read from its transcript: {why}");
+            let why = format!("{NOT_READ}: {why}");
             return (StatusCode::INTERNAL_SERVER_ERROR, why).into_response();
         }
         if let Some(why) = withheld(&store, &conv, &db, &id) {
             return unreadable(&why);
         }
-        // Nothing replayed, so nothing named: a reader cannot be told that a
-        // file which was not there still is not, and reads again after ready.
+        // Nothing read, so nothing named: a reader cannot be told that a file
+        // which was not there still is not, and reads again after ready.
         let mut reply =
             json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [], "item_ids": [] });
         if q.clip.is_some() {
@@ -998,16 +742,6 @@ pub(super) async fn get_conversation(
         if !conv.has_conversation(&id) {
             reply["idle_epoch"] = json!(idle);
         }
-    } else if let Some(replayed) = source.replayed_from() {
-        // Read with no live log (a stopped session's replay): what it served,
-        // named by the row facts and the file's (path, length, mtime), so a
-        // `ready` naming the same says a read now would serve the same.
-        // Absent if a log began while this read was being served (a ready
-        // then reports that log instead).
-        let idle = conv.note_replayed(&id, &facts, replayed);
-        if !conv.has_conversation(&id) {
-            reply["idle_epoch"] = json!(idle);
-        }
     }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
@@ -1017,12 +751,6 @@ pub(super) async fn get_conversation(
     let reactions = conv.reactions(&id);
     if reactions.version != q.reactions.as_deref().unwrap_or_default() {
         reply["reactions"] = json!(reactions);
-    }
-    if source.omits_older() {
-        // This is the end of a longer transcript. Its sequences run from 1
-        // like any replay's, so `first_seq` cannot say that earlier history
-        // exists, and no page reaches it from this read.
-        reply["older_omitted"] = json!(true);
     }
     if q.clip.is_some() {
         // Present, even when empty, so the caller can tell this engine
@@ -1037,8 +765,7 @@ pub(super) async fn get_conversation(
 }
 
 /// Parsed conversation for one provider-owned child agent: its saved chat,
-/// brought up to the child's own transcript first, or for a provider whose
-/// chats are not saved yet a replay of its file. A child is asked for through
+/// brought up to the child's own transcript first. A child is asked for through
 /// its parent: the one on record in its snapshot, or with a saved chat.
 /// With `?since=N` a reader that holds the items up to sequence N gets only
 /// the ones after it, and the reply echoes `since`. It is left out, and the
@@ -1066,15 +793,6 @@ pub(super) async fn get_subagent_conversation(
     let mut problem = None;
     if let Some(state) = &state {
         let adapter = session_adapter(state);
-        if let Some(replay) = adapter.subagent_conversation(state, &agent_id) {
-            if !listed {
-                return refuse("subagent not found for that session");
-            }
-            return match replay.await {
-                Ok(replay) => subagent_reply(&id, &agent_id, &q, replay),
-                Err(error) => refuse(&error),
-            };
-        }
         if adapter.chat_file(true).is_none() {
             return refuse("subagent conversation is unavailable for this provider");
         }
@@ -1123,39 +841,6 @@ pub(super) async fn get_subagent_conversation(
 /// Newest items of a child's chat a reply has when nobody says how many.
 const MAX_CHILD_ITEMS: usize = 2000;
 
-fn subagent_reply(
-    id: &str,
-    agent_id: &str,
-    q: &SubagentQuery,
-    mut replay: crate::providers::adapter::SubagentReplay,
-) -> axum::response::Response {
-    // Every child numbers its items one by one, the last `seq`.
-    let new = q
-        .since
-        .and_then(|since| replay.seq.checked_sub(since))
-        .filter(|new| *new <= replay.items.len());
-    if let Some(new) = new {
-        replay.items.drain(..replay.items.len() - new);
-    }
-    let limit = q.limit.unwrap_or(usize::MAX);
-    let left_out = replay.items.len().saturating_sub(limit);
-    replay.items.drain(..left_out);
-    let mut reply = json!({
-        "session_id": id,
-        "agent_id": agent_id,
-        "seq": replay.seq,
-        "items": replay.items,
-    });
-    if new.is_some() {
-        reply["since"] = json!(q.since);
-    }
-    // Codex rollouts have no window, and their reply never carried one.
-    if let Some(first_seq) = replay.first_seq {
-        reply["first_seq"] = json!(first_seq + left_out);
-    }
-    Json(reply).into_response()
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -1173,32 +858,6 @@ mod tests {
         let (status, body) = request(test_state(), get("/sessions/nope/transcript")).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body, b"session not found");
-    }
-
-    #[tokio::test]
-    async fn get_transcript_unknown_session_with_cwd_reads_disk_not_404() {
-        // An untracked id + a cwd hint is the historical-transcript path: the
-        // handler goes to the on-disk projects dir instead of 404ing. Nothing
-        // exists there for this cwd, so it serves an empty transcript.
-        let (status, body) = request(
-            test_state(),
-            get("/sessions/nope/transcript?cwd=/definitely/not/a/project"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let v = serde_json::from_slice::<Value>(&body).unwrap();
-        assert_eq!(v["messages"], json!([]));
-    }
-
-    #[tokio::test]
-    async fn get_transcript_traversal_id_with_cwd_is_rejected() {
-        // valid_session_id must gate the disk-fallback path too.
-        let (status, _) = request(
-            test_state(),
-            get("/sessions/..%2F..%2Fetc/transcript?cwd=/tmp"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -1286,6 +945,7 @@ mod tests {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         let (status, body) = request(
@@ -1348,6 +1008,7 @@ mod tests {
                 transport: Some("stream".into()),
                 conversation_on_record: false,
                 surfaced_at: None,
+                subagents: Vec::new(),
                 last_turn: None,
             }
         };
@@ -1404,6 +1065,7 @@ mod tests {
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
     }
@@ -1593,7 +1255,7 @@ mod tests {
             hydrate_ended(&state, id, path.to_owned());
             state
                 .store
-                .set_transport(id, super::Transport::from(transport));
+                .set_transport(id, crate::session::Transport::from(transport));
         };
         restored("rec-stream", &path, "stream");
         restored("rec-pty", &path, "pty");
@@ -1659,6 +1321,7 @@ mod tests {
             transport: Some("stream".into()),
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
@@ -1700,6 +1363,7 @@ mod tests {
             transport: Some("stream".into()),
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         let (_, body) = request(state, get(&format!("/sessions/{id}/conversation"))).await;
@@ -2259,108 +1923,90 @@ mod tests {
         assert_eq!(items[0]["text"], "three");
     }
 
+    fn codex_said(role: &str, text: &str) -> Value {
+        json!({"type": "response_item", "payload": {"type": "message",
+            "role": role, "content": [{"type": "text", "text": text}]}})
+    }
+
+    /// A stopped Codex session of its own on `thread`: which one it is on is
+    /// noted in ~/.workspacer, until the test forgets it.
+    fn codex_session(state: &crate::daemon::api::ApiState, thread: &str) -> String {
+        let id = format!("wks-api-test-{}", uuid::Uuid::new_v4());
+        crate::providers::codex_rollout::record_thread(&id, thread);
+        state.store.register_managed(&id, "/work", "codex");
+        let (ended, keep) = (
+            crate::session::SessionMode::Stopped,
+            crate::session::PendingWrite::Keep,
+        );
+        state.store.set_managed_mode(&id, ended, keep);
+        id
+    }
+
+    /// A Codex home of its own for one test, with rollouts of what was said.
+    struct CodexHome {
+        dir: tempfile::TempDir,
+        _in_use: crate::providers::codex_rollout::HomeInUse,
+    }
+
+    impl CodexHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let _in_use = crate::providers::codex_rollout::HomeInUse::new(dir.path());
+            Self { dir, _in_use }
+        }
+
+        fn write(&self, thread: &str, rows: &[Value]) {
+            let day = self.dir.path().join("sessions/2026/07/10");
+            std::fs::create_dir_all(&day).unwrap();
+            let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            let name = format!("rollout-2026-07-10T09-00-00-{thread}.jsonl");
+            std::fs::write(day.join(name), rows).unwrap();
+        }
+
+        /// The thread of a new rollout in which `said` was, by role.
+        fn rollout(&self, said: &[(&str, &str)]) -> String {
+            let thread = uuid::Uuid::new_v4().to_string();
+            let mut rows = vec![json!({"type": "session_meta", "payload": {"id": thread}})];
+            rows.extend(said.iter().map(|(role, text)| codex_said(role, text)));
+            self.write(&thread, &rows);
+            thread
+        }
+    }
+
     // The env lock is deliberately held across the awaits: it serializes the
     // process-global CODEX_HOME override, and nothing awaited here ever takes
     // the same lock, so there is no deadlock to guard against.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
-    async fn get_conversation_replays_codex_rollout_once_not_per_request() {
+    async fn a_codex_chat_is_read_from_its_rollout_once() {
         use crate::providers::codex_rollout;
-        // Restart durability: an empty in-memory conversation whose session
-        // maps (via the codex-threads sidecar) to an on-disk rollout is
-        // replayed into the store — exactly once, even though the GUI polls
-        // this endpoint. Re-appending per request would duplicate the visible
-        // history unboundedly.
-        let _env = codex_rollout::codex_home_test_lock();
-        let codex_home =
-            std::env::temp_dir().join(format!("claudemon-api-codex-home-{}", uuid::Uuid::new_v4()));
-        let day = codex_home
-            .join("sessions")
-            .join("2026")
-            .join("07")
-            .join("10");
-        std::fs::create_dir_all(&day).unwrap();
-        let thread = format!("th-{}", uuid::Uuid::new_v4());
-        let rollout = day.join(format!("rollout-2026-07-10-{thread}.jsonl"));
-        let lines = [
-            json!({ "type": "response_item", "payload": { "type": "message", "role": "user",
-                "content": [{ "type": "input_text", "text": "hi" }] } })
-            .to_string(),
-            json!({ "type": "response_item", "payload": { "type": "message", "role": "assistant",
-                "content": [{ "type": "output_text", "text": "OK" }] } })
-            .to_string(),
-        ];
-        std::fs::write(&rollout, lines.join("\n")).unwrap();
-        let prev = std::env::var_os("CODEX_HOME");
-        std::env::set_var("CODEX_HOME", &codex_home);
-
-        // Throwaway uuid session ids — the sidecar lives in the real
-        // ~/.workspacer/codex-threads (cleaned up via forget_thread).
-        let sid = format!("wks-api-replay-{}", uuid::Uuid::new_v4());
-        codex_rollout::record_thread(&sid, &thread);
+        let home = CodexHome::new();
+        let thread = home.rollout(&[("user", "hi"), ("assistant", "OK")]);
         let state = test_state();
+        let sid = codex_session(&state, &thread);
+        let read = async |query: &str| {
+            let uri = format!("/sessions/{sid}/conversation{query}");
+            let (status, body) = request(state.clone(), get(&uri)).await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_slice::<Value>(&body).unwrap()
+        };
 
-        // A summary can be the first read after restart; it must replay once
-        // and leave the ordinary transcript endpoint intact.
-        let (status, projected) = request(
-            state.clone(),
-            get(&format!("/sessions/{sid}/conversation?summary_source=1")),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let projected: Value = serde_json::from_slice(&projected).unwrap();
+        // A summary can be the first read there is.
+        let projected = read("?summary_source=1").await;
         assert_eq!(projected["throughSeq"], 2);
         assert_eq!(projected["events"][0]["text"], "hi");
-        // Ordinary read sees the same sequence, without replaying again.
-        let (status, body) =
-            request(state.clone(), get(&format!("/sessions/{sid}/conversation"))).await;
-        assert_eq!(status, StatusCode::OK);
-        let v = serde_json::from_slice::<Value>(&body).unwrap();
-        assert_eq!(v["seq"], 2);
-        let items = v["items"].as_array().unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["text"], "hi");
-        assert_eq!(items[1]["text"], "OK");
-
-        // Second read serves the SAME snapshot — no re-append.
-        let (status, body) =
-            request(state.clone(), get(&format!("/sessions/{sid}/conversation"))).await;
-        assert_eq!(status, StatusCode::OK);
-        let v = serde_json::from_slice::<Value>(&body).unwrap();
-        assert_eq!(v["seq"], 2, "replay pushed exactly once");
-        assert_eq!(v["items"].as_array().unwrap().len(), 2);
-
-        // A session with a live in-memory conversation is never touched by
-        // replay, even though its sidecar points at the same rollout.
-        let sid_live = format!("wks-api-replay-{}", uuid::Uuid::new_v4());
-        codex_rollout::record_thread(&sid_live, &thread);
-        state.conv.push(
-            &sid_live,
-            vec![ConversationItem::AssistantText {
-                text: "in-memory".into(),
-                message_id: None,
-                timestamp: None,
-            }],
-        );
-        let (status, body) = request(
-            state.clone(),
-            get(&format!("/sessions/{sid_live}/conversation")),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let v = serde_json::from_slice::<Value>(&body).unwrap();
-        assert_eq!(v["seq"], 1);
-        let items = v["items"].as_array().unwrap();
-        assert_eq!(items.len(), 1, "non-empty conversation is left alone");
-        assert_eq!(items[0]["text"], "in-memory");
-
-        match prev {
-            Some(val) => std::env::set_var("CODEX_HOME", val),
-            None => std::env::remove_var("CODEX_HOME"),
+        for _ in 0..2 {
+            let v = read("").await;
+            assert_eq!(v["seq"], 2);
+            let texts: Vec<_> = v["items"].as_array().unwrap().iter().collect();
+            assert_eq!(texts.len(), 2);
+            assert_eq!(
+                (&texts[0]["text"], &texts[1]["text"]),
+                (&json!("hi"), &json!("OK"))
+            );
         }
+        assert!(!state.conv.has_conversation(&sid), "a read begins no log");
         codex_rollout::forget_thread(&sid);
-        codex_rollout::forget_thread(&sid_live);
-        let _ = std::fs::remove_dir_all(&codex_home);
     }
 
     /// A reply to a request that carried `clip` always says what was cut,
@@ -2420,18 +2066,18 @@ mod tests {
         serde_json::from_slice::<Value>(body).unwrap()["idle_epoch"].as_u64()
     }
 
-    /// A read with no live log that replayed nothing names nothing: the reader
+    /// A read with no live log that found nothing names nothing: the reader
     /// cannot be told a file that was not there still is not.
     #[tokio::test]
-    async fn a_read_that_replayed_nothing_names_nothing() {
+    async fn a_read_that_found_nothing_names_nothing() {
         let state = test_state();
         let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
         assert_eq!(idle_of(&body), None);
-        assert_eq!(state.conv.idle_epoch(&state.store, "idle-1"), None);
+        assert_eq!(state.conv.idle_epoch("idle-1"), None);
     }
 
-    /// A replayed read names what it served; a ready asked at another moment
-    /// names the same only while the row facts and the file are the same.
+    /// A read names what it served; a ready asked at another moment names the
+    /// same only while the chat and the file are the same.
     #[tokio::test]
     async fn a_stopped_chats_read_and_a_ready_agree_only_on_the_same_content() {
         let (_dir, path) = crate::session::conversation::tests::transcript_fixture(
@@ -2442,7 +2088,7 @@ mod tests {
         let (_, body) = request(state.clone(), get("/sessions/ended-1/conversation")).await;
         let read = idle_of(&body).expect("a read with no live log is named");
         assert_eq!(
-            state.conv.idle_epoch(&state.store, "ended-1"),
+            state.conv.idle_epoch("ended-1"),
             Some(read),
             "nothing changed: the ready names the same"
         );
@@ -2463,11 +2109,11 @@ mod tests {
         )
         .unwrap();
         drop(file);
-        assert_eq!(state.conv.idle_epoch(&state.store, "ended-1"), None);
+        assert_eq!(state.conv.idle_epoch("ended-1"), None);
         let (_, body) = request(state.clone(), get("/sessions/ended-1/conversation")).await;
         let after = idle_of(&body);
         assert!(after.is_some() && after != Some(read), "{after:?}");
-        assert_eq!(state.conv.idle_epoch(&state.store, "ended-1"), after);
+        assert_eq!(state.conv.idle_epoch("ended-1"), after);
 
         // A live log begins: reads name its epoch, and nothing says idle.
         state.conv.push(
@@ -2478,230 +2124,153 @@ mod tests {
                 timestamp: None,
             }],
         );
-        assert_eq!(state.conv.idle_epoch(&state.store, "ended-1"), None);
+        assert_eq!(state.conv.idle_epoch("ended-1"), None);
         let (_, body) = request(state.clone(), get("/sessions/ended-1/conversation")).await;
         let live = serde_json::from_slice::<Value>(&body).unwrap();
         assert!(live["epoch"].is_u64() && live.get("idle_epoch").is_none());
     }
 
-    /// The finding's interleaving: a stopped session is read and named; it is
-    /// resumed, read again with no log yet (served empty), and its process
-    /// dies before any log exists. The ready after that must not name what
-    /// either earlier read named, or a reader would keep an empty (or stale)
-    /// chat.
+    /// A stopped session is read; it is resumed, read again with no log yet,
+    /// and its process dies before any log exists. Every read shows the saved
+    /// chat, so the ready after that may name what the first one named.
     #[tokio::test]
-    async fn a_resume_that_dies_before_its_log_renames_a_replayed_reply() {
-        use crate::session::conversation::{replay_stamp, RowFacts};
+    async fn a_resume_that_dies_before_its_log_changes_no_read() {
+        let (_dir, path) = crate::session::conversation::tests::transcript_fixture(
+            &crate::session::conversation::tests::two_turn_rows(),
+        );
         let state = test_state();
-        let path = crate::testtmp::db_path("rollout");
-        std::fs::write(&path, "one turn\n").unwrap();
-        state.store.register_managed("ended-2", "/w", "codex");
+        hydrate_ended(&state, "ended-2", path);
+        let read = async || {
+            let (_, body) = request(state.clone(), get("/sessions/ended-2/conversation")).await;
+            let items = serde_json::from_slice::<Value>(&body).unwrap()["items"].take();
+            (idle_of(&body), items.as_array().unwrap().len())
+        };
         let is = |mode| {
             state
                 .store
                 .set_managed_mode("ended-2", mode, crate::session::PendingWrite::Keep)
         };
-        let read = || {
-            let facts = RowFacts::of(&state.store, "ended-2");
-            let source = replay_stamp(&path).unwrap();
-            state.conv.note_replayed("ended-2", &facts, &source)
-        };
-        let ready = || state.conv.idle_epoch(&state.store, "ended-2");
-        is(crate::session::SessionMode::Stopped);
-        let stopped = read();
-        assert_eq!(ready(), Some(stopped));
+        let stopped = read().await;
+        assert!(stopped.0.is_some() && stopped.1 > 0);
 
-        // Resumed: a new spawn generation, a non-stopped row, no log yet.
         state.store.claim_generation("ended-2");
         is(crate::session::SessionMode::Unknown);
-        assert_ne!(
-            ready(),
-            Some(stopped),
-            "a resumed row is not the stopped one"
-        );
+        assert_eq!(read().await, stopped);
 
-        // The process dies before any log: stopped again, same file.
         is(crate::session::SessionMode::Stopped);
-        assert!(ready().is_some());
-        assert_ne!(
-            ready(),
-            Some(stopped),
-            "a resume came and went: the reader reads again"
-        );
-        // A read now names what the ready names.
-        assert_eq!(Some(read()), ready());
+        assert_eq!(state.conv.idle_epoch("ended-2"), stopped.0);
+        assert_eq!(read().await, stopped);
     }
 
-    /// Only the file each session last replayed is remembered, for at most a
-    /// bounded number of sessions.
+    /// Only the file each session's chat was last read from is remembered, for
+    /// at most a bounded number of sessions.
     #[tokio::test]
     async fn the_idle_memo_is_bounded() {
         let state = test_state();
-        let facts = crate::session::conversation::RowFacts::of(&state.store, "x");
-        let source = ("/nowhere".to_string(), 1, std::time::SystemTime::UNIX_EPOCH);
         for i in 0..3000 {
-            state.conv.note_replayed(&format!("s-{i}"), &facts, &source);
+            state.conv.note_read(&format!("s-{i}"), "/nowhere".as_ref());
         }
         assert!(state.conv.idle_memo_len() <= 1024);
     }
 
-    /// Viewing a stopped session whose rollout is longer than the view reads
-    /// must leave nothing behind as the session's log: the resume and the
-    /// fork that follow take the whole rollout, not the tail the view showed.
+    /// However long the rollout is, a page reaches its first message, and a
+    /// handoff brief and a fork have it.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
-    async fn a_long_codex_rollouts_view_is_never_the_log_a_resume_or_fork_reads() {
+    async fn a_long_codex_rollout_is_there_from_its_first_message() {
         use crate::providers::codex_rollout;
-        let _env = codex_rollout::codex_home_test_lock();
-        let codex_home =
-            std::env::temp_dir().join(format!("claudemon-api-codex-tail-{}", uuid::Uuid::new_v4()));
-        let day = codex_home
-            .join("sessions")
-            .join("2026")
-            .join("07")
-            .join("11");
-        std::fs::create_dir_all(&day).unwrap();
-        let thread = format!("th-{}", uuid::Uuid::new_v4());
-        let rollout = day.join(format!("rollout-2026-07-11-{thread}.jsonl"));
-        let said = |role: &str, kind: &str, text: &str| {
-            json!({ "type": "response_item", "payload": { "type": "message", "role": role,
-                "content": [{ "type": kind, "text": text }] } })
-            .to_string()
-        };
+        let home = CodexHome::new();
         let filler = "x".repeat(1024 * 1024);
-        let mut lines = vec![said("user", "input_text", "first-ask-7c1")];
-        lines.extend((0..10).map(|_| said("assistant", "output_text", &filler)));
-        lines.push(said("user", "input_text", "last"));
-        std::fs::write(&rollout, lines.join("\n")).unwrap();
-        let prev = std::env::var_os("CODEX_HOME");
-        std::env::set_var("CODEX_HOME", &codex_home);
-        let sid = format!("wks-api-tail-{}", uuid::Uuid::new_v4());
-        codex_rollout::record_thread(&sid, &thread);
+        let mut said = vec![("user", "first-ask-7c1")];
+        said.extend((0..10).map(|_| ("assistant", filler.as_str())));
+        said.push(("user", "last"));
+        let thread = home.rollout(&said);
         let state = test_state();
-        let first_text = |items: &[ConversationItem]| match items.first() {
-            Some(ConversationItem::UserMessage { text, .. }) => text.clone(),
-            _ => "not a user message".into(),
-        };
-
-        // The view: the end of the rollout, twice (the second from the cache).
-        for _ in 0..2 {
-            let (status, body) = request(
-                state.clone(),
-                get(&format!("/sessions/{sid}/conversation?limit=3")),
-            )
-            .await;
+        let sid = codex_session(&state, &thread);
+        let page = async |query: &str| {
+            let uri = format!("/sessions/{sid}/conversation{query}");
+            let (status, body) = request(state.clone(), get(&uri)).await;
             assert_eq!(status, StatusCode::OK);
-            let v = serde_json::from_slice::<Value>(&body).unwrap();
-            let items = v["items"].as_array().unwrap();
-            assert_eq!(items.last().unwrap()["text"], "last");
-            assert_eq!(
-                v["older_omitted"], true,
-                "the view says its earlier part was not read"
-            );
-            assert!(
-                (7..12).contains(&v["seq"].as_u64().unwrap()),
-                "{}",
-                v["seq"]
-            );
-        }
-        assert!(
-            !state.conv.has_conversation(&sid),
-            "a tail is served, never stored as the session's log"
-        );
+            serde_json::from_slice::<Value>(&body).unwrap()
+        };
+        let end = page("?limit=3").await;
+        assert_eq!(end["seq"], 12);
+        assert_eq!(end["items"][2]["text"], "last");
+        assert_eq!(end["window_first_seq"], 10);
+        let start = page("?limit=20&before=10").await;
+        assert_eq!(start["items"][0]["text"], "first-ask-7c1");
 
-        // A handoff brief is built from the whole rollout, not the view's
-        // tail: what the session was first asked is in it.
-        let (status, body) = request(
-            state.clone(),
-            crate::daemon::api::test_support::post_json(
-                &format!("/sessions/{sid}/handoff"),
-                json!({ "no_persist": true }),
-            ),
-        )
-        .await;
+        let brief = post_json(
+            &format!("/sessions/{sid}/handoff"),
+            json!({ "no_persist": true }),
+        );
+        let (status, body) = request(state.clone(), brief).await;
         assert_eq!(status, StatusCode::OK);
         let brief = serde_json::from_slice::<Value>(&body).unwrap();
-        assert!(
-            brief["markdown"]
-                .as_str()
-                .unwrap()
-                .contains("first-ask-7c1"),
-            "the brief starts from the tail"
-        );
-        assert!(
-            !state.conv.has_conversation(&sid),
-            "reading it whole for a brief stores nothing either"
-        );
+        assert!(brief["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("first-ask-7c1"));
 
-        // A fork of the stopped session replays the whole rollout.
-        let plan = crate::daemon::spawn::codex_fork_plan(&state.store, &state.conv, &sid, None)
-            .await
+        let (store, conv, db) = (&state.store, &state.conv, &state.db);
+        let plan = crate::daemon::spawn::codex_fork_plan(store, conv, db, &sid, None);
+        let plan = plan.await.unwrap();
+        let fork = ("fork", &crate::session::Provider::Codex);
+        crate::daemon::chat_import::start_forked(conv, db, fork, &plan.history.unwrap(), None)
             .unwrap();
-        assert_eq!(plan.seed.len(), 12);
-        assert_eq!(first_text(&plan.seed), "first-ask-7c1");
-
-        // A resume seeds the whole rollout, and the view is then the log.
-        crate::providers::codex::seed_resumed_log(&state.conv, &sid, &thread);
-        let (_, log) = state.conv.snapshot(&sid).unwrap();
-        assert_eq!(log.len(), 12);
-        assert_eq!(first_text(&log), "first-ask-7c1");
-        // What a fork of the resumed session (whole, or cut at a message)
-        // reads is that log: the message older than the view's cut is in it.
-        let plan = crate::daemon::spawn::codex_fork_plan(&state.store, &state.conv, &sid, None)
-            .await
-            .unwrap();
-        assert_eq!(first_text(&plan.seed), "first-ask-7c1");
-        // Seeding again adds nothing.
-        crate::providers::codex::seed_resumed_log(&state.conv, &sid, &thread);
-        assert_eq!(state.conv.snapshot(&sid).unwrap().1.len(), 12);
-
-        match prev {
-            Some(val) => std::env::set_var("CODEX_HOME", val),
-            None => std::env::remove_var("CODEX_HOME"),
-        }
+        assert_eq!(conv.whole_chat("fork").unwrap().unwrap().items.len(), 12);
         codex_rollout::forget_thread(&sid);
-        let _ = std::fs::remove_dir_all(&codex_home);
+    }
+
+    #[tokio::test]
+    async fn a_codex_subagents_chat_is_read_from_its_own_rollout() {
+        reads_a_codex_subagent(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_codex_subagent_is_read_before_its_parents_rollout_names_it() {
+        reads_a_codex_subagent(false).await;
     }
 
     #[allow(clippy::await_holding_lock)]
-    #[tokio::test]
-    async fn get_subagent_conversation_replays_codex_child_rollout() {
+    async fn reads_a_codex_subagent(named: bool) {
         use crate::providers::codex_rollout;
         use crate::session::state::{SubagentStatus, SubagentUpdate};
 
-        let _env = codex_rollout::codex_home_test_lock();
-        let codex_home = std::env::temp_dir().join(format!(
-            "claudemon-api-codex-subagent-home-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let day = codex_home
-            .join("sessions")
-            .join("2026")
-            .join("07")
-            .join("10");
-        std::fs::create_dir_all(&day).unwrap();
-        let agent_id = format!("child-{}", uuid::Uuid::new_v4());
-        let rollout = day.join(format!("rollout-2026-07-10-{agent_id}.jsonl"));
-        let lines = [
-            json!({ "type": "response_item", "payload": { "type": "message", "role": "user",
-                "content": [{ "type": "input_text", "text": "inspect this" }] } })
-            .to_string(),
-            json!({ "type": "response_item", "payload": { "type": "message", "role": "assistant",
-                "content": [{ "type": "output_text", "text": "child result" }] } })
-            .to_string(),
-        ];
-        std::fs::write(&rollout, lines.join("\n")).unwrap();
-        let prev = std::env::var_os("CODEX_HOME");
-        std::env::set_var("CODEX_HOME", &codex_home);
-
+        let home = CodexHome::new();
+        let [parent, agent_id] = [(); 2].map(|_| uuid::Uuid::new_v4().to_string());
+        let started = if named {
+            json!({ "agent_id": agent_id })
+        } else {
+            json!({})
+        }
+        .to_string();
+        home.write(
+            &parent,
+            &[
+                json!({"type": "session_meta", "payload": {"id": parent}}),
+                json!({"type": "response_item", "payload": {"type": "function_call_output",
+                    "call_id": "c1", "output": started}}),
+            ],
+        );
+        let of = json!({"subagent": {"thread_spawn": {"parent_thread_id": parent}}});
+        home.write(
+            &agent_id,
+            &[
+                json!({"type": "session_meta", "payload": {"id": agent_id, "source": of}}),
+                codex_said("user", "inspect this"),
+                codex_said("assistant", "child result"),
+            ],
+        );
+        codex_rollout::record_thread("wks-api-parent-codex", &parent);
         let state = test_state();
         state
             .store
-            .register_managed("parent-codex", "/tmp/proj", "codex");
+            .register_managed("wks-api-parent-codex", "/tmp/proj", "codex");
         let (status, _) = request(
             state.clone(),
             get(&format!(
-                "/sessions/parent-codex/subagents/{agent_id}/conversation"
+                "/sessions/wks-api-parent-codex/subagents/{agent_id}/conversation"
             )),
         )
         .await;
@@ -2712,7 +2281,7 @@ mod tests {
         );
 
         state.store.apply_subagent_update(
-            "parent-codex",
+            "wks-api-parent-codex",
             SubagentUpdate {
                 id: agent_id.clone(),
                 agent_type: Some("codex".into()),
@@ -2727,7 +2296,7 @@ mod tests {
         let (status, body) = request(
             state,
             get(&format!(
-                "/sessions/parent-codex/subagents/{agent_id}/conversation"
+                "/sessions/wks-api-parent-codex/subagents/{agent_id}/conversation"
             )),
         )
         .await;
@@ -2739,11 +2308,7 @@ mod tests {
         assert_eq!(items[0]["text"], "inspect this");
         assert_eq!(items[1]["text"], "child result");
 
-        match prev {
-            Some(val) => std::env::set_var("CODEX_HOME", val),
-            None => std::env::remove_var("CODEX_HOME"),
-        }
-        let _ = std::fs::remove_dir_all(&codex_home);
+        codex_rollout::forget_thread("wks-api-parent-codex");
     }
 
     #[tokio::test]

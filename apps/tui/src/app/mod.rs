@@ -127,7 +127,7 @@ pub struct App {
     /// Last-read runs per session. Read off disk on a refresh tick while the
     /// overlay is open (see [`crate::runs`]) — nothing is read for a session
     /// nobody is looking at.
-    pub runs: std::collections::HashMap<SessionId, crate::runs::SessionRuns>,
+    pub runs: std::collections::HashMap<SessionId, Vec<crate::runs::WorkflowRun>>,
     /// The note going with a refusal, while it is typed.
     pub deny_note: Option<DenyForm>,
     /// The rename overlay, when open.
@@ -152,6 +152,8 @@ pub struct App {
     pub cleanup_chooser: bool,
     /// What the last cleanup hid, and when — for its short-lived Undo.
     pub cleanup_undo: Option<(Vec<String>, Instant)>,
+    /// The problem with saving chats that was read (`<leader> k`).
+    chats_read: String,
     /// Provider ids whose CLI the HOST has installed, from
     /// `launch.providers`. `None` = no answer yet (or a hub/transport that
     /// can't answer), which means every harness is offered — see
@@ -419,6 +421,7 @@ impl App {
             nodes_view: None,
             cleanup_chooser: false,
             cleanup_undo: None,
+            chats_read: String::new(),
             installed_providers: None,
             bus_scope: None,
             connected: false,
@@ -797,7 +800,7 @@ impl App {
             }
             AppMsg::ConvDelta(delta) => self.apply_conv_delta(*delta),
             AppMsg::Runs { session_id, runs } => {
-                self.runs.insert(session_id, *runs);
+                self.runs.insert(session_id, runs);
             }
             AppMsg::Toast(t) => self.set_toast(t),
             AppMsg::SendFailed {
@@ -1216,6 +1219,9 @@ impl App {
         if set.supersedes(self.open_sessions.as_ref(), from_event)
             && self.open_sessions.as_ref() != Some(&set)
         {
+            if set.chats_problem.is_empty() {
+                self.chats_read.clear();
+            }
             self.open_sessions = Some(set);
             self.fold_fleet();
         }

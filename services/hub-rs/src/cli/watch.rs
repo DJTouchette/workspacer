@@ -244,6 +244,11 @@ pub(super) fn last_reply(read: Value) -> Option<String> {
     }
 }
 
+/// Whether the agent said `item`, not Workspacer in a notice.
+fn from_the_agent(item: &Value) -> bool {
+    item["kind"] == "assistant_text" && item["notice"] != true
+}
+
 /// Whether the last message in `items` has been dealt with: `Some(Err)` when
 /// the turn ended in an error. A tool's result is not an answer: a turn cut
 /// short ends on one too.
@@ -257,12 +262,10 @@ fn answered(items: &[Value]) -> Option<std::result::Result<(), String>> {
             )
         })
         .map(|at| &items[at + 1..])?;
-    let last = after.iter().rev().find(|item| {
-        matches!(
-            item["kind"].as_str(),
-            Some("assistant_text" | "tool_result")
-        )
-    })?;
+    let last = after
+        .iter()
+        .rev()
+        .find(|item| item["kind"] == "tool_result" || from_the_agent(item))?;
     if last["kind"] == "tool_result" {
         return None;
     }
@@ -374,7 +377,7 @@ fn turn_of<'a>(items: &'a [Value], row: &Value, (text, uuid): &(String, String))
         .iter()
         .position(|item| message(item) && own_turn(item))
         .map_or(&items[at..], |next| &items[at..=at + next]);
-    if turn.iter().any(|item| item["kind"] == "assistant_text") {
+    if turn.iter().any(from_the_agent) {
         turn
     } else {
         items
@@ -704,6 +707,13 @@ mod tests {
         // An earlier failure the agent got past.
         assert_eq!(
             answered(&[user.clone(), error, reply.clone()]),
+            Some(Ok(()))
+        );
+        // Nor does Workspacer answer for the agent.
+        let notice = json!({"kind":"assistant_text","notice":true,"text":"Pi stopped."});
+        assert_eq!(answered(&[user.clone(), notice.clone()]), None);
+        assert_eq!(
+            answered(&[user.clone(), reply.clone(), notice]),
             Some(Ok(()))
         );
         // Stopped with a tool just run: nobody was answered.

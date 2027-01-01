@@ -710,7 +710,7 @@
         "GET": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "the session's saved chat as the messages of a Claude transcript. A conversation Workspacer never had is read from its file in the folder ?cwd= names, the session id validated against traversal by valid_session_id. sessions.transcript is VIEW-tier on the bus",
+      "reason": "the session's saved chat as the messages of a Claude transcript. sessions.transcript is VIEW-tier on the bus",
       "twin": "sessions.transcript",
       "twinKind": "bus-method"
     },

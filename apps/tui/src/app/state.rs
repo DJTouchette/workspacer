@@ -27,7 +27,7 @@ pub enum AppMsg {
     /// Subagent + workflow progress read off disk for a session.
     Runs {
         session_id: SessionId,
-        runs: Box<crate::runs::SessionRuns>,
+        runs: Vec<crate::runs::WorkflowRun>,
     },
     /// One `conversation.delta` frame from claudemon's SSE feed.
     ConvDelta(Box<crate::claudemon::ConvDelta>),

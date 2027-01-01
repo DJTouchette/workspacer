@@ -9,7 +9,7 @@ pub mod return_channel;
 pub(crate) mod runtime;
 use anyhow::Result;
 pub use model::*;
-pub use origin::{Delivery, Link, Origin};
+pub use origin::{Delivery, Link, NotDelivered, Origin};
 pub use receiver::{Execution, Receiver, RemoteAdmission};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{

@@ -481,12 +481,15 @@ const CHATS_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long boot waits to learn which restored sessions were never used.
 const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How long boot waits for reattached agents' journals to be replayed.
+/// How long boot waits for reattached agents' journals to be replayed. A host
+/// that limits a whole start gives it longer than this.
 const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Reconnect to every agent shim a previous engine left running, newest per
-/// session (an older duplicate is stopped), and wait (bounded) for their
-/// journals to be replayed.
+/// And for an agent that must answer first. A server answers at once or is
+/// busy (OpenCode for a minute, on its first use of a config folder) or hangs:
+/// its session is live and its chat whole meanwhile, so it catches up later.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// How many of a reattached terminal agent's latest hooks rebuild its state.
 const REATTACH_HOOKS: usize = 2000;
 
@@ -503,9 +506,6 @@ async fn open_picked_up(
     let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
         return;
     };
-    if !adapter.saves_chats() {
-        return;
-    }
     let load = || async {
         let (owner, owned) = (conv.clone(), session_id.to_owned());
         let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned));
@@ -513,18 +513,41 @@ async fn open_picked_up(
     };
     let mut chat = load().await;
     let life = dir.file_name().unwrap_or_default().to_string_lossy();
+    // What the chat gets from the file here is of the agent that still runs.
+    let mut missed_from = None;
     if adapter.chat_file(false).is_some() && !chat.as_ref().is_some_and(|c| c.heard(&life)) {
         // An engine that did not save this chat started or drove the agent:
         // what was said before it did is only in the file.
-        if let Err(why) = chat_import::bring_up(store, conv, db, session_id).await {
+        if let Err(why) =
+            chat_import::bring_up_whole(conv, db, session_id, store.get(session_id)).await
+        {
             tracing::warn!(session = %session_id, %why, "an agent goes on without all of its history");
         }
+        missed_from = Some(chat.map_or(0, |chat| chat.last_seq()));
         chat = load().await;
+    } else if adapter.chat_file(false).is_some() {
+        // One before that had the agent in between, and saved all it said as if
+        // this chat had none of it: it is still in the agent's journal.
+        let (owner, owned) = (conv.clone(), session_id.to_owned());
+        let dropped = tokio::task::spawn_blocking(move || owner.drop_replayed(&owned, |_| true));
+        match dropped.await {
+            Ok(Ok(0)) | Err(_) => {}
+            Ok(Ok(_)) => chat = load().await,
+            Ok(Err(err)) => {
+                tracing::warn!(session = %session_id, ?err, "a chat may have some of its items twice");
+            }
+        }
     }
     let cwd = store.get(session_id).and_then(|state| state.cwd);
     conv.open_chat(session_id, provider, cwd.as_deref(), chat);
+    if let Some(from) = missed_from {
+        conv.life_goes_on(session_id, from);
+    }
 }
 
+/// Reconnect to every agent shim a previous engine left running, newest per
+/// session (an older duplicate is stopped), and wait (bounded) for their
+/// journals to be replayed.
 async fn reattach_shims(
     settings: &crate::agent_shim::Settings,
     db: &Db,
@@ -615,7 +638,7 @@ async fn reattach_shims(
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, "reviving a session from a previous engine");
-                replays.push(replaying(replayed, replay));
+                replays.push((REATTACH_LIMIT, replaying(replayed, replay)));
             }
             None => {
                 tracing::warn!(session = %session_id, %provider, "a dormant session this engine cannot drive; dropping it");
@@ -633,13 +656,19 @@ async fn reattach_shims(
             // Its session is over, whatever its driver makes of it: only the
             // chat takes in what the agent said.
             let journal = shim.clone();
-            match crate::providers::reattach_session(SessionStore::new(), conv.clone(), shim, None)
-            {
-                Some(read) => {
+            let its_own = SessionStore::new();
+            let mut updates = its_own.subscribe();
+            match crate::providers::reattach_session(its_own, conv.clone(), shim, None) {
+                Some(_) => {
                     tracing::info!(session = %session_id, %provider, "reading the last words of an agent that is gone");
-                    replays.push(tokio::spawn(async move {
-                        let _ = read.await;
-                    }));
+                    // Until the driver has ended, not only read them: it lets go
+                    // of the chat then, which may be another agent's by now if
+                    // the session was started again.
+                    let read = tokio::spawn(async move {
+                        use tokio::sync::broadcast::error::RecvError;
+                        while !matches!(updates.recv().await, Err(RecvError::Closed)) {}
+                    });
+                    replays.push((REATTACH_LIMIT, read));
                 }
                 None => journal.discard(),
             }
@@ -666,10 +695,15 @@ async fn reattach_shims(
         } else {
             crate::providers::reattach_session(store.clone(), conv.clone(), shim, companion)
         };
+        let limit = if crate::providers::must_answer(&provider, &transport) {
+            ANSWER_LIMIT
+        } else {
+            REATTACH_LIMIT
+        };
         match reattached {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, %transport, "reattaching to a running agent");
-                replays.push(replaying(replayed, replay));
+                replays.push((limit, replaying(replayed, replay)));
             }
             None => tracing::warn!(
                 session = %session_id,
@@ -685,13 +719,14 @@ async fn reattach_shims(
     }
     let count = replays.len();
     let started = std::time::Instant::now();
-    if tokio::time::timeout(REATTACH_LIMIT, futures::future::join_all(replays))
-        .await
-        .is_err()
-    {
-        tracing::warn!(
-            "reattached agents still replaying after {REATTACH_LIMIT:?}; continuing boot"
-        );
+    // One that takes longer goes on by itself.
+    let replays = replays
+        .into_iter()
+        .map(|(limit, replay)| tokio::time::timeout(limit, replay));
+    let late = futures::future::join_all(replays).await;
+    let late = late.iter().filter(|replay| replay.is_err()).count();
+    if late > 0 {
+        tracing::warn!(late, "reattached agents still replaying; continuing boot");
     }
     tracing::info!(
         count,

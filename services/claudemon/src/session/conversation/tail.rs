@@ -7,7 +7,6 @@ use std::time::Duration;
 use futures::StreamExt;
 use serde_json::Value;
 
-use crate::providers::adapter::adapter_for;
 use crate::session::background_tasks;
 use crate::session::state::{Plan, SessionState, Transport};
 use crate::session::transcript::path_is_allowed;
@@ -472,12 +471,10 @@ pub(super) async fn tail_one(
         Some(state) if state.transport == Transport::Stream => ApiErrorMarking::Driver,
         _ => ApiErrorMarking::Tailer,
     };
-    let saved = state
-        .filter(|state| adapter_for(&state.provider, &state.transport).saves_chats())
-        .map(|state| (state.provider.as_str().to_owned(), state.cwd));
+    let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
     let (owner, id, path) = (conv.clone(), session_id.to_owned(), file.to_owned());
     let tail = tokio::task::spawn_blocking(move || {
-        if let Some((provider, cwd)) = saved.filter(|_| !owner.is_driven(&id)) {
+        if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }
@@ -499,7 +496,7 @@ async fn read_on(
     mut tail: Tail,
 ) -> std::io::Result<()> {
     let first = tail.offset == 0;
-    let (tail, batch) = tokio::task::spawn_blocking(move || {
+    let (mut tail, batch) = tokio::task::spawn_blocking(move || {
         let batch = tail.read();
         (tail, batch)
     })
@@ -508,6 +505,12 @@ async fn read_on(
     let batch = batch?;
 
     let state = store.get(session_id);
+    // Resumed without its terminal meanwhile: the driver read the transcript.
+    if tail.marking == ApiErrorMarking::Tailer
+        && (state.as_ref()).is_some_and(|state| state.transport == Transport::Stream)
+    {
+        return Ok(());
+    }
     if tail.marking == ApiErrorMarking::Tailer
         && state.as_ref().is_some_and(|s| s.provider.is_claude())
         && (first || !batch.task_rows.is_empty())
@@ -524,7 +527,11 @@ async fn read_on(
         ..History::default()
     };
     let place = tail.joining.place(&tail.path, tail.seen)?;
-    conv.take_in(session_id, batch.gains, Some(place), &history, tail.fresh);
+    let place = Some((place, !tail.behind));
+    conv.take_in(session_id, batch.gains, place, &history, tail.fresh);
+    if !tail.behind {
+        tail.joining.all_found(conv.seq(session_id));
+    }
     conv.tails.insert(session_id.to_owned(), tail);
     // Surface the plan after the batch's items so it lands just past the
     // TodoWrite tool_use that carried it. `set_plan` both records it on the

@@ -7,11 +7,11 @@
 //! finds them: two of the user's messages that follow the same reply cannot
 //! both be in the chat, unless both go on (the conversation was open twice).
 //! Everything else is in the chat in file order, also where the tree has more
-//! than one branch: calls made in parallel do that, and a compaction starts
-//! a tree of its own.
+//! than one branch: calls made in parallel do that. A compaction starts a tree
+//! of its own and names the row it came after.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -32,6 +32,9 @@ struct Place<'a> {
     /// its parent is of no known place.
     #[serde(rename = "parentUuid", default, deserialize_with = "said")]
     parent: Option<Option<String>>,
+    /// The row a compaction came after, which begins a tree of its own.
+    #[serde(rename = "logicalParentUuid", default)]
+    after: Option<String>,
     #[serde(borrow, default)]
     subtype: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
@@ -95,6 +98,8 @@ pub struct ClaudeFile {
     said: HashMap<u32, Vec<Said>>,
     /// Message `.0` took back `.1`, once the whole file is known.
     went_back: Vec<(u32, u32)>,
+    /// The same, but both went on after that.
+    open_twice: Vec<(u32, u32)>,
     looked_over: bool,
     reader: RowReader,
 }
@@ -108,6 +113,7 @@ impl ClaudeFile {
             index: HashMap::new(),
             said: HashMap::new(),
             went_back: Vec::new(),
+            open_twice: Vec::new(),
             looked_over: false,
             reader: RowReader::default(),
         }
@@ -130,7 +136,11 @@ impl ClaudeFile {
             .ok()
             .filter(|ix| *ix < NONE)?;
         let parent = match &row.parent {
-            Some(None) => Some(NONE),
+            Some(None) => {
+                let after = row.after.as_ref();
+                let after = after.and_then(|after| self.index.get(&record_id(after)));
+                Some(after.copied().unwrap_or(NONE))
+            }
             // One of another file, or that was never written: where this row
             // belongs is not known.
             Some(Some(parent)) => self.index.get(&record_id(parent)).copied(),
@@ -213,7 +223,8 @@ fn kind_of(row: &Place<'_>) -> Kind {
             // What the CLI wrote itself.
             if start.contains("\"tool_result\"")
                 || start.contains("\"tool_use_id\"")
-                || start.contains("<task-notification>")
+                || start.starts_with("\"<task-notification>")
+                || start.contains("\"text\":\"<task-notification>")
             {
                 Kind::Base
             } else {
@@ -243,11 +254,34 @@ impl FileReader for ClaudeFile {
                 last[parent as usize] = last[parent as usize].max(last[ix]);
             }
         }
-        self.went_back
-            .retain(|(by, said)| last[*said as usize] < *by);
+        (self.went_back, self.open_twice) = std::mem::take(&mut self.went_back)
+            .into_iter()
+            .partition(|(by, said)| last[*said as usize] < *by);
         for (_, said) in self.went_back.clone() {
             self.take_back(said);
         }
+    }
+
+    fn came_back(&self, from: u64) -> HashSet<u64> {
+        let known = self.rows.partition_point(|row| row.end <= from);
+        let mut back = HashSet::new();
+        for (by, said) in &self.open_twice {
+            if *by as usize >= known {
+                continue;
+            }
+            // What `said` had come to by then.
+            let mut branch = vec![*said];
+            let rows = self.rows.iter().enumerate().take(known);
+            for (ix, row) in rows.skip(*said as usize + 1) {
+                if branch.binary_search(&row.parent).is_ok() {
+                    branch.push(ix as u32);
+                }
+            }
+            if branch.last() < Some(by) {
+                back.extend(branch.into_iter().map(|ix| self.rows[ix as usize].end));
+            }
+        }
+        back
     }
 
     fn read(&mut self, line: &[u8], end: u64) -> Record {
@@ -256,20 +290,22 @@ impl FileReader for ClaudeFile {
             let known = self.rows.len();
             if let Some((ix, takes_back)) = self.add(&row, end) {
                 record.id = row.uuid.as_deref().map(record_id);
-                let back = if (ix as usize) < known {
+                let back: Vec<u32> = if (ix as usize) < known {
                     let row = &self.rows[ix as usize];
                     if row.taken_back || row.end != end {
                         return record;
                     }
                     let by_this = self.went_back.iter().filter(|(by, _)| *by == ix);
-                    by_this.map(|(_, said)| *said).min()
+                    by_this.map(|(_, said)| *said).collect()
                 } else {
+                    record.brings_back = self.rows[ix as usize].taken_back;
                     // Written just now: nothing can have gone on after it.
-                    let first = takes_back.iter().copied().min();
-                    takes_back.into_iter().for_each(|said| self.take_back(said));
-                    first
+                    takes_back.iter().for_each(|said| self.take_back(*said));
+                    takes_back
                 };
-                record.took_back = back.and_then(|said| self.said_at(said));
+                // The first of them that is shown is where the chat is cut.
+                let back = back.into_iter().filter_map(|said| self.said_at(said));
+                record.took_back = back.collect();
             }
         }
         let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
@@ -380,7 +416,7 @@ mod tests {
         file.looked_over();
         let back: Vec<_> = lines(&rewound())
             .iter()
-            .filter_map(|(line, end)| file.read(line, *end).took_back)
+            .flat_map(|(line, end)| file.read(line, *end).took_back)
             .map(|back| back.uuid)
             .collect();
         assert_eq!(back, ["u2"]);

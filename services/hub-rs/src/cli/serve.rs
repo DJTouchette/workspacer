@@ -1,4 +1,5 @@
 use super::{CommandLine, ServeArgs, print_json};
+use crate::backend::failed;
 use anyhow::{Result, bail};
 use serde_json::json;
 use std::{
@@ -213,6 +214,9 @@ impl Owner {
         }
     }
 }
+/// Longer than the engine waits for the agents it finds running, shorter than
+/// `background` waits for this.
+const START_LIMIT: Duration = Duration::from_secs(45);
 /// Why the backend was not ready in time: with a relay, what it is missing.
 fn not_ready(relay: Option<&crate::provider_relay::Problem>) -> anyhow::Error {
     match relay.and_then(crate::provider_relay::Problem::get) {
@@ -494,17 +498,12 @@ pub(super) async fn run(
         )?)
     };
     let initialized = tokio::select! {
-        result=tokio::time::timeout(Duration::from_secs(20),backend.initialize(options))=>result.map_err(|_|not_ready(relay_problem.as_ref())).and_then(|result|result),
+        result=tokio::time::timeout(START_LIMIT,backend.initialize(options))=>result.map_err(|_|not_ready(relay_problem.as_ref())).and_then(|result|result),
         result=&mut shutdown_signal=>{let cleanup=backend.shutdown().await;return result.and(cleanup).map(|_|0)},
         result=&mut parent_signal=>{let cleanup=backend.shutdown().await;return result.and(cleanup).map(|_|0)},
     };
     if let Err(error) = initialized {
-        return match backend.shutdown().await {
-            Ok(()) => Err(error),
-            Err(cleanup) => {
-                Err(error.context(format!("backend startup cleanup also failed: {cleanup:#}")))
-            }
-        };
+        return Err(failed(error, backend.shutdown()).await);
     }
     let handle = backend.handle();
     let snapshot = handle.status().borrow().clone();
@@ -515,12 +514,7 @@ pub(super) async fn run(
         } => (address, mcp_address),
         _ => {
             let error = anyhow::anyhow!("backend has no ready listener");
-            return match backend.shutdown().await {
-                Ok(()) => Err(error),
-                Err(cleanup) => {
-                    Err(error.context(format!("backend startup cleanup also failed: {cleanup:#}")))
-                }
-            };
+            return Err(failed(error, backend.shutdown()).await);
         }
     };
     let local_address = crate::net_address::dial_addr(address);
@@ -600,12 +594,17 @@ pub(super) async fn run(
     };
     tokio::select! {result=&mut shutdown_signal=>result,result=&mut parent_signal=>result,result=ended=>result,result=watch=>result,_=asked=>Ok(())}
     }.await;
-    let cleanup =
-        tokio::select! {result=backend.shutdown()=>result,_=signal()=>std::process::exit(130)};
+    let cleanup = async {
+        match result {
+            Ok(()) => backend.shutdown().await,
+            Err(error) => Err(failed(error, backend.shutdown()).await),
+        }
+    };
+    let result = tokio::select! {result=cleanup=>result,_=signal()=>std::process::exit(130)};
     // Only now is the hub gone: `shutdown` waits for this.
     drop(presence);
     drop(temporary);
-    result.and(cleanup)?;
+    result?;
     Ok(0)
 }
 pub(super) async fn signal() -> Result<()> {

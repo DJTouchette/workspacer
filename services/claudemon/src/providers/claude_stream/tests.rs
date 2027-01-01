@@ -1773,6 +1773,7 @@ async fn a_resumed_session_takes_no_message_before_its_tasks_are_read() {
         transport: None,
         conversation_on_record: false,
         surfaced_at: None,
+        subagents: Vec::new(),
         last_turn: None,
     }]);
     store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
@@ -2157,6 +2158,7 @@ async fn resume_continues_the_prior_task_list() {
         transport: None,
         conversation_on_record: false,
         surfaced_at: None,
+        subagents: Vec::new(),
         last_turn: None,
     }]);
     let tasks = resumed_tasks(&store, &conv, "resumed-tasks").await;

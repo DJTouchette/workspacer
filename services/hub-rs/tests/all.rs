@@ -65,6 +65,7 @@ mod legacy_preservation;
 mod library;
 mod lifecycle;
 mod linked_search;
+mod linked_workers;
 mod live_streams;
 mod local_integrations;
 mod local_spawn;

@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS imports (
     at         INTEGER NOT NULL
 );";
 
+/// An item stored without an id of the provider's.
+pub struct Unnamed {
+    pub id: u64,
+    pub kind: String,
+    pub body: String,
+    /// The last one before it that has an id, or 0.
+    pub after: u64,
+}
+
 /// One item as it is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -191,6 +200,9 @@ pub struct ChatDb {
     /// By key. Of the subagents' chats, only those that were written or
     /// [refreshed](Writer::refresh).
     heads: DashMap<String, Head>,
+    /// Chats this version does not save ([`Self::leave_alone`]): no reader
+    /// finds them, and nothing but a delete touches them.
+    left_alone: DashMap<String, ()>,
     /// Deleted chats that are still in the file: no reader finds them.
     /// `true`: the one who deletes it left that to [`Self::due`]'s reader.
     hidden: DashMap<String, bool>,
@@ -266,12 +278,36 @@ impl ChatDb {
             read: Mutex::new(connect(path)?),
             write: Mutex::new(write),
             heads,
+            left_alone: DashMap::new(),
             hidden: DashMap::new(),
             has_index: AtomicBool::new(index.is_ok()),
             // A crash may have come between a delete and its end.
             log_holds_deleted: AtomicBool::new(true),
             path: path.to_owned(),
         })
+    }
+
+    /// Leave the chats of every provider that `saved` denies as they are. A
+    /// later version saved them, and this one reads them elsewhere: going on
+    /// with one would add what it holds already.
+    pub fn leave_alone(&self, saved: impl Fn(&str) -> bool) -> Result<()> {
+        let conn = lock(&self.write);
+        let mut chats =
+            conn.prepare("SELECT session_id, provider FROM chats WHERE agent_id = ''")?;
+        let mut chats = chats.query([])?;
+        while let Some(row) = chats.next()? {
+            let provider: Option<String> = row.get(1)?;
+            if provider.is_some_and(|provider| !saved(&provider)) {
+                let session: String = row.get(0)?;
+                self.heads.remove(&session);
+                self.left_alone.insert(session, ());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_left_alone(&self, session_id: &str) -> bool {
+        self.left_alone.contains_key(session_id)
     }
 
     /// The saved chat of `session_id`, if it has one. Never touches the disk.
@@ -311,7 +347,7 @@ impl ChatDb {
 
     /// How the chat of `session_id`'s subagent `agent_id` stands.
     pub fn child_head(&self, session_id: &str, agent_id: &str) -> Result<Option<Head>> {
-        if self.is_hidden(session_id) {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
             return Ok(None);
         }
         Ok(head_of(&lock(&self.read), session_id, agent_id)?)
@@ -325,7 +361,7 @@ impl ChatDb {
         agent_id: &str,
         select: Select,
     ) -> Result<Option<(Head, Vec<Row>)>> {
-        if self.is_hidden(session_id) {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
             return Ok(None);
         }
         let mut conn = lock(&self.read);
@@ -388,16 +424,44 @@ impl ChatDb {
     }
 
     /// The bodies of the user's messages that have no id of the provider's own,
-    /// only the one they were sent under.
-    pub fn sent_messages(&self, session_id: &str, agent_id: &str) -> Result<Vec<String>> {
+    /// only the one they were sent under, and came after the item `after`.
+    pub fn sent_messages(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        after: u64,
+    ) -> Result<Vec<String>> {
         let conn = lock(&self.read);
         let mut found = conn.prepare_cached(
             "SELECT i.body FROM items i JOIN chats c ON c.rowid = i.chat
               WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.kind = 'user_message'
-                AND instr(i.body, '\"receipt_uuid\"') > 0",
+                AND i.id > ?3 AND instr(i.body, '\"receipt_uuid\"') > 0 ORDER BY i.id",
         )?;
-        let bodies = found.query_map([session_id, agent_id], |r| r.get(0))?;
+        let bodies = found.query_map((session_id, agent_id, number(after)), |r| r.get(0))?;
         Ok(bodies.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The items stored without an id of the provider's, or those of them among
+    /// the `last` ones, oldest first.
+    pub fn unnamed(&self, session_id: &str, agent_id: &str, last: usize) -> Result<Vec<Unnamed>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT id, kind, body, COALESCE((SELECT MAX(p.id) FROM items p
+                 WHERE p.chat = i.chat AND p.id < i.id AND p.source IS NOT NULL), 0)
+               FROM (SELECT i.* FROM items i JOIN chats c ON c.rowid = i.chat
+                      WHERE c.session_id = ?1 AND c.agent_id = ?2 ORDER BY i.id DESC LIMIT ?3) i
+              WHERE source IS NULL ORDER BY id",
+        )?;
+        let last = i64::try_from(last).unwrap_or(i64::MAX);
+        let rows = found.query_map(params![session_id, agent_id, last], |r| {
+            Ok(Unnamed {
+                id: r.get::<_, i64>(0)? as u64,
+                kind: r.get(1)?,
+                body: r.get(2)?,
+                after: r.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The first item with the provider's id `source`, or else, of `kind`,
@@ -588,6 +652,7 @@ impl Writer<'_> {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         }
         for session in &written.replaced {
+            self.db.left_alone.remove(session);
             self.db.hidden.remove(session);
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         }
@@ -605,7 +670,37 @@ impl Writer<'_> {
     /// this engine is about to go on with it.
     pub fn refresh(&mut self, key: &str) -> Result<()> {
         let (session, agent) = owner(key);
-        self.know(key, head_of(&self.conn, session, agent)?);
+        if !self.db.is_left_alone(session) {
+            self.know(key, head_of(&self.conn, session, agent)?);
+        }
+        Ok(())
+    }
+
+    /// Take the items `out` out of the chat `key`, and give others the ids of
+    /// their provider's.
+    pub fn name(&mut self, key: &str, out: &[u64], ids: &[(u64, String)]) -> Result<()> {
+        let (session, agent) = owner(key);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(head) = head_of(&tx, session, agent)? else {
+            return Ok(());
+        };
+        for id in out {
+            tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id = ?2")?
+                .execute([head.chat, number(*id)])?;
+        }
+        for (id, source) in ids {
+            tx.prepare_cached("UPDATE items SET source = ?3 WHERE chat = ?1 AND id = ?2")?
+                .execute(params![head.chat, number(*id), source])?;
+        }
+        tx.execute(
+            "UPDATE chats SET revision = revision + 1 WHERE rowid = ?1",
+            [head.chat],
+        )?;
+        let head = head_of(&tx, session, agent)?;
+        tx.commit()?;
+        self.know(key, head);
         Ok(())
     }
 
@@ -680,6 +775,7 @@ impl Writer<'_> {
             return Err(left);
         }
         self.db.heads.retain(|key, _| owner(key).0 != session);
+        self.db.left_alone.remove(session);
         self.db.hidden.remove(session);
         // It frees a page a step.
         let freed = (self.conn).pragma(None, "incremental_vacuum", RECLAIM_PAGES, |_| Ok(()));

@@ -17,7 +17,7 @@ use crate::services::{
 use anyhow::{Result, anyhow, bail, ensure};
 use claudemon::{
     daemon::embedded::{Command, EmbeddedClient},
-    providers::codex_rollout::injected_context,
+    session::conversation::injected_context,
     session::transcript::{claude_project_dir_name, project_dir_name},
 };
 use serde::Deserialize;
@@ -69,6 +69,8 @@ struct File {
     provider: &'static str,
     id: String,
     path: PathBuf,
+    /// Where its beginning is.
+    first: PathBuf,
     modified: SystemTime,
     len: u64,
     root: usize,
@@ -283,6 +285,7 @@ impl Outside {
                     provider: root.provider,
                     id: id.to_owned(),
                     path: entry.path(),
+                    first: entry.path(),
                     modified: metadata.modified().ok()?,
                     len: metadata.len(),
                     root: index,
@@ -295,6 +298,24 @@ impl Outside {
                 .cmp(&a.at())
                 .then_with(|| (a.provider, &a.id).cmp(&(b.provider, &b.id)))
         });
+        // A Codex conversation that went back to an earlier message goes on in
+        // another file, `…-<id>_<another id>.jsonl`.
+        let begins = |file: &File| {
+            !file
+                .path
+                .to_string_lossy()
+                .contains(&format!("{}_", file.id))
+        };
+        let first: HashMap<String, PathBuf> = files
+            .iter()
+            .filter(|file| file.provider == "codex" && begins(file))
+            .map(|file| (file.id.clone(), file.path.clone()))
+            .collect();
+        for file in &mut files {
+            if let Some(first) = first.get(&file.id).filter(|_| file.provider == "codex") {
+                file.first.clone_from(first);
+            }
+        }
         // The same conversation in two accounts' folders is one row.
         let mut seen = HashSet::new();
         files.retain(|file| seen.insert((file.provider, file.id.clone())));
@@ -442,7 +463,7 @@ impl Outside {
             Some(head) => head,
             None => {
                 // One that cannot be opened now is asked again next time.
-                let reader = open(&file.path).ok()?;
+                let reader = open(&file.first).ok()?;
                 let head = match file.provider {
                     "claude" => {
                         let folder = file.path.parent()?.file_name()?.to_str()?;
@@ -490,9 +511,10 @@ fn claude_id(name: &str) -> Option<&str> {
     uuid::Uuid::parse_str(id).is_ok().then_some(id)
 }
 
-/// `rollout-<date>-<thread id>.jsonl`.
+/// `rollout-<date>-<thread id>.jsonl`, or `…-<thread id>_<another id>.jsonl`.
 fn codex_id(name: &str) -> Option<&str> {
     let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let stem = stem.split_once('_').map_or(stem, |(first, _)| first);
     let id = stem.get(stem.len().checked_sub(36)?..)?;
     uuid::Uuid::parse_str(id).is_ok().then_some(id)
 }
@@ -911,6 +933,15 @@ mod tests {
             400,
         );
         assert_eq!(ask(json!({})).await["conversations"][0]["title"], "renamed");
+        // It went back to an earlier message: the same one, in a newer file.
+        let newer = format!("rollout-2026-01-02T03-04-05-{}_{}.jsonl", id(3), id(4));
+        let meta = rollout.lines().next().unwrap();
+        transcript(&day, &newer, &format!("{meta}\n"), 500);
+        let all = ask(json!({})).await;
+        assert_eq!(ids(&all), [id(3), id(1), id(2)]);
+        assert_eq!(all["conversations"][0]["title"], "codex one");
+        let found = outside.find("codex", &id(3)).await.unwrap();
+        assert!(found.path.ends_with(&newer));
         // The profile a launch needs is the account the file is in.
         assert_eq!(
             outside

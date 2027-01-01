@@ -125,6 +125,9 @@ impl SessionStore {
                 st.user_prompts = s.user_prompt_count;
                 st.conversation_on_record = s.conversation_on_record;
                 st.last_turn = s.last_turn.clone();
+                st.subagents = s.subagents.clone();
+                // Of one whose agent still works its driver says so again.
+                st.close_subagents(s.last_event_at.saturating_mul(1000));
                 // The context-window signals. `hydrate` used to drop BOTH of these on
                 // the floor — `RestoredSession` carried neither, and the
                 // `sessions.model` column it could have read was ignored — so a
@@ -484,6 +487,16 @@ impl SessionStore {
             session_id: session_id.to_owned(),
             recorded,
         }
+    }
+
+    /// Whether the end of a turn at `at` is on record, or a later one.
+    pub(crate) fn knows_end(&self, session_id: &str, at: i64) -> bool {
+        self.states.get(session_id).is_some_and(|entry| {
+            let known = entry.last_turn.as_ref();
+            known.is_some_and(|turn| {
+                turn.outcome != TurnOutcome::Interrupted && at <= turn.at + READ_BACK_SLACK_MS
+            })
+        })
     }
 
     /// Mark which transport drives this session. Set at spawn time (before the
@@ -974,6 +987,7 @@ impl SessionStore {
         if let Some(mut entry) = self.states.get_mut(session_id) {
             if entry.is_interrupted() {
                 entry.last_turn = None;
+                entry.turn_continues = true;
             }
         }
     }
@@ -1083,9 +1097,13 @@ pub(crate) struct ReadBack {
 impl ReadBack {
     /// The entry read next, by its own `timestamp`.
     pub(crate) fn entry(&self, value: &Value) {
-        let at = crate::session::prompt_cache::row_timestamp_ms(value);
+        self.happened_at(crate::session::prompt_cache::row_timestamp_ms(value).unwrap_or(0));
+    }
+
+    /// What is read next happened `at` (epoch ms).
+    pub(crate) fn happened_at(&self, at: i64) {
         if let Some(mut entry) = self.store.states.get_mut(&self.session_id) {
-            entry.reading_back = Some(at.unwrap_or(0).max(0));
+            entry.reading_back = Some(at.max(0));
         }
     }
 }

@@ -1242,6 +1242,31 @@ async fn the_cleanup_prompt_follows_the_hub_and_its_undo_expires() {
     assert!(crate::ui::cleanup_notice_for_tests(&app).is_none());
 }
 
+#[tokio::test]
+async fn chats_that_cannot_be_saved_are_told_until_read_and_again_when_it_comes_back() {
+    use crate::open_sessions::OpenSessions;
+    let mut app = test_app();
+    let mut version = 0;
+    let mut says = |app: &mut App, why: Option<&str>| {
+        version += 1;
+        let mut doc = serde_json::json!({"version": version, "open": {}});
+        if let Some(why) = why {
+            doc["chatsProblem"] = why.into();
+        }
+        app.adopt_open_sessions(OpenSessions::from_document(&doc).unwrap(), true);
+        crate::ui::chats_notice_for_tests(app)
+    };
+    assert_eq!(says(&mut app, None), None);
+    let told = " There is a problem with your saved chats (space k ok): disk full ·";
+    assert_eq!(says(&mut app, Some("disk full")).as_deref(), Some(told));
+    press(&mut app, ' ');
+    press(&mut app, 'k');
+    assert_eq!(says(&mut app, Some("disk full")), None, "it was read");
+    assert!(says(&mut app, Some("the file is damaged")).is_some());
+    assert_eq!(says(&mut app, None), None);
+    assert_eq!(says(&mut app, Some("disk full")).as_deref(), Some(told));
+}
+
 #[test]
 fn cleanup_hidden_ids_ignore_junk() {
     let ids = super::cleanup::hidden_ids(&serde_json::json!({"hidden": ["a", "", 3, "b"]}));
@@ -2629,12 +2654,13 @@ async fn a_resume_is_not_shown_under_a_new_row() {
     app.seen_live.insert("s1".into());
     app.set_agents(app.local_agents.clone());
     let before = app.all_agents.len();
+    let resumed = app.all_agents[0].clone();
     app.spawn_agent_in(
         "/repo".into(),
         crate::profiles::Profile::default_profile(),
         false,
         None,
-        Some("s1".into()),
+        Some(resumed),
     );
     assert_eq!(app.all_agents.len(), before);
     assert!(app.launching.is_empty());
@@ -4340,4 +4366,32 @@ fn past_sessions_are_read_from_recent_rows() {
     assert_eq!(past.label.as_deref(), Some("Last week"));
     let shell = serde_json::json!({"sessionId": "sh", "mode": "unknown", "transport": "pty"});
     assert!(crate::federation::past_agent(&shell).is_none());
+}
+
+/// Whoever the agent is, and with no look at its provider's files.
+#[tokio::test]
+async fn the_runs_overlay_shows_the_subagents_the_engine_knows() {
+    let mut app = test_app();
+    let row = serde_json::json!({"session_id": "s", "mode": "responding", "provider": "codex",
+    "subagents": [
+        {"id": "a", "type": "Explore", "status": "complete", "startedAt": 1},
+        {"id": "b", "type": "worker", "status": "running", "startedAt": 2,
+         "description": "Trace the boot flow", "lastToolName": "Read"},
+    ]});
+    app.all_agents = vec![serde_json::from_value(row).unwrap()];
+    app.runs_open = Some("s".into());
+    let (_, runs, subagents) = app.open_runs_view().unwrap();
+    assert!(runs.is_empty());
+    let shown: Vec<_> = subagents
+        .iter()
+        .map(|(state, sub)| (*state, sub.agent_type.as_str(), sub.last_tool_name.as_str()))
+        .collect();
+    use crate::runs::RunState;
+    assert_eq!(
+        shown,
+        [
+            (RunState::Running, "worker", "Read"),
+            (RunState::Done, "Explore", "")
+        ]
+    );
 }

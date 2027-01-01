@@ -164,15 +164,12 @@ pub(super) async fn run(
             }}=>result,
         }
     }.await;
-    let cleanup = owner.shutdown().await;
+    let result = match result {
+        Ok(()) => owner.shutdown().await,
+        Err(error) => Err(workspacer_hub::backend::failed(error, owner.shutdown()).await),
+    };
     RUNNING.store(false, Ordering::Release);
-    match (result, cleanup) {
-        (Err(error), Err(cleanup)) => {
-            Err(error.context(format!("Rust backend cleanup also failed: {cleanup:#}")))
-        }
-        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Ok(()), Ok(())) => Ok(()),
-    }
+    result
 }
 
 /// This process runs an engine, whose agents end with it.

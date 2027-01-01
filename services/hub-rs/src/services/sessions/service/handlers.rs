@@ -36,7 +36,16 @@ fn route<P, F, Fut>(
 }
 
 pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
-    route(registrar, methods::SESSIONS_CLOSE, service, Sessions::close);
+    let closes = service.clone();
+    registrar.handler(
+        methods::SESSIONS_CLOSE,
+        move |caller: crate::runtime::Caller, mut raw: Value| {
+            let call = params::validate(methods::SESSIONS_CLOSE, &mut raw)
+                .and_then(|()| parse::<Target>(raw))
+                .map(|params| closes.clone().close(caller, params));
+            async move { call?.await }
+        },
+    );
     route(
         registrar,
         methods::SESSIONS_ORPHANS,
@@ -383,14 +392,12 @@ pub(super) struct Reparent {
     pub(super) to_session_id: Option<SessionId>,
 }
 
-/// `sessions.transcript { sessionId, cwd?, view?, known? }`.
+/// `sessions.transcript { sessionId, view?, known? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Transcript {
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
-    #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
     /// `"chat"`: only what a chat page draws (see [`chat_view`]), with a
     /// `hash` of it.
     #[serde(deserialize_with = "lenient")]
@@ -749,6 +756,12 @@ fn agent_caller(caller_session_id: Option<&str>) -> Option<&str> {
         .filter(|caller| !caller.is_empty() && !caller.contains('.') && segment(caller).is_ok())
 }
 
+/// The session that wrote a message: the one the facade stamped, before one
+/// the sender names itself.
+fn author<'a>(named: Option<&'a SessionId>, caller: Option<&'a str>) -> Option<&'a str> {
+    agent_caller(caller).or(named.map(SessionId::as_str))
+}
+
 /// A send is the user's own words: no Peer hub sent it (`peer`, from the
 /// caller's identity, never from params) and no session sent or is stamped
 /// as sending it.
@@ -973,8 +986,13 @@ impl Sessions {
         Ok(crate::services::sessions::agent_ops::orphans(&rows))
     }
 
-    async fn close(self: Arc<Self>, params: Target) -> Result<Value> {
-        self.close_agent(&params).await
+    async fn close(
+        self: Arc<Self>,
+        caller: crate::runtime::Caller,
+        params: Target,
+    ) -> Result<Value> {
+        let by_user = !caller.hub_service && !self.is_agent(caller.token_id).await;
+        self.close_agent(&params, by_user).await
     }
 
     async fn reparent_to(self: Arc<Self>, params: Reparent) -> Result<Value> {
@@ -1019,15 +1037,7 @@ impl Sessions {
     }
 
     async fn transcript(self: Arc<Self>, params: Transcript) -> Result<Value> {
-        let mut path = format!("{}/transcript", root(session(&params.session_id)?));
-        if let Some(cwd) = non_empty(&params.cwd) {
-            path.push('?');
-            path.push_str(
-                &url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("cwd", cwd)
-                    .finish(),
-            );
-        }
+        let path = format!("{}/transcript", root(session(&params.session_id)?));
         let transcript = self.request("GET", path, None).await?;
         if params.view.as_deref() != Some("chat") {
             return Ok(transcript);
@@ -1151,6 +1161,21 @@ impl Sessions {
         // its folder changed), goes to the fresh conversation: never lost.
         let mut id = id.to_owned();
         let mut fresh = None;
+
+        // An agent's message to the assistant is a report, told when it is
+        // free to hear, and only from an agent it started. Who that is says
+        // the facade's stamp, not the `fromSessionId` the agent may write.
+        if let Some(author) = author(
+            params.from_session_id.as_ref(),
+            params.caller_session_id.as_deref(),
+        ) && let Some(lookout) = lookout
+            .filter(|lookout| lookout.is_conversation(&id) && !lookout.is_conversation(author))
+        {
+            let row = self.local_row(author);
+            let text = text.unwrap_or_default();
+            tokio::task::spawn_blocking(move || lookout.agent_message(&row, &text)).await??;
+            return Ok(json!({"ok": true, "queued": true}));
+        }
 
         // An agent's message names who wrote it, whether the facade stamped
         // its session (`callerSessionId`) or it named one (`fromSessionId`):
@@ -1709,6 +1734,14 @@ mod tests {
         parse(params).unwrap()
     }
 
+    /// An agent cannot write to the assistant under another's name.
+    #[test]
+    fn the_facades_stamp_says_who_wrote_a_message() {
+        let named = SessionId::new("lookout");
+        assert_eq!(author(Some(&named), Some("me")), Some("me"));
+        assert_eq!(author(Some(&named), None), Some("lookout"));
+        assert_eq!(author(None, Some("me")), Some("me"));
+    }
     #[test]
     fn a_child_conversation_is_clipped_and_not_sent_twice() {
         let reply = json!({"seq":2,"items":[
@@ -2516,7 +2549,7 @@ mod tests {
             .await?;
         assert_ne!(row["mode"], "stopped", "{row}");
         service
-            .close_agent(&parse(json!({"sessionId": "closed"}))?)
+            .close_agent(&parse(json!({"sessionId": "closed"}))?, true)
             .await?;
         for id in ["ended", "closed", "former"] {
             for (from, typed) in [(None, true), (Some("manager"), false), (None, false)] {

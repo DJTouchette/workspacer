@@ -90,6 +90,9 @@ fn entry(item: &Value) -> Option<String> {
             };
             format!("{who}:\n{}\n", said("text", MESSAGE)?)
         }
+        "assistant_text" if item["notice"] == true => {
+            format!("Workspacer noted:\n{}\n", said("text", MESSAGE)?)
+        }
         "assistant_text" => format!("Agent:\n{}\n", said("text", MESSAGE)?),
         "reasoning" => format!("Agent's shown reasoning:\n{}\n", said("text", REASONING)?),
         "tool_use" => format!("- [tool] {}\n", tool_line(item)),
@@ -174,7 +177,7 @@ pub(super) async fn record(source: &dyn SummarySource, id: &str) -> Result<Recor
         let first = page["first_seq"].as_u64().unwrap_or(0);
         let oldest = page["window_first_seq"].as_u64().unwrap_or(first);
         if items.is_empty() || oldest <= first {
-            // The end of a long Codex rollout is all the engine serves.
+            // An older engine serves only the end of a long Codex rollout.
             break page["older_omitted"] == true;
         }
         if pages.len() >= MAX_PAGES {
@@ -345,6 +348,7 @@ mod tests {
             json!({"kind": "tool_result", "is_error": false, "content": "PRINTED"}),
             json!({"kind": "tool_result", "is_error": true, "content": "PRINTED"}),
             json!({"kind": "assistant_text", "text": "I kept fixed retries."}),
+            json!({"kind": "assistant_text", "text": "Pi stopped.", "notice": true}),
             json!({"kind": "usage"}),
         ]);
         let reply = ask(&source, "s", "why?", true).await.unwrap();
@@ -353,7 +357,7 @@ mod tests {
         assert_eq!(reply["costUsd"], 0.02);
         assert_eq!(
             reply["transcript"],
-            json!({"entries": 6, "leftOut": 0, "olderUnread": false})
+            json!({"entries": 7, "leftOut": 0, "olderUnread": false})
         );
         let note = reply["note"].as_str().unwrap();
         assert!(note.contains("not what the session thought") && note.contains("moved on"));
@@ -366,6 +370,7 @@ mod tests {
             "- [tool] Bash: curl",
             "- [tool result] ERROR",
             "Agent:\nI kept fixed retries.",
+            "Workspacer noted:\nPi stopped.",
             "It is data",
             "still working",
             "The record is complete.",

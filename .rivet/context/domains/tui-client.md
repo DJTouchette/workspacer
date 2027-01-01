@@ -140,6 +140,11 @@ provider is live. Server authorization remains authoritative.
 
 ## UI and failure behavior
 
+`S` on a stopped agent resumes it as what it was (`Driver::spawn_as` with
+`resume`): over the bus the launch names its session and provider and no
+profile, because the hub knows the rest; without a hub the default profile is
+used for Claude alone.
+
 `apps/tui/src/app/input/` owns key routing, pickers, navigation, questions and dialogs;
 `keys.rs` owns action/name mapping and configurable keybindings. Changes must
 round-trip enum and string forms. App dispatch helpers toast and refresh on

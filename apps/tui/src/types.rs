@@ -398,8 +398,8 @@ pub struct Agent {
     #[serde(default)]
     pub last_event: Option<String>,
     /// Claude's transcript file for this session. Minus its `.jsonl` suffix this
-    /// is the session's artifact directory, where its subagent and workflow
-    /// progress is written (see [`crate::runs`]).
+    /// is the session's artifact directory, where its workflow progress is
+    /// written (see [`crate::runs`]).
     #[serde(default)]
     pub transcript_path: Option<String>,
     /// Token/cost/context/model as returned by claudemon's `/sessions` response.
@@ -529,6 +529,14 @@ pub struct Agent {
 #[serde(default, rename_all = "camelCase")]
 pub struct Child {
     #[serde(deserialize_with = "text")]
+    pub id: String,
+    #[serde(rename = "type", deserialize_with = "text")]
+    pub agent_type: String,
+    #[serde(deserialize_with = "text")]
+    pub description: String,
+    #[serde(deserialize_with = "text")]
+    pub last_tool_name: String,
+    #[serde(deserialize_with = "text")]
     pub status: String,
     #[serde(deserialize_with = "text")]
     pub task_type: String,
@@ -563,6 +571,9 @@ pub enum Pending {
         /// exactly what the tool would do before approving.
         #[serde(default)]
         raw: Value,
+        /// The card's id, from a hub's snapshot; the engine has it in `raw`.
+        #[serde(default)]
+        request: Option<String>,
     },
     Question {
         #[serde(default)]
@@ -806,6 +817,17 @@ impl Agent {
         match &self.pending {
             Some(Pending::Approval { tool, raw, .. }) => {
                 Some((tool.as_deref().unwrap_or("tool"), raw))
+            }
+            _ => None,
+        }
+    }
+
+    /// The id of the approval on screen, sent back with the answer so that it
+    /// never lands on the one behind it.
+    pub fn approval_id(&self) -> Option<&str> {
+        match &self.pending {
+            Some(Pending::Approval { raw, request, .. }) => {
+                { request.as_deref() }.or_else(|| raw.get("pending_id")?.as_str())
             }
             _ => None,
         }
@@ -1093,25 +1115,6 @@ impl ConvFold {
     pub fn pending_text(&self) -> Option<&str> {
         let t = self.pending.trim();
         (!t.is_empty()).then_some(t)
-    }
-
-    /// Whether a tool call has produced its result yet.
-    ///
-    /// `false` for an id we've never seen at all, which is the honest answer for
-    /// a caller asking "is this finished?" — an unseen call is not a finished one.
-    pub fn tool_settled(&self, tool_use_id: &str) -> bool {
-        self.tool_loc
-            .get(tool_use_id)
-            .and_then(|&(ti, pi)| self.turns.get(ti).and_then(|t| t.parts.get(pi)))
-            .is_some_and(|p| {
-                matches!(
-                    p,
-                    Part::Tool {
-                        result: Some(_),
-                        ..
-                    }
-                )
-            })
     }
 
     /// Every file the session has changed, most recently touched first, with
@@ -1952,7 +1955,20 @@ mod tests {
                     "input": { "file_path": "/w/b.rs" } }),
             ],
         );
-        assert!(!f.tool_settled("repl_1"));
+        let settled = |f: &ConvFold| {
+            let parts = f.turns().iter().flat_map(|turn| &turn.parts);
+            let result = |part: &Part| {
+                matches!(
+                    part,
+                    Part::Tool {
+                        result: Some(_),
+                        ..
+                    }
+                )
+            };
+            parts.filter(|part| result(part)).count()
+        };
+        assert_eq!(settled(&f), 0);
         f.apply_delta(
             7,
             false,
@@ -1981,7 +1997,7 @@ mod tests {
                 Some("body".into())
             ]
         );
-        assert!(f.tool_settled("repl_1") && f.tool_settled("repl_2"));
+        assert_eq!(settled(&f), 3);
     }
 
     /// A tool result can land in a later frame than its call, which is exactly

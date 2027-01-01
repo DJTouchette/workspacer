@@ -127,7 +127,7 @@ fn counts(status: &Value) -> [u64; 4] {
 }
 
 #[tokio::test]
-async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
+async fn every_earlier_session_gets_its_chat_or_is_told_to_have_none() {
     let home = Home::new();
     let here = home.transcript("-work", "here", "here");
     home.session("here", Some(&here), 1);
@@ -146,13 +146,13 @@ async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
     home.session("moved", Some(&moved), 1);
     let gone = home.dir.0.join(".claude/projects/-work/gone.jsonl");
     home.session("gone", Some(&gone), 1);
-    // None of these has a chat to wait for, or it is not in a Claude file.
+    // None of these has a chat to wait for, or it is in no file.
     home.session("unused", None, 0);
-    let mut codex = SessionState::new("codex".into(), Some("/work".into()));
-    codex.provider = Provider::Codex;
-    codex.mode = SessionMode::Stopped;
-    codex.user_prompts = 1;
-    home.record(&codex);
+    let mut pi = SessionState::new("pi".into(), Some("/work".into()));
+    pi.provider = Provider::Pi;
+    pi.mode = SessionMode::Stopped;
+    pi.user_prompts = 1;
+    home.record(&pi);
     let outside = home.transcript("-work", "outside", "in a terminal");
     assert_eq!(counts(&home.status().await), [0, 0, 4, 0]);
 
@@ -161,7 +161,9 @@ async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
         home.state.conv.clone(),
         home.state.db.clone(),
     );
-    assert_eq!(counts(&home.import().await), [3, 1, 0, 0]);
+    let status = home.import().await;
+    assert_eq!(counts(&status), [3, 1, 0, 0]);
+    assert_eq!(status["gone_titles"], json!(["prompt of gone"]));
     assert!(!home.state.conv.has_saved("outside") && outside.exists());
     std::fs::remove_dir_all(home.dir.0.join(".claude")).unwrap();
     for (id, words) in [
@@ -185,6 +187,10 @@ async fn every_earlier_claude_session_gets_its_chat_or_is_told_to_have_none() {
     assert_eq!(start["items"][0]["text"], "asked: the child");
     assert_eq!(start["items"].as_array().unwrap().len(), 1);
     assert_eq!(start["before"], end["first_seq"]);
+    let found = home.ask(get("/search?q=answered")).await.to_string();
+    for id in ["here", "copied", "moved"] {
+        assert!(found.contains(&format!("\"{id}\"")), "{id}: {found}");
+    }
     // Looked through again, nothing is lost with the files or there twice.
     assert_eq!(counts(&home.import().await), [3, 1, 0, 0]);
     assert_eq!(home.said("here").await, both("here"));

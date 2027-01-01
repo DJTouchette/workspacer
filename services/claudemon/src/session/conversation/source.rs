@@ -168,10 +168,13 @@ impl ConversationStore {
             let log = &mut *log;
             had_messages = log.items.iter().any(|item| item.message_id().is_some());
             if let Some(saved) = &mut log.saved {
+                // The chat was brought up to its file before this.
+                let at = log.seq;
                 match &saved.cursor {
                     Some(cursor) if cursor.life == life => {
                         place.now.from = cursor.from;
                         place.now.files = cursor.files.clone();
+                        place.now.files.at.get_or_insert(at);
                         place.saved = Some(cursor.clone());
                         saved.life_from = cursor.from;
                         // The agent goes on with what it was saying.
@@ -180,6 +183,7 @@ impl ConversationStore {
                     before => {
                         place.now.files =
                             before.as_ref().map(|b| b.files.clone()).unwrap_or_default();
+                        place.now.files.at.get_or_insert(at);
                         place.now.from = log.seq;
                         saved.life_from = log.seq;
                         saved.messages_before_life = saved.messages;
@@ -291,7 +295,17 @@ impl ConversationStore {
             let mut place = source.place();
             if !place.muted {
                 place.now.files.tip = Some(file::record_id(record));
+                place.now.files.at = Some(self.seq(&source.session_id));
             }
+        }
+    }
+
+    /// The chat of `session_id` was read from its provider's files up to
+    /// `files`.
+    pub(super) fn reads_files(&self, session_id: &str, files: &file::Place) {
+        let source = self.source.as_ref();
+        if let Some(source) = source.filter(|source| source.session_id == session_id) {
+            source.place().now.files = files.clone();
         }
     }
 

@@ -371,6 +371,7 @@ impl App {
             ToggleStopped => self.toggle_stopped(),
             CleanupSidebar => self.open_cleanup(),
             UndoCleanup => self.undo_cleanup(),
+            ChatsProblemRead => self.chats_problem_read(),
             OpenFilter => self.open_filter(),
             OpenCmdline => {
                 self.cmdline = Some(String::new());

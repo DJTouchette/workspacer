@@ -304,6 +304,9 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["run", "--name", "bad", "--wait", "fail now"])
         .is(FAILED)
         .says("on holiday");
+    cli(&["logs", "bad", "--last"])
+        .is(0)
+        .says("last turn failed: the model is on holiday");
     cli(&["run", "--name", "slow", "hang"]).is(0);
     cli(&["wait", "slow", "--timeout", "1s"]).is(TIMED_OUT);
     cli(&["wait", "first", "bad", "slow", "--timeout", "1s"]).is(FAILED);

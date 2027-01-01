@@ -104,99 +104,6 @@ fn pushed_user_messages_lose_the_recorded_launch_preamble() {
 }
 
 #[test]
-fn the_replay_cache_drops_the_least_recently_read_past_either_bound() {
-    use super::replay::{trim_replays, CachedReplay, MAX_CACHED_REPLAYS, MAX_CACHED_REPLAY_BYTES};
-    let entry = |name: usize, bytes: u64| CachedReplay {
-        key: (name.to_string(), bytes, std::time::UNIX_EPOCH),
-        bytes,
-        items: Default::default(),
-    };
-    let names = |cache: &std::collections::VecDeque<CachedReplay>| -> Vec<String> {
-        cache.iter().map(|cached| cached.key.0.clone()).collect()
-    };
-    // By count: the oldest go.
-    let mut cache: std::collections::VecDeque<_> =
-        (0..MAX_CACHED_REPLAYS + 2).map(|n| entry(n, 1)).collect();
-    trim_replays(&mut cache);
-    assert_eq!(cache.len(), MAX_CACHED_REPLAYS);
-    assert_eq!(names(&cache)[0], "2");
-    // By bytes: three half-budget tails do not fit, two do.
-    let mut cache: std::collections::VecDeque<_> = (0..3)
-        .map(|n| entry(n, MAX_CACHED_REPLAY_BYTES / 2))
-        .collect();
-    trim_replays(&mut cache);
-    assert_eq!(names(&cache), ["1", "2"]);
-    // One entry over the budget on its own is still kept: it was just read.
-    let mut cache: std::collections::VecDeque<_> =
-        [entry(0, 1), entry(1, MAX_CACHED_REPLAY_BYTES + 1)].into();
-    trim_replays(&mut cache);
-    assert_eq!(names(&cache), ["1"]);
-}
-
-/// A stopped session's view reads its replay in place. Every answer must be
-/// the one a store holding the same items gives: clients page and resync by
-/// these sequences.
-#[test]
-fn a_replayed_log_answers_like_a_store_holding_the_same_items() {
-    let preamble = "Role note.";
-    let preambles = Preambles {
-        exact: vec![preamble.into()],
-        origins: vec![],
-    };
-    let items: Vec<ConversationItem> = (0..7)
-        .map(|n| ConversationItem::UserMessage {
-            text: if n % 3 == 0 {
-                format!("{preamble}\n\nask {n}")
-            } else {
-                format!("ask {n}")
-            },
-            uuid: None,
-            receipt_uuid: None,
-            // One without a name gets a different one in each.
-            message_id: Some(format!("m{n}")),
-            timestamp: None,
-        })
-        .collect();
-    let store = ConversationStore::new();
-    store.set_launch_preambles("s1", preambles.clone());
-    store.push("s1", items.clone());
-    let log = ReplayedLog::new(Arc::new(items), preambles);
-    let text = |items: &[ConversationItem]| serde_json::to_string(items).unwrap();
-    let cursors = || std::iter::once(None).chain((0..10).map(Some));
-    for since in cursors() {
-        for before in cursors() {
-            for limit in [None, Some(1), Some(3), Some(100)] {
-                let want = store.snapshot_window("s1", since, before, limit).unwrap();
-                let got = log.snapshot_window("s1", since, before, limit);
-                assert_eq!(
-                    (
-                        got.seq,
-                        got.first_seq,
-                        got.window_first_seq,
-                        text(&got.items)
-                    ),
-                    (
-                        want.seq,
-                        want.first_seq,
-                        want.window_first_seq,
-                        text(&want.items)
-                    ),
-                    "since {since:?} before {before:?} limit {limit:?}"
-                );
-            }
-        }
-    }
-    let (seq, all) = log.snapshot("s1");
-    let (want_seq, want_all) = store.snapshot("s1").unwrap();
-    assert_eq!((seq, text(&all)), (want_seq, text(&want_all)));
-    assert!(!text(&all).contains(preamble), "preambles are taken off");
-    assert_eq!(
-        serde_json::to_string(&log.summary_source("s1")).unwrap(),
-        serde_json::to_string(&store.summary_source("s1").unwrap()).unwrap()
-    );
-}
-
-#[test]
 fn stopped_backlog_drain_has_a_deadline_even_if_its_file_never_recovers() {
     assert!(!stopped_drain_finished(STOPPED_DRAIN_SECS, false));
     assert!(stopped_drain_finished(STOPPED_DRAIN_SECS + 1, false));
@@ -1777,8 +1684,6 @@ fn reasoning_fragments_fold_per_block() {
         texts,
         vec!["r1=Let me think.", "r2=Next block.", "Answer", "r2= Late."]
     );
-    assert!(conv.has_reasoning("s", "r1"));
-    assert!(!conv.has_reasoning("s", "r9"));
     // Reasoning never joins assistant text, either way round.
     conv.push("t", vec![assistant("text")]);
     conv.push("t", vec![reasoning("r", "thought")]);
@@ -1840,6 +1745,45 @@ fn truncate_before_user_resets_to_the_kept_prefix() {
     assert_eq!(window.item_ids, vec![1, 2]);
 }
 
+#[test]
+fn a_call_that_gets_its_input_later_stays_as_it_is_for_those_who_have_it() {
+    let call = |id: &str, input: serde_json::Value| ConversationItem::ToolUse {
+        id: id.into(),
+        name: "bash".into(),
+        input,
+        timestamp: None,
+    };
+    let conv = ConversationStore::new();
+    conv.push("s", vec![assistant("one")]);
+    conv.push("s", vec![call("c", serde_json::json!({}))]);
+    conv.push("s", vec![assistant("two")]);
+    let ls = serde_json::json!({ "command": "ls" });
+    let read = |since| conv.snapshot_window("s", since, None, None).unwrap();
+    let before = read(None);
+    let mut rx = conv.subscribe();
+    assert!(!conv.give_input("s", "other", &ls));
+    assert!(conv.give_input("s", "c", &ls));
+    assert!(rx.try_recv().is_err(), "nobody is sent the chat again");
+    let after = read(None);
+    assert!(matches!(&after.items[1], ConversationItem::ToolUse { input, .. } if *input == ls));
+    assert_eq!(
+        (after.epoch, after.seq, after.item_ids),
+        (before.epoch, before.seq, before.item_ids)
+    );
+    assert!(read(Some(3)).items.is_empty());
+    // A chat that is not saved does not know where the agent was started again,
+    // and ids may start over there: this is another call.
+    for next in [
+        ls,
+        serde_json::json!({ "command": "pwd" }),
+        serde_json::json!({}),
+    ] {
+        assert!(!conv.give_input("s", "c", &next), "{next}");
+    }
+    let json = |items| serde_json::to_value::<Vec<_>>(items).unwrap();
+    assert_eq!(json(read(None).items), json(after.items));
+}
+
 /// Item ids are the sequence an item was first pushed at, whatever folds
 /// into it later; a replay numbers one per item.
 #[test]
@@ -1862,19 +1806,6 @@ fn item_ids_are_first_push_sequences() {
         .unwrap();
     assert_eq!(older.item_ids, vec![1, 2]);
     assert_eq!(older.items.len(), older.item_ids.len());
-
-    let replayed = ReplayedLog::new(
-        Arc::new(vec![assistant("x"), assistant("y"), assistant("z")]),
-        Default::default(),
-    );
-    assert_eq!(
-        replayed.snapshot_window("s", None, None, Some(2)).item_ids,
-        vec![2, 3]
-    );
-    assert_eq!(
-        replayed.snapshot_window("s", Some(1), None, None).item_ids,
-        vec![2, 3]
-    );
 }
 
 /// Transcript rows carry what the stream frames do: the user row's uuid,
@@ -1977,10 +1908,6 @@ fn a_rebuilt_log_counts_in_a_new_epoch_even_at_the_same_sequence() {
     conv.push("s", vec![user_with("u1", "first")]);
     let (_, reborn) = conv.position("s").unwrap();
     assert!(reborn != epoch && reborn != reverted);
-
-    // A read-only replay is no live log: it names no epoch.
-    let replayed = ReplayedLog::new(Arc::new(vec![assistant("old")]), Default::default());
-    assert_eq!(replayed.snapshot_window("s", None, None, None).epoch, None);
 }
 
 /// A transcript several bounded reads long, for the pass tests.
@@ -2296,12 +2223,9 @@ fn replayed_logs_get_their_decisions_back() {
     };
     let want = ["text", "t1", "r1", "t2", "r2", "text"];
 
-    let shared = Arc::new(items.clone());
-    let log = ReplayedLog::new(shared.clone(), Preambles::default()).with_decisions(&known);
-    assert_eq!(order(&log.snapshot("s").1), want);
-    assert_eq!(shared.len(), 4, "the cached replay is untouched");
-    let window = log.snapshot_window("s", None, None, Some(2));
-    assert_eq!((window.seq, window.window_first_seq), (6, Some(5)));
+    let mut read = items.clone();
+    super::decisions::place(&mut read, &known);
+    assert_eq!(order(&read), want);
 
     let conv = ConversationStore::new();
     conv.set_decisions("s", known);

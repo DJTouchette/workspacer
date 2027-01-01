@@ -51,6 +51,7 @@ pub mod notes;
 pub mod picture;
 pub mod reactions;
 pub mod reading;
+pub mod reports;
 pub mod resume;
 pub mod skills;
 pub mod transcript;
@@ -1068,6 +1069,8 @@ pub struct Lookout {
     launcher_override: OnceLock<Arc<dyn fresh::Launcher>>,
     /// What the Lookout waits to hear of (`notify_when`).
     watches: OnceLock<Arc<super::thresholds::Thresholds>>,
+    /// What the agents it started have to tell it ([`reports`]).
+    reports: OnceLock<Arc<reports::Reports>>,
     /// What the hub keeps of the user across conversations. Held with
     /// `notes` only after it: the lock order is `notes`, then `memory`,
     /// and neither is taken while `state` is held (nor `state` under
@@ -1235,6 +1238,7 @@ impl Lookout {
             job_service: OnceLock::new(),
             launcher_override: OnceLock::new(),
             watches: OnceLock::new(),
+            reports: OnceLock::new(),
             memory: Mutex::new(kept),
             recapping: AtomicBool::new(false),
             conversation: Arc::new(tokio::sync::RwLock::new(())),
@@ -3372,6 +3376,12 @@ impl LookoutObserver for Lookout {
         self.heard(target, text);
         // One more exchange toward the next running recap.
         self.exchanged(target);
+    }
+
+    fn agent_message(&self, row: &Value, text: &str) -> Result<()> {
+        let reports = self.reports.get();
+        let reports = reports.ok_or_else(|| anyhow!("this hub cannot reach the assistant"))?;
+        reports.message(row, text)
     }
 
     fn takes_reactions(&self, id: &str) -> bool {

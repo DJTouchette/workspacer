@@ -44,7 +44,7 @@ when publishing state and cleaning up failed or superseded starts.
 | --- | --- |
 | `claude_stream.rs` + `claude_stream/` | Headless stream-json with bidirectional control messages |
 | `codex.rs` + `codex/` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
-| `codex_rollout.rs` | Observational rollout tail/replay and Workspacer-ID → native-thread sidecar |
+| `codex_rollout.rs` | Finding a thread's rollout, the terminal's tailer, and the Workspacer-ID → native-thread sidecar |
 | `opencode.rs` | Local HTTP server and server-wide SSE, with attached TUI |
 | `copilot.rs` | One noninteractive JSONL process per turn, using a stable native session ID |
 | `pi.rs` | Legacy TUI and stdio-RPC paths with different controls |
@@ -94,11 +94,10 @@ provider id this build does not know (all capabilities off).
 - **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
   stream), `pty_model_command` (Claude PTY's `/model` fallback),
   `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
-- **Conversation.** `saves_chats`, `chat_file`, `find_transcript` and
-  `child_chat_files` (the saved chat, and what of the provider's file it lacks:
-  [saved chats](claudemon-chat-store.md)), `writes_claude_transcript`,
-  `source_transcript`, `replay_transcript` (Codex only), `subagent_conversation`
-  (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
+- **Conversation.** `chat_file`, `find_transcript`, `child_chat_files` and
+  `children_of` (what the saved chats of a session and of its subagents lack of the
+  provider's files: [saved chats](claudemon-chat-store.md)),
+  `writes_claude_transcript`, `source_transcript`.
 
 Controls that depend on a *registered channel* (permission mode, model
 confirmation, Codex extras) still check the channel, not the adapter: a
@@ -520,8 +519,8 @@ must not be mistaken for the one-time thread-start reply.
 The adapter switches model/settings with `thread/settings/update` and interrupts
 with the structural turn control. Requested context-window configuration is
 passed at spawn; it is not a live context-capacity switch. A resumed native
-thread is found through `codex_rollout::thread_for` and can seed history by
-replaying its rollout. In daemon spawn logic a known resume thread forces stream
+thread is found through `codex_rollout::thread_for`, and its chat is brought up to
+its rollout ([saved chats](claudemon-chat-store.md)). In daemon spawn logic a known resume thread forces stream
 mode; a requested resume with no recorded thread warns and starts fresh.
 
 The desktop’s explicit Windows PTY choice uses `spawnCodexHybrid`; Windows stream
@@ -591,6 +590,8 @@ The driver uses one prompt channel (`register_managed_prompt`, `ManagedPrompt
 and never parks. Driver notices are `AssistantNotice` (`assistant_text` +
 `notice:true`). Any client that coalesces streamed assistant text MUST NOT merge
 an item carrying `questions`/`async`/`notice`, and must not append later deltas to it.
+A reader that asks what the agent said last skips items with `notice:true`: they are
+Workspacer's words, not the agent's.
 The desktop applier marks such a turn `sealed`. Codex's desktop answers async questions
 as ordinary input in this envelope:
 `<send_user_message_question_reply>[{"questionItemId","question","answer"}]</send_user_message_question_reply>`
@@ -1017,7 +1018,11 @@ Behaviour worth knowing before changing the driver:
 - Stopping a turn sends the `session/cancel` notification and answers any
   parked approval with `{outcome:{outcome:"cancelled"}}`; `Delivery::Now`
   during an approval goes through the same `cancel_turn` and resolves the card.
-- `refusal`, `max_tokens` and `max_turn_requests` stop reasons become notices.
+- `refusal`, `max_tokens` and `max_turn_requests` stop reasons become `CutShort`: a notice, and
+  a `last_turn` that `failed` with the same words. Claude (`stop_reason` of the result) does the same
+  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode do not say it: both may go on
+  after such a stop (Pi compacts and retries, OpenCode's step can have a tool call). Copilot's JSON
+  output (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.
 - `probe_session` is the short-lived handshake behind `/providers/*/models`.

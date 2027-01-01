@@ -37,11 +37,14 @@ const SPAWN_FIELDS: &[&str] = &[
     "prompt",
     "context",
     "provider",
+    "acpAgent",
     "model",
     "effort",
     "permissionMode",
     "worktree",
 ];
+/// What a spawn action hands its launch as it stands, run here or queued.
+const LAUNCH_FIELDS: [&str; 5] = ["provider", "acpAgent", "model", "effort", "permissionMode"];
 const CONTEXT_FIELDS: &[&str] = &[
     "kind",
     "shell",
@@ -273,6 +276,7 @@ pub fn validate(job: &Job) -> Result<()> {
                 "cwd",
                 "prompt",
                 "provider",
+                "acpAgent",
                 "model",
                 "effort",
                 "permissionMode",
@@ -1973,7 +1977,7 @@ async fn perform_for(
                 params["skipPermissions"] = json!(false);
                 params["toolsAsk"] = json!(true);
             }
-            for key in ["provider", "model", "effort", "permissionMode"] {
+            for key in LAUNCH_FIELDS {
                 if (key != "permissionMode" || !full_access) && !string(spawn, key).is_empty() {
                     params[key] = spawn[key].clone();
                 }
@@ -2112,7 +2116,7 @@ async fn perform_queued(
             if full_access {
                 item["fullAccess"] = json!(true);
             }
-            for key in ["provider", "model", "effort", "permissionMode"] {
+            for key in LAUNCH_FIELDS {
                 if (key != "permissionMode" || !full_access) && !string(spawn, key).is_empty() {
                     item[key] = spawn[key].clone();
                 }
@@ -2387,6 +2391,44 @@ mod tests {
                 .unwrap();
             assert_eq!(spawn.1, expected, "jobFullAccess={enabled}");
         }
+    }
+    /// Which custom agent it is reaches the launch, run here or queued.
+    #[tokio::test]
+    async fn a_job_can_start_a_custom_acp_agent() {
+        let job = |agent: Value| -> Job {
+            serde_json::from_value(json!({"id":"j1","name":"tidy","trigger":{"kind":"manual"},
+                "action":{"kind":"spawn","spawn":{"cwd":"/project","prompt":"go",
+                    "provider":"acp","acpAgent":agent}}}))
+            .unwrap()
+        };
+        assert!(validate(&job(json!(7))).is_err());
+        let mut job = job(json!("qwen"));
+        validate(&job).unwrap();
+        let runner = Recording {
+            calls: Mutex::new(vec![]),
+            output: String::new(),
+            config: json!({}),
+        };
+        perform(&job, &runner).await.unwrap();
+        let calls = runner.calls.lock().unwrap();
+        let spawn = calls.iter().find(|(name, _)| name == "launch.spawn");
+        assert_eq!(
+            spawn.unwrap().1,
+            json!({"cwd":"/project","label":"tidy","jobId":"j1","message":"go",
+                "provider":"acp","acpAgent":"qwen"})
+        );
+        job.host = "local".into();
+        let runner = Queueing {
+            calls: Mutex::new(vec![]),
+            active: Ok(None),
+            full_access: false,
+        };
+        perform_queued(&job, &runner, None).await.unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(
+            calls.last().unwrap().1["spawn"],
+            json!({"cwd":"/project","prompt":"go","provider":"acp","acpAgent":"qwen"})
+        );
     }
     /// A worktree of its own, or no run: never quietly the user's checkout.
     #[tokio::test]

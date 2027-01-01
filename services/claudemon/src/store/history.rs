@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
+use crate::session::state::SubagentInfo;
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -67,6 +68,7 @@ pub struct HistoryFacts {
     pub last_turn: Option<crate::session::state::TurnEnd>,
     /// See [`SessionState::surfaced_at`].
     pub surfaced_at: Option<i64>,
+    pub subagents: Vec<SubagentInfo>,
 }
 
 impl HistoryFacts {
@@ -98,6 +100,7 @@ impl HistoryFacts {
             stop_reason: state.stop_reason.clone(),
             last_turn: state.last_turn_on_record(),
             surfaced_at: state.surfaced_at,
+            subagents: state.subagents.clone(),
         }
     }
 }
@@ -333,7 +336,8 @@ const RECORD_SET: &str = "
     ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END,
     stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
     last_turn = ?19,
-    surfaced_at = COALESCE(?20, sessions.surfaced_at)";
+    surfaced_at = COALESCE(?20, sessions.surfaced_at),
+    subagents = COALESCE(?21, sessions.subagents)";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -669,6 +673,9 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
             .as_ref()
             .and_then(|turn| serde_json::to_string(turn).ok()),
         f.surfaced_at,
+        (!f.subagents.is_empty())
+            .then(|| serde_json::to_string(&f.subagents).ok())
+            .flatten(),
     ];
     if create {
         tx.execute_cached(
@@ -678,10 +685,10 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
                     user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
-                    surfaced_at
+                    surfaced_at, subagents
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
-                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20)
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20, ?21)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,
@@ -889,24 +896,6 @@ fn inside_copies(db: &Db, copy: &Path) -> bool {
     copy.starts_with(root) && copy.is_file()
 }
 
-/// The readable transcript for a session: its original when present, else its
-/// copy. `None` when neither exists.
-pub fn readable_transcript(db: &Db, id: &str) -> Option<(PathBuf, HistoryRow)> {
-    let row = db.history_row(id).ok()??;
-    if let Some(record) = &row.copy {
-        let original = PathBuf::from(&record.original);
-        if original.is_file() {
-            return Some((original, row));
-        }
-        let copy = PathBuf::from(&record.copy);
-        if inside_copies(db, &copy) {
-            return Some((copy, row));
-        }
-    }
-    let original = PathBuf::from(row.transcript_path.as_deref()?);
-    original.is_file().then_some((original, row))
-}
-
 /// Whether the history of `id` shows the agent answered in it: a tool call, a
 /// finished turn, or a transcript once copied. Blocking.
 pub fn went_on(db: &Db, id: &str) -> bool {
@@ -1013,7 +1002,8 @@ fn whole_lines(copy: &mut std::fs::File, recorded: u64) -> std::io::Result<u64> 
 }
 
 /// A restore writes where the provider reads: Claude's projects roots, or the
-/// Codex home's `sessions` tree. Anything else recorded on a row is refused.
+/// folders a Codex home keeps rollouts in. Anything else recorded on a row is
+/// refused.
 fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -1021,8 +1011,7 @@ fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     }
     match provider {
         "claude" => crate::session::transcript::path_is_allowed(path),
-        "codex" => crate::providers::codex_rollout::codex_home()
-            .is_some_and(|home| path.starts_with(home.join("sessions"))),
+        "codex" => crate::providers::codex_rollout::is_rollout_path(path),
         _ => false,
     }
 }
@@ -1171,6 +1160,28 @@ mod tests {
         assert_eq!(kept().unwrap().outcome, TurnOutcome::Interrupted);
         assert!(db.end_idle_stopped("s").unwrap());
         assert_eq!(kept(), None);
+    }
+
+    #[test]
+    fn a_sessions_subagents_are_listed_after_a_restart_and_none_still_runs() {
+        use crate::session::state::SubagentStatus;
+        let db = db();
+        let mut row = state("s", "codex", SessionMode::Responding, 100);
+        row.subagents = serde_json::from_value(json!([
+            {"id": "a", "type": "worker", "status": "complete", "startedAt": 5, "completedAt": 9},
+            {"id": "b", "type": "worker", "status": "running", "startedAt": 7, "description": "looks"},
+        ]))
+        .unwrap();
+        record(&db, &row, true);
+        // An older entry of the same session knows none.
+        record(&db, &state("s", "codex", SessionMode::Input, 101), false);
+        let store = crate::session::SessionStore::new();
+        store.hydrate(db.load_recent_sessions(10).unwrap());
+        let listed = store.get("s").unwrap().subagents;
+        assert_eq!(listed[0], row.subagents[0]);
+        assert_eq!(listed[1].status, SubagentStatus::Complete);
+        assert_eq!(listed[1].description.as_deref(), Some("looks"));
+        assert_eq!(listed[1].completed_at, Some(101_000));
     }
 
     /// Why a session stopped is kept with the stop, and only with it: a
@@ -1374,17 +1385,14 @@ mod tests {
         // Present original: nothing is restored or touched.
         assert!(restore_before_resume(&db, "resumable").unwrap().is_none());
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        // The provider deleted it: reads fall back to the copy, and a resume
-        // puts the copy back where the provider looks.
+        // The provider deleted it: a resume puts the copy back where the
+        // provider looks.
         std::fs::remove_file(&original).unwrap();
-        let (readable, _) = readable_transcript(&db, "resumable").unwrap();
-        assert_eq!(readable, PathBuf::from(&second.copy));
         let restored = restore_before_resume(&db, "resumable")
             .unwrap()
             .expect("restored");
         assert_eq!(restored, original);
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        assert_eq!(readable_transcript(&db, "resumable").unwrap().0, original);
     }
 
     /// A session whose transcript was copied once, for tests of what the next

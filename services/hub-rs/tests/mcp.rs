@@ -587,8 +587,15 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     let mut remote_options=Options::default()
         .handler("sessions.snapshots", |_,_| async {Ok(json!([{"sessionId":"remote","cwd":"/only-on-worker","hub":"forged-peer","requestedSelection":{"model":"opus","contextWindow":1000000},"resolvedContextWindow":1000000,"statusLine":{"contextWindowSize":200000}}]))})
         .handler("sessions.conversation", |_,params| async move {
-            anyhow::ensure!(params==json!({"sessionId":"remote","sinceSeq":2}),"facade options leaked to provider: {params}");
+            let since = params["sinceSeq"].as_u64();
+            anyhow::ensure!(
+                matches!(since, None | Some(2 | 70)) && params.as_object().unwrap().len() == 1 + usize::from(since.is_some()),
+                "facade options leaked to provider: {params}"
+            );
             Ok(json!({"seq":9,"items":[{"kind":"user_message","text":"task"},{"kind":"tool_result"},{"kind":"assistant_text","text":"done"},{"kind":"usage"}]}))
+        })
+        .handler("sessions.snapshot", |_, _| async {
+            Ok(json!({"lastTurn":{"outcome":"failed","reason":"It refused.","at":1}}))
         });
     remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
     remote_options.token = "peer-fixture".into();
@@ -689,8 +696,17 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     assert_eq!(
         serde_json::from_str::<Value>(response["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap(),
-        json!({"seq":9,"lastMessage":"done"})
+        json!({"seq":9,"lastMessage":"done","turnFailed":"It refused."})
     );
+    // A place from before the engine counted the conversation anew.
+    let response=result(rpc(&client,&address,"host-fixture","tools/call",json!({"name":"get_conversation","arguments":{"sessionId":"remote","hub":"worker","sinceSeq":70,"lastMessage":true}})).await).await;
+    let reply: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (&reply["seq"], &reply["lastMessage"]),
+        (&json!(9), &json!("done"))
+    );
+    assert!(reply["note"].as_str().unwrap().contains("counted anew"));
     hub.shutdown().unwrap();
     remote.shutdown().unwrap();
     failed_peer.shutdown().unwrap();
@@ -2381,6 +2397,9 @@ async fn only_the_assistants_catalog_loads_its_everyday_tools_at_once() {
         "sessions.snapshot",
         "sessions.conversation",
         "launch.spawn",
+        "fleet.reportProgress",
+        "sessions.sendMessage",
+        "sessions.close",
     ] {
         options = options.handler(method, |_, _| async { Ok(json!({})) });
     }
@@ -2410,19 +2429,93 @@ async fn only_the_assistants_catalog_loads_its_everyday_tools_at_once() {
             .collect();
         names.sort();
         loaded.push(names);
+        // A Fleet Manager's and a worker's tools are nothing to the assistant.
+        assert_eq!(
+            tools.iter().any(|tool| tool["name"] == "report_progress"),
+            token == &worker.token
+        );
     }
     assert!(loaded[0].is_empty(), "{loaded:?}");
     assert_eq!(
         loaded[1],
         [
+            "close_session",
             "get_conversation",
             "get_snapshot",
             "list_agents",
             "lookout_briefing",
             "lookout_note",
             "lookout_recall",
-            "react"
+            "react",
+            "send_message",
+            "spawn_agent"
         ]
     );
+    hub.shutdown().unwrap();
+}
+
+/// The assistant's `close_session` ends the work of an agent it started; any
+/// other session at work is left alone, for the hub's close to refuse.
+#[tokio::test]
+async fn the_assistant_stops_an_agent_it_started_and_no_other() {
+    use std::sync::{Arc, Mutex};
+    let root = tempfile::tempdir().unwrap();
+    let tokens = root.path().join("tokens.json");
+    let assistant = auth::mint(&tokens, Scope::Operator, "session:juno").unwrap();
+    auth::update_records(&tokens, |records| {
+        records[0].metadata.insert("lookout".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (signals, closes) = (calls.clone(), calls.clone());
+    let stopped = calls.clone();
+    let mut options = Options::default()
+        .handler("sessions.snapshot", move |_, params| {
+            let ended = !stopped.lock().unwrap().is_empty();
+            async move {
+                Ok(json!({"sessionId":params["sessionId"],
+                    "ambientState":if ended {"idle"} else {"streaming"},
+                    "status":if ended {"ended"} else {"active"},
+                    "reportsToLookout":params["sessionId"] == "mine"}))
+            }
+        })
+        .handler("sessions.signal", move |_, params| {
+            signals.lock().unwrap().push(format!(
+                "{} {}",
+                params["signal"].as_str().unwrap(),
+                params["sessionId"].as_str().unwrap()
+            ));
+            async { Ok(json!({"ok":true})) }
+        })
+        .handler("sessions.close", move |_, params| {
+            let id = params["sessionId"].as_str().unwrap();
+            closes.lock().unwrap().push(format!("close {id}"));
+            async { Ok(json!({"ok":true})) }
+        });
+    options.control_plane_only = true;
+    options.token = "owner".into();
+    options.scoped_tokens = Some(tokens);
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let address = match *hub.handle().status().borrow() {
+        Status::Ready {
+            mcp_address: Some(address),
+            ..
+        } => address.to_string(),
+        _ => panic!("missing MCP listener"),
+    };
+    let http = reqwest::Client::new();
+    for (id, expected) in [
+        ("mine", vec!["SIGTERM mine", "close mine"]),
+        ("users", vec!["close users"]),
+    ] {
+        calls.lock().unwrap().clear();
+        let call = json!({"name":"close_session","arguments":{"sessionId":id}});
+        let reply = result(rpc(&http, &address, &assistant.token, "tools/call", call).await).await;
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        assert_eq!(*calls.lock().unwrap(), expected);
+    }
     hub.shutdown().unwrap();
 }

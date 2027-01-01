@@ -132,7 +132,8 @@ pub fn requested_context_window_for(model: &str) -> Option<u64> {
 /// Pick up an agent a previous engine left running under a shim, by the
 /// provider and transport recorded beside it. `None` when this engine has no
 /// driver for that kind (the shim then stops its agent once its orphan
-/// timeout passes). The receiver resolves once the journal is replayed.
+/// timeout passes). The receiver resolves once the journal is replayed and the
+/// chat has all else that the last engine left on record.
 pub fn reattach_session(
     store: crate::session::SessionStore,
     conv: crate::session::ConversationStore,
@@ -157,6 +158,12 @@ pub fn reattach_session(
         ),
         _ => None,
     }
+}
+
+/// Whether picking up such an agent takes an answer of its own, not only what
+/// its shim kept.
+pub fn must_answer(provider: &str, transport: &str) -> bool {
+    matches!((provider, transport), ("opencode", "serve"))
 }
 
 /// Whether the state of such an agent's shim holds something the chat still
@@ -212,6 +219,15 @@ pub(crate) fn left_in(
     std::iter::from_fn(|| messages.try_recv().ok())
 }
 
+/// Before a connection that broke is taken for an agent that is gone: when the
+/// runtime goes away its tasks end in any order, and an engine that leaves its
+/// agents running must stop none for it. A task that waits then goes too.
+pub(crate) async fn unless_leaving() {
+    if crate::agent_shim::detaching() {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// How long an agent may take to start before the chat says that it is slow.
 pub(crate) const SLOW_START: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -219,8 +235,21 @@ pub(crate) fn still_starting(label: &str) -> String {
     format!("{label} is still starting. It gets the message when it is ready.")
 }
 
-/// Put a notice of the driver's into the chat.
+/// [`CUT_OFF`], unless the chat has it at its end: an engine that was killed right
+/// after it said so leaves the next one the same agent to find.
+pub(crate) fn cut_off(
+    conv: &crate::session::ConversationStore,
+    session_id: &str,
+) -> Option<AgentUpdate> {
+    (!conv.ends_in_notice(session_id, CUT_OFF)).then(|| AgentUpdate::Notice(CUT_OFF.into()))
+}
+
+/// Put a notice of the driver's into the chat, unless that has it at its end
+/// (see [`cut_off`]).
 pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, notice: String) {
+    if conv.ends_in_notice(session_id, &notice) {
+        return;
+    }
     conv.push(
         session_id,
         vec![
@@ -261,6 +290,22 @@ pub(crate) async fn failed_to_start(
         &mut UsageAcc::new(),
     );
     save_chat(conv, session_id).await;
+}
+
+/// The turn of `label`'s that ended with the stop reason `reason` fell short:
+/// the ones that mean it stopped before an answer, as ACP and the model APIs
+/// spell them. An ordinary end and a stop by the user say nothing.
+pub(crate) fn cut_short(label: &str, reason: &str) -> Option<AgentUpdate> {
+    Some(AgentUpdate::CutShort(match reason {
+        "refusal" => format!("{label} refused to continue this turn."),
+        "max_tokens" => {
+            format!("{label} stopped: the turn reached its token limit.")
+        }
+        "max_turn_requests" => {
+            format!("{label} stopped: the turn reached its limit of model requests.")
+        }
+        _ => return None,
+    }))
 }
 
 /// Wait until the chat is on disk: the only other copy of what was just taken

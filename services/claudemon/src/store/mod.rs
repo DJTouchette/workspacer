@@ -100,7 +100,7 @@ const RECENT_SESSIONS: &str =
             s.requested_model_identity, s.requested_context_window,
             s.provider, s.transport,
             (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> ''),
-            s.last_turn, s.surfaced_at
+            s.last_turn, s.surfaced_at, s.subagents
      FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1";
 
 impl Db {
@@ -394,6 +394,10 @@ impl Db {
                     .get::<_, Option<String>>(15)?
                     .and_then(|raw| serde_json::from_str(&raw).ok()),
                 surfaced_at: r.get(16)?,
+                subagents: r
+                    .get::<_, Option<String>>(17)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default(),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -678,6 +682,7 @@ pub struct RestoredSession {
     pub last_turn: Option<crate::session::state::TurnEnd>,
     /// See `SessionState::surfaced_at`; `None` on a row from before it.
     pub surfaced_at: Option<i64>,
+    pub subagents: Vec<crate::session::state::SubagentInfo>,
 }
 
 /// The facts about a session that only its SPAWN knows, carried into the

@@ -385,7 +385,7 @@ pub(super) async fn run_rollout_fallback(
     // while waiting for the TUI's thread). Already echoed into the conversation
     // store and already instruction-wrapped — deliver them to the fallback TUI
     // instead of silently dropping a message the GUI shows as sent.
-    initial_prompts: Vec<String>,
+    initial_prompts: Vec<Prompt>,
     // Whether the session that is degrading was asked for HEADLESS. Only the
     // wording of the ⚠️ notice changes: a headless caller was promised no
     // terminal, and one has just appeared, which is the part they need told.
@@ -478,12 +478,13 @@ pub(super) async fn run_rollout_fallback(
             );
         }
         // Drive the GUI conversation from the rollout transcript.
-        crate::providers::codex_rollout::spawn_tailer_owned(
+        crate::providers::codex_rollout::spawn_tailer(
             store.clone(),
             conv.clone(),
             session_id.to_string(),
             cwd.to_string(),
-            Some(evidence.generation),
+            evidence.generation,
+            !is_reattach,
         );
 
         // GUI-composer prompts arrive here; write them into the TUI's PTY (there's no
@@ -504,8 +505,8 @@ pub(super) async fn run_rollout_fallback(
     // bracketed paste) before input lands — best-effort, like all PTY input.
     if !initial_prompts.is_empty() {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        for text in &initial_prompts {
-            write_prompt(&tui, text).await;
+        for prompt in &initial_prompts {
+            write_prompt(&tui, &prompt.text).await;
         }
     }
 
@@ -513,12 +514,11 @@ pub(super) async fn run_rollout_fallback(
         tokio::select! {
             msg = rx.recv() => match msg {
                 Some(text) => {
-                    // Echo verbatim, but prepend the role instructions (once) to
-                    // what the agent actually receives — same contract as the ws
-                    // path, which is what carries the `wks-result` schema.
-                    if store.with_generation(session_id, evidence.generation, || {
-                        conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, receipt_uuid: None, message_id: None, timestamp: crate::providers::updates::now_rfc3339() }]);
-                    }).is_none() { break; }
+                    if !store.owns_generation(session_id, evidence.generation) { break; }
+                    // Prepend the role instructions (once) — same contract as
+                    // the ws path, which is what carries the `wks-result`
+                    // schema. The chat gets the message as the TUI took it,
+                    // from the rollout.
                     let sent = with_instructions(&mut pending_instructions, text);
                     write_prompt(&tui, &sent).await;
                 }

@@ -1,6 +1,6 @@
 //! Bounded, one-way worker progress to its current parent. Session identity is
 //! provided by the trusted facade, never selected by an untrusted bus caller.
-use crate::services::fleet::task_store::OwnerLookup;
+use crate::services::fleet::{lookout::reports, task_store::OwnerLookup};
 use anyhow::{Result, anyhow, bail};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -38,6 +38,8 @@ pub struct Progress {
     replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
     remote:
         Option<Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>>,
+    /// Where notes for the Lookout go.
+    reports: Option<Arc<reports::Reports>>,
 }
 pub(super) fn js_space(c: char) -> bool {
     matches!(c,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}')
@@ -78,6 +80,7 @@ impl Progress {
             deliver,
             replacements: None,
             remote: None,
+            reports: None,
         }
     }
     pub fn with_replacements(
@@ -85,6 +88,18 @@ impl Progress {
         state: Arc<crate::services::fleet::manager_replacements::ReplacementState>,
     ) -> Self {
         self.replacements = Some(state);
+        self
+    }
+    /// Send the notes of workers another hub dispatched here back to it.
+    pub(crate) fn with_returns(
+        mut self,
+        returns: Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>,
+    ) -> Self {
+        self.remote = Some(returns);
+        self
+    }
+    pub(crate) fn with_reports(mut self, reports: Arc<reports::Reports>) -> Self {
+        self.reports = Some(reports);
         self
     }
     pub async fn report(&self, params: Value, now: i64) -> Result<Value> {
@@ -116,14 +131,15 @@ impl Progress {
             .remote
             .as_ref()
             .filter(|receiver| receiver.owns(caller));
-        let parent = me["parentSessionId"].as_str().unwrap_or("");
+        let parent = reports::parent(&me);
+        let assistant = remote.is_none() && parent == reports::PARENT && self.reports.is_some();
         if remote.is_none() && (parent.is_empty() || parent == caller) {
             bail!(
                 "report_progress: you have no parent session — nothing dispatched you, so there is nobody to report to. Tell the user directly in your reply instead."
             );
         }
         let parent = match &self.replacements {
-            _ if remote.is_some() => parent.into(),
+            _ if remote.is_some() || assistant => parent.into(),
             Some(state) => state.worker_wake_target(parent, caller)?,
             None => parent.into(),
         };
@@ -132,6 +148,7 @@ impl Progress {
             .as_ref()
             .is_some_and(|state| state.held(&parent).is_some());
         if remote.is_none()
+            && !assistant
             && !held
             && (self.lookup)(&parent)
                 .is_none_or(|row| crate::services::sessions::row::SessionRow::new(&row).over())
@@ -209,7 +226,15 @@ impl Progress {
             }
             return Ok(json!({"queuedTo":"dispatching-hub","route":"remote-dispatch"}));
         }
-        let message = message(me, &note, params["needsDecision"] == true);
+        let decision = params["needsDecision"] == true;
+        if parent == reports::PARENT
+            && let Some(reports) = self.reports.clone()
+        {
+            let row = me.clone();
+            tokio::task::spawn_blocking(move || reports.note(&row, &note, decision)).await?;
+            return Ok(json!({"deliveredTo":"assistant"}));
+        }
+        let message = message(me, &note, decision);
         if let Some(state) = &self.replacements
             && state.hold_message(&parent, &message, &[])?
         {
@@ -237,6 +262,12 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
     if let Some(state) = services.replacements.clone() {
         service = service.with_replacements(state);
     }
+    if let Some(receiver) = services.remote_receiver.clone() {
+        service = service.with_returns(receiver);
+    }
+    if let Some(reports) = services.lookout_reports.clone() {
+        service = service.with_reports(reports);
+    }
     let service = Arc::new(service);
     registrar.handler(methods::FLEET_REPORT_PROGRESS, move |_, params| {
         let service = service.clone();
@@ -254,14 +285,14 @@ mod remote_tests {
     use crate::services::topology::remote_dispatch::{Kind, return_channel::TestReturns};
     #[tokio::test]
     async fn remote_progress_uses_verified_worker_mapping_and_retains_budget() {
-        let mut service = Progress::new(
+        let service = Progress::new(
             Arc::new(|id| {
                 (id=="worker").then(||json!({"sessionId":"worker","parentSessionId":"foreign-parent","cwd":"/execution/repo"}))
             }),
             Arc::new(|_, _| panic!("remote progress must never reach local sender")),
         );
         let returns = TestReturns::new();
-        service.remote = Some(returns.clone());
+        let service = service.with_returns(returns.clone());
         let result = service
             .report(
                 json!({"callerSessionId":"worker","note":"phase done"}),

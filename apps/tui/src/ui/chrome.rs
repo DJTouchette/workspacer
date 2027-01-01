@@ -132,7 +132,10 @@ pub(super) fn render_footer(f: &mut Frame, area: Rect, app: &App) {
         ));
     }
     if !in_text {
-        if let Some(notice) = cleanup_notice(app) {
+        for notice in [chats_notice(app), cleanup_notice(app)]
+            .into_iter()
+            .flatten()
+        {
             spans.push(Span::styled(
                 notice,
                 Style::default()
@@ -143,6 +146,20 @@ pub(super) fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     }
     spans.push(Span::styled(body, Style::default().fg(app.theme.dim)));
     f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// That chats are not being saved, and why, with the key that says it was
+/// read first: a long reason is cut off.
+pub(super) fn chats_notice(app: &App) -> Option<String> {
+    let why = app.chats_problem()?;
+    let ok = app
+        .keymap
+        .chord_for(crate::keys::Action::ChatsProblemRead)
+        .map(|key| format!(" ({key} ok)"))
+        .unwrap_or_default();
+    Some(format!(
+        " There is a problem with your saved chats{ok}: {why} ·"
+    ))
 }
 
 /// The hub's sidebar-cleanup prompt as one footer line, naming the key that

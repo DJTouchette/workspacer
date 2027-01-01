@@ -761,7 +761,17 @@ impl SessionState {
         if self.subagents.is_empty() || self.provider.is_claude() {
             return false;
         }
-        let completed_at = OffsetDateTime::now_utc().unix_timestamp() * 1000;
+        let changed = self.close_subagents(OffsetDateTime::now_utc().unix_timestamp() * 1000);
+        if changed {
+            // Same derivation `apply_subagent_update` uses, so the wire count
+            // and the rows can never disagree.
+            self.background_tasks = self.managed_background_count();
+        }
+        changed
+    }
+
+    /// No subagent of it runs any more. Whether one seemed to.
+    pub(super) fn close_subagents(&mut self, completed_at: i64) -> bool {
         let mut changed = false;
         for sub in &mut self.subagents {
             if sub.status == SubagentStatus::Running {
@@ -769,11 +779,6 @@ impl SessionState {
                 sub.completed_at.get_or_insert(completed_at);
                 changed = true;
             }
-        }
-        if changed && !self.provider.is_claude() {
-            // Same derivation `apply_subagent_update` uses, so the wire count
-            // and the rows can never disagree.
-            self.background_tasks = self.managed_background_count();
         }
         changed
     }

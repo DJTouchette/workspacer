@@ -206,10 +206,14 @@ impl Claudemon {
         session_id: &str,
         decision: &str,
         reason: Option<String>,
+        request: Option<String>,
     ) -> Result<()> {
         let mut body = json!({ "decision": decision });
         if let Some(r) = reason {
             body["reason"] = json!(r);
+        }
+        if let Some(id) = request {
+            body["requestId"] = json!(id);
         }
         self.post_ok(&format!("/sessions/{session_id}/approve"), &body)
             .await
@@ -365,6 +369,20 @@ impl Claudemon {
         if !session_id.is_empty() {
             body["session_id"] = json!(session_id);
         }
+        let resp = self.post_json("/sessions/spawn-managed", &body).await?;
+        spawned_id(resp, "spawn-managed")
+    }
+
+    /// Start a stopped managed session again, as what it was.
+    pub async fn resume_managed(
+        &self,
+        provider: &str,
+        cwd: &str,
+        session_id: &str,
+    ) -> Result<SessionId> {
+        let body = json!({
+            "provider": provider, "cwd": cwd, "resume": session_id, "session_id": session_id,
+        });
         let resp = self.post_json("/sessions/spawn-managed", &body).await?;
         spawned_id(resp, "spawn-managed")
     }
@@ -1867,7 +1885,12 @@ mod tests {
     async fn approve_posts_decision_and_reason() {
         let (base, srv) = mock_server(200, "OK", r#"{"ok":true}"#).await;
         Claudemon::new(base)
-            .approve("s1", "always", Some("trusted command".into()))
+            .approve(
+                "s1",
+                "always",
+                Some("trusted command".into()),
+                Some("card-1".into()),
+            )
             .await
             .expect("ok");
         let (method, path, body) = srv.await.unwrap();
@@ -1875,5 +1898,6 @@ mod tests {
         assert_eq!(path, "/sessions/s1/approve");
         assert_eq!(body["decision"], json!("always"));
         assert_eq!(body["reason"], json!("trusted command"));
+        assert_eq!(body["requestId"], json!("card-1"));
     }
 }

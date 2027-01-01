@@ -857,9 +857,11 @@
           <button class="always">Always</button>
         </div></div>`;
       const [yes, no, always] = ask.querySelectorAll('button');
-      yes.onclick    = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'yes' }, 'Approved');
-      no.onclick     = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'no' }, 'Denied');
-      always.onclick = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'always' }, 'Approved (always)');
+      // The card on screen: an answer never lands on the one behind it.
+      const card = s.pendingRequestId ? { requestId: s.pendingRequestId } : {};
+      yes.onclick    = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'yes', ...card }, 'Approved');
+      no.onclick     = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'no', ...card }, 'Denied');
+      always.onclick = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'always', ...card }, 'Approved (always)');
       maybeScroll();
       return;
     }

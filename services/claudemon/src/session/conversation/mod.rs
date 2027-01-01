@@ -10,8 +10,11 @@
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
 mod claude_file;
+mod codex_file;
 mod decisions;
+mod doubles;
 mod file;
+mod follow;
 mod idle;
 mod import;
 mod reactions;
@@ -38,21 +41,22 @@ use super::state::PlanStep;
 
 pub use crate::store::chats::child_chat;
 pub use claude_file::{claude_says_anything, ClaudeFile};
+pub use codex_file::{
+    codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
+    CodexTurns,
+};
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use file::{record_id, FileReader, Record, TakenBack};
-pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
+pub use follow::{Following, News};
 pub use import::{History, Imported};
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
-pub(crate) use replay::{cached_replay, remember_replay};
-pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of, ReplayedLog};
+pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
 pub use saving::{Deleted, SavedChat, WholeChat};
 pub(crate) use search::{said, Found, Hit, Place, Stop};
 pub use source::Step;
-/// A replayed file's (path, length, mtime).
-pub type ReplayKeyOf = replay::ReplayKey;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
 
@@ -68,7 +72,7 @@ const CONV_BROADCAST_CAPACITY: usize = 1024;
 /// adopting the snapshot simply gets the most-recent window.
 const MAX_CONVERSATION_ITEMS: usize = 5000;
 /// How far back from the newest item the dedupe lookups
-/// ([`ConversationStore::has_reasoning`], [`ConversationStore::compacted_this_turn`])
+/// ([`ConversationStore::has_call`], [`ConversationStore::compacted_this_turn`])
 /// look. A completed item lands within a turn of its deltas.
 const RECENT_SCAN: usize = 200;
 
@@ -356,6 +360,13 @@ struct TailLog {
     sealed: bool,
 }
 
+/// Whether a tool call's `input` does not say yet what it does. OpenCode says
+/// where a command will run before what it is.
+pub(crate) fn says_nothing(input: &serde_json::Value) -> bool {
+    let fields = input.as_object();
+    fields.is_some_and(|fields| fields.keys().all(|field| field == "cwd"))
+}
+
 impl TailLog {
     /// Whether there is a log to read here: one merely opened is not.
     fn begun(&self) -> bool {
@@ -550,52 +561,34 @@ impl ConversationStore {
     /// The name of what a conversation read of `session_id` would serve now
     /// with no live log, or `None` when it has a live log or the engine
     /// cannot say. Equal to the `idle_epoch` of an earlier (or later) such
-    /// read only when the row facts and the replayed file's (path, length,
-    /// mtime) are the same, so when that read served what one now would; a
-    /// log that begins afterwards arrives as its first, `reset`, delta. See
-    /// the `idle` module.
+    /// read only when that read served what one now would; a log that begins
+    /// afterwards arrives as its first, `reset`, delta.
     ///
-    /// A saved chat is named by its revision, unless the file it was read from
-    /// has more by now (blocking: a small read). Of any other session, only
-    /// one a read has replayed a file for can be named: the memo holds that
-    /// file's path, never the choice a read would make.
-    pub fn idle_epoch(&self, store: &super::SessionStore, session_id: &str) -> Option<u64> {
+    /// It names the saved chat's revision, unless the file that was read from
+    /// has more by now (blocking: a small read).
+    pub fn idle_epoch(&self, session_id: &str) -> Option<u64> {
         if self.logs.get(session_id).is_some_and(|log| log.begun()) {
             return None;
         }
-        if let Some(name) = self.saved_name(session_id) {
-            let read = self
-                .saved_place(session_id)
-                .is_some_and(|place| place.file.is_some());
-            let current = || {
-                let path = self.idle.path(session_id)?;
-                self.is_up_to(session_id, std::path::Path::new(&path)).ok()
-            };
-            return (!read || current() == Some(true)).then_some(name);
-        }
-        let facts = RowFacts::of(store, session_id);
-        let path = self.idle.path(session_id)?;
-        let source = idle::stamp(std::path::Path::new(&path))?;
-        // A log that began after the check above makes this name moot: the
-        // ready then reports that log, and its first fragment follows.
-        Some(idle_name(session_id, &facts, &source))
+        let name = self.saved_name(session_id)?;
+        let read = self
+            .saved_place(session_id)
+            .is_some_and(|place| place.file.is_some());
+        let current = || {
+            let path = std::path::PathBuf::from(self.idle.path(session_id)?);
+            // A Codex thread can go on in another file.
+            let thread = crate::providers::codex_rollout::thread_in(&path);
+            let goes_on = thread.is_none_or(|thread| {
+                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(&path)
+            });
+            Some(goes_on && self.is_up_to(session_id, &path).ok()?)
+        };
+        (!read || current() == Some(true)).then_some(name)
     }
 
     #[cfg(test)]
     pub(crate) fn idle_memo_len(&self) -> usize {
         self.idle.len()
-    }
-
-    /// A read with no live log served a replay of `source` with the row as
-    /// `facts`: remember the file for the `ready`, and name the reply.
-    pub fn note_replayed(
-        &self,
-        session_id: &str,
-        facts: &RowFacts,
-        source: &replay::ReplayKey,
-    ) -> u64 {
-        self.idle.note(session_id, &source.0);
-        idle_name(session_id, facts, source)
     }
 
     /// The saved chat of `session_id` has all of the file at `path`.
@@ -707,14 +700,20 @@ impl ConversationStore {
             .map(|l| (l.seq, l.first_seq(), l.items.clone()))
     }
 
-    /// Whether the retained log already holds reasoning for `item_id`, so a
-    /// provider's completed reasoning item does not repeat what its deltas
-    /// already streamed.
-    pub fn has_reasoning(&self, session_id: &str, item_id: &str) -> bool {
-        self.logs.get(session_id).is_some_and(|l| {
-            l.this_life().iter().rev().take(RECENT_SCAN).any(
-                |i| matches!(i, ConversationItem::Reasoning { item_id: id, .. } if id == item_id),
-            )
+    /// Whether the end of the log holds the call `call`, or its `result`.
+    pub fn has_call(&self, session_id: &str, call: &str, result: bool) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            log.items
+                .iter()
+                .rev()
+                .take(RECENT_SCAN)
+                .any(|item| match item {
+                    ConversationItem::ToolUse { id, .. } => !result && id == call,
+                    ConversationItem::ToolResult { tool_use_id, .. } => {
+                        result && tool_use_id == call
+                    }
+                    _ => false,
+                })
         })
     }
 
@@ -823,6 +822,44 @@ impl ConversationStore {
         let _ = self.tx.send(delta);
     }
 
+    /// The tool call `call` of the agent's present life was put in the chat
+    /// before its input was known: this is it. Whether the chat has the call.
+    ///
+    /// The item changes where it stands, with its sequence, and no reader is
+    /// told: a delta can only add, and a reset would send the whole chat. Who
+    /// reads the chat next has it.
+    pub fn give_input(&self, session_id: &str, call: &str, input: &serde_json::Value) -> bool {
+        if self.replays_what_is_saved(session_id) {
+            return false;
+        }
+        let Some(mut log) = self.logs.get_mut(session_id) else {
+            return false;
+        };
+        let log = &mut *log;
+        let life = log.items.len() - log.this_life().len();
+        // Only a saved log knows where this life begins, and ids may start over
+        // with each: elsewhere it has to be a call that still waits.
+        let any = log.saved.is_some();
+        let mut items = log.items[life..].iter_mut().enumerate().rev();
+        let found = items.find_map(|(nth, item)| match item {
+            ConversationItem::ToolUse { id, input, .. } if id == call => Some((nth, input)),
+            _ => None,
+        });
+        let found = found.filter(|(_, held)| any || (says_nothing(held) && !says_nothing(input)));
+        let Some((nth, held)) = found else {
+            return false;
+        };
+        if held == input || input.as_object().is_some_and(serde_json::Map::is_empty) {
+            return true;
+        }
+        *held = input.clone();
+        if let Some(saved) = &mut log.saved {
+            saved.changed.push(log.item_ids[life + nth]);
+        }
+        self.save_soon(session_id, log, None);
+        true
+    }
+
     /// Whether the log ends in assistant text, which more would fold into.
     pub fn ends_in_assistant_text(&self, session_id: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
@@ -852,6 +889,17 @@ impl ConversationStore {
                 Some(ConversationItem::AssistantText { text, message_id: None, .. })
                     if text.ends_with(&format!("{why}\n"))
             )
+        })
+    }
+
+    /// Whether `notice` is among the notices that the log ends in.
+    pub fn ends_in_notice(&self, session_id: &str, notice: &str) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            let notices = log.items.iter().rev().map_while(|item| match item {
+                ConversationItem::AssistantNotice { text, .. } => Some(text),
+                _ => None,
+            });
+            notices.into_iter().any(|text| text == notice)
         })
     }
 

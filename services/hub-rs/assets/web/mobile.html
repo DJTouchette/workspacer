@@ -3201,6 +3201,7 @@
     threshold: '[fleet] A threshold you asked to be told about has been crossed:',
     progress:
       '[fleet] Progress update from a worker — it is STILL RUNNING; this is NOT a completion:',
+    report: '[fleet] Reports from agents you started:',
   };
   const FLEET_ALT_HEADERS = { 'worker-finished': '[fleet] Worker FAILED — did not complete:' };
   const FLEET_ENDED_HEADERS = { 'worker-finished': '[fleet] Worker ended without finishing its turn:' };
@@ -3500,6 +3501,7 @@
     'catch-up': { badge: 'FLEET · CATCH-UP', badgePlural: 'FLEET · CATCH-UP', icon: '↻', color: C.green },
     threshold: { badge: 'FLEET · THRESHOLD CROSSED', badgePlural: 'FLEET · THRESHOLDS CROSSED', icon: '⚠', color: C.amber },
     progress: { badge: 'FLEET · PROGRESS UPDATE', badgePlural: 'FLEET · PROGRESS UPDATES', icon: '▶', color: C.blue },
+    report: { badge: 'FLEET · AGENT REPORT', badgePlural: 'FLEET · AGENT REPORTS', icon: '▶', color: C.blue },
     blocked: { badge: 'SUPERVISOR · AGENT BLOCKED', badgePlural: 'SUPERVISOR · AGENTS BLOCKED', icon: '⚠', color: C.amber },
   };
   // Honest face for a worker-finished wake whose every entry FAILED: a green
@@ -4817,7 +4819,9 @@
   function approve(id, decision) {
     if (refuseReadOnly(id)) return;
     if (hubGone(id)) { toast('Hub offline'); return; }
-    call(qualify(id, 'sessions.approve'), { sessionId: id, decision })
+    // The card on screen: an answer never lands on the one behind it.
+    const card = (sessions.get(id) || {}).pendingRequestId;
+    call(qualify(id, 'sessions.approve'), { sessionId: id, decision, ...(card ? { requestId: card } : {}) })
       .then(() => toast(decision === 'no' ? 'Denied' : decision === 'always' ? 'Always allowed' : 'Approved'))
       .catch((e) => toast('Failed: ' + errText(e)));
   }

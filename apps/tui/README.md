@@ -107,7 +107,8 @@ analytics and rich browser/editor workflows. See
   sessions, the footer shows a one-line notice; `<leader>C` opens a chooser
   (`a` hide all ended, `o` hide ended older than a day, `n` not now), and
   `<leader>u` undoes a cleanup for a few seconds. Hidden sessions are archived
-  on every device and stay in History. TUI-spawned
+  on every device and stay in History. While chats cannot be saved, the footer
+  says why; `<leader>k` hides that. TUI-spawned
   **shell tabs** are also kept out of the sidebar (and the dashboard / pickers) —
   they live inside their agent's tab bar, not as standalone rows. These prefer
   Claude's
@@ -155,8 +156,8 @@ analytics and rich browser/editor workflows. See
   is idle. An agent started by another is listed under it.
 - **Rename / respawn** — `e` renames an agent. The hub keeps the name and every
   client shows it; with `--direct` the name is for the directory, persisted to
-  `~/.config/workspacer/tui-names.json`. `S` respawns a stopped
-  agent with a fresh Claude in its working directory.
+  `~/.config/workspacer/tui-names.json`. `S` resumes a stopped
+  agent, on its own provider and in its working directory.
 - **Notes** — `N` opens a per-project markdown scratchpad (`i` to edit, `esc` to
   save), persisted per cwd to `~/.config/workspacer/tui-notes.json`.
 - **Reconnect** — survives claudemon restarting; the header shows connection state.
@@ -177,7 +178,7 @@ analytics and rich browser/editor workflows. See
 | `d` | deny with a note (`n` on a waiting plan) |
 | `1`–`9` | answer a pending question |
 | `e` | rename |
-| `S` | respawn a stopped agent (fresh Claude in its cwd) |
+| `S` | resume a stopped agent, on its own provider |
 | `W` | open the runs overlay — workflow runs, subagents + plan |
 | `C` | dock the changes pane — files the agent changed |
 | `N` | open the notes scratchpad |
