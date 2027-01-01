@@ -13,6 +13,7 @@ use workspacer_kernel::CodexAccess;
 use super::*;
 use crate::child_env::SanitizeChildEnvironment;
 use crate::protocol::Signal;
+use crate::providers::port::Port;
 use crate::providers::Facade;
 use crate::providers::SpawnExtras;
 use crate::session::conversation::ConversationItem;
@@ -186,14 +187,10 @@ pub(super) async fn start_appserver(
 ) -> anyhow::Result<(AppServer, CodexWs, String)> {
     let startup_started = std::time::Instant::now();
     // Each managed session gets its own app-server, so threads/approvals are
-    // isolated per pane.
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .context("reserving a port for codex app-server")?;
-        listener.local_addr()?.port()
-    };
-    let ws_url = format!("ws://127.0.0.1:{port}");
-    let http_base = format!("http://127.0.0.1:{port}");
+    // isolated per pane. Its port is ours until we are connected.
+    let port = Port::pick().context("reserving a port for codex app-server")?;
+    let ws_url = format!("ws://127.0.0.1:{}", port.number);
+    let http_base = format!("http://127.0.0.1:{}", port.number);
 
     let mut cmd = Command::new(bin);
     cmd.arg("app-server").arg("--listen").arg(&ws_url);
