@@ -667,7 +667,7 @@ async fn a_full_list_of_unclaimed_ends_takes_new_work() {
         let mut rows: Vec<Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         let one = rows[0].to_string();
         for n in 1..times {
-            let other = format!("{}{n:04x}", &id[..id.len() - 4]);
+            let other = format!("{n:0width$x}", width = id.len());
             let row = one
                 .replace(&id, &other)
                 .replace(&session, &format!("s-{n}"));
