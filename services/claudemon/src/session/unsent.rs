@@ -469,20 +469,23 @@ pub(crate) async fn on_record(state: &Option<SessionState>, messages: &[Message]
     if ids.is_empty() {
         return ids;
     }
-    let Some(file) = session_adapter(state).source_transcript(state).await else {
-        return Vec::new();
-    };
+    let files = session_adapter(state).transcripts(state).await;
     let read = tokio::task::spawn_blocking(move || {
         use std::io::BufRead;
-        let file = std::io::BufReader::new(std::fs::File::open(file).ok()?);
         let mut left = ids.clone();
-        for line in file.split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&line);
-            left.retain(|id| !line.contains(id));
+        for file in files
+            .iter()
+            .filter_map(|file| std::fs::File::open(file).ok())
+        {
+            let lines = std::io::BufReader::new(file).split(b'\n');
+            for line in lines.map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line);
+                left.retain(|id| !line.contains(id));
+            }
         }
-        Some(ids.into_iter().filter(|id| !left.contains(id)).collect())
+        ids.into_iter().filter(|id| !left.contains(id)).collect()
     });
-    read.await.ok().flatten().unwrap_or_default()
+    read.await.unwrap_or_default()
 }
 
 /// The agent of `session_id` is gone: put into its chat what it did not get, as

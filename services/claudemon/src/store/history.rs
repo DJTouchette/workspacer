@@ -51,7 +51,9 @@ pub struct HistoryFacts {
     pub transport: Option<String>,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
-    pub earlier_transcripts: Vec<String>,
+    /// Every one, if it has several ([`SessionState::transcripts`]): an older
+    /// engine that resumes the session puts another into `transcript_path`.
+    pub transcripts: Vec<String>,
     pub config_root: Option<String>,
     pub requested: Option<PersistedModelSelection>,
     pub tool_calls: u64,
@@ -86,7 +88,10 @@ impl HistoryFacts {
                 .filter(|t| !t.is_empty())
                 .map(clip),
             transcript_path: state.transcript_path.clone(),
-            earlier_transcripts: state.earlier_transcripts.clone(),
+            transcripts: match &state.earlier_transcripts[..] {
+                [] => Vec::new(),
+                _ => state.transcripts().cloned().collect(),
+            },
             config_root: state.config_root.clone(),
             requested: state
                 .requested_selection
@@ -330,10 +335,15 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
         had_turn: r.get(20)?,
-        earlier_transcripts: text(21)?
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default(),
+        earlier_transcripts: earlier_in(text(21)?, text(10)?.as_deref()),
     })
+}
+
+/// What a row's `earlier_transcripts` says of those but `now`, its
+/// `transcript_path`.
+pub(super) fn earlier_in(all: Option<String>, now: Option<&str>) -> Vec<String> {
+    let all = all.and_then(|raw| serde_json::from_str(&raw).ok());
+    crate::session::state::all_but(all.unwrap_or_default(), now)
 }
 
 /// Shared `SET` list for a recorder write. `?1` is the id; the remaining
@@ -699,8 +709,8 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         (!f.subagents.is_empty())
             .then(|| serde_json::to_string(&f.subagents).ok())
             .flatten(),
-        (!f.earlier_transcripts.is_empty())
-            .then(|| serde_json::to_string(&f.earlier_transcripts).ok())
+        (!f.transcripts.is_empty())
+            .then(|| serde_json::to_string(&f.transcripts).ok())
             .flatten(),
     ];
     if create {

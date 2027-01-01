@@ -310,6 +310,17 @@ impl SessionStore {
         self.states.get(session_id).map(|e| e.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn edit_state(&self, session_id: &str, edit: impl FnOnce(&mut SessionState)) {
+        edit(&mut self.states.get_mut(session_id).unwrap());
+    }
+
+    /// Without a copy of the whole state, for who asks again and again.
+    pub(crate) fn earlier_transcripts(&self, session_id: &str) -> Vec<String> {
+        let state = self.states.get(session_id);
+        state.map_or_else(Vec::new, |state| state.earlier_transcripts.clone())
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
         self.update_tx.subscribe()
     }
@@ -563,6 +574,15 @@ impl SessionStore {
         };
         tracing::info!(session = %session_id, conversation = %to, "claude goes on in a new conversation");
         self.publish_settled(changed);
+    }
+
+    /// A stopped session is about to go on in its transcript at `path`.
+    pub fn resumes_in(&self, session_id: &str, path: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            if entry.mode == SessionMode::Stopped {
+                entry.goes_on_in(path);
+            }
+        }
     }
 
     /// The session goes on on the account of config root key `root`, from the

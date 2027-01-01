@@ -7,7 +7,7 @@ use super::*;
 
 /// An engine with the terminal session `s`, whose agent it just started or
 /// picked up.
-fn terminal(chats: &Path) -> (SessionStore, ConversationStore) {
+pub(super) fn terminal(chats: &Path) -> (SessionStore, ConversationStore) {
     let store = SessionStore::new();
     store.register_managed("s", "/work", "claude");
     store.set_transport("s", Transport::Pty);

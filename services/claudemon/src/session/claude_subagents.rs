@@ -765,10 +765,17 @@ async fn read_metadata(transcript_path: &Path, roots: &[PathBuf]) -> Result<Valu
     Ok(value)
 }
 
-pub async fn artifacts(state: &SessionState) -> Result<Vec<SubagentInfo>> {
-    let Some(main) = state.transcript_path.as_deref() else {
-        return Ok(vec![]);
-    };
+/// The children of `state` that have a transcript beside one of its own.
+pub async fn artifacts(state: &SessionState) -> Vec<SubagentInfo> {
+    let mut children = Vec::new();
+    for main in state.transcripts().rev() {
+        children.extend(children_beside(main, state).await.unwrap_or_default());
+    }
+    children.truncate(MAX_CHILDREN);
+    children
+}
+
+async fn children_beside(main: &str, state: &SessionState) -> Result<Vec<SubagentInfo>> {
     let main = tokio::fs::canonicalize(main).await?;
     let roots = trusted_roots();
     if !trusted(&main, &roots) {
@@ -974,7 +981,7 @@ mod tests {
         .unwrap();
         let mut state = SessionState::new("parent".into(), Some("/project".into()));
         state.transcript_path = Some(main.canonicalize().unwrap().to_string_lossy().into_owned());
-        let fallback = artifacts(&state).await.unwrap();
+        let fallback = artifacts(&state).await;
         assert_eq!(
             fallback[0].tool_use_id, None,
             "missing metadata must retain usable child fallback"
@@ -989,7 +996,7 @@ mod tests {
         );
         let metadata_path = directory.join("agent-child.meta.json");
         std::fs::write(&metadata_path,json!({"agentType":"Explore","description":"Bounded parser audit","toolUseId":"toolu-parent-agent","model":"requested-wrong-model"}).to_string()).unwrap();
-        let child = artifacts(&state).await.unwrap();
+        let child = artifacts(&state).await;
         assert_eq!(child[0].agent_type, "Explore");
         assert_eq!(
             child[0].description.as_deref(),
@@ -998,7 +1005,7 @@ mod tests {
         assert_eq!(child[0].tool_use_id.as_deref(), Some("toolu-parent-agent"));
         assert_eq!(child[0].model.as_deref(), Some("claude-sonnet-4-6"));
         std::fs::write(&metadata_path,json!({"agentType":"a".repeat(1000),"description":"d".repeat(1000),"toolUseId":"x".repeat(513)}).to_string()).unwrap();
-        let bounded = artifacts(&state).await.unwrap();
+        let bounded = artifacts(&state).await;
         assert_eq!(bounded[0].agent_type.len(), 256);
         assert_eq!(bounded[0].description.as_ref().unwrap().len(), 180);
         assert_eq!(
@@ -1011,7 +1018,7 @@ mod tests {
             .unwrap()
             .set_len(64 * 1024 + 1)
             .unwrap();
-        assert_eq!(artifacts(&state).await.unwrap()[0].tool_use_id, None);
+        assert_eq!(artifacts(&state).await[0].tool_use_id, None);
         #[cfg(unix)]
         {
             std::fs::remove_file(&metadata_path).unwrap();
@@ -1019,7 +1026,7 @@ mod tests {
             std::fs::write(&other, json!({"toolUseId":"wrong-parent-call"}).to_string()).unwrap();
             std::os::unix::fs::symlink(&other, &metadata_path).unwrap();
             assert_eq!(
-                artifacts(&state).await.unwrap()[0].tool_use_id,
+                artifacts(&state).await[0].tool_use_id,
                 None,
                 "same-directory redirect must not attach another child's metadata"
             );
@@ -1028,7 +1035,7 @@ mod tests {
             std::fs::write(&other_transcript, rows[1].to_string()).unwrap();
             std::os::unix::fs::symlink(&other_transcript, &child_path).unwrap();
             assert!(
-                artifacts(&state).await.unwrap().is_empty(),
+                artifacts(&state).await.is_empty(),
                 "a redirected JSONL must not substitute another child's sidecar identity"
             );
         }
@@ -1052,7 +1059,7 @@ mod tests {
         let mut state = SessionState::new("parent".into(), Some("/project".into()));
         state.transcript_path = Some(main.canonicalize().unwrap().to_string_lossy().into_owned());
         assert_eq!(
-            artifacts(&state).await.unwrap()[0].description.as_deref(),
+            artifacts(&state).await[0].description.as_deref(),
             Some("first")
         );
         // Same length and mtime: the cached parse stands in for a re-read.
@@ -1065,12 +1072,12 @@ mod tests {
             .set_modified(stamp)
             .unwrap();
         assert_eq!(
-            artifacts(&state).await.unwrap()[0].description.as_deref(),
+            artifacts(&state).await[0].description.as_deref(),
             Some("first")
         );
         let done = json!({"type":"assistant","timestamp":"2026-10-01T10:00:02Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}});
         std::fs::write(&child_path, format!("{first}\n{done}")).unwrap();
-        let child = &artifacts(&state).await.unwrap()[0];
+        let child = &artifacts(&state).await[0];
         assert_eq!(child.status, SubagentStatus::Complete);
         assert_eq!(child.completed_at.unwrap() - child.started_at, 2000);
         std::fs::remove_dir_all(root).unwrap();
@@ -1258,7 +1265,7 @@ mod tests {
         assert!(std::fs::metadata(&path).unwrap().len() > 4 * 1024 * 1024);
         let mut state = SessionState::new(parent.clone(), Some(cwd.clone()));
         state.transcript_path = discover_parent(&state).await;
-        state.subagents = artifacts(&state).await.unwrap();
+        state.subagents = artifacts(&state).await;
         let child = &state.subagents[0];
         assert_eq!(child.tool_calls, Some(24));
         assert_eq!(child.tokens, Some(48));
@@ -1313,7 +1320,7 @@ mod tests {
             Path::new(state.transcript_path.as_deref().unwrap()),
             main.canonicalize().unwrap()
         );
-        state.subagents = artifacts(&state).await.unwrap();
+        state.subagents = artifacts(&state).await;
         assert_eq!(state.subagents.len(), 1);
         assert_eq!(state.subagents[0].tokens, Some(13));
         assert_eq!(
@@ -1333,7 +1340,7 @@ mod tests {
         assert!(files[0].1.ends_with("subagents/agent-child.jsonl"));
         let zero = json!({"type":"assistant","message":{"id":"zero","model":"claude-sonnet-4-6","usage":{"input_tokens":0,"output_tokens":0},"content":[]}});
         std::fs::write(child_dir.join("agent-child.jsonl"), zero.to_string()).unwrap();
-        let zero = artifacts(&state).await.unwrap();
+        let zero = artifacts(&state).await;
         assert_eq!(zero[0].tokens, Some(0));
         assert_eq!(zero[0].cost_usd, Some(0.0));
         let rows = (0..2005).map(|i| json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("Row {i}")}]}}).to_string()).collect::<Vec<_>>();
@@ -1342,7 +1349,7 @@ mod tests {
             format!("null\n[]\n{}", rows.join("\n")),
         )
         .unwrap();
-        let absent = artifacts(&state).await.unwrap();
+        let absent = artifacts(&state).await;
         assert_eq!(absent[0].tokens, None);
         assert_eq!(absent[0].cost_usd, None);
         assert_eq!(absent[0].started_at, 0);

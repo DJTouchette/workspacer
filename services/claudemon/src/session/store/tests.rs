@@ -888,6 +888,40 @@ fn queued_message_dropped_when_session_ends() {
 }
 
 #[test]
+fn a_message_queued_behind_a_clear_waits_for_the_next_conversation() {
+    let store = SessionStore::new();
+    let (h, mut rx) = handle_with_rx();
+    store.register_spawn("s1", "/w", h);
+    for text in ["/clear", "then this", "and this"] {
+        let queued = store.submit_message("s1", text.into());
+        assert_eq!(queued, MessageOutcome::Queued);
+    }
+    let mut typed = || -> String {
+        let bytes = std::iter::from_fn(|| match rx.try_recv().ok()? {
+            WrapperMessage::Input { bytes } => B64.decode(bytes).ok(),
+            _ => Some(Vec::new()),
+        });
+        String::from_utf8(bytes.flatten().collect()).unwrap()
+    };
+    store.ingest(hook("SessionStart", "s1", "/w"));
+    let first = typed();
+    assert!(
+        first.contains("/clear") && !first.contains("this"),
+        "{first}"
+    );
+    let mut ended = hook("SessionEnd", "s1", "/w");
+    ended.payload.insert("reason".into(), "clear".into());
+    store.ingest(ended);
+    assert_eq!(typed(), "");
+    store.ingest(hook("SessionStart", "s1", "/w"));
+    let rest = typed();
+    assert!(
+        rest.contains("then this") && rest.contains("and this"),
+        "{rest}"
+    );
+}
+
+#[test]
 fn message_for_unknown_session_reports_no_session() {
     let store = SessionStore::new();
     assert_eq!(
@@ -1065,10 +1099,11 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
     crate::session::transcript::allow_root(&dir);
 
     // 1M output tokens of opus — a real, non-zero bill.
-    let row = serde_json::json!({
+    let row = |id: &str| {
+        let row = serde_json::json!({
         "type": "assistant",
         "message": {
-            "id": "msg-1",
+            "id": id,
             "model": "claude-opus-4-8",
             "usage": {
                 "input_tokens": 0,
@@ -1077,12 +1112,15 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
                 "output_tokens": 1_000_000
             }
         }
-    });
+        });
+        format!("{row}\n")
+    };
     let path = dir.join("restored.jsonl");
-    std::fs::write(&path, format!("{}\n", serde_json::to_string(&row).unwrap())).unwrap();
-    // The same again, from before a `/clear`.
-    let earlier = dir.join("earlier.jsonl");
-    std::fs::copy(&path, &earlier).unwrap();
+    std::fs::write(&path, row("msg-2") + &row("msg-3")).unwrap();
+    // Begun anew with a `/clear`; `/branch` copies what was said.
+    let earlier = ["cleared.jsonl", "branched.jsonl"].map(|name| dir.join(name));
+    std::fs::write(&earlier[0], row("msg-1")).unwrap();
+    std::fs::write(&earlier[1], row("msg-2")).unwrap();
 
     let store = SessionStore::new();
     store.hydrate(vec![crate::store::RestoredSession {
@@ -1096,7 +1134,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         requested_model: None,
         requested_selection: None,
         transcript_path: Some(path.to_str().unwrap().to_string()),
-        earlier_transcripts: vec![earlier.to_str().unwrap().to_string()],
+        earlier_transcripts: earlier.map(|path| path.to_str().unwrap().into()).into(),
         config_root: None,
         provider: None,
         transport: None,
@@ -1113,7 +1151,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         "a restored session must bill what its transcript says, got {u:?}",
     );
     let once = crate::session::usage::usage_for_path(state.transcript_path.as_deref());
-    assert_eq!(u.cost_usd, 2.0 * once.cost_usd, "and those before it");
+    assert_eq!(u.cost_usd, 1.5 * once.cost_usd, "and those before it");
     assert_eq!(u.model.as_deref(), Some("claude-opus-4-8"));
 }
 
@@ -1348,6 +1386,22 @@ fn a_hook_that_does_not_say_its_terminal_is_never_taken_for_another_session() {
     assert_eq!(said("SessionEnd", "a2", None), "a");
     assert_eq!(said("SessionEnd", "b", None), "b");
     assert_eq!(said("SessionStart", "a3", Some("clear")), "a3");
+}
+
+#[test]
+fn a_terminal_that_was_cleared_under_an_earlier_engine_is_known_by_its_transcript() {
+    let store = two_terminals();
+    store.edit_state("a", |row| {
+        row.goes_on_in("/home/.claude/projects/repo/a2.jsonl");
+    });
+    for (event, id, source) in [
+        ("UserPromptSubmit", "a2", None),
+        ("SessionEnd", "a2", None),
+        ("SessionStart", "a3", Some("clear")),
+        ("UserPromptSubmit", "a3", None),
+    ] {
+        assert_eq!(store.ingest(with_file(event, id, source)).session_id, "a");
+    }
 }
 
 // A statusLine payload arrives with Claude's own session id; where its address

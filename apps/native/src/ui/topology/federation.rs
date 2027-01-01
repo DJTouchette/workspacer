@@ -84,6 +84,19 @@ impl Workspace {
         self.view.shell.connected && self.view.topology.peers.reachable(host)
     }
 
+    /// `session` is on a linked machine that cannot be reached now.
+    pub(in crate::ui) fn unreachable(&self, session: &Session) -> bool {
+        fed::host_of(session.id.as_str()).is_some_and(|host| !self.host_reachable(host))
+    }
+
+    /// Why the open chat takes nothing now: it is on a linked machine that
+    /// cannot be reached. What was written or picked stays for when it is.
+    pub(in crate::ui) fn away_notice(&self) -> Option<String> {
+        let host = fed::host_of(self.view.selected_id()?)?;
+        let away = self.view.shell.connected && !self.host_reachable(host);
+        away.then(|| format!("{host} can't be reached now"))
+    }
+
     /// Machines the sidebar can filter to: linked ones, and any a row names.
     fn host_choices(&self) -> Vec<String> {
         let mut hosts: BTreeSet<String> = self.view.topology.peers.links.keys().cloned().collect();
@@ -157,8 +170,8 @@ impl Workspace {
         let p = self.palette();
         div()
             .debug_selector(move || format!("sidebar-host-{ix}"))
-            .flex_shrink_0()
-            .max_w(gpui::relative(0.4))
+            .min_w_0()
+            .max_w(gpui::relative(0.33))
             .flex()
             .items_center()
             .gap_1()
