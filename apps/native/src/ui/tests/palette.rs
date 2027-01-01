@@ -228,7 +228,7 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
     let reply = json!({"query": "flaky parser", "results": [
         {"session_id": "b", "cwd": "/repo", "kind": "user",
          "snippet": "please fix the flaky parser test"},
-        {"session_id": "old-1", "cwd": "/w/api", "title": "Parser rewrite",
+        {"session_id": "old-1", "cwd": "/w/api", "title": "Parser rewrite", "provider": "copilot",
          "kind": "assistant", "snippet": "…the flaky parser was the cache"},
         {"session_id": "s9", "hub": "studio", "cwd": "/w", "kind": "user", "item": 4,
          "snippet": "flaky parser there"},
@@ -278,6 +278,7 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
         opened.iter().any(|c| matches!(
             c,
             Command::OpenRecent(s) if s.id == "old-1" && s.cwd.as_str() == "/w/api" && s.label == "Parser rewrite"
+                && s.provider == Provider::Copilot
         )),
         "{} commands",
         opened.len()

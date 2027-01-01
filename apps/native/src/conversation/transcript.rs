@@ -1449,12 +1449,8 @@ mod tests {
             ConversationSnapshot::from_reply(reply).unwrap().0
         };
         let shown = |t: &Transcript| {
-            let texts = t.rows.iter().map(|row| row.text.as_str());
-            (
-                t.rows.len(),
-                texts.clone().next().unwrap().to_owned(),
-                texts.last().unwrap().to_owned(),
-            )
+            let text = |at: usize| t.rows[at].text.clone();
+            (t.rows.len(), text(0), text(t.rows.len() - 1))
         };
         let mut t = Transcript::default();
         t.snapshot_page(page(7, 9, Some(1)), Some(7), false);

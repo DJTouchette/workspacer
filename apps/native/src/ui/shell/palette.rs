@@ -1415,6 +1415,7 @@ impl Workspace {
                     id,
                     cwd: hit.cwd.as_str().into(),
                     label: hit.title.clone(),
+                    provider: hit.provider.clone(),
                     mode: Some("stopped".into()),
                     ..Default::default()
                 })),

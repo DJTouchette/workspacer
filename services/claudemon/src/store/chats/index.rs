@@ -872,11 +872,11 @@ impl Writer<'_> {
                 dropped => dropped?,
             }
         }
-        let is_due = {
-            self.conn
-                .prepare("SELECT 1 FROM sqlite_master WHERE name = ?1")?
-        }
-        .exists([REBUILD])?;
+        let is_due: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?1)",
+            [REBUILD],
+            |r| r.get(0),
+        )?;
         if damaged.is_empty() && !is_due {
             return Ok(false);
         }

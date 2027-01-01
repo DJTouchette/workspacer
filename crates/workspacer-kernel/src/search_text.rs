@@ -523,7 +523,7 @@ mod tests {
             assert!(found("webhook", &text), "{hidden:?}");
             assert!(found(&format!("web{hidden}hook"), "webhook"), "{hidden:?}");
             let places = Words::new("webhook").places(&text);
-            assert_eq!(places, [4..text.len()], "{hidden:?}");
+            assert_eq!(places, vec![4..text.len()], "{hidden:?}");
             assert!(Words::new(&hidden.to_string()).is_empty(), "{hidden:?}");
         }
         assert!(found("❤", "I ❤\u{fe0f} it") && found("❤\u{fe0f}", "I ❤ it"));

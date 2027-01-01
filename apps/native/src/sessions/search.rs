@@ -2,6 +2,7 @@
 //! lists under Messages.
 use serde_json::Value;
 
+use crate::kernel::Provider;
 use crate::requests::Reply;
 use crate::topology::federation;
 use workspacer_kernel::linked::Reach;
@@ -27,6 +28,8 @@ pub struct SearchHit {
     pub cwd: String,
     /// The hub's name for the session, when it has one.
     pub title: String,
+    /// Who the session is resumed with.
+    pub provider: Provider,
     /// Who said it: `user`, `assistant`, `tool`, `result` or `command`.
     pub kind: String,
     /// The match with some text either side, on one line.
@@ -103,6 +106,7 @@ impl Reply for SearchResults {
                         agent: text(&hit["agent_id"]),
                         cwd,
                         title: text(&hit["title"]),
+                        provider: hit["provider"].as_str().map(Into::into).unwrap_or_default(),
                         kind: text(&hit["kind"]),
                         snippet: text(&hit["snippet"]),
                         timestamp: hit["timestamp"].as_str().map(str::to_owned),
