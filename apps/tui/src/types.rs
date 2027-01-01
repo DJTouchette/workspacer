@@ -1250,12 +1250,13 @@ impl ConvFold {
 
     /// Whether a call under `id`, which an earlier one has, is another one.
     fn names_another(&self, id: &str) -> bool {
+        let Some(&(turn, part)) = self.tool_loc.get(id) else {
+            return false;
+        };
+        let earlier = self.turns.get(turn).and_then(|turn| turn.parts.get(part));
+        let has_ended = matches!(earlier, Some(Part::Tool { result, .. }) if result.is_some());
         let asked = self.turns.iter().rposition(|turn| turn.role == Role::User);
-        self.tool_settled(id)
-            && self
-                .tool_loc
-                .get(id)
-                .is_some_and(|(turn, _)| asked.is_some_and(|asked| *turn < asked))
+        has_ended && asked.is_some_and(|asked| turn < asked)
     }
 
     /// Commit the open text run as one part, trimmed exactly once.
