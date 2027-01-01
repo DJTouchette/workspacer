@@ -31,3 +31,5 @@ index away, `upgrade.py` times the first start after an update, `hub.py` searche
 through a hub, and `sqlite_gap.py` checks SQLite by itself.
 `rebuild.py` damages the index for good and watches `chats.db` being written anew
 (time, kill, full disk).
+`fulldisk.py` does the same without room, with SQLite's temporary file on the same disk
+or another.

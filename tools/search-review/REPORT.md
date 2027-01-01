@@ -1,6 +1,43 @@
 # Chat search review: speed, size, deleting, going back a version
 
-Round 2 is first, round 1 below it.
+Newest first: the full disk again, round 2, round 1.
+
+# The full disk again: `5e6338462`
+
+Only this case. It corrects round 2, which called it a must-fix. **It is not one: worth a
+small fix.** The engine's failed starts came from a disk without a free byte, where
+`8f8d6ba2d` does not start either. In round 2 a file of the test itself had taken the
+last bytes.
+
+**Steps.** `python3 fulldisk.py ENGINE HOME ROOM TEMP FS [fill]` (as root; HOME as in
+round 2). The index is damaged, and ROOM times the size of `chats.db` (33 MB) is free.
+The engine makes a new index, then writes the file anew and runs out of room. Then: a
+message, a search, a delete, a stop, 3 starts on the disk as it is, and one with room.
+
+32 runs, half tmpfs and half ext4, 28 of them on `5e6338462`. No chat and no message was
+lost in any, and with room again the rewrite was done and the file sound.
+
+| `5e6338462`, the rewrite ran out of room | Runs | Free after it | Delete | Starts while full |
+|---|---|---|---|---|
+| SQLite's temporary file on the same disk (0.5, 0.8, 1.5) | 11 | as before | works | 33 of 33 |
+| On another disk (0.5, 0.8) | 7 | 0, the log of 15-27 MB stays | 500 in all 7 | 21 of 21 |
+| Either, and then another program takes every free byte | 5 | 0 | 500 | 0 of 15 |
+
+In the other 5 runs the rewrite had room enough.
+
+| Every byte taken, no rewrite | Runs | Delete | Starts while full |
+|---|---|---|---|
+| `fc653ee30` | 2 | 500 | 0 of 6 |
+| `8f8d6ba2d` | 2 | 500 | 0 of 6 |
+
+**So both were partly right.** With the temporary file on the same disk, which is usual
+(SQLite takes `TMPDIR`, else `/var/tmp`), that file runs out first and is removed: nothing
+stays, and the next start tries again. With it on another disk, as with a `/home` of its
+own, the log fills the chats' disk and stays, also after the next starts, which try again.
+Messages were still saved and found.
+
+**Worth fixing:** empty the log when the `VACUUM` in `drop_old_indexes` fails, as
+`Db::rebuild_mostly_free` does for `state.db` ("it may have filled the disk"). Not tried.
 
 # Round 2: `46100a6b3`
 
@@ -8,7 +45,7 @@ Compared with `8f8d6ba2d` as before. Most was run on `c92989a4c`, a few small en
 changes earlier. Run again on `46100a6b3` itself: deletes during an import and of streamed
 replies, the rewrite with a full disk and with kills, indexing and quiet searches.
 
-## Must fix
+## Must fix (no longer: see the full disk again, above)
 
 ### The rewrite after a damaged index can fill the disk, and then the engine mostly does not start
 
