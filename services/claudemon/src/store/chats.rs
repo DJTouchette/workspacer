@@ -7,7 +7,11 @@
 //!
 //! This module knows rows, not what is in them: the item format is
 //! `session::conversation::stored`, who writes when is
-//! `session::conversation::saving`.
+//! `session::conversation::saving`. [`aging`] takes out what got old, and
+//! [`backup`] writes chats to a file of their own and reads them back.
+
+pub mod aging;
+pub mod backup;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -266,6 +270,7 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
+        write.execute_batch(aging::SCHEMA)?;
         let heads = heads(&write)?;
         Ok(Self {
             read: Mutex::new(connect(path)?),
