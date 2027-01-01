@@ -1609,7 +1609,10 @@ impl Workspace {
             || self.host_filtered()
             || self.mark_filter().is_some();
         let counts = self.render_mark_counts(cx);
-        let no_visible_sessions = visible_sessions.is_empty();
+        // A search that finds the assistant's row has found something.
+        let found_lookout =
+            !self.search.read(cx).value().trim().is_empty() && self.lookout_shown(cx);
+        let no_visible_sessions = visible_sessions.is_empty() && !found_lookout;
         div()
             .id("sidebar")
             .relative()
@@ -1805,6 +1808,7 @@ impl Workspace {
             .when(no_visible_sessions, |d| {
                 d.child(
                     div()
+                        .debug_selector(|| "sidebar-empty".into())
                         .px_4()
                         .py_3()
                         .flex()

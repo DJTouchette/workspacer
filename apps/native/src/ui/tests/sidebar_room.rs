@@ -202,3 +202,20 @@ fn the_narrowest_sidebar_shows_states_and_counts(cx: &mut TestAppContext) {
         assert!(inside(row, status), "{ix}: {row:?} {status:?}");
     }
 }
+
+/// A search that finds the assistant's row does not say that nothing matches.
+#[gpui::test]
+fn finding_the_assistant_is_a_match(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    view.sessions
+        .set_lookout(wks_native::wire::dto::lookout::status(
+            &serde_json::json!({"state": "off"}),
+        ));
+    show(&workspace, &mut visual, view);
+    search(&workspace, &mut visual, "lookout");
+    assert!(visual.debug_bounds("sidebar-lookout").is_some());
+    assert!(visual.debug_bounds("sidebar-empty").is_none());
+    search(&workspace, &mut visual, "nothing like it");
+    assert!(visual.debug_bounds("sidebar-empty").is_some());
+}
