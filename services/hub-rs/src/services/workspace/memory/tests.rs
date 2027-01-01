@@ -224,6 +224,41 @@ fn notes_are_bounded_and_the_same_one_is_kept_once() {
     assert!(found["more"].as_u64().unwrap() > 200);
 }
 
+/// SQLite says a full disk and a full file the same way.
+#[test]
+fn a_full_disk_loses_nothing_that_is_there_and_says_so() {
+    let f = Fixture::new();
+    let first = f.note("a", "k", "Here before.", "").unwrap();
+    let pages = |most: &str| {
+        let sql = format!("PRAGMA max_page_count = {most}");
+        let read = |conn: &Connection| Ok(conn.query_row(&sql, [], |r| r.get::<_, i64>(0))?);
+        f.memory.db.read(read).unwrap()
+    };
+    pages("1");
+    let mut saved = 1;
+    let error = loop {
+        match f.note("a", "k", &format!("{saved} {}", "x".repeat(500)), "") {
+            Ok(_) => saved += 1,
+            Err(error) => break format!("{error:#}"),
+        }
+    };
+    assert!(error.contains("full"), "{error}");
+    let id = first["id"].as_str().unwrap();
+    let replaced = f.note("a", "k", &"y".repeat(590), id);
+    assert!(replaced.is_err() && f.found("a", "before") == ["Here before."]);
+    let count = || {
+        let list = f.memory.list(None).unwrap();
+        list["projects"][0]["notes"].as_array().unwrap().len()
+    };
+    assert_eq!(count(), saved);
+    // A note can still go, and with room again all is well.
+    f.memory.forget(None, id).unwrap();
+    assert!(!f.files().contains("here before"));
+    pages("100000");
+    f.note("a", "k", "With room again.", "").unwrap();
+    assert_eq!(count(), saved);
+}
+
 #[test]
 fn turned_off_nothing_more_is_saved_but_notes_can_go() {
     let f = Fixture::new();
