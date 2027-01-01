@@ -2540,7 +2540,7 @@ fn a_row_with_no_recorded_transport_leaves_it_to_the_config() {
 #[tokio::test]
 async fn a_thread_whose_provider_cannot_resume_is_refused_with_the_alternatives() {
     let (lookout, _, reviver, _) = resumable();
-    for provider in ["copilot", "opencode", "pi"] {
+    for provider in ["opencode", "pi"] {
         reviver.record("doc", provider);
         let error = lookout
             .resume(

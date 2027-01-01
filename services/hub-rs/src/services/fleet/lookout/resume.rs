@@ -54,7 +54,7 @@ pub const RESTORE_REASON: &str = "Picked back up at your request";
 /// an unknown `--resume` id; for the others the engine checks its record
 /// before the launch and, for an ACP agent, ends the session rather than
 /// start fresh when the agent cannot load it (`require_resume`).
-pub const RESUMABLE: [&str; 4] = ["claude", "codex", "antigravity", "acp"];
+pub const RESUMABLE: [&str; 5] = ["claude", "codex", "copilot", "antigravity", "acp"];
 
 /// Providers whose rejoin finishes after the launch returns (the agent loads
 /// its earlier session as it starts).

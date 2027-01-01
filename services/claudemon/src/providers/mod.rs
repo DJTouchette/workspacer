@@ -264,6 +264,18 @@ pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, no
 
 /// An agent could not even be started: the chat gets the `messages` for it,
 /// and why it has none of them.
+/// Whether the chat holds `text` among the agent's words or its driver's.
+pub(crate) fn says(conv: &crate::session::ConversationStore, session_id: &str, text: &str) -> bool {
+    use crate::session::conversation::ConversationItem as Item;
+    let (_, items) = conv.snapshot(session_id).unwrap_or_default();
+    items.iter().any(|item| match item {
+        Item::AssistantText { text: said, .. } | Item::AssistantNotice { text: said, .. } => {
+            said.contains(text)
+        }
+        _ => false,
+    })
+}
+
 pub(crate) async fn failed_to_start(
     store: &crate::session::SessionStore,
     conv: &crate::session::ConversationStore,

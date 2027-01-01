@@ -865,9 +865,13 @@ impl<P: Preset> Driver<P> {
         let run = self.preset.run().clone();
         if self.preset.tools_need_http_mcp() && !self.caps.mcp_http && run.facade.mcp_url.is_some()
         {
-            self.apply(vec![AgentUpdate::Notice(format!(
+            let notice = format!(
                 "{label} does not accept HTTP MCP servers, so Workspacer's tools are not available in this session."
-            ))]);
+            );
+            // Once for a chat, not at every resume.
+            if !crate::providers::says(&self.conv, &self.session_id, &notice) {
+                self.apply(vec![AgentUpdate::Notice(notice)]);
+            }
         }
         let Some(resume) = run.resume.as_deref() else {
             return self.send_new(out).await;

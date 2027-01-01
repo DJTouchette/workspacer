@@ -65,7 +65,11 @@ impl Provider {
     pub fn resumable(&self) -> bool {
         matches!(
             self,
-            Provider::Claude | Provider::Codex | Provider::Antigravity | Provider::Acp
+            Provider::Claude
+                | Provider::Codex
+                | Provider::Copilot
+                | Provider::Antigravity
+                | Provider::Acp
         )
     }
 }

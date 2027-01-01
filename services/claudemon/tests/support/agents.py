@@ -81,6 +81,7 @@ def copilot():
     def message(id, part, tools):
         event('assistant.message_start', {'messageId': id})
         for word in words(turn, part):
+    os.makedirs('%s/.copilot/session-state/%s' % (HOME, option('--session-id')), exist_ok=True)
             event('assistant.message_delta', {'messageId': id, 'deltaContent': word})
         event('assistant.message', {'messageId': id, 'content': whole(turn, part), 'toolRequests': tools})
 

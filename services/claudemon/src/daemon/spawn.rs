@@ -875,6 +875,7 @@ pub(crate) fn strict_resume_problem(payload: &SpawnManagedPayload) -> Option<Str
     let recorded = match &payload.provider {
         Provider::Claude => true,
         Provider::Codex => crate::providers::codex_rollout::thread_for(source).is_some(),
+        Provider::Copilot => crate::providers::copilot::remembers(source, &payload.env),
         Provider::Antigravity => Sidecar::antigravity().lookup(source).is_some(),
         Provider::Acp => payload
             .acp_agent
@@ -1602,9 +1603,9 @@ pub(crate) fn start_native_managed(
         let claude = adapter.bills_claude_account();
         let config_root =
             claude.then(|| crate::session::account_usage::root_from_spawn_env(&payload.env));
-        store.register_managed_as(
         let goes_on = payload.resume.is_some() && !payload.fork;
         let used = goes_on.then(|| store.used(db, &session_id));
+        store.register_managed_as(
             &session_id,
             &payload.cwd,
             payload.provider.clone(),
@@ -1658,8 +1659,8 @@ pub(crate) fn start_native_managed(
             bin,
             fork: fork.as_ref(),
             facade,
-            generation,
             used: used.unwrap_or_default(),
+            generation,
         });
         first_message_queued
     };
@@ -2113,7 +2114,7 @@ mod tests {
             }
             serde_json::from_value(body).unwrap()
         };
-        for provider in ["codex", "antigravity"] {
+        for provider in ["codex", "copilot", "antigravity"] {
             let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
             assert!(
                 problem.contains("cannot be resumed"),
@@ -2130,7 +2131,7 @@ mod tests {
             .contains("cannot be resumed"));
         // No agent: no record to find.
         assert!(strict_resume_problem(&payload("acp", json!({}))).is_some());
-        for provider in ["copilot", "opencode", "pi"] {
+        for provider in ["opencode", "pi"] {
             let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
             assert!(problem.contains("cannot resume"), "{provider}: {problem}");
         }
