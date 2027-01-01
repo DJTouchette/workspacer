@@ -165,7 +165,7 @@ class Sess:
         self.settle(); at = until(lambda: next((k for k, v in rig.files().items() if 'ask-' + w in v), None), 6); known = {c.id: c for c in self.convs if c.id}
         if at and at != self.cur.id:
             if self.cur.id is None and at not in known: self.cur.id = at
-            elif at in known and (now['build'] != 'new' or self.transport == 'pty' and self.oldclear and self.cur.loose): self.cur.since.remove(e); self.cur = known[at]; self.cur.since.append(e); e.conv = self.cur; return True
+            elif at in known and (now['build'] != 'new' or self.oldclear and self.cur.loose): self.cur.since.remove(e); self.cur = known[at]; self.cur.since.append(e); e.conv = self.cur; return True
             elif now['build'] != 'new': self.cur.since.remove(e); self.cur = Conv(at, True); self.convs.append(self.cur); self.cur.since.append(e); e.conv = self.cur; return True
             elif not self.cur.loose: return fail(self, 'the conversation at %s' % w, 'went on in %s, should in %s; files %s' % (at[:8], (self.cur.id or 'a new one')[:8], self.disk()), 'memory')
             else: self.cur.id = at
@@ -278,7 +278,8 @@ def queuedead(s, gap):
         if x == v: s.fresh()
         if got: s.add(x, *got); s.cur.id = s.cur.id or f
         else: print('  .. %s never reached the agent (known: a message before a kill)' % x)
-    s.alive = s.row().get('mode') not in ('stopped', None)
+    s.alive = False
+    if not until(lambda: s.row().get('mode') in ('stopped', None), 15): fail(s, 'the row of a dead agent', 'still says %s' % s.row().get('mode'), 'row'); return
     if not s.cur.since: s.unsure = s.convs[-2]                       # did the /clear come to be? what it knows next will tell
 def mid(s, gap):
     """A message into a running turn."""
@@ -467,7 +468,7 @@ def finish():
     for s in mine: s.look('once stopped') and s.look_kids('once stopped')
     if A.no_end: return
     now['step'] = 'import into an empty chats.db'; rig.stop(); rig.drop_chats(); rig.start(); time.sleep(.5)
-    for s in [s for s in mine if not s.aside and not (s.oldclear and s.transport == 'pty')]:
+    for s in [s for s in mine if not s.aside and not s.oldclear]:
         # File by file, in the order of their last words; what a fork has from before is in its source's files.
         for e in s.chat: e.free = e.free or e.copied
         last = {id(e.conv): n for n, e in enumerate(s.chat) if not e.copied}; s.chat.sort(key=lambda e: -1 if e.copied else last[id(e.conv)])
