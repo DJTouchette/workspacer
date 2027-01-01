@@ -20,6 +20,7 @@ use super::turns::{HistoryControls, Prompt, TurnInput};
 use super::ServerRequests;
 use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
 use crate::providers::{apply_updates, say, UsageAcc};
+use crate::session::conversation::tests::{cannot_be_read, is_away};
 use crate::session::conversation::{
     turn_end, CodexFile, ConversationItem, FileReader, History, Settled, Step, MISSING,
 };
@@ -440,7 +441,7 @@ impl Rollouts {
                 zeros[random.below(had.len())..].fill(0);
                 std::fs::write(&path, zeros).unwrap();
             }
-            1 => std::os::unix::fs::symlink(&path, &path).unwrap(),
+            1 => cannot_be_read(&path),
             nth => {
                 let to = random.below(had.len());
                 let line = had[..to].iter().rposition(|byte| *byte == b'\n');
@@ -455,7 +456,7 @@ impl Rollouts {
 
     fn is_mended(&mut self) {
         if let Some((path, had)) = self.spoiled.take() {
-            let _ = std::fs::remove_file(&path);
+            is_away(&path);
             std::fs::write(&path, had).unwrap();
             // The clock of a file system may be a coarse one.
             let file = std::fs::File::options().write(true).open(&path).unwrap();
