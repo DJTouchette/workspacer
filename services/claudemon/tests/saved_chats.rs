@@ -9,7 +9,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use claudemon::daemon::embedded::{EmbeddedDaemon, Options};
@@ -65,6 +65,8 @@ fn shim() -> Option<PathBuf> {
 struct Engine {
     /// `None` for one inside this process.
     process: Option<Child>,
+    /// What it logs, and those before it.
+    log: PathBuf,
     base: String,
     http: reqwest::Client,
 }
@@ -75,18 +77,24 @@ impl Drop for Engine {
             let _ = process.kill();
             let _ = process.wait();
         }
+        if std::thread::panicking() {
+            let log = std::fs::read(&self.log).unwrap_or_default();
+            eprintln!("{}", String::from_utf8_lossy(&log));
+        }
     }
 }
 
 impl Engine {
     async fn start(home: &Path, shim: &Path) -> Engine {
-        let port = || {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap().port().to_string()
-        };
-        let api = port();
+        let log = home.join("engine.log");
+        let before = std::fs::read(&log).map_or(0, |log| log.len());
+        let file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&log);
+        let file = file.unwrap();
         let process = Command::new(env!("CARGO_BIN_EXE_claudemon"))
-            .args(["serve", "--hook-port", &port(), "--api-port", &api])
+            .args(["serve", "--hook-port", "0", "--api-port", "0"])
             .arg("--db-path")
             .arg(home.join("data/state.db"))
             .env("HOME", home)
@@ -95,15 +103,30 @@ impl Engine {
             // Nothing here may start this machine's `claude` or use its sign-in.
             .env(claudemon::session::account_usage::POLL_ON_BOOT_ENV, "0")
             .env("WKS_CLAUDE_BIN", home.join("no-claude"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .env("RUST_LOG", "claudemon=debug")
+            .env("NO_COLOR", "1")
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
             .spawn()
             .unwrap();
-        let engine = Engine {
+        let mut engine = Engine {
             process: Some(process),
-            base: format!("http://127.0.0.1:{api}"),
+            log,
+            base: String::new(),
             http: reqwest::Client::new(),
         };
+        // A port picked here could be another's by the time the engine asks.
+        let address = std::cell::OnceCell::new();
+        engine
+            .until("it listens", async |e| {
+                let log = std::fs::read(&e.log).unwrap();
+                let log = String::from_utf8_lossy(&log[before..]).into_owned();
+                let said = log.split_once("api_addr=");
+                let said = said.and_then(|(_, rest)| rest.split_once('\n'));
+                said.is_some_and(|(at, _)| address.set(at.to_owned()).is_ok())
+            })
+            .await;
+        engine.base = format!("http://{}", address.into_inner().unwrap());
         engine
             .until("it answers", async |e| {
                 let reply = e.http.get(format!("{}/health", e.base)).send().await;
@@ -175,6 +198,14 @@ impl Engine {
     /// The chat as a client reads it: who said what, and the tool calls by
     /// their number in it.
     async fn chat(&self) -> Vec<(String, String)> {
+        // Said of an agent that takes longer than ten seconds, as any does on
+        // a machine that is busy enough.
+        let mut chat = self.chat_with_all_notices().await;
+        chat.retain(|item| !item.1.contains(SLOW));
+        chat
+    }
+
+    async fn chat_with_all_notices(&self) -> Vec<(String, String)> {
         let reply = self.get(&format!("/sessions/{SESSION}/conversation")).await;
         let items = reply["items"].as_array().cloned().unwrap_or_default();
         let calls: Vec<&Value> = items
@@ -342,7 +373,7 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     std::env::set_var("HOME", home);
     std::env::set_var(claudemon::agent_shim::BIN_ENV, shim);
     std::env::remove_var(claudemon::agent_shim::MODE_ENV);
-    let start = async || {
+    let begin = || {
         let config = ServeConfig {
             host: "127.0.0.1".into(),
             hook_port: 0,
@@ -352,10 +383,14 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
         let options = Options {
             usage_poll_on_boot: Some(false),
         };
-        let mut daemon = EmbeddedDaemon::start_with_options(config, options).unwrap();
+        EmbeddedDaemon::start_with_options(config, options).unwrap()
+    };
+    let start = async || {
+        let mut daemon = begin();
         let ready = daemon.ready().await.unwrap();
         let engine = Engine {
             process: None,
+            log: PathBuf::new(),
             base: format!("http://{}", ready.api_addr),
             http: reqwest::Client::new(),
         };
@@ -371,6 +406,12 @@ async fn a_chat_survives_the_app_restarting_and_closing() {
     // Waits for the turn to end, and so for the next engine.
     sends(&engine, "and again").await;
     claudemon::agent_shim::set_detach_on_shutdown(true);
+    daemon.shutdown().await.unwrap();
+
+    // A start that is given up leaves it at work too.
+    let daemon = begin();
+    claudemon::agent_shim::set_detach_on_shutdown(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
     daemon.shutdown().await.unwrap();
 
     let (daemon, engine) = start().await;
@@ -617,6 +658,38 @@ async fn an_opencode_that_forgot_says_so_in_the_chat() {
     engine.stop().await;
 }
 
+/// A server that answers nothing holds up its own session only: the engine is
+/// up, the chat is whole as far as it is saved, and the agent still at work.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_starts_while_an_opencode_does_not_answer() {
+    let Some((shim, tmp)) = agents() else { return };
+    let (home, agent) = (tmp.path(), ("opencode", None));
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "call_1 bash").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let half = engine.chat().await;
+    engine.kill();
+
+    std::fs::write(home.join("hangs"), "").unwrap();
+    let began = Instant::now();
+    let engine = Engine::start(home, &shim).await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(15), "up after {took:?}");
+    assert_eq!(engine.mode().await, "responding");
+    assert_eq!(engine.chat().await[..half.len()], half);
+
+    // Its turn ends before it answers again.
+    std::fs::remove_file(home.join("hold")).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    std::fs::remove_file(home.join("hangs")).unwrap();
+    shows(&engine, &format!("t1-b{HALF} ")).await;
+    engine.at_its_prompt().await;
+    assert_eq!(engine.chat().await, turn_of(agent, 1));
+    engine.stop().await;
+}
+
 /// Home, shim and agents for one test, or nothing where they cannot run.
 fn agents() -> Option<(PathBuf, tempfile::TempDir)> {
     let python = Command::new("python3").arg("--version").output();
@@ -642,6 +715,7 @@ fn all_die(home: &Path) {
     }
 }
 
+const SLOW: &str = "is still starting";
 const CUT_OFF: &str = "The agent was cut off here: it stopped together with Workspacer.";
 
 /// The agent goes on without the engine, and then everything stops: the next
@@ -662,8 +736,8 @@ async fn a_power_cut(agent: Agent) {
     all_die(home);
     std::fs::remove_file(home.join("hold")).unwrap();
 
+    // At once: a session that starts again finds all of it there.
     let engine = Engine::start(home, &shim).await;
-    shows(&engine, CUT_OFF).await;
     let mut chat = engine.chat().await;
     assert_eq!(chat.pop(), Some(of("assistant_text", CUT_OFF)));
     said.extend(turn_of(agent, 2));
@@ -910,6 +984,29 @@ async fn messages_while_it_starts(agent: Agent) {
     assert_eq!(turns_run(home), 2);
 }
 
+/// Nobody reads the file of a stopped Pi again, so it stops once that is saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_terminal_that_stops_leaves_all_it_said_in_the_saved_chat() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(("pi", None), home, false, "please 1").await;
+    shows(&engine, "call_1 bash").await;
+    // A disk that is busy for a moment.
+    let busy = rusqlite::Connection::open(home.join("data/chats.db")).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    shows(&engine, "t1-b1 ").await;
+    let free = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        drop(busy);
+    });
+    engine.stop().await;
+    engine.kill();
+    free.await.unwrap();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(engine.chat().await, turn_of(("pi", None), 1));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_for_an_opencode_that_starts_are_not_lost() {
     messages_while_it_starts(("opencode", None)).await;
@@ -976,6 +1073,10 @@ async fn waiting_at_a_stop(agent: Agent) {
     engine
         .until("it is at work", async |_| turns_run(home) == 1)
         .await;
+    // Pi's terminal writes its file at the end of what it says.
+    if agent != ("pi", None) {
+        shows(&engine, "t1-a1 ").await;
+    }
     sends(&engine, "please 2").await;
     sends(&engine, "please 3").await;
     // At once: the driver may not have come to them.
@@ -1011,16 +1112,28 @@ async fn what_waits_for_a_stopped_copilot_is_told() {
 }
 
 /// Nothing of turns 1 and 2 comes after the message that the session was
-/// resumed with.
+/// resumed with, except where the agent took so long to start that the message
+/// is shown before anybody could know of the rest.
 async fn goes_on_behind_them(engine: &Engine, agent: Agent, home: &Path) {
     engine.launch(agent, home, true, "please 3").await;
     shows(engine, &format!("t3-b{HALF} ")).await;
     engine.at_its_prompt().await;
     let chat = engine.chat().await;
+    let shown_early = engine.chat_with_all_notices().await;
+    if shown_early.iter().any(|item| item.1.contains(SLOW)) {
+        let all: Vec<_> = (1..4).flat_map(|n| turn_of(agent, n)).collect();
+        assert_eq!(sorted_out(&chat), sorted_out(&all));
+        return;
+    }
     let third = of("user_message", "please 3");
     let at = chat.iter().position(|item| *item == third).unwrap();
     let both: Vec<_> = (1..3).flat_map(|n| turn_of(agent, n)).collect();
-    assert_eq!(sorted_out(&chat[..at]), sorted_out(&both));
+    assert_eq!(
+        sorted_out(&chat[..at]),
+        sorted_out(&both),
+        "then {:?}",
+        &chat[at..]
+    );
     let last = turn_of(agent, 3);
     assert_eq!(sorted_out(&chat[at..]), sorted_out(&last));
 }
@@ -1040,7 +1153,18 @@ async fn a_message_to_a_resumed_opencode_comes_after_what_the_chat_missed() {
     engine.kill();
     std::fs::remove_file(home.join("hold")).unwrap();
     // It ends the turn alone.
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    let ended = format!("t2-b{HALF} ");
+    let told = |file: std::fs::DirEntry| {
+        std::fs::read_to_string(file.path()).is_ok_and(|chat| chat.contains(&ended))
+    };
+    let kept = || std::fs::read_dir(home.join("opencode")).unwrap().flatten();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !kept().any(told) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the turn ends");
     all_die(home);
     let engine = Engine::start(home, &shim).await;
     goes_on_behind_them(&engine, agent, home).await;
@@ -1083,4 +1207,90 @@ async fn a_message_to_a_resumed_pi_terminal_comes_after_its_file() {
     let engine = Engine::start(home, &shim).await;
     goes_on_behind_them(&engine, agent, home).await;
     engine.stop().await;
+}
+
+/// Announces a call without its input, and dies there when asked to; else it
+/// says what it runs and ends the turn once there is a file `go`.
+const CALLER: &str = r#"#!/bin/sh
+up() {
+  printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":%s}}\n' "$1"
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      up '{"sessionUpdate":"tool_call","toolCallId":"c","title":"bash"}'
+      up '{"sessionUpdate":"usage_update","used":77,"size":100}'
+      case "$line" in *die*) sleep 0.3; exit 3 ;; esac
+      while [ ! -e go ]; do sleep 0.05; done
+      up '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawInput":{"command":"ls"}}'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_input_does_not_come_is_in_the_chat_however_it_ends() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    for asked in ["die", "work"] {
+        let tmp = home_with(CALLER);
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        engine.spawn(home, false, Some(asked)).await;
+        if asked == "work" {
+            // What the agent sent after the call has been read.
+            engine
+                .until("it calls", async |e| {
+                    let row = e.get(&format!("/sessions/{SESSION}")).await;
+                    row["status_line"]["context_used_pct"] == 77.0
+                })
+                .await;
+            engine.stop().await;
+        }
+        engine
+            .until("it stops", async |e| e.mode().await == "stopped")
+            .await;
+        let call = of("tool_use", "call_1 bash");
+        assert_eq!(engine.chat().await[1], call, "{asked}");
+        engine.kill();
+        let engine = Engine::start(home, &shim).await;
+        assert_eq!(engine.chat().await[1], call, "{asked}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_shows_while_it_runs_and_gets_its_input_from_the_next_engine() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    let tmp = home_with(CALLER);
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.spawn(home, false, Some("work")).await;
+    shows(&engine, "call_1 bash").await;
+    assert_eq!(engine.mode().await, "responding");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    engine.kill();
+    std::fs::write(home.join("go"), "").unwrap();
+    let mut engine = Engine::start(home, &shim).await;
+    engine.at_its_prompt().await;
+    for _ in 0..2 {
+        let path = format!("/sessions/{SESSION}/conversation");
+        let items = engine.get(&path).await["items"].take();
+        let items = items.as_array().unwrap().clone();
+        let kinds: Vec<_> = items.iter().map(|item| item["kind"].clone()).collect();
+        assert_eq!(kinds, ["user_message", "tool_use", "tool_result"]);
+        assert_eq!(items[1]["input"], json!({ "command": "ls" }));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        engine.kill();
+        engine = Engine::start(home, &shim).await;
+    }
 }

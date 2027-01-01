@@ -354,6 +354,20 @@ impl Claudemon {
         spawned_id(resp, "spawn-managed")
     }
 
+    /// Start a stopped managed session again, as what it was.
+    pub async fn resume_managed(
+        &self,
+        provider: &str,
+        cwd: &str,
+        session_id: &str,
+    ) -> Result<SessionId> {
+        let body = json!({
+            "provider": provider, "cwd": cwd, "resume": session_id, "session_id": session_id,
+        });
+        let resp = self.post_json("/sessions/spawn-managed", &body).await?;
+        spawned_id(resp, "spawn-managed")
+    }
+
     /// Spawn a Claude session on the **stream** transport — claudemon's headless
     /// stream-json adapter (`POST /sessions/spawn-managed` with
     /// `provider: "claude"`). Returns the assigned session id.

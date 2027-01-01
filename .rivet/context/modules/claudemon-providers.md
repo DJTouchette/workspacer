@@ -590,6 +590,8 @@ The driver uses one prompt channel (`register_managed_prompt`, `ManagedPrompt
 and never parks. Driver notices are `AssistantNotice` (`assistant_text` +
 `notice:true`). Any client that coalesces streamed assistant text MUST NOT merge
 an item carrying `questions`/`async`/`notice`, and must not append later deltas to it.
+A reader that asks what the agent said last skips items with `notice:true`: they are
+Workspacer's words, not the agent's.
 The desktop applier marks such a turn `sealed`. Codex's desktop answers async questions
 as ordinary input in this envelope:
 `<send_user_message_question_reply>[{"questionItemId","question","answer"}]</send_user_message_question_reply>`
@@ -1016,7 +1018,11 @@ Behaviour worth knowing before changing the driver:
 - Stopping a turn sends the `session/cancel` notification and answers any
   parked approval with `{outcome:{outcome:"cancelled"}}`; `Delivery::Now`
   during an approval goes through the same `cancel_turn` and resolves the card.
-- `refusal`, `max_tokens` and `max_turn_requests` stop reasons become notices.
+- `refusal`, `max_tokens` and `max_turn_requests` stop reasons become `CutShort`: a notice, and
+  a `last_turn` that `failed` with the same words. Claude (`stop_reason` of the result) does the same
+  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode do not say it: both may go on
+  after such a stop (Pi compacts and retries, OpenCode's step can have a tool call). Copilot's JSON
+  output (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.
 - `probe_session` is the short-lived handshake behind `/providers/*/models`.

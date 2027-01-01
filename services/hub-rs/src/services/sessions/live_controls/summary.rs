@@ -80,6 +80,9 @@ pub(super) fn tail(items: &[Value], budget: usize) -> (String, bool) {
             "user_message" if !text.trim().is_empty() => {
                 format!("User:\n{}\n", clip(text.trim(), TEXT_CHARS))
             }
+            "assistant_text" if item["notice"] == true => {
+                format!("Workspacer noted:\n{}\n", clip(text.trim(), TEXT_CHARS))
+            }
             "assistant_text" if !text.trim().is_empty() => {
                 let cap = if last_assistant {
                     LAST_ASSISTANT_CHARS
@@ -592,8 +595,9 @@ mod tests {
                 json!({"kind":"assistant_text","text":format!("reply {n} {}", "y".repeat(5_000))}),
             );
         }
+        long.push(json!({"kind":"assistant_text","text":"Pi stopped.","notice":true}));
         let (text, omitted) = tail(&long, TAIL_CHARS);
-        assert!(omitted);
+        assert!(omitted && text.ends_with("Workspacer noted:\nPi stopped.\n"));
         assert!(text.chars().count() <= TAIL_CHARS);
         assert!(text.contains("reply 1999") && !text.contains("request 0 "));
         // The newest reply keeps more than an older one.

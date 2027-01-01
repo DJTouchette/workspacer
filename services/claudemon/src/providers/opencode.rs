@@ -1091,9 +1091,14 @@ async fn run_session(
     let mut outbox = Outbox::default();
 
     let running = reattached.is_some();
+    // At work when the last engine went, and so until the server says else.
+    let was_working = store.get(session_id).is_some_and(|s| s.turn_continues);
+    if running && was_working {
+        note_user_send(store, session_id, &mut cur_mode);
+    }
     let mut left = Vec::new();
     let mut left_by_the_last = false;
-    let mut replayed = None;
+    let (mut replayed, mut shows_left) = (None, None);
     let mut attach = None;
     let mut child = match reattached {
         Some(r) => {
@@ -1103,6 +1108,8 @@ async fn run_session(
             if record.oc_id.is_some() {
                 attach = Some(r.attach);
                 replayed = Some(r.replayed);
+            } else {
+                shows_left = Some(r.replayed);
             }
             r.server
         }
@@ -1142,6 +1149,8 @@ async fn run_session(
         super::say(conv, session_id, notice);
         child.update_record(session_id, &record);
     }
+    // The chat has what this engine was left.
+    drop(shows_left);
 
     let joined = {
         let joining = join(&client, &base, earlier.as_deref(), record.oc_id.is_some());
@@ -1161,6 +1170,8 @@ async fn run_session(
                 msg = rx.recv() => match msg {
                     Some(text) => {
                         held.0.push(outbox.take_in(text));
+                        // On the record first: one that is shown is not lost.
+                        record.keep(session_id, &child, &outbox);
                         if earlier.is_none() || is_slow {
                             held.show(conv, session_id);
                         }
@@ -1292,6 +1303,7 @@ async fn run_session(
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(String, Result<(), String>)>();
 
     // What the chat missed, asked for now that the stream tells the rest.
+    let mut works = false;
     if !is_new {
         let now = ServerNow::ask(&client, &base, &oc_id).await;
         if now.messages.iter().any(|m| m["info"]["role"] == "user") {
@@ -1311,6 +1323,7 @@ async fn run_session(
         for id in held.show(conv, session_id) {
             taken.sent(&id);
         }
+        works = now.busy;
         if now.busy {
             set_mode(
                 store,
@@ -1338,6 +1351,10 @@ async fn run_session(
                 }
             }
         }
+    }
+    if running && was_working && !works && outbox.waiting().is_empty() {
+        let over = vec![AgentUpdate::Idle];
+        apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
     }
     if let Some(replayed) = replayed {
         let _ = replayed.send(());
@@ -1676,6 +1693,19 @@ struct Reattached {
     replayed: tokio::sync::oneshot::Sender<()>,
 }
 
+/// A free loopback port. The server takes a second to bind it, and any program
+/// that connects somewhere meanwhile may be given one of the range systems
+/// hand out (from 32768 or 49152), so it is one below that.
+fn free_port() -> std::io::Result<u16> {
+    let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port));
+    let some = || 20_000 + (uuid::Uuid::new_v4().as_u128() % 12_000) as u16;
+    let mut tries = std::iter::repeat_with(some).take(20);
+    match tries.find(|port| bind(*port).is_ok()) {
+        Some(port) => Ok(port),
+        None => Ok(bind(0)?.local_addr()?.port()),
+    }
+}
+
 /// Write the MCP registrations and start `opencode serve` on a free port:
 /// under an agent shim when shims are on (its record carries the port).
 async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Result<Serve> {
@@ -1711,13 +1741,8 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
         write_opencode_mcp(cwd, &mcp_servers);
     }
 
-    // Pick a free loopback port for this server instance (each managed session
-    // gets its own `opencode serve`).
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .context("reserving a port for opencode serve")?;
-        listener.local_addr()?.port()
-    };
+    // Each managed session gets its own `opencode serve`.
+    let port = free_port().context("reserving a port for opencode serve")?;
 
     let mut command = Command::new(bin);
     command
@@ -1786,6 +1811,8 @@ pub fn reattach_session(
             super::save_chat(&conv, &session_id).await;
             found.discard();
             conv.forget(&session_id);
+            // Whoever reads these waits for that.
+            drop(store);
         });
         return done;
     }

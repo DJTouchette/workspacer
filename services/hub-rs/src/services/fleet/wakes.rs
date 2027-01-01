@@ -1597,7 +1597,8 @@ fn final_turn(result: Result<Value>) -> (Option<String>, String) {
                     None => format!("#{messages}"),
                 });
             }
-            "assistant_text" => reply = text(item, "text").into(),
+            // Workspacer's notices are not the agent's words.
+            "assistant_text" if item["notice"] != true => reply = text(item, "text").into(),
             _ => (),
         }
     }
@@ -1724,7 +1725,8 @@ mod remote_tests {
             Arc::new(|_| {
                 Box::pin(async {
                     Ok(
-                        json!({"items":[{"kind":"user_message","text":"task"},{"kind":"assistant_text","text":"done"}]}),
+                        json!({"items":[{"kind":"user_message","text":"task"},{"kind":"assistant_text","text":"done"},
+                            {"kind":"assistant_text","text":"Pi stopped.","notice":true}]}),
                     )
                 })
             }),

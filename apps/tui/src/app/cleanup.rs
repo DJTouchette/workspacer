@@ -27,6 +27,20 @@ impl App {
         self.open_sessions.as_ref().and_then(|o| o.cleanup_offer())
     }
 
+    /// Why the hub's engine cannot save chats: told until it was read, and
+    /// again when the reason is another or comes back.
+    pub fn chats_problem(&self) -> Option<&str> {
+        let why = self.open_sessions.as_ref()?.chats_problem.as_str();
+        (!why.is_empty() && why != self.chats_read).then_some(why)
+    }
+
+    /// `<leader> k`.
+    pub(in crate::app) fn chats_problem_read(&mut self) {
+        if let Some(why) = self.chats_problem().map(str::to_owned) {
+            self.chats_read = why;
+        }
+    }
+
     /// The ids the last cleanup hid, while its Undo is still offered.
     pub fn cleanup_undo(&self) -> Option<&[String]> {
         self.cleanup_undo
