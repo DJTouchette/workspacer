@@ -520,6 +520,8 @@ impl Controls {
         }
         linked::cut(&mut reply, search_limit(&params));
         let name = self.namer();
+        let records = self.lifecycle.as_ref().map(|l| l.records());
+        let records = records.unwrap_or_default();
         for hit in reply["results"].as_array_mut().into_iter().flatten() {
             let (Some(id), cwd) = (
                 hit["session_id"].as_str().map(str::to_owned),
@@ -527,6 +529,15 @@ impl Controls {
             ) else {
                 continue;
             };
+            // The task another agent gave it.
+            let is_opening = hit
+                .as_object_mut()
+                .is_some_and(|hit| hit.remove("opening").is_some());
+            if is_opening && { records.get(&id) }
+                .is_some_and(|r| r.metadata["taskedBy"].is_string())
+            {
+                hit["kind"] = "assistant".into();
+            }
             let named = name(&id, &cwd);
             if !named.is_empty() {
                 hit["title"] = named.into();

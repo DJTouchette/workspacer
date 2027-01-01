@@ -44,7 +44,7 @@ use super::{number, owner, ChatDb, Writer};
 
 /// Counted up when [`fold`], [`pieces`] or what somebody said (`said`) changes:
 /// a chat indexed by another version is indexed anew.
-const FORMAT: i64 = 2;
+const FORMAT: i64 = 3;
 /// How much of what was said one part holds, about.
 pub const PART_BYTES: usize = 128 * 1024;
 /// This many messages are a part, however short they are: a search reads the
@@ -575,6 +575,29 @@ impl Reader {
     }
 }
 
+#[cfg(test)]
+impl Reader {
+    /// The ids the index has of messages that are not there any more.
+    pub fn of_nothing(&self) -> Vec<u64> {
+        let now = self.conn.unchecked_transaction().unwrap();
+        let sql = "SELECT chat, first, items FROM search_index";
+        let mut rows = now.prepare(sql).unwrap();
+        let mut rows = rows.query([]).unwrap();
+        let mut indexed = HashSet::new();
+        while let Some(row) = rows.next().unwrap() {
+            let (chat, first): (i64, i64) = (row.get(0).unwrap(), row.get(1).unwrap());
+            let (items, mut ids): (Vec<u8>, _) = (row.get(2).unwrap(), Vec::new());
+            messages_of(first as u64, &items, None, &mut ids).unwrap();
+            indexed.extend(ids.into_iter().map(|id| (chat, id)));
+        }
+        let mut there = now
+            .prepare("SELECT 1 FROM items WHERE chat = ?1 AND id = ?2")
+            .unwrap();
+        indexed.retain(|(chat, id)| !there.exists(params![chat, number(*id)]).unwrap());
+        indexed.into_iter().map(|(_, id)| id).collect()
+    }
+}
+
 /// As SQLite says it ([`super::is_damage`]).
 fn damaged() -> rusqlite::Error {
     let why = "a row of the search index does not end where it should";
@@ -713,6 +736,14 @@ impl Snapshot<'_> {
             said_item,
         )?;
         Ok(items.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether nothing was asked in `chat` before the item `id`.
+    pub fn is_first(&self, chat: i64, id: u64) -> Result<bool> {
+        let mut earlier = self.0.prepare_cached(
+            "SELECT 1 FROM items WHERE chat = ?1 AND id < ?2 AND kind = 'user_message'",
+        )?;
+        Ok(!earlier.exists(params![chat, number(id)])?)
     }
 
     pub fn item(&self, chat: &Searched, id: u64) -> Result<Option<SaidItem>> {

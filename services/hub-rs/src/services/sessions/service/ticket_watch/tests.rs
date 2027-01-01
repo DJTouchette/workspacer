@@ -763,6 +763,7 @@ fn shared_ticket_update_contract() {
         let text = news.message(part("key"), part("title"), part("url"));
         assert_eq!(text, part("expected"), "{}", part("name"));
         assert!(!workspacer_kernel::user_request::is_user_request(&text));
+        assert!(workspacer_kernel::user_request::is_generated(&text));
     }
 }
 

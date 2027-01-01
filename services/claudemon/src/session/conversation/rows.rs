@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde_json::Value;
+use workspacer_kernel::user_request::is_only_tags;
 
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::transcript::{blocks, flatten_tool_result, Block};
@@ -28,17 +29,14 @@ use super::ConversationItem;
 /// catches the command-shaped tags it didn't recognize (e.g. a stray
 /// `<command-message>`-only row, `<local-command-caveat>`).
 fn is_injected_meta(text: &str) -> bool {
-    const TAGS: [&str; 5] = [
-        "<task-notification",
-        "<system-reminder",
-        "<local-command",
-        "<command-name",
-        "<command-message",
-    ];
-    let t = text.trim();
     // One the user typed goes on after it.
-    let closed = |tag: &str| t.ends_with('>') && t.contains(&format!("</{}", &tag[1..]));
-    TAGS.iter().any(|tag| t.starts_with(tag) && closed(tag))
+    is_only_tags(text, |tag| {
+        ["task-notification", "system-reminder"].contains(&tag) || is_command_tag(tag)
+    })
+}
+
+fn is_command_tag(tag: &str) -> bool {
+    tag.starts_with("command-") || tag.starts_with("local-command-") || tag == "skill-format"
 }
 
 /// Extract the inner text of the first `<tag>…</tag>` pair, if present.
@@ -88,8 +86,7 @@ fn strip_ansi(s: &str) -> String {
 /// Returns an empty vec when the text has no command markers.
 fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationItem> {
     let mut out = Vec::new();
-    let begins = |tag: &str| text.trim_start().starts_with(tag);
-    if !begins("<command-") && !begins("<local-command-") {
+    if !is_only_tags(text, is_command_tag) {
         return out;
     }
     if let Some(name) = tag_content(text, "command-name") {

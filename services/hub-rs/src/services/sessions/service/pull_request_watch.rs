@@ -800,6 +800,7 @@ mod tests {
             let text = news.message(&link, &threads, &logs);
             assert_eq!(text, case["expected"].as_str().unwrap(), "{}", case["name"]);
             assert!(!workspacer_kernel::user_request::is_user_request(&text));
+            assert!(workspacer_kernel::user_request::is_generated(&text));
         }
     }
 

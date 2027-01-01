@@ -23,7 +23,7 @@ use serde::Serialize;
 use workspacer_kernel::agent_message::agent_message;
 use workspacer_kernel::hub_blocks;
 use workspacer_kernel::search_text::{fold, rank, Words, BEST_MATCH};
-use workspacer_kernel::user_request::is_user_request;
+use workspacer_kernel::user_request::is_generated;
 
 use super::decisions;
 use super::saving::Saver;
@@ -57,15 +57,12 @@ const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 pub(crate) fn said(item: &ConversationItem) -> Option<(&'static str, String)> {
     let (who, text) = match item {
         ConversationItem::UserMessage { text, .. } => {
-            let text = hub_blocks::user_words(text);
+            let text = hub_blocks::strip_hub_blocks(text).unwrap_or(text);
             match agent_message(text) {
                 Some(message) => ("assistant", message.text.to_owned()),
-                // A command typed in Claude's terminal is theirs, though no
-                // request.
-                None if is_user_request(text) || text.starts_with("<bash-input") => {
-                    ("user", text.to_owned())
-                }
-                None => return None,
+                // A command typed in Claude's terminal is theirs.
+                None if is_generated(text) && !text.starts_with("<bash-input") => return None,
+                None => ("user", text.to_owned()),
             }
         }
         ConversationItem::AssistantText { text, .. }
@@ -106,6 +103,10 @@ pub struct Hit {
     /// The last one shown of its chat, where more messages say it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
+    /// Nothing was asked in the chat before it. An agent may have started the
+    /// session with it, which the Hub knows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opening: bool,
     /// Where the search goes on after it, for who does not show all of a page.
     pub cursor: String,
     #[serde(skip)]
@@ -286,13 +287,15 @@ impl Looking<'_> {
         let hit = Hit {
             session_id: session.to_owned(),
             agent_id: (!agent.is_empty()).then(|| agent.to_owned()),
-            kind,
+            // Only the agent that started a subagent asks it for anything.
+            kind: if agent.is_empty() { kind } else { "assistant" },
             snippet: self.words.snippet(&text),
             timestamp: message.at,
             item: message.id,
             seq: message.seq,
             rank: rank(quality, (self.now - at) / DAY_MS),
             more: false,
+            opening: false,
             cursor: String::new(),
             chat: message.chat,
         };
@@ -496,6 +499,10 @@ fn search(
     let mut hits = unwritten;
     hits.append(&mut found.hits);
     (found.hits, found.next) = from.page(end, hits, limit);
+    for hit in &mut found.hits {
+        hit.opening |=
+            hit.kind == "user" && hit.chat != 0 && snapshot.is_first(hit.chat, hit.item)?;
+    }
     found.from = Some(from);
     Ok(found)
 }
@@ -551,6 +558,7 @@ impl ConversationStore {
         for log in self.logs.iter() {
             // Copied, so that nobody who has something to say waits.
             let (key, messages) = (log.key().clone(), log.said_unwritten());
+            let opening = log.first_asked();
             drop(log);
             let mut best = Best::default();
             for (id, seq, item) in messages.into_iter().rev() {
@@ -568,13 +576,27 @@ impl ConversationStore {
                     break;
                 }
             }
-            hits.append(&mut best.hits());
+            let mut found = best.hits();
+            for hit in &mut found {
+                hit.opening = Some(hit.item) == opening;
+            }
+            hits.append(&mut found);
         }
         hits
     }
 }
 
 impl TailLog {
+    /// The first message to the agent, if it is not only in the store.
+    fn first_asked(&self) -> Option<u64> {
+        let has_all = { self.saved.as_ref() }.is_none_or(|saved| saved.older.is_none());
+        let asks = |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { .. });
+        let first = has_all
+            .then(|| self.items.iter().position(asks))
+            .flatten()?;
+        Some(self.item_ids[first])
+    }
+
     /// What was said and is not in the store.
     fn said_unwritten(&self) -> Vec<(u64, u64, ConversationItem)> {
         let from = self

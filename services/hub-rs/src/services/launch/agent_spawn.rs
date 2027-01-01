@@ -1052,6 +1052,7 @@ impl SpawnCoordinator {
                     "parentSessionId",
                     previous.metadata["parentSessionId"].clone(),
                 ),
+                ("taskedBy", previous.metadata["taskedBy"].clone()),
                 ("manager", previous.metadata["isWakeTarget"].clone()),
                 ("resultSchema", previous.metadata["resultSchema"].clone()),
             ] {

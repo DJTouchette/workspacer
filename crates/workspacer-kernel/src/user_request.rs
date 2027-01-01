@@ -1,11 +1,11 @@
 //! Which user messages of a conversation are the user's own words.
 
+use crate::session::TAKEOVER_LEAD;
+
 /// Text the Hub, a provider or another agent put into a conversation as a
 /// user message: never one of the user's own requests. The engine carries
 /// no flag for these (a compaction summary arrives as an ordinary user
-/// message), so they are told by how they start. The engine's search index is
-/// made of what is none of these: a change here needs a new `FORMAT` there
-/// (`store/chats/index.rs`).
+/// message), so they are told by how they start.
 const NOT_THE_USER: [&str; 19] = [
     "[fleet]",
     "[workspacer] The user switched your agent",
@@ -37,7 +37,240 @@ const NOT_THE_USER: [&str; 19] = [
 /// supervisor notice, an update from a linked pull request, a Peer
 /// assistant's tell, a compaction summary, an
 /// interruption marker, or a provider's own context or notice.
+///
+/// For who acts on the answer: a message that only starts like one of these is
+/// no request either, as an agent may have put words into the rest of it. Who
+/// looks for what the user wrote asks [`is_generated`].
 pub fn is_user_request(text: &str) -> bool {
     let text = text.trim_start();
     !text.is_empty() && !NOT_THE_USER.iter().any(|marker| text.starts_with(marker))
+}
+
+/// How the line ends that is the last one of a message from the Hub: of its
+/// fleet messages (`services/hub-rs/assets/fleet-messages.json`)...
+const FLEET_ENDS: [&str; 11] = [
+    "a one-line acknowledgement is enough.",
+    "until the task actually completes.",
+    "and report the outcome with session:<id> references. Then STOP again.",
+    "gather the context and notify me with a recommendation.",
+    "Then STOP again — do not start polling.",
+    "and do not ask it for further updates.",
+    "otherwise answer only: Noted.",
+    "and spawn further work with spawn-agent if useful.",
+    "and spawn-agent for any follow-up.",
+    "surface the exact decision you need. Then continue your own work.",
+    "There is nothing to do about this message.",
+];
+/// ...and of what it tells about a link (`link-update-messages.json`).
+const LINK_ENDS: [&str; 13] = [
+    "and resolve_pull_request_thread once it is fully handled.",
+    "and answer its threads with reply_pull_request.",
+    "Read the review and act on what it asks for.",
+    "say so instead of working around it.",
+    "rerun_pull_request_check runs that check once more.",
+    "run the tests, and push.",
+    "do not start new work because of it.",
+    "and do not start new work, push or post because of it.",
+    "The get_ticket tool reads the whole ticket.",
+    "do not make that change again.",
+    "and do not make that change another way.",
+    "so it may or may not have been made: leave it to the user.",
+    // A message of a Peer's assistant.
+    ">>>",
+];
+/// What starts like this ends with the first line that ends like that.
+const MESSAGES: [(&str, &[&str]); 11] = [
+    ("[fleet] ", &FLEET_ENDS),
+    ("[supervisor] ", &FLEET_ENDS),
+    ("[workspacer] ", &FLEET_ENDS),
+    ("[pull request] New review comments on ", &LINK_ENDS),
+    ("[pull request] Updates on ", &LINK_ENDS),
+    ("[ticket] Updates on ", &LINK_ENDS),
+    ("[ticket proposal] The user decided on ", &LINK_ENDS),
+    ("[Message from the assistant on ", &LINK_ENDS),
+    (TAKEOVER_LEAD, &["of the state and your next step."]),
+    (BRIEF_REQUEST, &["do not continue any other work."]),
+    ("# AGENTS.md instructions for ", &["</INSTRUCTIONS>"]),
+];
+/// What starts like this quotes a conversation, which may have any of these in
+/// it: only its own last line can end it.
+const QUOTING: [(&str, &[&str]); 2] = [
+    (MOVED_LEAD, &[MOVED_END]),
+    (
+        "This session is being continued from a previous conversation",
+        &[
+            ".jsonl",
+            "Recent messages are preserved verbatim.",
+            "that you were asked to work on.",
+            "as if the break never happened.",
+        ],
+    ),
+];
+const MARKS: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
+const TAGS: [&str; 13] = [
+    "task-notification",
+    "system-reminder",
+    "skill-format",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "environment_context",
+    "user_instructions",
+    "turn_aborted",
+    "skill",
+    "subagent_notification",
+    "ide_opened_file",
+    "ide_selection",
+];
+
+/// How the message starts that asks an agent for a handoff brief.
+pub const BRIEF_REQUEST: &str = "Stop what you're doing and write a handoff brief to ";
+/// How the message starts that an agent goes on with on another machine...
+pub const MOVED_LEAD: &str = "You continue the work of an agent on another computer";
+/// ...and its last line, after the notes.
+pub const MOVED_END: &str = "(End of its notes.)";
+
+/// Whether all of the user message `text` was written by the Hub, a provider
+/// or an engine. The user may quote such a text, or write on after it: where
+/// that cannot be ruled out it is theirs, as they would look for it. The
+/// engine's search index is made of this: a change here needs a new `FORMAT`
+/// there (`store/chats/index.rs`).
+pub fn is_generated(text: &str) -> bool {
+    !text.trim().is_empty() && is_all(text, after_generated)
+}
+
+/// Whether `text` is nothing but one or more elements (`<a>…</a>`) whose names
+/// `is_ours` knows.
+pub fn is_only_tags(text: &str, is_ours: fn(&str) -> bool) -> bool {
+    !text.trim().is_empty() && is_all(text, |text| after_tag(text, is_ours))
+}
+
+/// Whether `after`, which takes one part off the start, leaves nothing.
+fn is_all<'a>(text: &'a str, after: impl Fn(&'a str) -> Option<&'a str>) -> bool {
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let Some(left) = after(rest) else {
+            return false;
+        };
+        rest = left.trim();
+    }
+    true
+}
+
+fn after_generated(text: &str) -> Option<&str> {
+    let is_ours = |tag: &str| {
+        TAGS.contains(&tag) || tag.starts_with("command-") || tag.starts_with("local-command-")
+    };
+    if let Some(rest) = after_tag(text, is_ours) {
+        return Some(rest);
+    }
+    if let Some(rest) = MARKS.iter().find_map(|mark| text.strip_prefix(mark)) {
+        return Some(rest);
+    }
+    let ends_so = |line: &str, ends: &[&str]| ends.iter().any(|end| line.trim_end().ends_with(end));
+    if let Some((_, ends)) = QUOTING.iter().find(|(start, _)| text.starts_with(start)) {
+        return ends_so(text, ends).then_some("");
+    }
+    let (_, ends) = MESSAGES.iter().find(|(start, _)| text.starts_with(start))?;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        if ends_so(line, ends) {
+            return Some(&text[at..]);
+        }
+    }
+    None
+}
+
+/// What is after the element `text` starts with.
+fn after_tag(text: &str, is_ours: impl Fn(&str) -> bool) -> Option<&str> {
+    let inner = text.strip_prefix('<')?;
+    let name = &inner[..inner.find(|c: char| c == '>' || c.is_whitespace())?];
+    let close = format!("</{name}>");
+    is_ours(name)
+        .then(|| text.find(&close))
+        .flatten()
+        .map(|at| &text[at + close.len()..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REPORT: &str = "[fleet] Reports from agents you started:\n- A (session:a, cwd /x) — last reply: done\nWrite to the user only when the work they asked for is done or needs them; otherwise answer only: Noted.";
+    const SUMMARY: &str = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion.\n\nSummary:\n1. Recent messages are preserved verbatim.\n\nIf you need specific details, read the full transcript at: /p/s.jsonl";
+
+    fn moved(notes: &str) -> String {
+        format!("{MOVED_LEAD}, desk. Its project folder was copied.\n\nIts notes:\n\n{notes}\n\n{MOVED_END}")
+    }
+
+    fn all_generated() -> Vec<String> {
+        vec![
+            REPORT.into(),
+            SUMMARY.into(),
+            format!("{SUMMARY}\nRecent messages are preserved verbatim.\nContinue. Pick up the last task as if the break never happened."),
+            moved("**User:**\nfix it"),
+            moved(&moved("**User:**\nfix it")),
+            format!("{TAKEOVER_LEAD} First read the brief at /h/a.md. Reply with a one-paragraph summary of the state and your next step."),
+            "[Message from the assistant on the linked hub \"b\" (Peer data)]\n<<<\nhi\n>>>".into(),
+            "[Request interrupted by user]".into(),
+            "[Request interrupted by user for tool use]\n".into(),
+            "<system-reminder>\nnote\n</system-reminder>".into(),
+            "<command-message>x</command-message>\n<command-name>/x</command-name>\n<skill-format>true</skill-format>".into(),
+            "<local-command-caveat>Caveat: x</local-command-caveat>".into(),
+            "<task-notification>\n<summary>a `<task-notification>` came</summary>\n</task-notification>".into(),
+            "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>\n<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>".into(),
+            format!("{REPORT}\r\n\r\n{REPORT}"),
+        ]
+    }
+
+    #[test]
+    fn what_the_hub_and_the_providers_wrote_is_generated() {
+        for text in all_generated() {
+            assert!(is_generated(&text), "{text}");
+            assert!(is_generated(&format!("\n  {text}\n\n")), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_the_user_wrote_around_a_generated_text_makes_it_theirs() {
+        for text in all_generated() {
+            for theirs in [
+                format!("{text}\nwhy did this come?"),
+                format!("{text} why did this come?"),
+                format!("{text}\n\nwhy does it render <b>"),
+                format!("look at this: {text}"),
+                format!("{text}\nand then\n{REPORT}"),
+            ] {
+                assert!(!is_generated(&theirs), "{theirs}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_only_starts_like_a_generated_text_is_the_users() {
+        for text in [
+            "",
+            "  ",
+            "plain",
+            "[fleet] is the prefix of our trucks service, fix it",
+            "[supervisor] process manager config is wrong",
+            "[Request interrupted by user",
+            "[Request interrupted by users]",
+            "<system-reminder is a tag I see in my logs",
+            "<system-reminder> never closes",
+            "<bash-button color=\"red\"> is my web component</bash-button>",
+            "<environment_context> is what the parser chokes on",
+            "<",
+            "<>",
+            "# AGENTS.md instructions for the new repo: write them",
+            "This session is being continued from a previous conversation, it says; why",
+            "You are taking over an in-progress session from another AI coding agent. Why?",
+        ] {
+            assert!(!is_generated(text), "{text}");
+        }
+    }
 }

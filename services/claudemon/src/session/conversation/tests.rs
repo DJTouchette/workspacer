@@ -560,6 +560,24 @@ fn injected_meta_user_rows_are_dropped() {
     }
 }
 
+/// A tag copied out of a transcript to ask about it.
+#[test]
+fn a_message_that_only_begins_with_a_tag_is_the_users() {
+    for content in [
+        "<command-name>/clear</command-name> shows up, why?",
+        "<system-reminder>be kind</system-reminder> why <b>this</b>",
+        "<local-command-stdout>done</local-command-stdout>\nwhat is <this>",
+        "<task-notification>x</task-notification> and </task-notification>",
+    ] {
+        let row = json!({ "type": "user", "message": { "role": "user", "content": content } });
+        let items = items_from_row(&row, ApiErrorMarking::Tailer);
+        assert!(
+            matches!(&items[..], [ConversationItem::UserMessage { text, .. }] if text == content),
+            "{content}: {items:?}"
+        );
+    }
+}
+
 #[test]
 fn slash_command_echo_becomes_command_item() {
     // The classic PTY shape: name/message/args triple, args populated.

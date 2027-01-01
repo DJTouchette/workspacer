@@ -52,10 +52,22 @@ pub(crate) fn index_all(conv: &ConversationStore) {
     }
 }
 
+/// [`index_all`] as in a long chat: what comes next is a part of its own, and
+/// nothing reads these messages again on its account.
+pub(crate) fn index_all_for_good(conv: &ConversationStore) {
+    index_all(conv);
+    let full = "UPDATE search_parts SET bytes = 1000000";
+    conv.hold_writer().connection().execute_batch(full).unwrap();
+}
+
 /// How a search for each thing said in the chat `key` differs from a look at
 /// every message of it. What is in no message any more is in one of them, or is
-/// found as well.
+/// found as well, and the index has nothing of what is not there any more.
 pub(crate) fn search_differs(conv: &ConversationStore, key: &str) -> Option<String> {
+    let stale = conv.saver().unwrap().db.reader().unwrap().of_nothing();
+    if !stale.is_empty() {
+        return Some(format!("the index still has the deleted {stale:?}"));
+    }
     let chat = conv.snapshot_window(key, None, None, Some(100_000))?;
     let all: Vec<(u64, String)> = { chat.item_ids.iter().zip(&chat.items) }
         .filter_map(|(id, item)| Some((*id, said(item)?.1)))
@@ -200,13 +212,14 @@ fn only_what_somebody_said_is_found() {
             item(json!({"kind": "slash_command", "name": "review", "args": "marker in a command"})),
             says("marker by the agent"),
             user("[fleet] session:abc (Juno, the user's assistant) says:\nmarker by Juno"),
-            user("[fleet] Reports from agents you started:\n- marker in a report"),
-            user("[Request interrupted by user] at a marker in a provider's words"),
+            user("[fleet] Reports from agents you started:\n- marker in a report\nWrite to the user only when it is done; otherwise answer only: Noted."),
+            user("[Request interrupted by user]\nI typed a marker after it"),
         ],
     );
     let said = [
         "/review marker in a command",
         "Which marker? the red marker",
+        "[Request interrupted by user] I typed a marker after it",
         "marker by Juno",
         "marker by the agent",
         "marker by the user",
@@ -217,7 +230,8 @@ fn only_what_somebody_said_is_found() {
         let each = [
             "command",
             "\"the agent\"",
-            "user",
+            "\"by the user\"",
+            "typed",
             "there",
             "which red",
             "juno",
@@ -239,7 +253,6 @@ fn only_what_somebody_said_is_found() {
             "taken",
             "assistant",
             "report",
-            "interrupted",
         ] {
             assert_eq!(finds(&conv, &format!("marker {never}")), [""; 0], "{when}");
         }
@@ -249,6 +262,40 @@ fn only_what_somebody_said_is_found() {
             best.iter().map(|hit| hit.more).collect::<Vec<_>>(),
             [false, false, true]
         );
+    };
+    check("from memory");
+    written(&conv);
+    check("from the file");
+    index_all(&conv);
+    check("from the index");
+}
+
+/// The Hub knows when it was an agent that wrote the first message.
+#[test]
+fn a_match_says_when_nothing_was_asked_before_it() {
+    let conv = engine(&file());
+    for key in ["s", &child_chat("s", "a1")] {
+        open(&conv, key);
+        let asked = ["a walrus task", "another walrus"];
+        conv.push(
+            key,
+            asked
+                .iter()
+                .flat_map(|text| [user(text), says("A walrus.")])
+                .collect(),
+        );
+    }
+    let check = |when: &str| {
+        let hits = look(&conv, "walrus task").hits;
+        let opens: Vec<_> = { hits.iter() }
+            .map(|hit| (hit.agent_id.as_deref(), hit.kind, hit.opening))
+            .collect();
+        assert!(opens.contains(&(None, "user", true)), "{when} {opens:?}");
+        // Nobody else than the agent talks to its subagent.
+        let of_child =
+            |open: &(Option<&str>, &str, bool)| (open.0, open.1) == (Some("a1"), "assistant");
+        assert!(opens.iter().any(of_child), "{when} {opens:?}");
+        assert!(!look(&conv, "another walrus").hits[0].opening, "{when}");
     };
     check("from memory");
     written(&conv);
