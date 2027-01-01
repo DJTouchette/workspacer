@@ -179,14 +179,62 @@ fn a_resumed_session_continues_its_saved_chat() {
     conv.push("s", vec![says("second")]);
     let delta = deltas.try_recv().unwrap();
     assert!(!delta.reset);
-    assert_eq!(delta.seq, 3);
+    assert!(delta.seq > 3, "{}", delta.seq);
     assert_eq!(
         all(&conv, "s"),
         ["user: one", "agent: first", "agent: second"]
     );
     let window = conv.snapshot_window("s", None, None, None).unwrap();
-    assert_eq!(window.item_ids, [1, 2, 3]);
+    assert_eq!(window.item_ids, [1, 2, delta.seq]);
     assert!(window.epoch.is_some());
+}
+
+/// An engine tells what was said before it writes it, and may be killed in
+/// between. Who was told goes on from there with the next engine.
+#[test]
+fn a_place_an_engine_gave_and_did_not_write_is_one_to_go_on_from() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("one"), says("fir")]);
+    assert!(conv.flush_chats(LONG));
+    refuse_writes(&conv, true);
+    conv.push("s", vec![says("st")]);
+    conv.push("s", vec![user("two"), says("sec"), tool("t1")]);
+    let told = conv.snapshot_window("s", None, None, None).unwrap().seq;
+    conv.push("unwritten", vec![user("one"), says("first")]);
+    drop(conv);
+
+    for _ in 0..2 {
+        let conv = engine(&path);
+        // This one is killed too, before it writes anything.
+        refuse_writes(&conv, true);
+        open(&conv, "s");
+        // At rest it stands where it stood.
+        assert_eq!(chat(&conv, "s").unwrap().items.len(), 2);
+        assert_eq!(conv.position("s").unwrap().0, 2);
+        conv.push("s", vec![user("two")]);
+        conv.push("s", vec![says("sec")]);
+        conv.push("s", vec![says("ond")]);
+        let since = conv.snapshot_window("s", Some(told), None, None).unwrap();
+        assert_eq!(texts(&since.items), ["user: two", "agent: second"]);
+        let whole = conv.snapshot_window("s", None, None, None).unwrap();
+        let ids = whole.item_ids;
+        assert_eq!((whole.first_seq, &ids[..2]), (1, &[1, 2][..]));
+        assert!(ids[2] > told && ids[3] == ids[2] + 1 && whole.seq == ids[3] + 1);
+        // JavaScript reads the numbers as they are.
+        assert!(whole.seq < 1 << 53);
+
+        // One whose every trace is its agent's shim begins at 1 and jumps, and
+        // one that begins here just counts.
+        conv.was_here("unwritten");
+        for id in ["unwritten", "new"] {
+            conv.push(id, vec![user("one"), says("first")]);
+        }
+        let seq = |id| conv.snapshot_window(id, None, None, None).unwrap().seq;
+        assert!(seq("unwritten") > told);
+        assert_eq!(seq("new"), 2);
+    }
 }
 
 #[test]

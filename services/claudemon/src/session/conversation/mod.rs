@@ -280,7 +280,9 @@ pub struct ConversationDelta {
     pub session_id: String,
     /// Per-session sequence of the *last* item in this delta (1-based, counts
     /// items since the log was (re)built). Clients detect gaps by checking
-    /// `seq == last_seq + items.len()` and resync from the snapshot endpoint.
+    /// `seq == last_seq + items.len()` and resync from the snapshot endpoint:
+    /// also once after an engine picked the chat up, whose numbers begin anew
+    /// further up (see [`saving::Before`]).
     pub seq: u64,
     /// Which sequence space `seq` counts in: see [`LogEpoch`].
     pub epoch: u64,
@@ -324,6 +326,10 @@ struct TailLog {
     seq: u64,
     /// The sequence space `seq` currently counts in; new with every rebuild.
     epoch: LogEpoch,
+    /// What comes after the first item is numbered above this, where an
+    /// engine before this one may have given numbers that were never written
+    /// (see [`saving::Before`]).
+    counts_from: u64,
     /// The sequence each retained item carries — parallel to `items`.
     ///
     /// `seq` counts everything ever pushed, including fragments coalesced into
@@ -384,19 +390,27 @@ impl TailLog {
         &self.items[self.item_ids.partition_point(|id| *id <= from)..]
     }
 
+    /// The sequences of the next `count` items, which `seq` now stands behind.
+    /// A chat's first item is always 1: readers take a higher `first_seq` for
+    /// a beginning that is lost.
+    fn number(&mut self, count: usize) -> Vec<u64> {
+        let mut next = || {
+            self.seq = match self.seq {
+                0 => 1,
+                seq => seq.max(self.counts_from) + 1,
+            };
+            self.seq
+        };
+        (0..count).map(|_| next()).collect()
+    }
+
     /// Append items to the in-memory log, enforcing [`MAX_CONVERSATION_ITEMS`]
-    /// by draining the oldest. Preserves ordering and the newest items. Note it
-    /// does NOT touch `seq`: the caller bumps that by the number of items pushed
-    /// so it stays a true running count even as older items are dropped.
-    /// Append items, stamping each with its own sequence, and evict from the
-    /// front past the cap. `first_of` is the sequence of the first appended item.
-    fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, first_of: u64) {
-        let before = self.items.len();
+    /// by draining the oldest. Preserves ordering and the newest items. Each
+    /// has its sequence of `numbers` ([`Self::number`]).
+    fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, numbers: &[u64]) {
         self.items.extend(new);
-        for i in 0..(self.items.len() - before) {
-            self.item_seqs.push(first_of + i as u64);
-            self.item_ids.push(first_of + i as u64);
-        }
+        self.item_seqs.extend(numbers);
+        self.item_ids.extend(numbers);
         self.let_go_of_oldest();
     }
 
@@ -531,6 +545,8 @@ pub struct ConversationStore {
     /// The file each session's last read with no live log replayed, for the
     /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
     idle: idle::IdleMemo,
+    /// What was there when this engine began, once it is known.
+    before: Arc<std::sync::OnceLock<saving::Before>>,
     /// The saved chats, once an engine opened them (see [`saving`]).
     chats: Arc<std::sync::OnceLock<saving::Chats>>,
     /// Sessions whose saved chat was deleted: a driver still winding down must
@@ -559,6 +575,7 @@ impl ConversationStore {
             reactions: Arc::new(DashMap::new()),
             writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
+            before: Default::default(),
             chats: Default::default(),
             deleted: Arc::new(DashMap::new()),
             source: None,
@@ -799,8 +816,7 @@ impl ConversationStore {
             let at = (log.epoch.0, log.seq);
             let last = log.items.last().filter(|_| !log.sealed);
             reactions::name_live(&mut items, writing.as_deref(), last, at);
-            let first_of = log.seq + 1;
-            log.seq += items.len() as u64;
+            let numbers = log.number(items.len());
             // The delta broadcast below is unchanged either way — live clients
             // still stream token by token. Only the retained log folds, so an
             // item means a message again for anything adopting the snapshot.
@@ -813,7 +829,7 @@ impl ConversationStore {
                     *last = now;
                 }
             } else {
-                log.extend_bounded(items.iter().cloned(), first_of);
+                log.extend_bounded(items.iter().cloned(), &numbers);
             }
             log.sealed = false;
             self.save_soon(session_id, &mut log, Some(&items));

@@ -474,9 +474,14 @@ impl Part {
             out.push_str(&format!("Original task: <<<{}>>>\n", defang(task)));
         }
         if self.unread > 0 {
+            // No conversation has more: its engine was restarted in between,
+            // and numbers what came after from further up.
+            let count = match self.unread {
+                1_000_000.. => "Some".to_owned(),
+                count => format!("About {count}"),
+            };
             out.push_str(&format!(
-                "(About {} earlier conversation entries were not read.)\n",
-                self.unread
+                "({count} earlier conversation entries were not read.)\n"
             ));
         }
         let last = self.exchanges.len().saturating_sub(1);

@@ -736,18 +736,17 @@ impl ConversationStore {
                 self.keep_first(key, &mut log, kept);
             }
             let reset = changed || log.seq == 0;
-            let first_of = log.seq + 1;
-            log.seq += items.len() as u64;
+            let numbers = log.number(items.len());
             // The rest of a message that is here in part.
             let mut rest = &items[..];
             if !changed && log.try_coalesce(&items[0]) {
                 if let Some(last) = log.item_seqs.last_mut() {
-                    *last = first_of;
+                    *last = numbers[0];
                 }
                 rest = &items[1..];
             }
-            let skipped = (items.len() - rest.len()) as u64;
-            log.extend_bounded(rest.iter().cloned(), first_of + skipped);
+            let skipped = items.len() - rest.len();
+            log.extend_bounded(rest.iter().cloned(), &numbers[skipped..]);
             // What an agent writes goes on behind what was last before.
             log.sealed = adds || sealed;
             self.save_soon(key, &mut log, Some(&items));

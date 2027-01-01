@@ -1120,6 +1120,23 @@ fn tail(read: &Value, count: Option<u32>) -> &[Value] {
 fn counts_anew(seen: Option<u64>, epoch: &Value, read: &Value) -> bool {
     seen.is_some_and(|seen| seen > 0) && read["epoch"] != *epoch
 }
+/// `read` asked for what came after `seen`, and a hub that began anew answers.
+/// Where that hub's numbers go on from there, it says what was said in
+/// between; where they are lower, nobody can tell, and nothing is repeated.
+/// The place to go on from, and how many of its first entries are among
+/// `shown`, the ids of those printed since.
+fn taken_up(seen: u64, shown: &[Value], read: &mut Value) -> (u64, usize) {
+    let now = read["seq"].as_u64().unwrap_or(0);
+    if now < seen {
+        read["items"] = json!([]);
+        return (now, 0);
+    }
+    let same = |id: &&Value| shown.contains(id);
+    (seen, ids(read).iter().take_while(same).count())
+}
+fn ids(read: &Value) -> &[Value] {
+    read["item_ids"].as_array().map_or(&[], Vec::as_slice)
+}
 /// Print the transcript as it is written, until the turn ends.
 #[allow(clippy::too_many_arguments)]
 async fn follow(
@@ -1138,19 +1155,18 @@ async fn follow(
     let mut printer = Printer::new(full);
     let mut seen: Option<u64> = None;
     let mut epoch = Value::Null;
-    // Entries after `seen` already printed (`--json`).
+    // Entries after `seen` already printed (`--json`), and their ids.
     let mut printed = 0;
+    let mut shown = Vec::new();
     // The request already shown: someone may settle it anywhere.
     let mut asked = Value::Null;
     loop {
         // The state first: what the turn said is then certainly in the read.
         let outcome = turn.look(&mut watch).await?;
         let mut read = watch.conversation(id, seen).await?;
-        if counts_anew(seen, &epoch, &read) {
-            // The hub restarted and counts anew: nothing before is repeated.
-            seen = read["seq"].as_u64();
-            read["items"] = json!([]);
-            printed = 0;
+        if let Some(at) = seen.filter(|_| counts_anew(seen, &epoch, &read)) {
+            let (from, known) = taken_up(at, &shown, &mut read);
+            (seen, printed) = (Some(from), known);
         }
         let items = tail(&read, count.filter(|_| seen.is_none() && printed == 0));
         if args.json {
@@ -1165,6 +1181,7 @@ async fn follow(
                 seen = read["seq"].as_u64().or(seen);
                 printed = 0;
             }
+            shown = ids(&read).iter().take(printed).cloned().collect();
         } else {
             write!(out, "{}", printer.print(items))?;
             seen = read["seq"].as_u64().or(seen);
@@ -1778,6 +1795,21 @@ mod tests {
         assert!(counts_anew(Some(9), &json!(6), &read));
         // A paused agent's transcript has no epoch until it runs again.
         assert!(counts_anew(Some(9), &Value::Null, &read));
+    }
+
+    /// Said while the hub was away, or in the moment before it was killed.
+    #[test]
+    fn what_was_said_while_the_hub_began_anew_is_not_left_out() {
+        let read = json!({"seq":901,"epoch":7,"items":["a", "b"],"item_ids":[900, 901]});
+        let mut after = read.clone();
+        assert_eq!(taken_up(34, &[], &mut after), (34, 0));
+        assert_eq!(after, read);
+        // `--json` holds its place until the turn ends.
+        let shown = [json!(35), json!(900)];
+        assert_eq!(taken_up(34, &shown, &mut after), (34, 1));
+        // A hub that counts from 1 again cannot say what is new.
+        assert_eq!(taken_up(950, &[], &mut after), (901, 0));
+        assert_eq!(after["items"], json!([]));
     }
 
     #[test]

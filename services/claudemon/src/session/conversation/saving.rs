@@ -106,6 +106,30 @@ pub(super) struct Saved {
     given_up: Option<&'static str>,
 }
 
+/// The sessions that were there before this engine. The engine before may have
+/// been killed in the moment before what was said was written, and had shown
+/// it: its numbers were given out, and are not in the store. A reader that
+/// holds one of them goes on from there (`since`), often with nothing but the
+/// number. So what this engine adds to such a chat is numbered from the time
+/// it began, which is above all that any engine before it gave.
+pub(super) struct Before {
+    sessions: dashmap::DashSet<String>,
+    numbers: u64,
+}
+
+impl Before {
+    fn now(sessions: HashSet<String>) -> Self {
+        // Microseconds, more than anything is pushed in one; since 2026, for
+        // shorter numbers.
+        let since = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600);
+        let since = std::time::SystemTime::now().duration_since(since);
+        Self {
+            sessions: sessions.into_iter().collect(),
+            numbers: since.map_or(0, |since| since.as_micros() as u64),
+        }
+    }
+}
+
 /// Why a chat is given up ([`Saved::given_up`]), as people read it.
 const WRITTEN_ELSEWHERE: &str = "a chat is no longer saved here: another Workspacer engine on the same data folder writes it too";
 const DAMAGED: &str = "a chat can no longer be saved: the file with the saved chats is damaged";
@@ -797,8 +821,13 @@ impl ConversationStore {
     /// are gone for every reader at once and deleted by the writer, and ones
     /// it has no session for are listed in History again.
     pub fn save_chats_in(&self, path: &Path, state: &Db) {
+        let mut before = state.history_ids().unwrap_or_else(|err| {
+            tracing::error!(?err, "the sessions in History could not be listed");
+            HashSet::new()
+        });
         let opened = ChatDb::open(path).and_then(|db| {
             db.leave_alone(|provider| managed_adapter(&provider.into()).is_some())?;
+            before.extend(db.sessions());
             let noted: HashSet<String> = state.deleted_sessions()?.into_iter().collect();
             for session in &noted {
                 db.hide(session, true);
@@ -813,6 +842,7 @@ impl ConversationStore {
             }
             Ok(saver)
         });
+        let _ = self.before.set(Before::now(before));
         let chats = match opened {
             Ok(saver) => Chats::Open(saver),
             Err(err) => {
@@ -914,6 +944,14 @@ impl ConversationStore {
     }
 
     // ── Opening and ending a session ─────────────────────────────────────
+
+    /// An engine before this one had `session_id`, though it may have been
+    /// killed before it wrote so (see [`Before`]).
+    pub fn was_here(&self, session_id: &str) {
+        if let Some(before) = self.before.get() {
+            before.sessions.insert(session_id.to_owned());
+        }
+    }
 
     /// Read the end of `session_id`'s saved chat for [`Self::open_chat`]
     /// (blocking). `None` when it has none.
@@ -1126,11 +1164,18 @@ impl ConversationStore {
     /// has the rest, and the log goes again once this is written.
     pub(super) fn log_to_append_to(&self, session_id: &str) -> TailLog {
         let head = self.saver().and_then(|saver| saver.head(session_id));
+        let before = self.before.get();
+        let before = before.filter(|before| before.sessions.contains(owner(session_id).0));
+        let counts_from = before.map_or(0, |before| before.numbers);
         let Some(head) = head else {
-            return TailLog::default();
+            return TailLog {
+                counts_from,
+                ..TailLog::default()
+            };
         };
         TailLog {
             seq: head.seq,
+            counts_from,
             opened: true,
             sealed: true,
             saved: Some(Saved {

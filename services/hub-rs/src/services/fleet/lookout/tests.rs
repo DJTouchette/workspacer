@@ -676,6 +676,17 @@ fn summary_input_carries_the_previous_summary_and_cannot_close_its_quotes() {
     );
     assert_eq!(rendered.matches(">>>").count(), 3, "{rendered}");
     assert_eq!(rendered.matches("<<<").count(), 3, "{rendered}");
+    // A number of entries is said only where it can be one.
+    for (unread, said) in [
+        (300, "(About 300 earlier"),
+        (31_000_000_000_000, "(Some earlier"),
+    ] {
+        let part = Part {
+            unread,
+            ..Part::default()
+        };
+        assert!(part.render().contains(said), "{}", part.render());
+    }
     // Only a catch-up's root carries its original task.
     let plain = Part { task: None, ..part }.render();
     assert!(!plain.contains("Original task"), "{plain}");

@@ -749,7 +749,8 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
     }
     reads(&engine, &said).await;
 
-    // Killed at rest, twice.
+    // Killed at rest, twice, with everything written.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
     let place = engine.place().await;
     engine.kill();
     Engine::start(home, shim).await.kill();
@@ -953,6 +954,83 @@ async fn a_codex_chat_is_saved_once_through_kills_and_a_resume() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_codex_terminals_chat_is_saved_once_through_kills_and_a_resume() {
     a_whole_life(CODEX_TERMINAL).await;
+}
+
+/// An engine is killed in the moment after it told a reader what it had not
+/// written yet. That reader goes on from its place with the next engine, and
+/// gets all that it has not seen. `CHAT_KILLS` says how often.
+async fn a_reader_goes_on_after_a_kill(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let kills = std::env::var("CHAT_KILLS").map_or(4, |kills| kills.parse().unwrap());
+    let mut engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, &format!("t1-b{HALF}")).await;
+    let said = |chat: &Value| -> String {
+        let items = chat["items"].as_array().unwrap().iter();
+        // The words, each with a space after it.
+        let text = items.filter_map(|item| item["text"].as_str());
+        text.map(|text| format!("{text} ")).collect()
+    };
+    let mut missed = Vec::new();
+    for kill in 0..kills {
+        let turn = 2 + 2 * kill;
+        engine.at_its_prompt().await;
+        tells(&engine, agent, &format!("please {turn}")).await;
+        let moment = match (agent, kill % 2) {
+            // Its text comes in one piece.
+            (TERMINAL, 0) => format!("t{turn}-a1 "),
+            (_, 1) => format!("call_{turn} "),
+            _ => format!("t{turn}-a{} ", 5 + 7 * kill % 30),
+        };
+        shows(&engine, &moment).await;
+        let whole = format!("/sessions/{SESSION}/conversation");
+        let held = engine.get(&whole).await;
+        engine.kill();
+
+        engine = Engine::start(home, &shim).await;
+        shows(&engine, &format!("t{turn}-b{HALF}")).await;
+        // Nobody may have taken the terminal's hook.
+        if agent != TERMINAL {
+            engine.at_its_prompt().await;
+        }
+        tells(&engine, agent, &format!("please {}", turn + 1)).await;
+        shows(&engine, &format!("t{}-b{HALF}", turn + 1)).await;
+        let since = engine.get(&format!("{whole}?since={}", held["seq"])).await;
+        let (held, since) = (said(&held), said(&since));
+        let words = (1..=HALF).flat_map(|w| ["a", "b"].map(|part| format!("{part}{w} ")));
+        let words: Vec<String> = words.collect();
+        for turn in [turn, turn + 1] {
+            let words = words.iter().map(|word| format!("t{turn}-{word}"));
+            for word in words.chain([format!("please {turn} ")]) {
+                if !held.contains(&word) && !since.contains(&word) {
+                    missed.push(word);
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "never told to the reader: {missed:?}");
+    engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_of_a_claude_goes_on_after_a_kill() {
+    a_reader_goes_on_after_a_kill(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_of_a_claude_terminal_goes_on_after_a_kill() {
+    a_reader_goes_on_after_a_kill(TERMINAL).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_of_a_codex_goes_on_after_a_kill() {
+    a_reader_goes_on_after_a_kill(CODEX).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_of_a_codex_terminal_goes_on_after_a_kill() {
+    a_reader_goes_on_after_a_kill(CODEX_TERMINAL).await;
 }
 
 /// The user goes on with the conversation in a terminal of their own.
