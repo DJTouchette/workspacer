@@ -491,28 +491,48 @@ pub(super) async fn run_rollout_fallback(
         // RPC channel in this mode — approvals and everything else happen in the Term).
         let (tx, rx) = mpsc::unbounded_channel::<String>();
         store.register_managed_input(session_id, tx);
-        Ok::<_, anyhow::Error>((tui, rx))
+        Ok::<_, anyhow::Error>((tui, rx, store.subscribe_bytes(session_id)))
     });
     let Some(registration) = registration else {
         return Ok(());
     };
-    let (tui, mut rx) = registration?;
+    let (tui, mut rx, output) = registration?;
     let mut tui_check = tokio::time::interval(std::time::Duration::from_secs(2));
 
-    // Replay the undelivered ws-path prompts. They were already pushed into the
-    // conversation store when first sent, so only the PTY write happens here. A
-    // short grace period lets the fresh TUI bring up its composer (and enable
-    // bracketed paste) before input lands — best-effort, like all PTY input.
-    if !initial_prompts.is_empty() {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        for prompt in &initial_prompts {
-            write_prompt(&tui, &prompt.text).await;
-        }
-    }
+    // What is submitted while the TUI starts stays in its composer, and goes out
+    // as one with the next message. One that gives its terminal no title has had
+    // the time to start by then. The ws path's prompts are in the chat already.
+    let ready = async {
+        let Some(output) = output.filter(|_| !is_reattach) else {
+            return true;
+        };
+        let titled = crate::providers::started(output);
+        let titled = tokio::time::timeout(crate::providers::SLOW_START, titled).await;
+        // It reads its first input just after the title, several messages as one.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        titled.is_ok()
+    };
+    tokio::pin!(ready);
+    let mut is_ready = false;
+    let (mut untyped, mut unshown) = (initial_prompts, Vec::new());
 
     loop {
         tokio::select! {
+            titled = &mut ready, if !is_ready => {
+                is_ready = true;
+                if !titled && !(untyped.is_empty() && unshown.is_empty()) {
+                    crate::providers::say(conv, session_id, crate::providers::unready("Codex"));
+                }
+                for prompt in untyped.drain(..) {
+                    write_prompt(&tui, &prompt.text).await;
+                }
+                for text in unshown.drain(..) {
+                    let sent = with_instructions(&mut pending_instructions, text);
+                    write_prompt(&tui, &sent).await;
+                }
+            }
             msg = rx.recv() => match msg {
+                Some(text) if !is_ready => unshown.push(text),
                 Some(text) => {
                     if !store.owns_generation(session_id, evidence.generation) { break; }
                     // Prepend the role instructions (once) — same contract as
@@ -535,6 +555,17 @@ pub(super) async fn run_rollout_fallback(
         }
     }
     let _ = pty::signal_child(&tui, Signal::Sigkill);
+    unshown.extend(crate::providers::left_in(&mut rx));
+    let unread = untyped.len() + unshown.len();
+    if let Some(notice) = crate::providers::stopped_before("Codex", unread) {
+        let _ = store.with_generation(session_id, evidence.generation, || {
+            let shown = unshown
+                .iter()
+                .map(|text| Prompt::from(text.as_str()).echo());
+            conv.push(session_id, shown.collect());
+            crate::providers::say(conv, session_id, notice);
+        });
+    }
     Ok(())
 }
 

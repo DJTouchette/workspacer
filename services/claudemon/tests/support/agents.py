@@ -7,7 +7,7 @@ the engine reads it. Turn n of a conversation is a text of WORDS words, a
 tool call, and a second text; conversations are remembered on disk, so one that
 is continued goes on counting.
 """
-import base64, datetime, glob, hashlib, http.server, json, os, queue, re, socket, struct, sys, threading, time, uuid
+import base64, datetime, glob, hashlib, http.server, json, os, queue, re, select, socket, struct, sys, threading, time, uuid
 
 WORDS = 40
 HOME = os.environ['HOME']
@@ -168,8 +168,8 @@ def pi_file(session):
     return '%s/%s_%s.jsonl' % (folder, now().replace(':', '-').replace('.', '-'), session)
 
 
-def typed(inbox):
-    """The messages pasted into the terminal."""
+def typed(inbox, early=b''):
+    """The messages pasted into the terminal, `early` in front of the first."""
     # What was pasted before the terminal was raw ends in a newline.
     typed = b''
     while True:
@@ -181,8 +181,8 @@ def typed(inbox):
             pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
             if not pasted:
                 break
-            inbox.put(pasted.group(1).decode())
-            typed = typed[pasted.end():]
+            inbox.put((early + pasted.group(1)).decode())
+            early, typed = b'', typed[pasted.end():]
 
 
 def pi_terminal():
@@ -843,6 +843,15 @@ def codex_terminal():
     import termios, tty
     tty.setraw(0, termios.TCSANOW)
     inbox = queue.Queue()
+    early = b''
+    if '--remote' not in args and '-c' in args:
+        # While it starts an Enter does nothing: what was pasted stays in the
+        # composer, before the next message. A title says that it is over.
+        time.sleep(1)
+        while select.select([0], [], [], 0)[0]:
+            early += os.read(0, 4096)
+        early = b'\n'.join(re.findall(rb'\x1b\[200~(.*?)\x1b\[201~', early, re.S))
+        os.write(1, b'\x1b]0;project\x07')
 
     def run():
         thread = Codex()
@@ -869,7 +878,7 @@ def codex_terminal():
             request(2, 'turn/start', {'threadId': thread, 'input': text})
 
     threading.Thread(target=ask if '--remote' in args else run, daemon=True).start()
-    typed(inbox)
+    typed(inbox, early)
 
 
 if args[:1] == ['serve']:

@@ -5,6 +5,8 @@
 - A Copilot turn that was cut off while it started runs again, or the chat says
   that it was lost.
 - The first message to a Pi terminal is sent once Pi is ready for it.
+- The first message to a Codex that runs only in its terminal, because its
+  app-server did not start, is sent too. It used to go out with the second one.
 - Messages for an OpenCode or Pi terminal that is still starting are in the chat
   at once and are not lost by a restart, and right after a restart the chat has
   them from the start. A slow or failed start says so.

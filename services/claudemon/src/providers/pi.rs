@@ -40,7 +40,10 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc};
 
 use super::updates::{now_rfc3339, rfc3339_of_ms};
-use super::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, ModelInfo, UsageAcc};
+use super::{
+    apply_updates, find, note_user_send, set_mode, started, AgentUpdate, Facade, ModelInfo,
+    UsageAcc,
+};
 use crate::session::conversation::{ConversationItem, Step};
 use crate::session::state::{PendingOwner, PendingWrite, SessionMode, Used};
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
@@ -1001,29 +1004,8 @@ fn tui_argv(
     argv
 }
 
-/// How Pi begins the title it gives its terminal, once its startup is over.
-const TITLE: &[u8] = b"\x1b]0;";
-
 /// How long a Pi that sets no title is given to start.
 const START_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Wait until the TUI whose `output` this is takes what is typed: while it
-/// starts it shows its editor, but a message submitted there stays in it.
-async fn started(mut output: broadcast::Receiver<Vec<u8>>) {
-    let mut shown = Vec::new();
-    loop {
-        match output.recv().await {
-            Ok(chunk) => shown.extend(chunk),
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => return,
-        }
-        if find(&shown, TITLE).is_some() {
-            return;
-        }
-        // A title may come in two chunks.
-        shown.drain(..shown.len().saturating_sub(TITLE.len()));
-    }
-}
 
 /// How Pi tells its terminal what it does, when asked to by [`STATUS_ENV`]
 /// (the Program Status Protocol, OSC 7501; not every version does).
@@ -1066,10 +1048,6 @@ async fn follow_status(
         }
         shown.drain(..read);
     }
-}
-
-fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
-    bytes.windows(what.len()).position(|at| at == what)
 }
 
 /// Hybrid driver: native Pi TUI in a PTY (Term view) pinned to our session id,
@@ -1253,7 +1231,7 @@ async fn run_tui_session(
                 if lock(&sent).is_waiting() {
                     if !titled {
                         show_sent(conv, session_id, &std::mem::take(&mut held));
-                        super::say(conv, session_id, UNREADY.into());
+                        super::say(conv, session_id, super::unready("Pi"));
                     }
                     // Whether Pi took it shows in its file, or never: it says
                     // nothing of a command either.
@@ -1351,10 +1329,6 @@ struct LeftTui {
     /// Told once the chat has those.
     replayed: tokio::sync::oneshot::Sender<()>,
 }
-
-/// What the chat says when a message goes to a Pi that never said it is up.
-const UNREADY: &str = "Pi did not say that it is ready. The message was typed into its terminal: \
-     look there if nothing happens.";
 
 /// A headless (`--mode rpc`) Pi session's launch configuration, serialized
 /// beside its agent shim so a later engine can drive the same process.

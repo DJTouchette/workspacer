@@ -130,6 +130,9 @@ The actual registered store channels determine control availability:
   the editor is up and bracketed paste is on. Pi 1.12 sets its title (`ESC ]0;`) once it
   takes messages, so the driver holds the first ones until then. Without a title for 60 s
   it types them all the same, and the chat says so.
+- A Codex without an app-server is a plain TUI, held the same way until its title, for
+  10 s at most. At its question whether to trust the folder it sets none, and an Enter
+  there says yes.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
   interrupt controls. Normal Workspacer Pi launch remains refused.
 - The rollout reader registers no interactive control channels. Any terminal

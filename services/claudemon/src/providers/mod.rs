@@ -241,6 +241,40 @@ pub(crate) fn still_starting(label: &str) -> String {
     format!("{label} is still starting. It gets the message when it is ready.")
 }
 
+/// How a TUI begins the title it gives its terminal.
+const TITLE: &[u8] = b"\x1b]0;";
+
+/// Wait until the TUI whose `output` this is takes what is typed: while it
+/// starts it shows its editor, but a message submitted there stays in it. Pi and
+/// Codex give their terminal a title once that is over.
+pub(crate) async fn started(mut output: tokio::sync::broadcast::Receiver<Vec<u8>>) {
+    let mut shown = Vec::new();
+    loop {
+        match output.recv().await {
+            Ok(chunk) => shown.extend(chunk),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+        if find(&shown, TITLE).is_some() {
+            return;
+        }
+        // A title may come in two chunks.
+        shown.drain(..shown.len().saturating_sub(TITLE.len()));
+    }
+}
+
+/// What the chat says when a message goes to a TUI that never said it is up.
+pub(crate) fn unready(label: &str) -> String {
+    format!(
+        "{label} did not say that it is ready. The message was typed into its terminal: \
+         look there if nothing happens."
+    )
+}
+
+pub(crate) fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|at| at == what)
+}
+
 /// [`CUT_OFF`], unless the chat has it at its end: an engine that was killed right
 /// after it said so leaves the next one the same agent to find.
 pub(crate) fn cut_off(

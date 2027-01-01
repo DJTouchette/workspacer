@@ -1443,6 +1443,22 @@ async fn a_codex_that_is_only_a_terminal_has_its_chat_saved_from_its_rollout() {
     engine.kill();
 }
 
+/// It takes nothing while it starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_terminal_stopped_while_it_starts_says_what_it_did_not_get() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("no-server"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CODEX_TERMINAL, home, false, "please 1").await;
+    shows(&engine, "rollout").await;
+    engine.stop().await;
+    shows(&engine, "Codex stopped before it got the last message.").await;
+    let said = engine.chat().await;
+    assert!(said.iter().any(|(_, text)| text == "please 1"), "{said:?}");
+    engine.kill();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_codex_chat_went_back_on_is_gone_and_a_compaction_takes_nothing() {
     let Some((shim, tmp)) = agents() else { return };
