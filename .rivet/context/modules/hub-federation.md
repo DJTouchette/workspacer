@@ -249,6 +249,10 @@ hub, so its row on the peer names no parent. How it goes gets back over
 - A blocked wake its owner did not take is sent again only while the peer says
   that the worker still waits. A finished record is acknowledged to the peer
   once (`OriginRecord::settled`): every write rewrites a whole journal.
+- After a hub is killed in a worker's turn, the engine may call the reattached
+  worker idle at once, with an empty chat, while it works on. `State::unsure`
+  holds such a report until `lastTurn` is there or the chat stands still.
+  `lastActivity` is no sign: the engine may not move it when that turn ends.
 - `resultSchema` never leaves the origin: `paired::result_entry` reads the
   worker's reply by it here, and drops a `result` the peer claims.
 

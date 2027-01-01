@@ -101,6 +101,10 @@ struct State {
     /// Sessions closed for good in this run.
     closed: BTreeSet<String>,
     primed_at: i64,
+    /// Dispatched workers that were idle when this run started, without a
+    /// record of how their turn ended: how each one's chat last looked, and
+    /// since when.
+    unsure: BTreeMap<String, (u64, i64)>,
     /// The app is closing: what it stops now has not ended.
     closing: bool,
 }
@@ -134,6 +138,12 @@ const RETURN_AGAIN_MS: i64 = 30_000;
 /// A dispatched worker that has rested longer is no news: it was dispatched
 /// before this hub reported any.
 const RETURN_STALE_MS: i64 = 24 * 60 * 60 * 1000;
+/// A dispatched worker that was idle when this hub started, with no record of
+/// how its turn ended, may still be at it (see `State::unsure`). It is done
+/// when its chat stays as it is for this long: one that ends in its own words,
+/// and one that does not, which may wait for a tool.
+const SAID_MS: i64 = 20_000;
+const UNSAID_MS: i64 = 10 * 60_000;
 fn long_at_rest(row: &Value, now: i64) -> bool {
     let at = row["lastActivity"].as_i64().unwrap_or(0);
     idle(row) && at > 0 && now.saturating_sub(at) >= RETURN_STALE_MS
@@ -249,12 +259,39 @@ impl Wakes {
         self.final_turn(id).await.1
     }
     async fn final_turn(&self, id: &str) -> (Option<String>, String) {
-        final_turn(
-            tokio::time::timeout(Duration::from_secs(10), (self.capture)(id.into()))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|result| result),
-        )
+        final_turn(self.chat(id).await)
+    }
+    async fn chat(&self, id: &str) -> Result<Value> {
+        tokio::time::timeout(Duration::from_secs(10), (self.capture)(id.into()))
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result)
+    }
+    /// Whether `row`, idle when this hub started, may still be at its turn.
+    fn may_be_at_work(&self, row: &Value, chat: &Result<Value>) -> bool {
+        use std::hash::{Hash, Hasher};
+        let id = text(row, "sessionId");
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut state = self.state.lock().unwrap();
+        let Some((before, since)) = state.unsure.get(id).copied() else {
+            return false;
+        };
+        let items = chat.as_ref().ok().and_then(|chat| chat["items"].as_array());
+        let mut look = std::hash::DefaultHasher::new();
+        items.map(|items| json!(items).to_string()).hash(&mut look);
+        let look = look.finish();
+        let said = items
+            .and_then(|items| items.last())
+            .is_some_and(|item| item["kind"] == "assistant_text");
+        let wait = if said { SAID_MS } else { UNSAID_MS };
+        if row["lastTurn"].is_object() || look == before && now.saturating_sub(since) >= wait {
+            state.unsure.remove(id);
+            return false;
+        }
+        if look != before {
+            state.unsure.insert(id.into(), (look, now));
+        }
+        true
     }
     /// The row of `id`, or what is left of a child an earlier run knew.
     fn child(&self, id: &str) -> Option<Value> {
@@ -465,6 +502,7 @@ impl Wakes {
         state.running.remove(id);
         state.stops.remove(id);
         state.noting.remove(id);
+        state.unsure.remove(id);
         let owed = state.owed.len();
         state
             .owed
@@ -510,14 +548,22 @@ impl Wakes {
             // it start.
             self.owe(&mut state, row, now);
         }
-        let State { owed, running, .. } = &mut *state;
+        let State {
+            owed,
+            running,
+            unsure,
+            ..
+        } = &mut *state;
         for (id, owed) in owed.iter_mut().filter(|(_, owed)| !owed.finished) {
             owed.interrupted = !running.contains(id);
             // Idle with its process still there: it finished meanwhile.
-            owed.finished = !owed.interrupted
-                && rows
-                    .iter()
-                    .any(|row| text(row, "sessionId") == id && idle(row));
+            let row = rows
+                .iter()
+                .find(|row| text(row, "sessionId") == id && idle(row));
+            owed.finished = !owed.interrupted && row.is_some();
+            if let Some(row) = row.filter(|_| owed.finished && self.is_remote(id)) {
+                doubt(unsure, row);
+            }
         }
         let parents: BTreeSet<_> = state
             .owed
@@ -662,6 +708,7 @@ impl Wakes {
                 (owed.interrupted, owed.finished) = (false, true);
                 let parent = owed.parent.clone();
                 if remote {
+                    doubt(&mut state.unsure, row);
                     self.schedule_returns(&mut state, now, SETTLE_MS);
                 } else if state.running.contains(&parent) {
                     self.schedule_owed(&mut state, &parent, now, SETTLE_MS);
@@ -730,6 +777,7 @@ impl Wakes {
         }
         if worked || working(mode) {
             state.finishes.remove(id);
+            state.unsure.remove(id);
         }
     }
     fn due(&self, now: i64, limit: usize) -> Vec<Action> {
@@ -908,14 +956,30 @@ impl Wakes {
                 }
                 continue;
             }
-            let (task, reply) = self.final_turn(&id).await;
+            let chat = self.chat(&id).await;
             let Some(current) = self.child(&id) else {
                 continue;
             };
+            if action.remote && !over(&current) && self.may_be_at_work(&current, &chat) {
+                schedule_for(
+                    &mut self.state.lock().unwrap(),
+                    &action.kind,
+                    &action.parent,
+                    &id,
+                    0,
+                    chrono::Utc::now().timestamp_millis(),
+                    5_000,
+                    true,
+                );
+                continue;
+            }
+            let (task, reply) = final_turn(chat);
             // Cut off before its CLI wrote anything down, it still had a task.
             let cut_off = current["interrupted"] == true
                 || over(&current) && (action.remote || current["user_prompts"].as_u64() > Some(0));
-            let Some(task) = task.or_else(|| cut_off.then(String::new)) else {
+            // So had a dispatched one that is owed for: it was at work.
+            let had = cut_off || action.remote && self.state.lock().unwrap().owed.contains_key(&id);
+            let Some(task) = task.or_else(|| had.then(String::new)) else {
                 // It was never given anything to do.
                 self.state.lock().unwrap().owed.remove(&id);
                 continue;
@@ -1376,6 +1440,14 @@ impl Wakes {
 /// Which message a session last worked on (`None`: it was never given one),
 /// and what it last said. The message is named by its place in the
 /// conversation, so an unreadable conversation names it only as unknown.
+/// An engine that started again says idle of a worker whose process went on
+/// meanwhile, also in the middle of its turn.
+fn doubt(unsure: &mut BTreeMap<String, (u64, i64)>, row: &Value) {
+    if !row["lastTurn"].is_object() {
+        let now = chrono::Utc::now().timestamp_millis();
+        unsure.insert(text(row, "sessionId").into(), (0, now));
+    }
+}
 fn final_turn(result: Result<Value>) -> (Option<String>, String) {
     let unknown = || (Some("?".to_owned()), String::new());
     let Ok(value) = result else {
@@ -1565,6 +1637,36 @@ mod remote_tests {
         service.worked("worker");
         service.observe(&busy, 40_000);
         assert!(service.state.lock().unwrap().groups.is_empty());
+    }
+    /// Its hub was killed in its turn. The engine that came back calls it idle
+    /// at once, and its chat may still be empty.
+    #[tokio::test]
+    async fn a_worker_still_at_its_turn_after_a_restart_is_not_reported_yet() {
+        for recorded in [true, false] {
+            let (service, returns, rows, _) = fixture();
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut row = rows.lock().unwrap()["worker"].clone();
+            row["lastActivity"] = json!(now - 60_000);
+            service.prime(&[row.clone()]);
+            row["ambientState"] = json!("idle");
+            rows.lock().unwrap().insert("worker".into(), row.clone());
+            service.prime(&[row.clone()]);
+            for at in [now + 20_000, now + 40_000] {
+                service.tick(at).await.unwrap();
+                assert!(returns.entries.lock().unwrap().is_empty());
+                assert!(service.state.lock().unwrap().owed.contains_key("worker"));
+            }
+            if recorded {
+                row["lastTurn"] = json!({"outcome":"finished","at":now});
+                rows.lock().unwrap().insert("worker".into(), row);
+            } else {
+                // Its chat ends in its own words, and nothing was added since.
+                let mut state = service.state.lock().unwrap();
+                state.unsure.get_mut("worker").unwrap().1 -= SAID_MS;
+            }
+            service.tick(now + 60_000).await.unwrap();
+            assert_eq!(returns.entries.lock().unwrap().len(), 1);
+        }
     }
     #[tokio::test]
     async fn boot_idle_remote_finish_backstop_reports_once_without_local_delivery() {
