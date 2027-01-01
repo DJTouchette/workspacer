@@ -261,14 +261,18 @@ at random. Subagents' files are beside each of them (`claude_subagents::artifact
 usage is one fold over all, as `/branch` copies messages with their ids.
 
 An earlier engine gave what a `/clear` began to the terminal of the folder that was started
-last, and made sessions of later ones. `store::mixed_up` looks at such rows at each start. A
-row is believed unless something speaks against it: the transcript is another session's, or
-another Claude of that folder began it (it alone had just ended a conversation there, the
-session's own went on, or a `startup` shows one that was begun by hand). Such a row is taken
-back to the last that is known to be its own, and the one that began the transcript gets it;
-any other is listed with the session's first. Where it cannot be told who began it the row is
-believed, so words of another can be in the chat, as in that engine's. A terminal alone in its
-folder is never taken back: hooks get lost, and Claude has new reasons with time. What else such a session went through is not looked for.
+last, and nothing tells for certain whose it is. So nothing is moved to another session: such a
+row keeps what it names, and its chat is the session's first transcript and then that one. At
+start `Db::list_transcripts` begins the list of such a row, once. The one it names is in the
+list only if the session's own hooks show that its first one ended right before, and nobody else
+can have been in the folder (no other session there at that time, no hook of another
+conversation, no session or row of its own for it). In any other case the list lacks it
+(`may_be_anothers`, also of a row that an earlier engine moved on later): a resume goes by the
+session's own id, and a terminal that still runs is not known by it. Once such a session goes on
+in its own, the chat loses the words of the other one if something says that they are another
+session's (`Db::is_anothers`, `ConversationStore::leave`), as it did in that engine. Limits:
+where nothing says so the words stay, as they may be its own; and until then the same words can
+be in two sessions.
 
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the

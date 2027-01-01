@@ -1,10 +1,15 @@
 //! Changes in the middle of a chat, where the provider's file says so: the
-//! result of a call that the user said something after, and a rewind in one of
-//! several files.
+//! result of a call that the user said something after, a rewind in one of
+//! several files, and a file that is another session's.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::file::{record_id, TakenBack};
+use serde_json::Value;
+
+use super::claude_file::still_there;
+use super::file::{for_each_line, record_id, TakenBack};
 use super::stored::{call_source, source_of};
 use super::turns::Changes;
 use super::{ConversationItem, ConversationStore};
@@ -144,6 +149,38 @@ impl ConversationStore {
                 return;
             }
         }
+    }
+
+    /// The transcript at `path` is another session's: what the chat has of it
+    /// goes, but not what is in one of `its` own too (blocking).
+    pub(crate) fn leave(&self, key: &str, path: &Path, its: &[PathBuf]) -> std::io::Result<()> {
+        let there = still_there(its);
+        let with = Arc::new(still_there(&[path.to_owned()]));
+        let mut said = Vec::new();
+        for_each_line(path, 0, u64::MAX, |line, _| {
+            let row: Value = serde_json::from_slice(line).unwrap_or_default();
+            let (uuid, at) = (row["uuid"].as_str(), row["timestamp"].as_str());
+            let uuid =
+                uuid.filter(|uuid| row["type"] == "user" && !there.contains(&record_id(uuid)));
+            said.extend(uuid.map(|uuid| TakenBack {
+                uuid: uuid.to_owned(),
+                at: at.map(str::to_owned),
+                with: Some(with.clone()),
+            }));
+            true
+        })?;
+        // Only an open chat is changed.
+        let opens = !self.logs.contains_key(key);
+        if opens {
+            self.open_chat(key, "claude", None, self.load_chat(key));
+        }
+        for message in &said {
+            self.go_back(key, message, &there);
+        }
+        if opens {
+            self.forget(key);
+        }
+        Ok(())
     }
 
     fn stored(&self, key: &str, source: &str, of: (&str, Option<&str>)) -> Option<u64> {

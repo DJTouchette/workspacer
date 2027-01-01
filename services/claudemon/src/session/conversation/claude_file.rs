@@ -472,7 +472,8 @@ impl StillThere {
     }
 }
 
-fn still_there(files: &[std::path::PathBuf]) -> HashSet<u64> {
+/// The [`TakenBack::with`] ids of what is said in `files` (blocking).
+pub(super) fn still_there(files: &[std::path::PathBuf]) -> HashSet<u64> {
     let mut there = HashSet::new();
     for path in files {
         let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);

@@ -261,6 +261,19 @@ fn a_session_keeps_the_transcripts_it_left_behind() {
 }
 
 #[test]
+fn a_transcript_that_may_be_anothers_is_left_for_good_unless_the_session_is_in_it() {
+    for (to, others) in [("s1", &[][..]), ("a", &["/p/s1.jsonl"])] {
+        let mut state = SessionState::new("s1".into(), None);
+        state.transcript_path = Some("/p/a.jsonl".into());
+        state.earlier_transcripts = vec!["/p/s1.jsonl".into()];
+        state.may_be_anothers = true;
+        state.goes_on_in(&format!("/p/{to}.jsonl"));
+        assert_eq!(state.earlier_transcripts, others);
+        assert!(!state.may_be_anothers);
+    }
+}
+
+#[test]
 fn captures_transcript_path_from_hook() {
     let mut state = SessionState::new("spawn-uuid".into(), Some("/tmp".into()));
     let mut payload = serde_json::Map::new();

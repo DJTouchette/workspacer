@@ -962,6 +962,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -982,6 +983,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1002,6 +1004,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1022,6 +1025,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1135,6 +1139,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         requested_selection: None,
         transcript_path: Some(path.to_str().unwrap().to_string()),
         earlier_transcripts: earlier.map(|path| path.to_str().unwrap().into()).into(),
+        may_be_anothers: false,
         config_root: None,
         provider: None,
         transport: None,
@@ -1180,6 +1185,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             }),
             transcript_path: Some("/home/u/.claude/projects/-work/restored.jsonl".into()),
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1201,6 +1207,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1255,6 +1262,7 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
         }),
         transcript_path: None,
         earlier_transcripts: Vec::new(),
+        may_be_anothers: false,
         config_root: None,
         provider: None,
         transport: None,
@@ -1426,6 +1434,15 @@ fn a_terminal_that_was_cleared_under_an_earlier_engine_is_known_by_its_transcrip
     ] {
         assert_eq!(store.ingest(with_file(event, id, source)).session_id, "a");
     }
+
+    // What its row names may be another's.
+    let store = two_terminals();
+    store.edit_state("a", |row| {
+        row.goes_on_in("/home/.claude/projects/repo/a2.jsonl");
+        row.may_be_anothers = true;
+    });
+    let prompt = with_file("UserPromptSubmit", "a2", None);
+    assert_eq!(store.ingest(prompt).session_id, "a2");
 }
 
 // A statusLine payload arrives with Claude's own session id; where its address
