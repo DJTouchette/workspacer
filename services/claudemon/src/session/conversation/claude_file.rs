@@ -411,6 +411,42 @@ impl FileReader for ClaudeFile {
     }
 }
 
+/// `files` of one session, the one in which something was said last at the end
+/// (blocking, a small read of each). Where no time says so they stay as they
+/// are.
+pub fn by_last_words(files: &mut [std::path::PathBuf]) {
+    if files.len() > 1 {
+        files.sort_by_cached_key(|path| last_said(path).unwrap_or_default());
+    }
+}
+
+/// When the user or Claude last said something in the transcript at `path`.
+fn last_said(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut tail = 1 << 16;
+    loop {
+        let from = len.saturating_sub(tail);
+        file.seek(SeekFrom::Start(from))?;
+        let mut rows = Vec::new();
+        (&file).take(len - from).read_to_end(&mut rows)?;
+        // The first may have begun before, and is no row then.
+        let at = rows.rsplit(|byte| *byte == b'\n').find_map(|row| {
+            let row: Place = serde_json::from_slice(row).ok()?;
+            let says = matches!(row.kind.as_deref(), Some("user" | "assistant"));
+            let itself = row.meta != Some(true) && row.sidechain != Some(true);
+            row.timestamp
+                .filter(|_| says && itself)
+                .map(Cow::into_owned)
+        });
+        if at.is_some() || from == 0 {
+            return Ok(at);
+        }
+        tail *= 16;
+    }
+}
+
 /// Whether there is anything to show in the transcript at `path` (blocking).
 pub fn claude_says_anything(path: &std::path::Path) -> std::io::Result<bool> {
     let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);

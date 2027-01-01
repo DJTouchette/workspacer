@@ -764,21 +764,24 @@ impl Writer<'_> {
     }
 
     /// The import of the chat `key` begins, which got as `far` as this before.
-    /// How many engines it was the end of: none that got further, or that ended
-    /// in order ([`Self::end_reading`]).
-    pub fn begin_reading(&mut self, key: &str, far: u64) -> Result<u32> {
+    /// `false`: it was the end of `most` engines, not counting any that got
+    /// further, or that ended in order ([`Self::end_reading`]).
+    pub fn begin_reading(&mut self, key: &str, far: u64, most: u32) -> Result<bool> {
         let before = self
             .conn
             .prepare_cached("SELECT times FROM reading WHERE chat = ?1 AND far >= ?2")?
             .query_row(params![key, number(far)], |r| r.get::<_, u32>(0))
             .optional()?
             .unwrap_or(0);
+        if before >= most {
+            return Ok(false);
+        }
         self.conn
             .prepare_cached(
                 "INSERT OR REPLACE INTO reading (chat, times, far) VALUES (?1, ?2, ?3)",
             )?
             .execute(params![key, before + 1, number(far)])?;
-        Ok(before)
+        Ok(true)
     }
 
     /// That import is over, or its engine stops in order; `None` for all.

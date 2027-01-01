@@ -195,8 +195,9 @@ pub struct SessionState {
     /// we expose (a spawn UUID) differs from Claude's own id that names the file.
     #[serde(default)]
     pub transcript_path: Option<String>,
-    /// The transcripts before that one, oldest first: after a `/clear` Claude
-    /// goes on in another. Kept from the session's own on, or not at all.
+    /// The session's other transcripts, each once, in the order Claude left
+    /// them: after a `/clear` it goes on in another. Kept from the session's
+    /// own on, or not at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_transcripts: Vec<String>,
     /// The Claude config root this session was SPAWNED with — the value of
@@ -448,6 +449,17 @@ pub struct SessionState {
 /// Now (epoch ms).
 fn now_ms() -> i64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// `transcripts` but the one `now`, each conversation once, where it is last.
+pub(crate) fn all_but(transcripts: Vec<String>, now: Option<&str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    seen.extend(now.and_then(transcript_id).map(str::to_owned));
+    let mut others = transcripts;
+    others.reverse();
+    others.retain(|path| transcript_id(path).is_none_or(|id| seen.insert(id.to_owned())));
+    others.reverse();
+    others
 }
 
 /// The id of the conversation in the transcript at `path`.
@@ -869,10 +881,15 @@ impl SessionState {
         };
         let begins = transcript_id(&before) == Some(&self.session_id);
         if begins || !self.earlier_transcripts.is_empty() {
-            self.earlier_transcripts
-                .retain(|earlier| transcript_id(earlier) != now);
             self.earlier_transcripts.push(before);
+            let all = std::mem::take(&mut self.earlier_transcripts);
+            self.earlier_transcripts = all_but(all, Some(path));
         }
+    }
+
+    /// All of its transcripts, as far as they are known, the one it is in last.
+    pub fn transcripts(&self) -> impl DoubleEndedIterator<Item = &String> {
+        self.earlier_transcripts.iter().chain(&self.transcript_path)
     }
 
     /// Whether this session should be hidden from the default session list. A

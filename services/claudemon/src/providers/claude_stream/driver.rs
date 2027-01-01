@@ -20,7 +20,7 @@ use crate::providers::elicitation::{self, FormError};
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, UsageAcc};
 use crate::session::background_tasks;
 use crate::session::conversation::{
-    record_id, ApiErrorMarking, ClaudeFile, ConversationItem, Step, TaskFold,
+    record_id, ApiErrorMarking, ClaudeFile, ConversationItem, FileReader, Step, TaskFold,
 };
 use crate::session::evidence::SessionUse;
 use crate::session::inventory::enrich_inventory;
@@ -864,9 +864,10 @@ pub(super) async fn drive(
         let mut held = HashSet::new();
         if !conv.goes_on() {
             let (conv, id) = (conv.clone(), session_id.clone());
-            let reader = ClaudeFile::new(false, ApiErrorMarking::Driver);
-            let read =
-                tokio::task::spawn_blocking(move || conv.records_held(&id, Box::new(reader)));
+            let reader = || -> Box<dyn FileReader> {
+                Box::new(ClaudeFile::new(false, ApiErrorMarking::Driver))
+            };
+            let read = tokio::task::spawn_blocking(move || conv.records_held(&id, reader));
             held = read.await.unwrap_or_default();
         }
         let initialized = replay_journal(
@@ -1362,6 +1363,9 @@ fn complete_message(
     let boundary = kind == "system" && value["subtype"] == "compact_boundary";
     if let Some(uuid) = value["uuid"].as_str() {
         if boundary || matches!(kind, "assistant" | "user") {
+            if let Some(conversation) = value["session_id"].as_str() {
+                conv.is_in(conversation);
+            }
             conv.heard(uuid);
         }
     }
@@ -1692,6 +1696,17 @@ fn observe_conversation(store: &SessionStore, session_id: &str, value: &Value) {
     };
     if let Some(conversation) = text("session_id").filter(|_| says) {
         store.goes_on_as(session_id, conversation);
+    }
+}
+
+/// An agent that is gone said `records` while no engine listened. Its words are
+/// in its transcripts, and only it told which those are.
+pub(crate) fn observe_conversations(store: &SessionStore, session_id: &str, records: Vec<Record>) {
+    for (stream, line) in crate::agent_shim::journal_lines(records) {
+        let value: Value = serde_json::from_slice(&line).unwrap_or_default();
+        if stream == Stream::Stdout {
+            observe_conversation(store, session_id, &value);
+        }
     }
 }
 
