@@ -123,6 +123,13 @@ impl Workspace {
         self.triage.opened.extend(opened);
     }
 
+    /// The same for one opened by raising the window it has.
+    pub(in crate::ui) fn note_raised(&mut self, id: &str) {
+        if self.triage.mark.is_some() {
+            self.triage.opened.insert(id.into());
+        }
+    }
+
     /// Whether `id` was opened since the list was narrowed to a mark.
     pub(in crate::ui) fn opened_since_pick(&self, id: &wks_native::kernel::SessionId) -> bool {
         self.triage.opened.contains(id)
