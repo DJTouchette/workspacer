@@ -1935,9 +1935,6 @@ impl Workspace {
     /// it stands: an older one has no such settings.
     fn saved_chats_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
         use crate::ui::shell::saved_chats::Row;
-        if !self.saved_chats_offered() {
-            return Vec::new();
-        }
         const ROWS: [(Row, &str, &str, &str, &str); 6] = [
             (
                 Row::Status,
@@ -1950,7 +1947,7 @@ impl Workspace {
                 Row::Keep,
                 "keep-chats",
                 "Keep chats",
-                "Chats stay forever unless you choose a number of days here. Age counts from the last time a chat was used. Open, running, resting and pinned chats, and those with unsent messages, are never deleted.",
+                "Chats stay forever unless you choose a number of days here. Age counts from the last time a chat was used. Open, running, resting and pinned chats, and those with unsent messages on the hub's computer, are never deleted.",
                 "keep chats retention expire expiry delete old conversations forever days history",
             ),
             (
@@ -1983,6 +1980,7 @@ impl Workspace {
             ),
         ];
         ROWS.into_iter()
+            .filter(|(row, ..)| self.saved_chats_shows(*row))
             .map(|(row, id, title, description, keywords)| {
                 Entry::new(
                     SettingsSection::Background,
