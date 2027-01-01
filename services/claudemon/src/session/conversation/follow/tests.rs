@@ -619,6 +619,39 @@ fn what_only_the_rollout_has_goes_where_it_is_there() {
     assert_eq!((used.prompts, used.tool_calls), (2, 3));
 }
 
+/// The turn began before what the log still holds.
+#[test]
+fn a_long_turn_that_is_put_in_order_is_counted_once() {
+    const CALLS: usize = 3000;
+    let thread = Thread::new();
+    let conv = chat();
+    let driver = conv.from_source("s", "life");
+    let ids: Vec<String> = (0..CALLS).map(|n| format!("call_{n}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    says_to(&driver, &[sent()]);
+    for id in &ids[1..] {
+        let call = json!({ "kind": "tool_use", "id": id, "name": "view_image", "input": {} });
+        let result = json!({ "kind": "tool_result", "tool_use_id": id, "content": "no such file", "is_error": false });
+        says_to(&driver, &[call, result]);
+    }
+    assert!(conv.flush_chats(LONG));
+    let used = || {
+        let log = conv.logs.get("s").unwrap();
+        (log.used.prompts, log.used.tool_calls, log.items.len())
+    };
+    let (prompts, calls, held) = used();
+    assert_eq!((prompts, calls), (1, CALLS as u64 - 1));
+    assert!(held < 2 * CALLS - 1, "the log holds all of the turn");
+    let rollout = thread.write(1, false, &with_calls(&ids, None));
+    for _ in 0..2 {
+        conv.catch_up("s", &rollout, reader()).unwrap();
+        assert!(conv.flush_chats(LONG));
+        assert_eq!(said(&conv).len(), 1 + 2 * CALLS);
+        let (prompts, calls, _) = used();
+        assert_eq!((prompts, calls), (1, CALLS as u64));
+    }
+}
+
 /// Codex tells of a turn's end and is killed before that is in its rollout.
 #[test]
 fn a_turn_whose_end_is_not_in_the_rollout_was_heard_all_the_same() {
