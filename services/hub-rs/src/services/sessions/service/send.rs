@@ -3,6 +3,7 @@
 //! that must not replay an uncertain send (the queue) decide from structure,
 //! never from error wording.
 use super::Sessions;
+use crate::services::launch::spawn_plan::can_start;
 use crate::services::sessions::fleet_hooks::{HubSent, TrackedSend};
 use anyhow::anyhow;
 use claudemon::{
@@ -400,6 +401,11 @@ impl Sessions {
                     .await,
             );
         };
+        if let Err(why) = can_start(row["provider"].as_str().unwrap_or("claude")) {
+            return Some(MessageOutcome::Rejected(anyhow!(
+                "the paused session cannot be resumed: {why}"
+            )));
+        }
         let mut params = resume_params(id, &row);
         if images.is_empty() {
             params["message"] = json!(text);

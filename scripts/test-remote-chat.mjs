@@ -261,6 +261,20 @@ try {
   await ended.locator('#toast').getByText('refused').waitFor();
   await ended.locator('.card').first().click();
   check(await ended.locator('#chatInput').inputValue() === 'later', 'a message refused after leaving its chat is there again');
+  // So do two that are refused there, in the order they were sent.
+  await ended.evaluate(() => {
+    const no = [];
+    window.__no = () => no.forEach((refuse) => refuse(new Error('both refused')));
+    window.__says['sessions.sendMessage'] = () => new Promise((_, refuse) => no.push(refuse));
+  });
+  for (const text of ['one', 'two']) {
+    await ended.locator('#chatInput').fill(text);
+    await ended.locator('#chatSend').click();
+  }
+  await ended.evaluate(() => { document.querySelector('#back').click(); window.__no(); });
+  await ended.locator('#toast').getByText('both refused').waitFor();
+  await ended.locator('.card').first().click();
+  check(await ended.locator('#chatInput').inputValue() === 'one two', 'both messages refused after leaving their chat are there again');
   await ended.context().close();
 } catch (err) {
   failures.push(`test crashed: ${err.stack || err}`);

@@ -619,7 +619,8 @@
       const back = () => {
         if (echo) echo.remove();
         const box = view.name === 'chat' && view.sessionId === sessionId && $('chatInput');
-        if (box) box.value = [text, box.value].filter(Boolean).join(' '); else unsent.set(sessionId, text);
+        if (box) box.value = [text, box.value].filter(Boolean).join(' ');
+        else unsent.set(sessionId, [unsent.get(sessionId), text].filter(Boolean).join(' '));
       };
       const sent = answering ? call(method, { sessionId, text }) : sendMessage(sessionId, text);
       doCall(sent, answering ? 'Answered' : 'Sent', back);

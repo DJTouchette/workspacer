@@ -860,6 +860,10 @@ async fn dispatch_request(
             }
             .into());
         }
+        // A read changed nothing, whatever became of it.
+        if method == "GET" {
+            return Err(anyhow!(message));
+        }
         return Err(anyhow!("{message}; execution outcome is unknown"));
     }
     let value: Value = serde_json::from_slice(&body)?;
@@ -915,6 +919,15 @@ mod response_tests {
                 assert!(error.to_string().contains("outcome is unknown"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_says_why_and_leaves_nothing_in_doubt() {
+        let refuse = || async { (StatusCode::SERVICE_UNAVAILABLE, "the disk is full") };
+        let router = Router::new().route("/fixture", axum::routing::get(refuse));
+        let error = dispatch_request(router, "GET", "/fixture".into(), None).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.ends_with("the disk is full"), "{error}");
     }
 
     #[tokio::test]
