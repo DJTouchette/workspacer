@@ -82,3 +82,12 @@ def events(rig, N): return [(N.get(e['session_id'], e['session_id'][:6]), e['eve
 def name_all(rig, N):
     for i in rig.files(): N.setdefault(i, 'x-' + i[:4])
     print({N[k]: v for k, v in rig.files().items()})
+
+
+def global_hooks(rig):
+    """Hooks for every Claude of this home, as versions before 0.17x (and
+    `claudemon init`) put them into ~/.claude/settings.json; without our tag, so
+    that a start does not take them out again."""
+    p = rig.home + '/.claude/settings.json'; doc = json.load(open(p))
+    cmd = "curl -s --noproxy '*' -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:%d/hook >/dev/null" % rig.hook
+    doc['hooks'] = {e: [{'hooks': [{'type': 'command', 'command': cmd}]}] for e in ('SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Stop')}; json.dump(doc, open(p, 'w'))
