@@ -2421,6 +2421,7 @@ impl Workspace {
         self.sync_projects(&view);
         let default_before = self.default_provider();
         self.view = view;
+        self.follow_queued(window, cx);
         // Which CLIs are installed was read after New session opened: the
         // default nobody picked moves with it, a pick on the form stays.
         let default_provider = self.default_provider();

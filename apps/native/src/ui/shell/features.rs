@@ -150,6 +150,9 @@ pub(in crate::ui) struct Extras {
     /// A `queue.submit` from the form is on its way.
     pub queue_sent: bool,
     pub queue_receipt: u64,
+    /// The item that launch became (its host and id), and when: its chat
+    /// opens if it starts while its confirmation is still being read.
+    pub queue_follow: Option<(String, String, std::time::Instant)>,
     /// The job whose Remove was clicked once; the second click removes it.
     pub job_confirm_remove: Option<String>,
     /// The access the user picked for a proposal, by its id, until they
@@ -532,6 +535,7 @@ impl Extras {
             link_choose: None,
             queue_sent: false,
             queue_receipt: 0,
+            queue_follow: None,
             job_confirm_remove: None,
             job_access_picks: HashMap::new(),
             job_worktree_picks: HashMap::new(),

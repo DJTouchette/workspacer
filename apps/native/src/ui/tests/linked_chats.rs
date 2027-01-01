@@ -209,3 +209,72 @@ fn a_question_on_a_machine_that_is_away_cannot_be_answered(cx: &mut TestAppConte
         assert_eq!(sent, reachable);
     }
 }
+
+/// An agent queued on another machine that starts at once opens there, as a
+/// direct launch does; one that had to wait leaves the Hosts page be.
+#[gpui::test]
+fn a_queued_agent_that_starts_at_once_opens_its_chat(cx: &mut TestAppContext) {
+    use wks_native::requests::TopologyRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    for (number, left) in [(2, false), (3, true)] {
+        show(
+            &workspace,
+            &mut visual,
+            linked(
+                "s1",
+                true,
+                serde_json::json!({"sessionId": "hub:studio/other"}),
+            ),
+        );
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.show_new_session(window, cx);
+                this.extras.queue_sent = true;
+            })
+        });
+        request_state(
+            &workspace,
+            &mut visual,
+            ContextRequest::Topology(TopologyRequest::QueueSubmit(
+                serde_json::json!({"host": "studio"}),
+            )),
+            number,
+            serde_json::json!({"host": "studio",
+                "item": {"id": "q_1", "state": "queued", "kind": "spawn"}}),
+        );
+        workspace.read_with(&visual, |this, _| assert_eq!(this.screen, Screen::Hosts));
+        if left {
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| this.open_feature(Screen::Jobs, window, cx))
+            });
+        }
+        effects(&mut commands);
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = (*this.view).clone();
+                view.topology.hosts_live.apply(
+                    "queue.changed",
+                    Some("studio"),
+                    &serde_json::json!({"item": {"id": "q_1", "state": "running",
+                        "kind": "spawn", "sessionId": "s1"}}),
+                );
+                let there = &mut Arc::make_mut(&mut view.sessions.roster)[1];
+                there.id = REMOTE.into();
+                this.update_view(Arc::new(view), window, cx)
+            })
+        });
+        let opened = effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Select(id) if id == REMOTE));
+        assert_eq!(opened, !left);
+        workspace.read_with(&visual, |this, _| {
+            let shown = if left {
+                Screen::Jobs
+            } else {
+                Screen::Conversation
+            };
+            assert_eq!(this.screen, shown);
+        });
+    }
+}
