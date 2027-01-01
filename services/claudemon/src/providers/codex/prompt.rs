@@ -663,6 +663,7 @@ pub(super) async fn run_session(
                         let joined = joins_running && subscribed && !was_subscribed;
                         if joined || own && method == "thread/reverted" {
                             catch_up(conv, session_id, thread_id.as_deref()).await;
+                            input.turns.told_by_rollout = joined;
                             is_behind = false;
                         }
                         let answer = value["result"].is_object() && value["id"] == 2;
@@ -692,6 +693,9 @@ pub(super) async fn run_session(
                                 apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
                             }).is_none() { break 'driver DriverExit::Superseded; }
                         }
+                        if answer {
+                            input.turns.told_by_rollout &= input.turns.running();
+                        }
                         // Refused, a hybrid asks again.
                         if answer || headless && value["id"] == 2 {
                             drop(replayed.take());
@@ -715,6 +719,7 @@ pub(super) async fn run_session(
             () = &mut slow, if replayed.is_some() && !is_slow => {
                 is_slow = true;
                 catch_up(conv, session_id, thread_id.as_deref()).await;
+                input.turns.told_by_rollout = true;
             }
             // Drive discovery + rejoin until we're subscribed to the TUI's thread:
             // ask which threads are loaded (there's only ever one on this
