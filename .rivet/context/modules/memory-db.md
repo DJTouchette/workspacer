@@ -73,10 +73,19 @@ there, and a Lookout one is still shown.
 **And forth again.** A file with another digest was written by that earlier hub.
 What it added is taken in; what it forgot goes here too, which the ids seen
 before tell. If the file was missing for a start, the ids it lacks later are not
-taken for forgotten.
+taken for forgotten. Nor are they when it holds none of the notes it had
+(`made_anew`): the earlier hub found it damaged or missing and began another. So
+after someone forgets every one of several notes there and saves others, they are
+back here: that looks the same, and losing notes is worse.
 
 - Easy to get wrong: an id this hub saw in a file and no longer has was deleted
   here. It is never taken in again, also not from an old copy of the file.
+- An older copy of the file, put back by hand, does say that the notes saved
+  after it were forgotten.
+- An entry that cannot be read stays in the file, is counted in `problem`, and is
+  taken in once mended.
+- What the Lookout remembers is also held in the process, and is not saved
+  before its file was taken in: it would take the place of that.
 - A damaged file is left as it is, its notes are not there, and
   `memory.list` and `lookout_briefing` say so (`problem`). Repaired, it is taken
   in at the next start.
@@ -91,7 +100,10 @@ taken for forgotten.
 - Only a search index is damaged: it is made again from the notes.
 - Cannot be opened now (a full disk, permissions): tried again every ten seconds.
   What the Lookout remembers meanwhile is added once it opens.
-- A write that fails changes nothing, and the caller is told.
+- A write that fails changes nothing, and the caller is told. `problem` says it
+  too until one succeeds, as it does for a read.
+- On a full disk nothing can be forgotten either; the call says so.
+- An empty `memory.db` counts as a new one: a start can end right after making it.
 
 Nothing makes copies of `memory.db` by itself.
 

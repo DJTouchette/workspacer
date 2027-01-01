@@ -244,12 +244,13 @@ const JSON: files::Reader = files::Reader {
     },
     ids: |value| {
         json_notes(value)
-            .filter_map(|note| note["id"].as_str().map(str::to_owned))
+            .filter_map(read_note)
+            .map(|note| note.id)
             .collect()
     },
     merge,
     // Forgotten there too, by this file's rule: a tombstone.
-    settle: |conn, value, seen| {
+    settle: Some(|conn, value, seen| {
         let mut changed = false;
         for note in value["notes"].as_array_mut().into_iter().flatten() {
             let Some(id) = note["id"].as_str().filter(|id| seen.ever.contains(*id)) else {
@@ -269,8 +270,14 @@ const JSON: files::Reader = files::Reader {
             }
         }
         Ok(changed)
-    },
+    }),
 };
+
+fn read_note(note: &Value) -> Option<Note> {
+    Note::deserialize(note)
+        .ok()
+        .filter(|note| !note.id.is_empty() && !note.text.trim().is_empty())
+}
 
 fn json_notes(value: &Value) -> impl Iterator<Item = &Value> {
     value["notes"].as_array().into_iter().flatten()
@@ -282,10 +289,7 @@ fn json_notes(value: &Value) -> impl Iterator<Item = &Value> {
 fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<usize> {
     let mut unread = 0;
     for note in json_notes(value) {
-        let note = serde_json::from_value::<Note>(note.clone())
-            .ok()
-            .filter(|note| !note.id.is_empty() && !note.text.trim().is_empty());
-        let Some(mut note) = note else {
+        let Some(mut note) = read_note(note) else {
             unread += 1;
             continue;
         };

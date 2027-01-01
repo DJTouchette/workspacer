@@ -1832,11 +1832,11 @@ impl Lookout {
             )
         };
         let question = question.map(|q| clip(q, 2_000));
-        let notes = self.notes.lock().unwrap().recall(
-            Some(question.as_deref().unwrap_or("")),
-            None,
-            ASK_NOTES_BUDGET,
-        );
+        let asked = question.as_deref().unwrap_or("");
+        let notes = blocking(|| {
+            let notes = self.notes.lock().unwrap();
+            notes.recall(Some(asked), None, ASK_NOTES_BUDGET)
+        });
         // A Peer hears of no trouble with them, only of none.
         let notes = notes.unwrap_or_else(|_| json!({"notes": [], "truncated": false}));
         json!({

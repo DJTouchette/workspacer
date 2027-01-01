@@ -394,33 +394,113 @@ fn earlier_file(f: &Fixture, note: Value) {
     std::fs::write(f.json(), json!({"version": 2, "notes": [note]}).to_string()).unwrap();
 }
 
+/// The notes of a file, and then another file that holds one of its own.
+#[test]
+fn a_file_begun_anew_forgets_nothing_and_one_gone_on_with_does() {
+    let two = [
+        json_note("1", "The first.", None),
+        json_note("2", "The second.", None),
+    ];
+    let anew = json_note("9", "Saved since.", None);
+    for (notes, moved, kept) in [
+        (&two[..], true, 3),
+        (&two[..1], true, 2),
+        (&two[..], false, 3),
+        // The only note, superseded by the earlier hub.
+        (&two[..1], false, 1),
+    ] {
+        let f = Fixture::new();
+        let file = json!({"version": 2, "notes": notes}).to_string();
+        std::fs::write(f.json(), file).unwrap();
+        drop(Fixture::open(f.dir.path(), &f.on));
+        if moved {
+            let aside = f.dir.path().join("project-memory.json.unreadable-17");
+            std::fs::write(aside, "{\"notes\":[{").unwrap();
+        }
+        earlier_file(&f, anew.clone());
+        let list = Fixture::open(f.dir.path(), &f.on).list(None).unwrap();
+        assert_eq!(list["user"].as_array().unwrap().len(), kept, "{list}");
+    }
+    // All forgotten there.
+    let f = Fixture::new();
+    std::fs::write(f.json(), json!({"version": 2, "notes": two}).to_string()).unwrap();
+    drop(Fixture::open(f.dir.path(), &f.on));
+    earlier_hub(&f, Vec::clear);
+    let list = Fixture::open(f.dir.path(), &f.on).list(None).unwrap();
+    assert_eq!(list["user"], json!([]));
+}
+
+#[test]
+fn an_entry_that_cannot_be_read_stays_in_the_file_and_is_taken_in_once_mended() {
+    let f = Fixture::new();
+    let (good, other) = (
+        json_note("1", "Readable.", None),
+        json_note("2", "Mended.", None),
+    );
+    let mut bad = other.clone();
+    bad["at"] = "yesterday".into();
+    let write = |notes: &[&Value]| {
+        std::fs::write(f.json(), json!({"version": 2, "notes": notes}).to_string()).unwrap();
+        Fixture::open(f.dir.path(), &f.on).list(None).unwrap()
+    };
+    let list = write(&[&good, &bad]);
+    assert!(list["problem"].as_str().unwrap().starts_with("1 of"));
+    assert!(f.files().contains("yesterday"));
+    let list = write(&[&good, &other]);
+    assert_eq!(list["user"].as_array().unwrap().len(), 2);
+    assert_eq!(list["problem"], json!(null));
+    // One that is here already does not go because its entry went bad.
+    let list = write(&[&good, &bad]);
+    assert_eq!(list["user"].as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn a_note_that_goes_is_gone_from_what_earlier_hubs_left() {
     let f = Fixture::new();
-    let note = json_note("1", "The \"blue\" door.", None);
-    earlier_file(&f, note.clone());
-    let text = json!({"version": 2, "notes": [note, json_note("2", "The red door.", None)]});
-    let aside = f.dir.path().join("project-memory.json.unreadable-17");
-    let cut = text.to_string();
-    std::fs::write(&aside, &cut[..cut.len() - 3]).unwrap();
-    let abandoned = f.dir.path().join(".tmpAbC123");
-    std::fs::write(&abandoned, &cut).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    (std::fs::File::options()
-        .write(true)
-        .open(&abandoned)
-        .unwrap())
-    .set_modified(old)
-    .unwrap();
+    let mut note = json_note("1", "The \"blue\" door.", None);
+    note["key"] = "blue-topic".into();
+    let second = json_note("1", "Also blue, under the same id.", None);
+    let red = json_note("2", "The red door.", None);
+    let text = json!({"version": 2, "notes": [note, second, red]}).to_string();
+    std::fs::write(f.json(), &text).unwrap();
+    // Cut off anywhere, by a damaged disk or a write that did not finish.
+    let first = &text[..text.find("Also").unwrap()];
+    let asides: Vec<PathBuf> = [
+        first.find("blue-topic").unwrap() + 6,
+        first.find("sessionId").unwrap(),
+        first.find("The ").unwrap(),
+        first.find("The ").unwrap() + 9,
+        text.len() - 3,
+    ]
+    .iter()
+    .enumerate()
+    .flat_map(|(n, end)| {
+        [
+            format!("project-memory.json.unreadable-{n}"),
+            format!(".tmpAbC{n}"),
+        ]
+        .map(|name| {
+            let path = f.dir.path().join(name);
+            std::fs::write(&path, &text[..*end]).unwrap();
+            path
+        })
+    })
+    .collect();
     let memory = Fixture::open(f.dir.path(), &f.on);
-    memory.forget(None, "1").unwrap();
+    let list = memory.list(None).unwrap();
+    for note in list["user"].as_array().unwrap() {
+        if note["text"] != "The red door." {
+            (memory.forget(None, note["id"].as_str().unwrap())).unwrap();
+        }
+    }
     assert!(!f.files().contains("blue"), "{}", f.files());
-    assert!(!abandoned.exists());
-    assert!(
-        std::fs::read_to_string(&aside)
-            .unwrap()
-            .contains("The red door.")
-    );
+    assert!(f.files().contains("the red door."));
+    for path in asides {
+        let temporary = path
+            .extension()
+            .is_none_or(|end| end.to_string_lossy().starts_with("tmp"));
+        assert_eq!(path.exists(), !temporary, "{}", path.display());
+    }
 }
 
 /// Kept in step by hand: `NoteScope` in Rust, [`APPLIES`] in the database.

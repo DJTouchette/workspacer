@@ -186,7 +186,8 @@ const JSON: files::Reader = files::Reader {
     ids: |value| {
         let heard = value["heard"].as_array().into_iter().flatten();
         heard
-            .filter_map(|heard| heard["sessionId"].as_str().map(str::to_owned))
+            .filter_map(|heard| Heard::deserialize(heard).ok())
+            .map(|heard| heard.session_id)
             .collect()
     },
     merge: |conn, value, seen| {
@@ -200,7 +201,7 @@ const JSON: files::Reader = files::Reader {
         store(conn, &kept.and(file))?;
         Ok(0)
     },
-    settle: |_, _, _| Ok(false),
+    settle: None,
 };
 
 fn stored(conn: &Connection) -> anyhow::Result<Memory> {
@@ -297,10 +298,12 @@ impl Memory {
         memory
     }
 
-    /// A database that could not be read at the start has more to say than what
-    /// came since.
+    /// What could not be read at the start, the database or the file it takes
+    /// in, has more to say than what came since. Nothing is saved before it, or
+    /// that would take its place.
     fn catch_up(&mut self, db: &MemoryDb) -> anyhow::Result<()> {
         if !self.loaded {
+            db.has_taken_in(MEMORY_FILE)?;
             *self = db.read(stored)?.and(std::mem::take(self));
         }
         Ok(())
@@ -834,6 +837,15 @@ impl Lookout {
         }
     }
 
+    /// The memory, with what could not be read at the start if it can be now.
+    fn all_memory(&self) -> std::sync::MutexGuard<'_, Memory> {
+        let mut memory = self.memory.lock().unwrap();
+        if let Err(error) = blocking(|| memory.catch_up(&self.memory_db)) {
+            tracing::debug!(%error, "lookout: the earlier recaps and requests are out of reach");
+        }
+        memory
+    }
+
     /// The kept recaps that hold any word of `topic`, newest first, for the
     /// Lookout's own recall: with summaries off it is shown none.
     pub(crate) fn recaps_about(&self, topic: Option<&str>) -> Vec<Value> {
@@ -841,7 +853,7 @@ impl Lookout {
         if words.is_empty() || !self.summaries_on() {
             return Vec::new();
         }
-        let memory = self.memory.lock().unwrap();
+        let memory = self.all_memory();
         let found = memory.recaps.iter().filter(|recap| {
             let text = recap.text.to_lowercase();
             words.iter().any(|word| text.contains(word))
@@ -857,11 +869,12 @@ impl Lookout {
     /// Lookout before `current` and the other notes instead of a recap.
     pub(crate) fn opening_text(&self, current: &str) -> Option<String> {
         let summaries = self.summaries_on();
-        // Notes, then memory: the one order (see the `Lookout` fields).
-        let notes = self.notes.lock().unwrap();
-        let memory = self.memory.lock().unwrap();
-        let opening = opening_of(&notes, &memory, summaries, current);
-        opening.render()
+        blocking(|| {
+            // Notes, then memory: the one order (see the `Lookout` fields).
+            let notes = self.notes.lock().unwrap();
+            let memory = self.all_memory();
+            opening_of(&notes, &memory, summaries, current).render()
+        })
     }
 
     /// `lookout.briefing`'s `memory`: `{style, open, recap?, recentRequests?,
@@ -869,10 +882,14 @@ impl Lookout {
     pub(crate) fn memory_briefing(&self) -> Value {
         let summaries = self.summaries_on();
         let current = self.session_id().unwrap_or_default();
+        blocking(|| self.briefed(summaries, &current))
+    }
+
+    fn briefed(&self, summaries: bool, current: &str) -> Value {
         // Notes, then memory: the one order (see the `Lookout` fields).
         let notes = self.notes.lock().unwrap();
-        let memory = self.memory.lock().unwrap();
-        let opening = opening_of(&notes, &memory, summaries, &current);
+        let memory = self.all_memory();
+        let opening = opening_of(&notes, &memory, summaries, current);
         let mut out = json!({
             "style": opening.style,
             "open": opening.open,
@@ -884,7 +901,7 @@ impl Lookout {
             out["recap"] = json!({"text": recap.text, "at": recap.at});
         }
         if !summaries {
-            out["recentRequests"] = json!(memory.recent_requests(&current));
+            out["recentRequests"] = json!(memory.recent_requests(current));
         }
         out
     }
@@ -1091,11 +1108,7 @@ impl Lookout {
         }
         // Each read under its own lock, never both at once (the lock order
         // is notes, then memory: see the `Lookout` fields).
-        let keys = self
-            .notes
-            .lock()
-            .unwrap()
-            .keys_of(&CAPTURE_KINDS)
+        let keys = blocking(|| self.notes.lock().unwrap().keys_of(&CAPTURE_KINDS))
             .into_iter()
             .take(CAPTURE_KEYS)
             .collect::<Vec<_>>();
@@ -1518,5 +1531,28 @@ mod tests {
             assert_eq!(memory.heard_in("l1").len(), 1);
             assert_eq!(memory.cursor.session_id, "l3");
         }
+    }
+
+    #[test]
+    fn a_file_out_of_reach_at_the_start_loses_nothing_to_what_came_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MEMORY_FILE);
+        let mut old = Memory::default();
+        old.set_recap("l1", "The old recap.", 1);
+        old.heard("l1", "An old request.", 1);
+        // Not to be read, and then what it was.
+        std::fs::create_dir(&path).unwrap();
+        let db = MemoryDb::at(dir.path());
+        let mut memory = Memory::open(&db);
+        memory.heard("l2", "A new request.", 5);
+        assert!(memory.save(&db).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, old.to_value().to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        memory.save(&db).unwrap();
+        drop(db);
+        let memory = Memory::open(&MemoryDb::at(dir.path()));
+        assert_eq!(memory.recaps.len(), 1);
+        assert_eq!(memory.said.len(), 2);
     }
 }

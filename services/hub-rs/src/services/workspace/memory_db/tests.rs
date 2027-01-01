@@ -178,3 +178,19 @@ fn only_the_owner_can_read_it() {
     drop(MemoryDb::open(dir.path()));
     assert_eq!(mode(), 0o600);
 }
+
+#[test]
+fn a_database_that_fails_while_it_is_open_is_told_until_it_works_again() {
+    let db = MemoryDb::in_memory();
+    let fails = |conn: &Connection| Ok(conn.execute("SELECT nothing FROM nowhere", [])?);
+    assert!(db.read(fails).is_err());
+    assert!(db.problem(&[]).unwrap().contains("cannot be read"));
+    db.read(|_| Ok(())).unwrap();
+    assert_eq!(db.problem(&[]), None);
+    assert!(db.write(fails).is_err());
+    db.read(|_| Ok(())).unwrap();
+    assert!(db.problem(&[]).unwrap().contains("was not saved"));
+    // What a caller refuses is no trouble with the database.
+    assert!(db.write(|_| -> Result<()> { bail!("no") }).is_err());
+    assert_eq!(db.problem(&[]), None);
+}

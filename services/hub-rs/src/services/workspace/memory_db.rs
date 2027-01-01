@@ -35,7 +35,7 @@ const VERSION: i64 = 1;
 /// How long a statement waits for another process holding the file.
 const BUSY: Duration = Duration::from_secs(5);
 /// How long a file that could not be opened is left before the next try.
-const AGAIN: Duration = Duration::from_secs(10);
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
 /// The shortest word the indexes can find, in characters.
 const INDEXED: usize = 3;
 /// Words one index query takes; a longer one reads every note instead.
@@ -177,6 +177,9 @@ struct Held {
     files: Vec<files::Source>,
     /// When to look for copies of deleted notes, and why it failed before.
     clean: Option<(Instant, Option<String>)>,
+    /// Why the last look failed, and the last change.
+    unread: Option<String>,
+    unsaved: Option<String>,
 }
 
 impl Held {
@@ -186,6 +189,8 @@ impl Held {
             files: Vec::new(),
             // A crash may have come between a delete and this.
             clean: Some((Instant::now(), None)),
+            unread: None,
+            unsaved: None,
         }
     }
 
@@ -342,16 +347,25 @@ impl MemoryDb {
         held
     }
 
-    fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
-        Self::with_held(&mut self.held(), work)
-    }
-
-    fn with_held<T>(held: &mut Held, work: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    fn with_held<T>(
+        held: &mut Held,
+        changes: bool,
+        work: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> Result<T> {
         let conn = match &mut held.state {
             State::Open(conn) => conn,
             State::Closed { why, .. } => bail!("the saved notes cannot be read: {why}"),
         };
         let done = work(conn);
+        // One that the database did not refuse is the caller's own.
+        let why = (done.as_ref().err())
+            .filter(|error| error.chain().any(|cause| cause.is::<rusqlite::Error>()))
+            .map(|error| format!("{error:#}"));
+        if changes {
+            held.unsaved = why.map(|why| format!("the last change was not saved: {why}"));
+        } else {
+            held.unread = why.map(|why| format!("the saved notes cannot be read: {why}"));
+        }
         if let Err(error) = &done
             && is_damage(error)
         {
@@ -367,13 +381,13 @@ impl MemoryDb {
 
     /// Look something up, all of it as it stood at one moment.
     pub fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.with(|conn| work(&*conn.transaction()?))
+        Self::with_held(&mut self.held(), false, |conn| work(&*conn.transaction()?))
     }
 
     /// Make `change`, all of it or (on an error) nothing.
     pub fn write<T>(&self, change: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let mut held = self.held();
-        let made = Self::with_held(&mut held, |conn| {
+        let made = Self::with_held(&mut held, true, |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let made = change(&tx)?;
             tx.commit()
@@ -420,6 +434,8 @@ impl MemoryDb {
         if let State::Open(conn) = state {
             for file in files {
                 file.settle(conn, dir);
+                // One that was changed meanwhile.
+                file.take_in(conn, dir);
             }
         }
     }
@@ -446,6 +462,8 @@ impl MemoryDb {
             .filter(|file| names.contains(&file.name.as_str()))
             .filter_map(files::Source::problem)
             .chain(held.clean.iter().filter_map(|(_, why)| why.as_deref()))
+            .chain(held.unread.as_deref())
+            .chain(held.unsaved.as_deref())
             .collect();
         (!all.is_empty()).then(|| all.join("; "))
     }
@@ -473,6 +491,8 @@ fn ready(mut conn: Connection) -> Result<Connection, Refused> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     // A change that was answered stays made over a power cut too.
     conn.pragma_update(None, "synchronous", "EXTRA")?;
+    // Only macOS has this: a sync alone leaves it in the drive's cache there.
+    conn.pragma_update(None, "fullfsync", "ON")?;
     conn.pragma_update(None, "journal_mode", "DELETE")?;
     if version < VERSION {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

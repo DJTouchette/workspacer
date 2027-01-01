@@ -10,6 +10,9 @@
 //!   taken over ([`Seen`]).
 //! - **Forgotten here**: the note is taken out of the file as well
 //!   ([`Source::settle`]), at the next start if this one ends before it.
+//! - **Made anew**: when a file holds nothing of what was there before, an
+//!   earlier hub most likely found it damaged or missing and began another. What
+//!   it lacks is kept ([`made_anew`]).
 //! - **Damaged**: left as it is, and said ([`Source::problem`]). One that cannot
 //!   be read now, or has an unknown version, is tried again; until then its
 //!   notes are out of reach rather than gone.
@@ -22,12 +25,8 @@ use std::{
     collections::BTreeSet,
     io::{Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::Instant,
 };
-
-/// Another hub's write takes less than this; an older temporary file is one it
-/// never finished.
-const ABANDONED: Duration = Duration::from_secs(60);
 
 /// The ids this hub saw in a file.
 #[derive(Default)]
@@ -51,13 +50,15 @@ pub enum Look {
 #[derive(Clone, Copy)]
 pub struct Reader {
     pub look: fn(&Value) -> Look,
-    /// The ids of what it holds.
+    /// The ids of what it holds and this hub can read: one it cannot is no
+    /// note that was seen, so that it is taken in once it is mended.
     pub ids: fn(&Value) -> Vec<String>,
     /// Put in the database what the file has and it lacks, and take out what
     /// an earlier hub forgot. Returns how many entries could not be read.
     pub merge: fn(&Connection, &Value, &Seen) -> Result<usize>,
-    /// Take out of the file what the database forgot; whether anything was.
-    pub settle: fn(&Connection, &mut Value, &Seen) -> Result<bool>,
+    /// Take out of the file, all of which was taken in, what the database
+    /// forgot; whether anything was. `None` where nothing is ever forgotten.
+    pub settle: Option<fn(&Connection, &mut Value, &Seen) -> Result<bool>>,
 }
 
 pub struct Source {
@@ -190,9 +191,13 @@ impl Source {
         let problem = match (look, parsed) {
             (Look::Unknown(why), _) => return Ok(Err(why)),
             (Look::Good, Ok(value)) => {
-                let seen = seen(&tx, &self.name)?;
+                let mut seen = seen(&tx, &self.name)?;
+                let ids = (self.reader.ids)(&value);
+                if made_anew(dir, &self.name, &seen.last, &ids) {
+                    seen.last.clear();
+                }
                 let unread = (self.reader.merge)(&tx, &value, &seen)?;
-                saw(&tx, &self.name, &(self.reader.ids)(&value))?;
+                saw(&tx, &self.name, &ids)?;
                 (unread > 0).then(|| {
                     format!(
                         "{unread} of the notes in {} could not be read; they are still in that file",
@@ -217,42 +222,73 @@ impl Source {
         let Stands::In { unsettled, .. } = &mut self.stands else {
             return;
         };
-        *unsettled = settled(conn, dir, &self.name, &self.reader)
-            .err()
-            .map(|error| {
-                let why = format!(
-                    "what was deleted is still in the backup {}: {error:#}",
-                    dir.join(&self.name).display()
-                );
-                tracing::warn!(%why, "trying again");
-                (why, Instant::now() + AGAIN)
-            });
+        let done = settled(conn, dir, &self.name, &self.reader);
+        if let Ok(false) = done {
+            // Changed since it was taken in: that comes first.
+            self.stands = Stands::Waiting;
+            return;
+        }
+        *unsettled = done.err().map(|error| {
+            let why = format!(
+                "what was deleted is still in the backup {}: {error:#}",
+                dir.join(&self.name).display()
+            );
+            tracing::warn!(%why, "trying again");
+            (why, Instant::now() + AGAIN)
+        });
     }
 }
 
-fn settled(conn: &mut Connection, dir: &Path, name: &str, reader: &Reader) -> Result<()> {
+/// Whether the file `name`, which holds `ids` now, is another than the one that
+/// held `last`. An earlier hub goes on with the file it finds, so one that
+/// shares nothing with it was begun anew, unless all of it was forgotten there.
+/// Where both can be, the notes stay: losing them is worse.
+fn made_anew(dir: &Path, name: &str, last: &BTreeSet<String>, ids: &[String]) -> bool {
+    if last.is_empty() || ids.iter().any(|id| last.contains(id)) {
+        return false;
+    }
+    // Where such a hub moved a damaged one.
+    let aside = format!("{name}.unreadable-");
+    let moved = std::fs::read_dir(dir).is_ok_and(|mut files| {
+        files.any(|file| file.is_ok_and(|f| f.file_name().to_string_lossy().starts_with(&aside)))
+    });
+    moved || (!ids.is_empty() && last.len() > 1)
+}
+
+/// Whether the file says what the database does now; `false` when it is not the
+/// one that was taken in.
+fn settled(conn: &mut Connection, dir: &Path, name: &str, reader: &Reader) -> Result<bool> {
+    let Some(settle) = reader.settle else {
+        return Ok(true);
+    };
     let path = dir.join(name);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(error.into()),
     };
     // A damaged one: see `blank_leftovers`.
     let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(());
+        return Ok(true);
     };
     if !matches!((reader.look)(&value), Look::Good) {
-        return Ok(());
+        return Ok(true);
+    }
+    let taken_in = conn
+        .prepare_cached("SELECT 1 FROM files WHERE name = ?1 AND digest = ?2")?
+        .exists(params![name, digest(&bytes)])?;
+    if !taken_in {
+        return Ok(false);
     }
     let seen = seen(conn, name)?;
-    if !(reader.settle)(conn, &mut value, &seen)? {
-        return Ok(());
+    if !settle(conn, &mut value, &seen)? {
+        return Ok(true);
     }
     let mut next = serde_json::to_vec(&value)?;
     next.push(b'\n');
     replace(dir, name, &next)?;
-    // If this is not reached, the next start finds a file that lacks what the
-    // database lacks too. One another hub changed meanwhile keeps its digest.
+    // If this is not reached, the file is taken in again and lacks what the
+    // database lacks too.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let ours = tx.execute(
         "UPDATE files SET digest = ?2 WHERE name = ?1 AND digest = ?3",
@@ -261,7 +297,8 @@ fn settled(conn: &mut Connection, dir: &Path, name: &str, reader: &Reader) -> Re
     if ours > 0 {
         saw(&tx, name, &(reader.ids)(&value))?;
     }
-    Ok(tx.commit()?)
+    tx.commit()?;
+    Ok(true)
 }
 
 fn seen(conn: &Connection, file: &str) -> Result<Seen> {
@@ -331,16 +368,12 @@ fn replace(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 /// the damaged ones they moved aside, where it is blanked, and temporary files
 /// of a write that was cut off, which go.
 pub(super) fn blank_leftovers(dir: &Path, name: &str, key: &str, text: &str) -> Result<()> {
-    // As serde writes them, the key right before the text in a hub's own files.
-    let said = format!("\"text\":{}", Value::from(text));
-    let topic = format!("\"key\":{},", Value::from(key));
     let aside = format!("{name}.unreadable-");
     for entry in std::fs::read_dir(dir)?.flatten() {
         let file = entry.file_name();
         let file = file.to_string_lossy();
         let temporary = file.starts_with(".tmp");
-        let damaged = file.starts_with(&aside) || file == name;
-        if !temporary && !damaged {
+        if !temporary && !file.starts_with(&aside) && file != name {
             continue;
         }
         let path = entry.path();
@@ -348,13 +381,8 @@ pub(super) fn blank_leftovers(dir: &Path, name: &str, key: &str, text: &str) -> 
             continue;
         };
         if temporary {
-            let old = entry
-                .metadata()
-                .and_then(|file| file.modified())
-                .ok()
-                .and_then(|at| SystemTime::now().duration_since(at).ok())
-                .is_some_and(|age| age > ABANDONED);
-            if old && found(&bytes, said.as_bytes(), 0).is_some() {
+            // This hub has no file that begins so.
+            if bytes.starts_with(b"{\"notes\":[") && blank(&mut bytes, key, text) {
                 std::fs::remove_file(&path).with_context(|| path.display().to_string())?;
             }
             continue;
@@ -363,18 +391,7 @@ pub(super) fn blank_leftovers(dir: &Path, name: &str, key: &str, text: &str) -> 
         if file == name && serde_json::from_slice::<Value>(&bytes).is_ok() {
             continue;
         }
-        let mut blanked = false;
-        let mut from = 0;
-        while let Some(at) = found(&bytes, said.as_bytes(), from) {
-            from = at + said.len();
-            // Between the quotes.
-            bytes[at + "\"text\":\"".len()..from - 1].fill(b' ');
-            if bytes[..at].ends_with(topic.as_bytes()) {
-                bytes[at - topic.len() + "\"key\":\"".len()..at - 2].fill(b' ');
-            }
-            blanked = true;
-        }
-        if blanked {
+        if blank(&mut bytes, key, text) {
             // In place: it takes no space, and a damaged file cannot get worse.
             (|| {
                 let mut open = std::fs::OpenOptions::new().write(true).open(&path)?;
@@ -388,9 +405,53 @@ pub(super) fn blank_leftovers(dir: &Path, name: &str, key: &str, text: &str) -> 
     Ok(())
 }
 
-fn found(bytes: &[u8], what: &[u8], from: usize) -> Option<usize> {
-    bytes[from..]
-        .windows(what.len())
-        .position(|here| here == what)
-        .map(|at| from + at)
+/// Put spaces over the text and the topic of a note in the JSON `bytes`, which
+/// may end anywhere; whether it was there.
+fn blank(bytes: &mut [u8], key: &str, text: &str) -> bool {
+    const KEY: &[u8] = b"\"key\":\"";
+    const TEXT: &[u8] = b"\"text\":\"";
+    // As serde writes them: a field's name cannot occur within a string.
+    let (key, text) = (Value::from(key).to_string(), Value::from(text).to_string());
+    let (key, text) = (&key.as_bytes()[1..], &text.as_bytes()[1..]);
+    // How much of `value` with its closing quote is at `at`, if it is there.
+    let holds = |bytes: &[u8], at: usize, value: &[u8]| {
+        let rest = &bytes[at..];
+        if rest.starts_with(value) {
+            Some(value.len() - 1)
+        } else {
+            (!rest.is_empty() && value.starts_with(rest)).then_some(rest.len())
+        }
+    };
+    let mut blanked = false;
+    let mut topic = None;
+    let mut at = 0;
+    // A hub writes a note's fields in the order of their names, its topic
+    // before its text.
+    while at < bytes.len() {
+        if bytes[at..].starts_with(KEY) {
+            at += KEY.len();
+            topic = holds(bytes, at, key).map(|length| at..at + length);
+        } else if bytes[at..].starts_with(TEXT) {
+            at += TEXT.len();
+            if at == bytes.len() {
+                break;
+            }
+            let topic = topic.take();
+            if let Some(length) = holds(bytes, at, text) {
+                bytes[at..at + length].fill(b' ');
+                if let Some(topic) = topic {
+                    bytes[topic].fill(b' ');
+                }
+                blanked = true;
+            }
+        } else {
+            at += 1;
+        }
+    }
+    // It ends before that note's text.
+    if let Some(topic) = topic {
+        bytes[topic].fill(b' ');
+        blanked = true;
+    }
+    blanked
 }

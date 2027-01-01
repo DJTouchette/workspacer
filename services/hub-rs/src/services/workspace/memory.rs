@@ -149,10 +149,10 @@ fn note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
     })
 }
 
-/// The notes `which` selects, newest first.
+/// The notes `which` selects, the last one saved first.
 fn select(conn: &Connection, which: &str, with: impl rusqlite::Params) -> Result<Vec<Note>> {
     let mut notes = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM shared_notes WHERE {which} ORDER BY at DESC, n DESC"
+        "SELECT {COLUMNS} FROM shared_notes WHERE {which} ORDER BY n DESC"
     ))?;
     let notes = notes.query_map(with, note_row)?;
     Ok(notes.collect::<rusqlite::Result<_>>()?)
@@ -201,21 +201,26 @@ const JSON: files::Reader = files::Reader {
     },
     ids: |value| {
         json_notes(value)
-            .filter_map(|note| note["id"].as_str().filter(|id| !id.is_empty()))
-            .map(str::to_owned)
+            .filter_map(|note| Note::deserialize(note).ok())
+            .map(|note| note.id)
+            .filter(|id| !id.is_empty())
             .collect()
     },
     merge,
-    settle: |conn, value, seen| {
+    settle: Some(|conn, value, seen| {
         let Some(notes) = value["notes"].as_array_mut() else {
             return Ok(false);
         };
         let before = notes.len();
         let mut kept = Vec::with_capacity(before);
         for note in std::mem::take(notes) {
-            let gone = match note["id"].as_str() {
-                Some(id) if seen.ever.contains(id) => !exists(conn, id)?,
-                _ => false,
+            let gone = match Note::deserialize(&note) {
+                // By what it says: its id may have been given twice.
+                Ok(note) => !is_kept(conn, &note)?,
+                Err(_) => match note["id"].as_str() {
+                    Some(id) if seen.ever.contains(id) => !exists(conn, id)?,
+                    _ => false,
+                },
             };
             if !gone {
                 kept.push(note);
@@ -223,8 +228,17 @@ const JSON: files::Reader = files::Reader {
         }
         *notes = kept;
         Ok(notes.len() != before)
-    },
+    }),
 };
+
+/// Whether `note` is there, under whichever id.
+fn is_kept(conn: &Connection, note: &Note) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM shared_notes WHERE key = ?1 AND text = ?2 AND project IS ?3 AND at = ?4",
+        )?
+        .exists(params![note.key, note.text, note.project, note.at])?)
+}
 
 fn json_notes(value: &Value) -> impl Iterator<Item = &Value> {
     value["notes"].as_array().into_iter().flatten()
@@ -237,7 +251,9 @@ fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<usize> 
     let mut unread = 0;
     let mut there = std::collections::BTreeSet::new();
     for note in json_notes(value) {
-        let Ok(mut note) = serde_json::from_value::<Note>(note.clone()) else {
+        let Ok(mut note) = Note::deserialize(note) else {
+            // Not forgotten, whatever it is.
+            there.extend(note["id"].as_str().map(str::to_owned));
             unread += 1;
             continue;
         };
@@ -246,9 +262,7 @@ fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<usize> 
             continue;
         }
         if note.id.is_empty() {
-            let known = "key = ?1 AND text = ?2 AND project IS ?3 AND at = ?4";
-            let with = params![note.key, note.text, note.project, note.at];
-            if !select(conn, known, with)?.is_empty() {
+            if is_kept(conn, &note)? {
                 continue;
             }
             note.id = new_id(conn)?;
