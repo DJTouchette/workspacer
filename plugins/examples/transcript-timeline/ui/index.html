@@ -185,20 +185,21 @@
     const paramSessionId = params.get('sessionId') || '';
     const paramCwd = params.get('cwd') || '';
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/bus?token=${encodeURIComponent(token)}`);
+    let ws = null;
 
     let seqNo = 1;
     const pending = new Map();
     const eventHandlers = new Set();
     function call(method, p = {}) {
       return new Promise((resolve, reject) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) { reject(new Error('disconnected')); return; }
         const id = 'c' + seqNo++;
         pending.set(id, { resolve, reject });
         ws.send(JSON.stringify({ op: 'call', id, method, params: p }));
       });
     }
     function subscribe(topic) { ws.send(JSON.stringify({ op: 'subscribe', topics: [topic] })); }
-    ws.onmessage = (ev) => {
+    function receive(ev) {
       let f; try { f = JSON.parse(ev.data); } catch { return; }
       if (f.op === 'event' && f.event) { for (const h of eventHandlers) h(f.event); return; }
       const c = f.id && pending.get(f.id);
@@ -206,7 +207,7 @@
       pending.delete(f.id);
       if (f.op === 'result') c.resolve(f.result);
       else if (f.op === 'error') c.reject(new Error(f.error || 'error'));
-    };
+    }
 
     // ── elements / state ──────────────────────────────────────────────────────
     const $ = (id) => document.getElementById(id);
@@ -219,6 +220,7 @@
     let selected = null;      // the chosen session entry
     let items = [];           // normalized timeline items
     let lastSeq = 0;          // conversation cursor (live sessions)
+    let log = null;           // the engine's name for the log that cursor is in
     let usingConversation = false;
     let cursor = 0;           // scrubber position (0..items.length)
     let pollTimer = null;
@@ -240,8 +242,13 @@
     //    ts?, text?, id?, name?, input?, tool_use_id?, content?, is_error?, steps? }
 
     // sessions.conversation items are already in this shape (claudemon's
-    // ConversationItem serialization).
-    const fromConversation = (arr) => arr.map((it) => ({ ...it, ts: it.timestamp }));
+    // ConversationItem serialization). `item` is the engine's id for one: a
+    // streamed answer comes again under it as it grows.
+    const fromConversation = (read) => (read.items || []).map((it, i) => ({
+      ...it, ts: it.timestamp, item: read.item_ids ? read.item_ids[i] : undefined,
+    }));
+    const logOf = (read) => read.epoch ?? read.idle_epoch ?? null;
+    function takeWhole(read) { items = fromConversation(read); lastSeq = read.seq || 0; log = logOf(read); }
 
     // sessions.transcript messages: [{ role, content: string|blocks[], raw }]
     function fromTranscript(messages) {
@@ -351,8 +358,7 @@
         // Prefer the daemon's structured conversation log (live sessions).
         const conv = await call('sessions.conversation', { sessionId });
         if (conv && Array.isArray(conv.items) && conv.items.length) {
-          items = fromConversation(conv.items);
-          lastSeq = conv.seq || 0;
+          takeWhole(conv);
           usingConversation = true;
         }
       } catch { /* fall through to transcript */ }
@@ -376,17 +382,19 @@
         try {
           const d = await call('sessions.conversation', { sessionId: selected.sessionId, sinceSeq: lastSeq });
           if (!d) return;
-          if (typeof d.seq === 'number' && d.seq < lastSeq) {
-            // The daemon rebuilt the log (transcript replaced) — resync whole.
-            const full = await call('sessions.conversation', { sessionId: selected.sessionId });
-            items = fromConversation(full.items || []); lastSeq = full.seq || 0;
-            cursor = Math.min(cursor, items.length);
+          const pinned = followEl.checked && cursor === items.length;
+          if ((typeof d.seq === 'number' && d.seq < lastSeq) || logOf(d) !== log) {
+            // The engine rebuilt the log or was started again: read it whole.
+            takeWhole(await call('sessions.conversation', { sessionId: selected.sessionId }));
+            cursor = pinned ? items.length : Math.min(cursor, items.length);
             renderAll();
             return;
           }
           if (Array.isArray(d.items) && d.items.length) {
-            const pinned = followEl.checked && cursor === items.length;
-            items.push(...fromConversation(d.items));
+            for (const it of fromConversation(d)) {
+              const at = it.item === undefined ? -1 : items.findIndex((x) => x.item === it.item);
+              if (at < 0) items.push(it); else items[at] = it;
+            }
             lastSeq = d.seq || lastSeq + d.items.length;
             if (pinned) cursor = items.length;
             renderAll();
@@ -643,13 +651,24 @@
       }
     });
 
-    ws.onopen = () => {
-      connEl.textContent = 'connected';
-      subscribe('sessions.snapshot');
-      loadSessions();
-    };
-    ws.onclose = () => { connEl.textContent = 'disconnected'; stopPoll(); };
-    ws.onerror = () => { connEl.textContent = 'bus error'; };
+    function connect() {
+      ws = new WebSocket(`${proto}//${location.host}/bus?token=${encodeURIComponent(token)}`);
+      ws.onmessage = receive;
+      ws.onopen = () => {
+        connEl.textContent = 'connected';
+        subscribe('sessions.snapshot');
+        loadSessions();
+        if (selected && selected.live && usingConversation) startPoll();
+      };
+      ws.onclose = () => {
+        connEl.textContent = 'disconnected';
+        stopPoll();
+        for (const c of pending.values()) c.reject(new Error('disconnected'));
+        pending.clear();
+        setTimeout(connect, 2000);
+      };
+    }
+    connect();
   </script>
 </body>
 </html>
