@@ -84,7 +84,7 @@
       "pattern": "/chats/backup",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
-        "POST": "crate::daemon::chat_retention::post_backup"
+        "POST": "crate::daemon::retention::post_backup"
       },
       "proofs": {
         "POST": "daemon-policy"
@@ -99,7 +99,7 @@
       "pattern": "/chats/backup/import",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
-        "POST": "crate::daemon::chat_retention::post_import"
+        "POST": "crate::daemon::retention::post_import"
       },
       "proofs": {
         "POST": "daemon-policy"
@@ -131,8 +131,8 @@
       "pattern": "/chats/retention",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
-        "GET": "crate::daemon::chat_retention::get_status",
-        "POST": "crate::daemon::chat_retention::post_agree"
+        "GET": "crate::daemon::retention::get_status",
+        "POST": "crate::daemon::retention::post_agree"
       },
       "proofs": {
         "GET": "daemon-policy",
@@ -148,7 +148,7 @@
       "pattern": "/chats/retention/preview",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
-        "POST": "crate::daemon::chat_retention::post_preview"
+        "POST": "crate::daemon::retention::post_preview"
       },
       "proofs": {
         "POST": "daemon-policy"
