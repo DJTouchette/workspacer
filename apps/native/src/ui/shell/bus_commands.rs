@@ -586,7 +586,8 @@ impl Workspace {
 
     /// The next listed session, after the open one, that Needs you counts: it
     /// asks something, failed or was cut off, or finished unread. One set
-    /// aside or done is passed over unless it asks something.
+    /// aside or done is passed over unless it asks something, and one on a
+    /// machine that cannot be reached always.
     pub(in crate::ui) fn next_needing_you(&self, cx: &App) -> Option<SessionId> {
         // The Lookout's own Session is behind its row:
         // its questions come first.
@@ -605,7 +606,8 @@ impl Workspace {
                 let unseen = !section.collapsible() && self.sidebar_unseen(ix);
                 (
                     session,
-                    wks_native::kernel::sidebar::list::needs_you(session, unseen),
+                    !self.unreachable(session)
+                        && wks_native::kernel::sidebar::list::needs_you(session, unseen),
                 )
             }));
         }

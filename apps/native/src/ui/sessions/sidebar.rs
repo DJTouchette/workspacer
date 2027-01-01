@@ -411,9 +411,7 @@ impl Workspace {
     /// question, why its turn failed, or the first words of its reply.
     pub(in crate::ui) fn row_line(&self, session: &Session) -> Option<String> {
         use wks_native::kernel::sidebar::{list, status};
-        let unreachable = wks_native::topology::federation::host_of(session.id.as_str())
-            .is_some_and(|host| !self.host_reachable(host));
-        if !self.view.shell.connected || unreachable {
+        if !self.view.shell.connected || self.unreachable(session) {
             return None;
         }
         let needs = list::unseen_since(

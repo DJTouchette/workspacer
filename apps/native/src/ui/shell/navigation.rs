@@ -320,9 +320,7 @@ impl Workspace {
         &self,
         session: &wks_native::sessions::session::Session,
     ) -> Option<Mark> {
-        let away = wks_native::topology::federation::host_of(session.id.as_str())
-            .is_some_and(|host| !self.host_reachable(host));
-        if !self.view.shell.connected || away {
+        if !self.view.shell.connected || self.unreachable(session) {
             return None;
         }
         let unseen = self.unseen_since(session).is_some();

@@ -84,6 +84,11 @@ impl Workspace {
         self.view.shell.connected && self.view.topology.peers.reachable(host)
     }
 
+    /// `session` is on a linked machine that cannot be reached now.
+    pub(in crate::ui) fn unreachable(&self, session: &Session) -> bool {
+        fed::host_of(session.id.as_str()).is_some_and(|host| !self.host_reachable(host))
+    }
+
     /// Machines the sidebar can filter to: linked ones, and any a row names.
     fn host_choices(&self) -> Vec<String> {
         let mut hosts: BTreeSet<String> = self.view.topology.peers.links.keys().cloned().collect();
