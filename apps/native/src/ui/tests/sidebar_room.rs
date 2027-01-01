@@ -1,5 +1,7 @@
 //! What the sidebar keeps in view when there is little room, or a filter on.
+use super::split::Fixture;
 use super::*;
+use wks_native::shell::splits::{self, Split, Splits};
 
 fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
     visual.update(|window, cx| {
@@ -63,4 +65,60 @@ fn a_search_is_cleared_where_it_shows(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(left(&visual).0, "");
+}
+
+/// Many splits leave the sessions their room in a low window, fold into their
+/// heading, and the rail counts those it leaves out.
+#[gpui::test]
+fn splits_leave_the_sessions_room(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("native-split-room-{}", std::process::id()));
+    let settings = folder.join("settings.json");
+    let pairs = ["ab", "ac", "ad", "bc", "bd", "cd"];
+    let split = |(at, pair): (usize, &&str)| Split {
+        id: at as u64 + 1,
+        chats: pair.chars().map(String::from).collect(),
+        shares: vec![0.5, 0.5],
+        ..Default::default()
+    };
+    let mut kept = Splits::default();
+    kept.all.extend(pairs.iter().enumerate().map(split));
+    splits::save(&splits::path(&settings), "hub", &kept).unwrap();
+    let mut f = Fixture::new(cx, 820., Some(settings));
+    f.visual.simulate_resize(size(px(820.), px(560.)));
+    f.settle();
+    assert!(f.drawn("sidebar-splits-rows"));
+    let rows = f.visual.debug_bounds("sidebar-splits-rows").unwrap();
+    assert!(rows.size.height <= px(112.), "{rows:?}");
+    let second = f.visual.debug_bounds("sidebar-session-1").unwrap();
+    let footer = f.visual.debug_bounds("nav-menu").unwrap();
+    assert!(second.bottom() < footer.top(), "{second:?} {footer:?}");
+
+    // The last one, opened, is scrolled to.
+    let window = f.window.clone();
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| this.open_split_on(6, None, win, cx));
+    });
+    f.settle();
+    assert!(f.drawn("split-row-6"));
+    let open = f.visual.debug_bounds("split-row-6").unwrap();
+    assert!(
+        open.top() >= rows.top() && open.bottom() <= rows.bottom() + px(1.),
+        "{open:?}"
+    );
+
+    for height in [1200., 480.] {
+        f.visual.simulate_resize(size(px(820.), px(height)));
+        f.settle();
+    }
+    assert!(f.drawn("split-row-6"));
+    let rows = f.visual.debug_bounds("sidebar-splits-rows").unwrap();
+    let open = f.visual.debug_bounds("split-row-6").unwrap();
+    assert!(open.bottom() <= rows.bottom() + px(1.), "{open:?} {rows:?}");
+    f.visual.simulate_resize(size(px(820.), px(560.)));
+
+    click(&mut f.visual, "sidebar-splits-toggle");
+    assert!(!f.drawn("sidebar-splits-rows") && f.drawn("sidebar-splits"));
+    window.update(&mut f.visual, |this, _| this.sidebar_collapsed = true);
+    assert!(f.drawn("split-rail-more"));
+    let _ = std::fs::remove_dir_all(folder);
 }

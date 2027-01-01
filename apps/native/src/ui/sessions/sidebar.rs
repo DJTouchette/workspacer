@@ -605,17 +605,29 @@ impl Workspace {
         };
         // Later and Done open and close from their heading.
         heading.child(
-            chrome::interactive_control(
-                div().id(SharedString::from(format!(
-                    "sidebar-toggle-{}",
-                    section.label()
-                ))),
-                p,
-                true,
-            )
-            .debug_selector(move || {
-                format!("sidebar-section-toggle-{}", section.label().to_lowercase())
-            })
+            self.section_toggle(section.label(), count, collapsed)
+                .debug_selector(move || {
+                    format!("sidebar-section-toggle-{}", section.label().to_lowercase())
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.triage.open.remove(&section) {
+                        this.triage.open.insert(section);
+                    }
+                    cx.notify();
+                })),
+        )
+    }
+
+    /// A section's name and count, which open and close it.
+    pub(in crate::ui) fn section_toggle(
+        &self,
+        label: &'static str,
+        count: usize,
+        collapsed: bool,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let id = SharedString::from(format!("sidebar-toggle-{label}"));
+        chrome::interactive_control(div().id(id), p, true)
             .flex()
             .items_center()
             .gap_1()
@@ -629,19 +641,12 @@ impl Workspace {
                 })
                 .size(px(icon_size::XS)),
             )
-            .child(section.label())
+            .child(label)
             .child(
                 div()
                     .text_color(rgb(p.legible(p.disabled, p.base)))
                     .child(count.to_string()),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.triage.open.remove(&section) {
-                    this.triage.open.insert(section);
-                }
-                cx.notify();
-            })),
-        )
     }
 
     /// How many sessions show each mark, beside "SESSIONS": with no state
@@ -1686,7 +1691,7 @@ impl Workspace {
             .when(!self.ui_bus.notice.is_empty(), |d| {
                 d.child(self.render_ui_notice(cx))
             })
-            .children(self.render_split_rows(cx))
+            .children(self.render_split_rows(window, cx))
             .child(
                 div()
                     .px_4()

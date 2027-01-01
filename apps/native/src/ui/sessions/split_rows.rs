@@ -11,8 +11,10 @@ use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::sidebar::mark::Mark;
 use wks_native::shell::splits::Split;
 
-/// The rows' room at most; more of them scroll.
+/// The rows' room at most; more of them scroll. In a low window it is a share
+/// of the height, so that the sessions below keep theirs.
 const MAX_HEIGHT: f32 = 240.;
+const MAX_SHARE: f32 = 0.2;
 /// How many the rail shows; the full sidebar lists them all.
 const RAIL_MOST: usize = 4;
 const RAIL_MARK: f32 = 30.;
@@ -20,6 +22,12 @@ const NAME_MOST: usize = 80;
 
 #[derive(Default)]
 pub(in crate::ui) struct SplitRows {
+    /// Only the heading shows.
+    folded: bool,
+    scroll: gpui::ScrollHandle,
+    /// The open split last scrolled to, and how high the rows were then.
+    revealed: Option<(u64, Pixels)>,
+    room: f32,
     menu: Option<(u64, Point<Pixels>)>,
     naming: Option<Naming>,
 }
@@ -185,13 +193,34 @@ impl Workspace {
     }
 
     /// The section above the sessions; nothing without a split.
-    pub(in crate::ui) fn render_split_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_split_rows(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let splits = self.listed_splits(cx);
         if splits.is_empty() {
             return None;
         }
+        // Once, as it opens: then the section scrolls freely.
+        let room = MAX_HEIGHT.min(unzoom(window.viewport_size().height) * MAX_SHARE);
+        // Measured when last drawn: a new height is there in the next frame.
+        let height = self.split_rows.scroll.bounds().size.height;
+        if self.split_rows.room != room {
+            self.split_rows.room = room;
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let open = self.open_split().map(|open| (open.id, height));
+        if !self.split_rows.folded && self.split_rows.revealed != open {
+            let id = open.map(|open| open.0);
+            if let Some(at) = splits.iter().position(|split| Some(split.id) == id) {
+                self.split_rows.scroll.scroll_to_item(at);
+            }
+            self.split_rows.revealed = open;
+        }
         let p = self.palette();
         let count = splits.len();
+        let folded = self.split_rows.folded;
         let rows = splits.iter().map(|split| self.render_split_row(split, cx));
         let rows: Vec<_> = rows.collect();
         Some(
@@ -204,24 +233,34 @@ impl Workspace {
                         .px_4()
                         .pb_1()
                         .flex()
-                        .gap_2()
                         .text_size(px(scale::OVERLINE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
-                        .child("SPLITS")
-                        .child(div().text_color(rgb(p.disabled)).child(count.to_string())),
+                        .child(
+                            self.section_toggle("SPLITS", count, folded)
+                                .debug_selector(|| "sidebar-splits-toggle".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.split_rows.folded = !this.split_rows.folded;
+                                    this.split_rows.revealed = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
-                .child(
-                    div()
-                        .id("sidebar-splits-scroll")
-                        .max_h(px(MAX_HEIGHT))
-                        .overflow_y_scroll()
-                        .px_2()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(rows),
-                )
+                .when(!folded, |d| {
+                    d.child(
+                        div()
+                            .id("sidebar-splits-scroll")
+                            .debug_selector(|| "sidebar-splits-rows".into())
+                            .track_scroll(&self.split_rows.scroll)
+                            .max_h(px(room))
+                            .overflow_y_scroll()
+                            .px_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(rows),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -340,6 +379,7 @@ impl Workspace {
         {
             splits.swap(at, RAIL_MOST - 1);
         }
+        let more = splits.len().saturating_sub(RAIL_MOST);
         splits.truncate(RAIL_MOST);
         let mark =
             |split: Split| {
@@ -386,7 +426,27 @@ impl Workspace {
                     }))
                     .into_any_element()
             };
-        splits.into_iter().map(mark).collect()
+        let mut marks: Vec<_> = splits.into_iter().map(mark).collect();
+        if more > 0 {
+            marks.push(
+                chrome::interactive_control(div().id("split-rail-more"), p, true)
+                    .debug_selector(|| "split-rail-more".into())
+                    .flex_shrink_0()
+                    .px_1()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .hover(move |d| d.text_color(rgb(p.text)))
+                    .cursor_pointer()
+                    .child(format!("+{more}"))
+                    .tooltip(|window, cx| Tooltip::new("Show every split").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.split_rows.folded = false;
+                        this.open_peek(shell::portrait::Peek::Pinned, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        marks
     }
 
     fn open_split_menu(&mut self, id: u64, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -480,6 +540,7 @@ impl Workspace {
             },
         );
         let chats = self.split_title(&chats);
+        self.split_rows.folded = false;
         // The rail has no room for it.
         if self.sidebar_collapsed {
             self.open_peek(shell::portrait::Peek::Pinned, cx);
