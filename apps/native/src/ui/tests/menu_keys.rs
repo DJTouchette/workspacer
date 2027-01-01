@@ -155,3 +155,27 @@ fn ctrl_k_offers_what_the_open_chats_menu_does(cx: &mut TestAppContext) {
     let top = |visual: &mut VisualTestContext, id| visual.debug_bounds(id).unwrap().top();
     assert!(top(&mut visual, "omni-item-session-a") < top(&mut visual, "omni-item-chat-archive"));
 }
+
+/// A tooltip that was about to show when the menu opened does not cover it.
+#[gpui::test]
+fn a_menu_keeps_the_tooltip_of_what_it_covers_away(cx: &mut TestAppContext) {
+    let (_workspace, mut visual, _commands) = open(cx, 700.);
+    let wait = |visual: &mut VisualTestContext| {
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        visual.update(|window, _| window.rendered_fills().len())
+    };
+    let at = visual.debug_bounds("sidebar-session-1").unwrap().center();
+    visual.simulate_mouse_move(at, None, Default::default());
+    let before = visual.update(|window, _| window.rendered_fills().len());
+    assert!(wait(&mut visual) > before, "the row has a tooltip");
+
+    visual.simulate_mouse_move(gpui::point(px(900.), px(300.)), None, Default::default());
+    visual.simulate_mouse_move(at, None, Default::default());
+    right_click(&mut visual, "sidebar-session-1");
+    let menu = visual.update(|window, _| window.rendered_fills().len());
+    assert_eq!(wait(&mut visual), menu, "nothing is drawn over the menu");
+}
