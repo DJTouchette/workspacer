@@ -42,6 +42,27 @@ fn set_back(home: &Path, id: &str, days: i64) {
     state.execute(set, params![id, at]).unwrap();
 }
 
+/// Have all that the agents' own files say in the chats of `home`, which is
+/// more when one was killed, and make everything so many days old.
+async fn age(home: &Path, shim: &Path, days: i64) {
+    let asks = json!({"keep_days": 1, "tool_output_days": null, "backup_to": null});
+    let is_known = async |engine: &Engine| {
+        let asked = engine.post("/chats/retention/preview", asks.clone());
+        asked.await.0
+    };
+    // Who was there a moment ago is not looked at, so once more as an old one.
+    for _ in 0..2 {
+        let engine = Engine::start(home, shim).await;
+        assert!(engine.post("/chats/import", json!({})).await.0);
+        (engine.until("the chats are up to their files", is_known)).await;
+        engine.kill();
+        set_back(home, "%", days);
+    }
+    // The next backup is one of another day.
+    let yesterday = "UPDATE retention SET value = '0' WHERE key = 'backed_up_at'";
+    chats(home).execute(yesterday, []).unwrap();
+}
+
 impl Engine {
     async fn keep(&self, days: Option<u32>, output: Option<u32>, backup_to: Option<&Path>) {
         let policy = json!({
@@ -112,10 +133,10 @@ async fn old_output_stays_away(agent: Agent) {
     engine.stop().await;
     engine.kill();
     assert!(has_output(home, 1));
-    set_back(home, "%", 100);
+    age(home, shim, 100).await;
 
     let engine = Engine::start(home, shim).await;
-    engine.keep(None, Some(90), None).await;
+    engine.keep(None, Some(89), None).await;
     engine.has_done(|| !has_output(home, 1)).await;
     let mut said: Vec<String> = (whole.iter())
         .filter(|item| !item.0.starts_with("tool"))
@@ -172,7 +193,7 @@ async fn old_output_stays_away(agent: Agent) {
     assert_eq!(said_of(home), said);
 
     // To a backup, away, and back.
-    set_back(home, "%", 100);
+    age(home, shim, 100).await;
     let backups = home.join("backups");
     std::fs::create_dir_all(&backups).unwrap();
     let engine = Engine::start(home, shim).await;
@@ -480,7 +501,7 @@ async fn no_kill_loses_or_doubles_a_chat() {
             assert!(!is_young(id) || *sum == first[id], "{id} is young");
         }
     };
-    let trim = async |engine: &Engine| engine.keep(None, Some(90), None).await;
+    let trim = async |engine: &Engine| engine.keep(None, Some(89), None).await;
     let work = ("taking tool output out", kills, within);
     let began = Instant::now();
     let engine = killed((home, shim), work, &mut dice, trim, said_is_there).await;
@@ -537,7 +558,10 @@ async fn no_kill_loses_or_doubles_a_chat() {
     let expire = async |engine: &Engine| {
         let none = async |_: &Engine| partials(&backups) == 0;
         engine.until("a start leaves no half backup", none).await;
-        engine.keep(Some(200), Some(90), Some(&backups)).await;
+        // A day later.
+        let yesterday = "UPDATE retention SET value = '0' WHERE key = 'backed_up_at'";
+        chats(home).execute(yesterday, []).unwrap();
+        engine.keep(Some(200), Some(89), Some(&backups)).await;
     };
     let work = ("letting chats expire", kills, within / 2);
     let engine = killed((home, shim), work, &mut dice, expire, each_is_somewhere).await;

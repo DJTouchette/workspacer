@@ -192,6 +192,42 @@ fn the_first_tool_output_goes_a_week_after_the_update() {
 }
 
 #[test]
+fn only_what_gets_shorter_is_agreed_to_go() {
+    let ages = [age("old", 200), age("young", 1)];
+    let first = Settings::first(&ages, NOW);
+    let mut settings = first.clone();
+    let folder = Policy {
+        backup_to: Some("/backups".into()),
+        ..Policy::default()
+    };
+    settings.agree(folder.clone(), false, NOW);
+    assert_eq!(
+        (settings.trims_from, settings.passed),
+        (first.trims_from, first.passed)
+    );
+    settings.agree(keep(30), false, NOW);
+    assert_eq!(settings.passed.chats, NOW - 30 * DAY_MS);
+    assert_eq!(
+        settings.trims_from, first.trims_from,
+        "that is another choice"
+    );
+    settings.agree(keep(60), false, NOW);
+    assert_eq!(settings.passed.chats, NOW - 60 * DAY_MS);
+    let week = Policy {
+        tool_output_days: Some(7),
+        ..folder
+    };
+    settings.agree(week, false, NOW);
+    assert_eq!(settings.trims_from, NOW);
+    // What was held, the same period says nothing about.
+    let mut settings = agreed(keep(30), 300);
+    settings.agree(keep(30), false, NOW);
+    assert_eq!(settings.passed.chats, NOW - 330 * DAY_MS);
+    settings.agree(keep(30), true, NOW);
+    assert_eq!(settings.passed.chats, NOW - 30 * DAY_MS);
+}
+
+#[test]
 fn who_is_wanted_stays() {
     let ages = [age("a", 99), age("b", 99), age("c", 1)];
     let (history, settings) = (HashMap::new(), agreed(keep(30), 0));

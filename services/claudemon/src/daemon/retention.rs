@@ -1013,7 +1013,8 @@ pub(super) async fn post_agree(
         Ok(true) => return too_early(),
         Err(err) => return refused(err),
     }
-    if let Err(err) = me.run(move |me| me.conv.agree(policy)).await {
+    let held = me.conv.keeper().told().held != Default::default();
+    if let Err(err) = me.run(move |me| me.conv.agree(policy, held)).await {
         return refused(err);
     }
     {

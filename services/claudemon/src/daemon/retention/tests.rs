@@ -361,7 +361,7 @@ async fn tool_output_goes_what_was_said_and_cards_stay_and_it_does_not_come_back
     }
     engine.chat("young", Provider::Claude, 10);
     let trim = Policy {
-        tool_output_days: Some(90),
+        tool_output_days: Some(89),
         ..Policy::default()
     };
     engine.agree(trim).await;
@@ -532,7 +532,7 @@ async fn one_chat_that_cannot_be_deleted_holds_up_no_other() {
     let folder = tempfile::tempdir().unwrap();
     let policy = Policy {
         keep_days: Some(97),
-        tool_output_days: Some(90),
+        tool_output_days: Some(89),
         backup_to: Some(folder.path().to_owned()),
     };
     let hub = Hub {

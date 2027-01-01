@@ -211,6 +211,31 @@ impl Settings {
         }
     }
 
+    fn agree(&mut self, policy: Policy, held: bool, now: i64) {
+        let (was, all) = (self.passed, Passed::all_of(&policy, now));
+        let kept = was.at_most(&policy, now);
+        let chats = held || is_shorter(policy.keep_days, self.agreed.keep_days);
+        let output = held || is_shorter(policy.tool_output_days, self.agreed.tool_output_days);
+        let (of_chats, of_output) = (
+            if chats { all } else { kept },
+            if output { all } else { kept },
+        );
+        self.passed = Passed {
+            chats: of_chats.chats,
+            chats_at: of_chats.chats_at,
+            tool_output: of_output.tool_output,
+            tool_output_at: of_output.tool_output_at,
+        };
+        if output {
+            // Whoever chose has had the time to.
+            self.trims_from = self.trims_from.min(now);
+        }
+        if policy.backup_to != self.agreed.backup_to || chats {
+            self.backed_up_at = 0;
+        }
+        self.agreed = policy;
+    }
+
     /// All that `policy` has no use for at `now` is gone.
     pub fn went(&mut self, policy: &Policy, now: i64) {
         if self.agreed == *policy {
@@ -664,20 +689,12 @@ impl ConversationStore {
         self.aging()?.db.writer().set_setting(key, value)
     }
 
-    /// The user agrees to `policy`, and so to all that is due by it now.
-    pub fn agree(&self, policy: Policy) -> Result<()> {
+    /// The user agrees to `policy`, and so to all that is due by it now when it
+    /// is shorter, as they were told how much that is. `held`: they were asked
+    /// about what is held.
+    pub fn agree(&self, policy: Policy, held: bool) -> Result<()> {
         policy.check()?;
-        self.change_retention(move |settings, now| {
-            let was = settings.passed;
-            settings.passed = Passed::all_of(&policy, now);
-            if !is_shorter(policy.tool_output_days, settings.agreed.tool_output_days) {
-                settings.passed.tool_output_at = was.tool_output_at.max(now);
-            }
-            // Whoever chose has had the time to.
-            settings.trims_from = settings.trims_from.min(now);
-            settings.backed_up_at = 0;
-            settings.agreed = policy;
-        })?;
+        self.change_retention(move |settings, now| settings.agree(policy, held, now))?;
         Ok(())
     }
 
