@@ -349,6 +349,16 @@ impl ChatDb {
         due.map(|hidden| hidden.key().clone()).collect()
     }
 
+    /// Whether `session_id` has a chat here, or only a subagent of it (blocking).
+    pub fn has_any(&self, session_id: &str) -> Result<bool> {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
+            return Ok(false);
+        }
+        Ok(lock(&self.read)
+            .prepare_cached("SELECT 1 FROM chats WHERE session_id = ?1")?
+            .exists([session_id])?)
+    }
+
     /// How the chat of `session_id`'s subagent `agent_id` stands.
     pub fn child_head(&self, session_id: &str, agent_id: &str) -> Result<Option<Head>> {
         if self.is_hidden(session_id) || self.is_left_alone(session_id) {
