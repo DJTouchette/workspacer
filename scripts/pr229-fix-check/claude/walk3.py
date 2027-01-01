@@ -413,6 +413,21 @@ def mixed_up():
         if others: print('  .. the old version gave %s words of another: %s' % (s.name, others[:3]), flush=True); s.aside = 'old'; [setattr(o, 'aside', o.aside or 'old') for o in sessions if o.oldclear and o.transport == 'pty']
 
 
+def everywhere():
+    """Also for those put aside: each word that was not taken back and that Claude's files have is in some chat of the list, and
+    in none twice."""
+    st, rows = rig.http('GET', '/history'); rows = (rows if isinstance(rows, list) else rows.get('sessions', [])) + rig.http('GET', '/sessions')[1]
+    chats = {x: [w for k, t in rig.chat(x) for w in words(k, str(t)) if w[:4] in ('ask-', 'said')] for x in {r.get('id') or r.get('session_id') for r in rows}}
+    shown = {w for ws in chats.values() for w in ws}; inf = {w for ws in rig.files().values() for w in ws}; n = 0
+    for s in sessions:
+        mine = [t for e in s.chat for t in e.tokens if t[:4] in ('ask-', 'said') and t in inf and t not in e.opt]; n += len(mine); none = [t for t in mine if t not in shown]
+        if none: problems.append(('NOWHERE', 'end', s.name)); print('\nFAIL [NOWHERE] %s %s (aside: %s): in Claude\'s files, in no chat of the list: %s' % (s.name, s.transport, s.aside, none), flush=True)
+    for x, ws in chats.items():
+        two = sorted({w for w in ws if ws.count(w) > 1})
+        if two: problems.append(('TWICE', 'end', x[:8])); print('\nFAIL [TWICE] in the chat %s: %s' % (x[:8], two), flush=True)
+    print('  .. all chats: %d words looked for, %d chats' % (n, len(chats)), flush=True)
+
+
 def kin(s):
     out = []
     while s.forkof: s = s.forkof; out.append(s)
@@ -508,7 +523,8 @@ def finish():
             except Refused as e:
                 print('  .. %s has no agent any more, its row says %s' % (s.name, s.row().get('mode')), flush=True)
                 if not ('no wrapper' in str(e) or '410 Gone' in str(e)) or not any(t.startswith('old') for t in trace): fail(s, 'the stop', e, 'row')
-    time.sleep(.5); mine = [s for s in sessions if not s.aside]
+    time.sleep(.5); everywhere()
+    mine = [s for s in sessions if not s.aside]
     for s in mine: s.look('once stopped') and s.look_kids('once stopped')
     if A.no_end: return
     now['step'] = 'import into an empty chats.db'; rig.stop(); rig.drop_chats(); rig.start(); time.sleep(.5)

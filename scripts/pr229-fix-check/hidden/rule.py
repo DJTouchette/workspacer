@@ -247,13 +247,20 @@ def _(f, switch):
 ACTS = ('first', 'second', 'sent', 'clear', 'back', 'branch', 'compact', 'sub', 'inway', 'killed', 'twice')
 def stays(f, switch):
     """own-<who else>-<what T does after the update>. T says t1, /clear, t2, and is open through the update.
-    who: alone | idle (O, begun before T) | before | after (O was cleared 20 s before T, or 12 s after)
+    who: alone | idle (O, begun before T) | quits (O ended 3 s before T's /clear: nothing proves
+    that it was T) | before | after (O was cleared 20 s before T, or 12 s after)
     first, second: T speaks, before or after O | sent: by Workspacer, not typed | clear: again |
     back: /resume into its first conversation | branch | compact | sub: a subagent | inway: a prompt is sent
     the moment the older engine is killed | killed: the newer engine is killed at T's first hook |
+    bg: a subagent of the first conversation is at work in the background all the time |
     twice: one more restart of the newer engine, with T open"""
     _, who, act = f.name.split('-'); rig = f.rig; o = None if who == 'alone' else f.new('O'); t = f.new('T')
     if who == 'before': f.cmd(o, '/clear'); time.sleep(20)
+    if act == 'bg':
+        w, x = t.prompt()
+        for l in ('ask-' + w, 'CALL Agent {"description":"look","prompt":"SLOW 45\\nSAY child-words","subagent_type":"general-purpose","run_in_background":true}'): keys(rig, t.id, l + ' \\')
+        keys(rig, t.id, 'SAY said-' + w); t.chat += ['ask-' + w, 'said-' + w]; say_(bool(until(lambda: any(q['answer'].get('text') == 'said-' + w for q in rig.requests()), 25)), 'a subagent in the background'); time.sleep(2)
+    if who == 'quits': keys(rig, o.id, '/exit'); time.sleep(2.5); f.ss.remove(o); o = None
     f.cmd(t, '/clear')
     if who == 'after': time.sleep(12); f.cmd(o, '/clear')
     f.stage('older')
@@ -265,6 +272,7 @@ def stays(f, switch):
         if r[0] == 200: t.chat += ['ask-' + w, 'said-' + w]; until(lambda: any(q['answer'].get('text') == 'said-' + w for q in rig.requests()), 15); time.sleep(2)
         else: f.say(t)
     elif act in ('clear', 'back', 'branch'): f.cmd(t, {'clear': '/clear', 'back': '/resume ' + t.id, 'branch': '/branch'}[act])
+    elif act == 'bg': time.sleep(50); f.stage('child ended'); f.say(t)
     elif act == 'compact': keys(rig, t.id, '/compact'); time.sleep(9); f.say(t)
     elif act == 'sub':
         w, x = t.prompt()
@@ -278,14 +286,34 @@ def stays(f, switch):
     else: f.say(t)
     f.stage('acted'); f.say(t); o and f.say(o); f.say(t); time.sleep(3); f.stage('talked'); [f.kill(x) for x in f.ss]
 for who in ('alone', 'idle'): [flow('own-%s-%s' % (who, a), live=True)(stays) for a in ACTS if (who, a) != ('alone', 'second')]
+for who in ('alone', 'idle'): flow('own-%s-bg' % who, live=True)(stays)
+[flow('own-quits-%s' % a, live=True)(stays) for a in ACTS + ('bg',) if a != 'second']
 for who in ('before', 'after'): [flow('own-%s-%s' % (who, a), live=True)(stays) for a in ('first', 'second', 'clear', 'back')]
-@flow('live-open-bfirst', 'live-open-bsent', 'live-open-bback', 'live-open-abfirst', live=True)
+@flow(*['ownold-%s-%s' % (w, g) for w in ('alone', 'idle', 'quits') for g in ('back', 'forth', 'forthback')], live=True)
+def _(f, switch):
+    """T: t1, /clear, t2, /resume into its first, t3 (back), and /resume into the second again, t4 (forth), all
+    under the older build; open through the update, t5, then into the other of the two, t6.
+    forthback: after the update it goes to the first before it says anything"""
+    _, who, go = f.name.split('-'); rig = f.rig; o = None if who == 'alone' else f.new('O'); t = f.new('T')
+    if who == 'quits': keys(rig, o.id, '/exit'); time.sleep(2.5); f.ss.remove(o); o = None
+    was = set(rig.files()); f.cmd(t, '/clear'); x = (set(rig.files()) - was).pop(); f.cmd(t, '/resume ' + t.id)
+    if go != 'back': f.cmd(t, '/resume ' + x)
+    f.stage('older'); switch(True); f.stage('open')
+    if go != 'forthback': f.say(t); f.stage('acted')
+    f.cmd(t, '/resume ' + (x if go == 'back' else t.id)); o and f.say(o); time.sleep(2); f.stage('talked'); [f.kill(i) for i in f.ss]
+@flow('live-open-bkilled', 'live-open-btwice', 'live-open-bbothkilled', 'live-open-bfirst', 'live-open-bsent', 'live-open-bback', 'live-open-abfirst', live=True)
 def _(f, switch):
     """The other way round: what A said after its /clear is in B's row, and B never left its own. It goes
     from B's chat with B's first word, whoever speaks first."""
     a = f.new('A'); b = f.new('B'); f.cmd(a, '/clear'); f.stage('older'); switch(True); f.stage('open')
     if f.name == 'live-open-abfirst': f.say(a)
     if f.name == 'live-open-bsent': w, x = b.prompt(); print('sent', f.rig.http('POST', '/sessions/%s/message' % b.id, {'text': x})); b.chat += ['ask-' + w, 'said-' + w]; time.sleep(6)
+    elif 'killed' in f.name:
+        if 'both' in f.name: f.say(a)
+        rig = f.rig; n = len(sql(rig, 'select id from events')); w, x = b.prompt(); keys(rig, b.id, 'ask-%s \\' % w); rig.http('POST', '/sessions/%s/input' % b.id, {'text': 'SAY said-' + w, 'newline': False}); time.sleep(.5); rig.http('POST', '/sessions/%s/input' % b.id, {'text': '\r', 'newline': False}); b.chat += ['ask-' + w, 'said-' + w]; end = time.time() + 10
+        while time.time() < end and len(sql(rig, 'select id from events')) == n: time.sleep(.0005)
+        rig.restart(); time.sleep(4)
+    elif f.name == 'live-open-btwice': f.rig.restart(); time.sleep(3); f.rig.restart(); time.sleep(3); f.say(b)
     elif f.name == 'live-open-bback': f.cmd(b, '/resume ' + b.id)
     else: f.say(b)
     f.stage('b spoke'); f.say(a); f.say(b); time.sleep(3); f.stage('talked'); [f.kill(x) for x in f.ss]

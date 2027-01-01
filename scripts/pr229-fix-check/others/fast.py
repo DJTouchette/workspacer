@@ -154,7 +154,7 @@ try:
     if 'queue' in flags: middle(); t = time.time(); r = tried(lambda: one_bus('sessions.sendMessage', {'sessionId': ids[0], 'text': 'SAY queued-kiwi'})); print('   message into the answer: %.2f s %s' % (time.time() - t, str(r)[:120]))
     if 'cut' in flags: middle(); t = time.time(); r = tried(lambda: one_bus('sessions.signal', {'sessionId': ids[0], 'signal': 'SIGINT'})); d = time.time() - t; rig.settled(ids[0], 100); print('   interrupt: answered in %.2f s, at its prompt after %.2f s %s' % (d, time.time() - t, str(r)[:80]))
     if 'kill' in flags: middle(); rig.kill(); time.sleep(1); rig.start(); c0 = 0
-    end = time.time() + 500; last = {i: 0 for i in ids}; died = set()
+    end = time.time() + opt("wait", 500); last = {i: 0 for i in ids}; died = set()
     marker = lambda k: ('-b%d' % W if FIXED else 'k%d-a%d' % (k, W))
     done = set()
     while time.time() < end and len(done) < len(ids):
