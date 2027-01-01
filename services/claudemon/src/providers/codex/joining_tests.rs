@@ -19,7 +19,8 @@ use super::turns::{HistoryControls, Prompt, TurnInput};
 use super::ServerRequests;
 use crate::providers::{apply_updates, UsageAcc};
 use crate::session::conversation::{
-    index_all, search_differs, turn_end, CodexFile, ConversationItem, FileReader, History, Step,
+    index_all_for_good, search_differs, turn_end, CodexFile, ConversationItem, FileReader, History,
+    Step,
 };
 use crate::session::state::SessionMode;
 use crate::session::{ConversationStore, SessionStore};
@@ -563,7 +564,7 @@ impl Session {
                 if self.random.percent(15) {
                     assert!(engine.conv.flush_chats(LONG));
                     // What is settled then may take back what has an index.
-                    index_all(&engine.conv);
+                    index_all_for_good(&engine.conv);
                 }
                 if self.random.percent(5) {
                     self.unfound = self.unfound.take().or(search_differs(&engine.conv, "s"));
@@ -677,7 +678,7 @@ fn differs(kind: Kind, state: &Db) -> Option<String> {
     let wrong = lacks.is_some() || twice || !more_is_right;
     let again = imported(&session.chats);
     let stays = shown(&again) == had;
-    index_all(&again);
+    index_all_for_good(&again);
     let unfound = session.unfound.take().or(search_differs(&again, "s"));
     let passed = session.passed.as_deref();
     (wrong || !stays || passed.is_some() || unfound.is_some()).then(|| {
