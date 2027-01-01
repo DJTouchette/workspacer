@@ -77,7 +77,11 @@ pub(in crate::ui) fn menu_surface(id: &'static str, p: Palette) -> Stateful<Div>
 
 /// The hairline between a menu's groups.
 pub(in crate::ui) fn menu_divider(p: Palette) -> Div {
-    div().my(px(MENU_GAP)).h(px(1.)).bg(rgb(p.border))
+    div()
+        .flex_shrink_0()
+        .my(px(MENU_GAP))
+        .h(px(1.))
+        .bg(rgb(p.border))
 }
 
 /// One menu row: icon and label, in the error colour when it ends
@@ -92,6 +96,7 @@ pub(in crate::ui) fn menu_row(
 ) -> Stateful<Div> {
     chrome::interactive_control(div().id(id), p, true)
         .debug_selector(move || selector.clone())
+        .flex_shrink_0()
         .px_2()
         .py(px(MENU_ROW_PAD))
         .rounded(px(p.control_radius))
@@ -124,13 +129,21 @@ pub(in crate::ui) fn menu_closer(
     }
 }
 
-/// The menu over a backdrop that closes it, anchored where it was opened.
+/// The menu over a backdrop that closes it, anchored where it was opened and
+/// kept inside the window: one too tall for it scrolls.
 pub(in crate::ui) fn menu_layer(
     id: &'static str,
     position: Point<Pixels>,
     list: Stateful<Div>,
     close: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &Window,
 ) -> AnyElement {
+    let margin = px(MENU_MARGIN);
+    // Around the window on Wayland, and outside what the anchor snaps to.
+    let edge = margin + window.client_inset().unwrap_or_default();
+    let list = list
+        .max_h(window.viewport_size().height - edge * 2.)
+        .overflow_y_scroll();
     let layer = div()
         .id(id)
         .absolute()
@@ -142,7 +155,7 @@ pub(in crate::ui) fn menu_layer(
             gpui::anchored()
                 .anchor(gpui::Corner::TopLeft)
                 .position(position)
-                .snap_to_window_with_margin(px(MENU_MARGIN))
+                .snap_to_window_with_margin(margin)
                 .child(list),
         );
     gpui::deferred(layer).with_priority(2).into_any_element()
@@ -229,7 +242,11 @@ impl Workspace {
     }
 
     /// The open session menu over everything, with a backdrop that closes it.
-    pub(in crate::ui) fn render_session_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_session_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.session_menu.as_ref()?;
         let session = self
             .view
@@ -280,6 +297,7 @@ impl Workspace {
             menu.position,
             list,
             close,
+            window,
         ))
     }
 

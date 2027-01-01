@@ -369,7 +369,11 @@ impl Workspace {
         self.split_rows.menu.take().is_some()
     }
 
-    pub(in crate::ui) fn render_split_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_split_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (id, position) = self.split_rows.menu?;
         let split = self.kept_splits().get(id)?;
         let p = self.palette();
@@ -413,7 +417,13 @@ impl Workspace {
                 ),
             );
         let close = menu_closer(cx, |this| this.split_rows.menu = None);
-        Some(menu_layer("split-menu-backdrop", position, list, close))
+        Some(menu_layer(
+            "split-menu-backdrop",
+            position,
+            list,
+            close,
+            window,
+        ))
     }
 
     /// Type the split's name in its row: Enter or a click elsewhere keeps

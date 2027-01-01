@@ -141,3 +141,42 @@ fn a_refused_stop_of_an_unopened_chat_is_said_by_its_name(cx: &mut TestAppContex
         );
     });
 }
+
+/// A menu taller than the window stays inside it, and the wheel brings the
+/// rows that did not fit.
+#[gpui::test]
+fn a_menu_too_tall_for_the_window_scrolls(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(state("a")), window, cx);
+        });
+    });
+    visual.run_until_parked();
+    right_click(&mut visual, "sidebar-session-1");
+    visual.simulate_resize(size(px(720.), px(200.)));
+    visual.run_until_parked();
+    let menu = visual.debug_bounds("session-menu").unwrap();
+    assert!(
+        menu.top() >= px(0.) && menu.bottom() <= px(200.),
+        "{menu:?}"
+    );
+    let last = |visual: &mut VisualTestContext| {
+        visual
+            .debug_bounds("session-menu-archive")
+            .unwrap()
+            .bottom()
+    };
+    assert!(last(&mut visual) > menu.bottom(), "the menu is tall enough");
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1000.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert!(last(&mut visual) <= menu.bottom());
+    click(&mut visual, "session-menu-archive");
+    workspace.read_with(&visual, |this, _| assert!(this.session_menu.is_none()));
+}
