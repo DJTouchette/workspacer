@@ -51,8 +51,28 @@ fn as_transcript(items: Vec<ConversationItem>) -> transcript::Transcript {
             ConversationItem::UserMessage {
                 text, timestamp, ..
             } => message("user", json!({"type": "text", "text": text}), timestamp),
+            ConversationItem::SlashCommand {
+                name,
+                args,
+                timestamp,
+            } => {
+                let args = args.map(|args| format!(" {args}")).unwrap_or_default();
+                let text = format!("/{name}{args}");
+                message("user", json!({"type": "text", "text": text}), timestamp)
+            }
             ConversationItem::AssistantText {
                 text, timestamp, ..
+            }
+            | ConversationItem::AssistantQuestions {
+                text, timestamp, ..
+            }
+            | ConversationItem::AssistantNotice {
+                text, timestamp, ..
+            }
+            | ConversationItem::CommandOutput {
+                output: text,
+                timestamp,
+                ..
             } => message(
                 "assistant",
                 json!({"type": "text", "text": text}),
@@ -880,6 +900,9 @@ mod tests {
             {"kind": "tool_result", "tool_use_id": "t", "content": "text", "is_error": false},
             {"kind": "assistant_text", "text": "fixed"},
             {"kind": "compaction"},
+            {"kind": "slash_command", "name": "cost", "args": "all"},
+            {"kind": "command_output", "output": "$1"},
+            {"kind": "assistant_notice", "text": "it ended", "notice": true},
         ]);
         let items = items.as_array().unwrap().iter();
         let items = items.map(|item| serde_json::from_value(item.clone()).unwrap());
@@ -895,6 +918,9 @@ mod tests {
                 {"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/a"}}]},
                 {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"text","is_error":false}]},
                 {"role":"assistant","content":[{"type":"text","text":"fixed"}]},
+                {"role":"user","content":[{"type":"text","text":"/cost all"}]},
+                {"role":"assistant","content":[{"type":"text","text":"$1"}]},
+                {"role":"assistant","content":[{"type":"text","text":"it ended"}]},
             ])
         );
     }
