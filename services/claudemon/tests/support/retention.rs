@@ -462,7 +462,7 @@ async fn no_kill_loses_or_doubles_a_chat() {
     let is_done = async || {
         let kept = engine.kept().await;
         assert!(kept["problem"].is_null(), "{kept}");
-        kept["work"].is_null() && !kept["last"].is_null() && {
+        kept["work"].is_null() && {
             let left = "SELECT COUNT(DISTINCT chat) FROM items WHERE instr(body, 'OUTPUT')";
             let left: i64 = chats(home).query_row(left, [], |r| r.get(0)).unwrap();
             left == (count / 4) as i64

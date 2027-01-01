@@ -8,7 +8,8 @@
   output of commands and long inputs are taken out of a chat, which then says
   so. What you and the agent said stays, and so do tool names, short inputs,
   failures, and cards such as boards, plans, questions and edits. This begins a
-  week after the update; choose Forever to keep all output.
+  week after the update. Choose any other number of days, or Forever to keep all
+  output; a shorter period says first how many chats it changes.
 - Chats that expire can be written to a backup first, in a folder you choose.
   The backup is read back and compared before anything is deleted; if that
   fails, nothing is deleted and the page says why.
