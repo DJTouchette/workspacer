@@ -49,7 +49,8 @@ try:
         clear_all(clears, h if 'handclear' in opts else None); all_type(ss); h and print('by hand', h.ask(2 + n)); time.sleep(2)
     all_type(ss); time.sleep(2); name_all(rig, N); show(rig, N, 'under the older one'); print(events(rig, N)); h and h.quit()
     for s in ss: rig.http('POST', '/sessions/%s/signal' % s.id, {'signal': 'SIGKILL'})
-    time.sleep(2); rig.stop(); use(NEXT); rig.start(); import_all(rig); show(rig, N, 'updated'); verdict('updated'); rig.restart(hard=False); import_all(rig); import_all(rig); was = verdict('restarted')
+    time.sleep(32); rig.stop()      # nothing is drained of a terminal that ended half a minute ago: its chat is read by an import
+    use(NEXT); rig.start(); import_all(rig); time.sleep(1); show(rig, N, 'updated'); verdict('updated'); rig.restart(hard=False); import_all(rig); import_all(rig); was = verdict('restarted')
     gone = ss.pop(0); before = rows(rig); L = lists(rig)['history']; print('delete', gone.name, forget(rig, gone.id)); rig.restart(); import_all(rig); now = rows(rig); files = rig.files()
     for id in before:
         mine = who(files.get(id) or []) == [gone.name] or id == gone.id

@@ -129,7 +129,7 @@ def fits(t, a):
     open = [c for c in t.open if c[1] is f]
     if getattr(t, 'moved', 0): kind = 'root'                        # it was just gone back to, or copied
     if a[0] in ('say', 'turn', 'rewind'): return True               # the user can, at any time: a call may be open then
-    if a[0] == 'result': return bool(open)
+    if a[0] == 'result': return bool(open) and (kind in 'CR' or 'late' not in no)
     if a[0] == 'again': return 'twice' not in no
     if kind == 'root': return a[0] in ('clear', 'go') and not t.moved
     if a[0] == 'reply': return kind in 'URA' or kind == 'C' and 'late' not in no

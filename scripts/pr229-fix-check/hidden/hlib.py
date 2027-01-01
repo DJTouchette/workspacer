@@ -1,6 +1,7 @@
 """Shared by hidden/*.py: sessions an older build made, looked at with a newer
 one. `use(build)` picks the build of the next start."""
-import sys
+import os, sys
+os.environ.setdefault('COV_ROOTS', '/home/user/rev/roots/hidden')
 sys.path.insert(0, '/home/user/rev/clara')
 import clib
 from clib import *
