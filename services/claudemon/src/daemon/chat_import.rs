@@ -441,8 +441,8 @@ pub(crate) async fn is_ready_to_search(
     is_latest && (all || status(store, conv, db).await["waiting"] == 0)
 }
 
-/// Bring the chats used last up to their files. One that has none yet is left
-/// to the import of all.
+/// Bring the chats used last up to their files. The first import of them is
+/// left to the one of all.
 async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db) {
     let db_ = db.clone();
     let latest = tokio::task::spawn_blocking(move || {
@@ -460,13 +460,22 @@ async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db
     let Ok(Ok(latest)) = latest.await else { return };
     // What was said in a subagent's chat before is there since an import of all.
     let lately = time::OffsetDateTime::now_utc() - 2 * AGAIN_AFTER;
+    let all_read = conv.all_imported().is_some();
     for row in latest.iter().take(SEARCHED_NOW) {
         let state = store.get(&row.id).unwrap_or_else(|| state_of(row));
         if row.last_event_at >= lately.unix_timestamp() {
             bring_up_children(conv, &state, false).await;
         }
-        let has_file = session_adapter(&state).chat_file(false).is_some();
-        if has_file && conv.has_saved(&row.id) {
+        let adapter = session_adapter(&state);
+        if adapter.chat_file(false).is_none() {
+            continue;
+        }
+        // Nothing was said in some when the import of all read them.
+        let has_more = all_read && !conv.has_saved(&row.id) && {
+            let path = adapter.source_transcript(&state).await;
+            matches!(path, Some(path) if is_file(&path).await)
+        };
+        if has_more || conv.has_saved(&row.id) {
             let _ = bring_up(conv, db, &row.id, Some(state)).await;
         }
     }

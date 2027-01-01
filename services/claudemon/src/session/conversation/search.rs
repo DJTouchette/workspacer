@@ -647,6 +647,8 @@ impl Saver {
 struct IndexSignal {
     written: bool,
     closed: bool,
+    /// The thread has the file open, or may yet open it.
+    works: bool,
 }
 
 /// The index of the saved chats, and the thread that keeps it.
@@ -685,6 +687,14 @@ impl Index {
         signal.closed = true;
         self.signal.1.notify_all();
     }
+
+    /// Wait until the thread let go of the file after [`Self::close`]. Two that
+    /// let go of it at once both leave SQLite's log beside it.
+    pub(super) fn wait_closed(&self, timeout: Duration) {
+        let (lock, bell) = &*self.signal;
+        let signal = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = bell.wait_timeout_while(signal, timeout, |signal| signal.works);
+    }
 }
 
 /// What the index thread waits for next.
@@ -700,9 +710,18 @@ enum Next {
 impl Saver {
     pub(super) fn start_index(self: &Arc<Self>) -> std::io::Result<()> {
         let (weak, signal) = (Arc::downgrade(self), self.index.signal.clone());
+        let works = |signal: &(Mutex<IndexSignal>, Condvar), works| {
+            let mut held = signal.0.lock().unwrap_or_else(PoisonError::into_inner);
+            held.works = works;
+            signal.1.notify_all();
+        };
+        works(&self.index.signal, true);
         std::thread::Builder::new()
             .name("chat-index".into())
-            .spawn(move || Self::keep_index(&weak, &signal))?;
+            .spawn(move || {
+                Self::keep_index(&weak, &signal);
+                works(&signal, false);
+            })?;
         Ok(())
     }
 

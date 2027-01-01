@@ -717,7 +717,11 @@ fn a_delete_the_disk_refuses_leaves_the_chat_and_can_be_tried_again() {
     drop(conv.delete_chat("s"));
     assert_eq!(all(&conv, "s"), before);
     assert_eq!(delete(&conv, "s").unwrap(), Deleted::Gone);
-    assert!(chat(&conv, "s").is_none() && !in_the_files(&path, "not on disk yet"));
+    assert!(chat(&conv, "s").is_none());
+    // At once, unless the index was being written.
+    eventually("the words are gone", || {
+        !in_the_files(&path, "not on disk yet")
+    });
 }
 
 /// Somebody else has the file open, in the middle of a transaction.

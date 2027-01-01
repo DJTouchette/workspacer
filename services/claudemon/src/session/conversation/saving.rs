@@ -60,6 +60,8 @@ pub(super) const MAX_UNSAVED_ITEMS: usize = 4 * MAX_CONVERSATION_ITEMS;
 /// The first pause before a delete that is not finished is tried again; it
 /// doubles up to [`RETRY_AT_MOST`].
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
+/// How long the engine's stop waits for the index thread to let go of the file.
+const INDEX_STOPS: Duration = Duration::from_secs(2);
 /// How often a [`ConversationStore::flush_chats`] asks again while a record
 /// is being taken in.
 const RECORD_WAIT: Duration = Duration::from_millis(5);
@@ -941,6 +943,7 @@ impl ConversationStore {
         saver.bell.lock().closed = true;
         saver.bell.1.notify_all();
         saver.index.close();
+        saver.index.wait_closed(INDEX_STOPS);
     }
 
     // ── Opening and ending a session ─────────────────────────────────────

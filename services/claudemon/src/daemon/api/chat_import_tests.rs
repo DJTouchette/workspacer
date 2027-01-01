@@ -277,6 +277,20 @@ async fn a_search_finds_what_was_said_in_the_files_since_they_were_read() {
     assert_eq!(found("walnut%20terminal").await, [outside]);
 }
 
+/// Its transcript had a line without words when it was imported.
+#[tokio::test]
+async fn a_search_finds_the_first_words_of_a_chat_that_had_none_when_it_was_imported() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "late", "");
+    std::fs::write(&transcript, "{\"type\":\"summary\"}\n").unwrap();
+    home.session("late", Some(&transcript), 1);
+    home.state.conv.set_importing_all(true);
+    home.state.conv.set_importing_all(false);
+    write(&transcript, "late", "a walnut");
+    let reply = home.ask(get("/search?q=walnut")).await;
+    assert_eq!(reply["results"].as_array().unwrap().len(), 2, "{reply}");
+}
+
 /// The crash came before its own first words were on the disk.
 #[tokio::test]
 async fn a_subagents_chat_goes_with_a_session_that_has_none_of_its_own() {
