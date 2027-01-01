@@ -552,7 +552,8 @@ last try, or after five minutes (`tries_again`). Rules:
   the delete keeps the chat's row as a note (`PiecesLeft`, `chat_left` in the reply), and each
   start tries again. Once everything is in the new index the old tables go (`drop_old_indexes`).
   One that cannot be dropped is taken off `sqlite_master`, and a `VACUUM` writes the file anew
-  without its pages. Nothing is saved meanwhile, and it needs about twice the file's size free. An
+  without its pages. Nothing is saved meanwhile, and it needs about twice the file's size free: the log is emptied
+  before, and after one that failed, so a disk that got full has its room back. An
   engine that stops gives it up before its agents end (`ChatDb::stop_rewriting`). `search_rebuild` is there until it
   worked, so the next start tries again.
 - Rows of `chats` are reused: a part also compares `created_at`.

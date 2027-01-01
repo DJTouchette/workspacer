@@ -913,6 +913,10 @@ impl Writer<'_> {
         }
         self.give_up(&damaged)?;
         self.db.log_holds_deleted.store(true, Ordering::Relaxed);
+        // While there is room: what is in the log may make the file longer, and
+        // without that it cannot be emptied after a disk that got full.
+        self.empty_log();
+        self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         // It reads every chat, and none of the pages that belong to nobody.
         self.db.rewriting.store(true, Ordering::Relaxed);
         let stops = self.db.stops.clone();

@@ -872,11 +872,14 @@ impl Saver {
         }
         if !self.index.old_dropped.swap(true, Ordering::Relaxed) {
             let started = Instant::now();
-            if self.db.writer().drop_old_indexes()? {
+            let dropped = self.db.writer().drop_old_indexes();
+            if matches!(dropped, Ok(true)) {
                 tracing::info!(elapsed = ?started.elapsed(), "wrote the saved chats anew without a damaged search index");
                 self.db.all_due();
-                self.tidy_in(Duration::ZERO);
             }
+            // Also what a failed one left in the log: it may have filled the disk.
+            self.tidy_in(Duration::ZERO);
+            dropped?;
         }
         Ok(if later { Next::Later } else { Next::Written })
     }

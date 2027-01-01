@@ -1034,6 +1034,27 @@ fn a_stop_gives_up_writing_the_file_anew_and_the_next_start_does_it() {
 }
 
 #[test]
+fn a_rewrite_that_fails_leaves_nothing_in_the_log() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("needle"); 2000]);
+    closed(conv, &path);
+    // The log has the new index by then.
+    sql(
+        &path,
+        "CREATE TABLE search_rebuild (x); DELETE FROM search_chats",
+    );
+    let conv = engine(&path);
+    conv.stop_rewriting();
+    let is_empty = || {
+        let log = path.with_extension("db-wal").metadata();
+        count(&path, "search_chats WHERE seq > 0") == 1 && log.is_ok_and(|log| log.len() == 0)
+    };
+    eventually("the log is empty", is_empty);
+}
+
+#[test]
 fn damage_in_the_chats_leaves_their_index_alone_and_is_told_apart() {
     let (path, hit) = with_noise_in("items");
     assert!(!hit.is_empty() && hit.len() < 12, "{hit:?}");
