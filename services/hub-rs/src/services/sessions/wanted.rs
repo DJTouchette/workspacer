@@ -153,7 +153,7 @@ impl Wanted {
         self.register(what, true, source);
     }
 
-    /// Who started whom, as one store knows it.
+    /// Who started whom, or came before whom, as one store knows it.
     pub(crate) fn add_parents(
         &self,
         parents: impl Fn() -> BTreeMap<String, String> + Send + Sync + 'static,

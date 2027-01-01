@@ -357,11 +357,16 @@ impl ReplacementState {
         Ok(true)
     }
     /// The sessions that a launch or a replacement needs now: one under way,
-    /// or one whose messages are not delivered yet.
+    /// or one whose messages are not delivered yet. Not what
+    /// [`Self::manual_admission`] fences: a delete for age does that itself
+    /// and asks here after, and nobody else gets a second fence.
     pub(crate) fn taking_part(&self) -> BTreeSet<String> {
         let mut ids: BTreeSet<String> = {
             let active = self.active.lock().unwrap();
-            let active = active.iter().filter(|(_, count)| **count > 0);
+            let manual = self.manual.lock().unwrap();
+            let active = active
+                .iter()
+                .filter(|(id, count)| **count > 0 && !manual.contains(*id));
             active.map(|(id, _)| id.to_string()).collect()
         };
         let data = self.data.lock().unwrap();
@@ -889,6 +894,9 @@ mod tests {
             "telling-from",
             "telling-to",
         ];
+        assert_eq!(state.taking_part(), named.map(str::to_owned).into());
+        // A fence against launches is not one of them.
+        let _fence = state.manual_admission(&["old"]).unwrap();
         assert_eq!(state.taking_part(), named.map(str::to_owned).into());
     }
 }

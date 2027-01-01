@@ -145,6 +145,9 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     if let Some(lifecycle) = services.lifecycle.clone() {
         let parents = lifecycle.clone();
         services.wanted.add_parents(move || parents.parents());
+        // A handoff brief goes back through all of them.
+        let before = lifecycle.clone();
+        services.wanted.add_parents(move || before.predecessors());
         services
             .wanted
             .add("the running agents", move || Ok(lifecycle.running()));

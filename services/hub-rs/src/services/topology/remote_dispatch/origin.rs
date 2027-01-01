@@ -65,6 +65,8 @@ pub struct Origin {
     pub(super) refused: std::sync::Mutex<std::collections::BTreeMap<String, (u64, u32, i64)>>,
 }
 /// Its outcome is known here, whether or not its owner took it yet.
+/// How long a worker may say nothing before its sessions here may expire (ms).
+const WAITS: i64 = 14 * 24 * 60 * 60 * 1000;
 fn resolved(row: &OriginRecord) -> bool {
     row.state == "done"
         || row.state == "failed"
@@ -174,12 +176,15 @@ impl Origin {
         rows.sort_by_key(|row| std::cmp::Reverse(row.opened_at));
         rows
     }
-    /// The sessions here that wait for a worker on a linked machine.
+    /// The sessions here that wait for a worker on a linked machine, and heard
+    /// of it in the last [`WAITS`]: a machine that is gone never answers.
     pub(crate) fn waiting(&self) -> std::collections::BTreeSet<String> {
         let rows = self.journal.list().into_iter();
         let open = rows.filter(|row| {
             let last = row.last_update.as_ref();
-            !resolved(row) || last.is_some_and(|last| last.seq > row.acked_seq)
+            let changed = last.map_or(row.opened_at, |last| last.ts.max(row.opened_at));
+            now().saturating_sub(changed) < WAITS
+                && (!resolved(row) || last.is_some_and(|last| last.seq > row.acked_seq))
         });
         let mut ids: std::collections::BTreeSet<String> = open
             .flat_map(|row| [Some(row.owner_session_id), row.local_session_id])

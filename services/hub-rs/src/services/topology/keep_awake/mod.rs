@@ -197,17 +197,22 @@ impl KeepAwake {
         let jobs = services.jobs.as_ref().map(|jobs| jobs.service.clone());
         let launches = services.spawn_coordinator.clone();
         let queue = services.work_queue.clone();
+        // What it did when it was last asked, should it not answer.
+        let was_copying = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let read = move || {
             let (engine, jobs, launches) = (engine.clone(), jobs.clone(), launches.clone());
-            let queue = queue.clone();
+            let (queue, was_copying) = (queue.clone(), was_copying.clone());
             async move {
                 let sessions = sessions(&engine).await?;
                 let job = jobs
                     .and_then(|jobs| jobs.schedule().ok())
                     .is_some_and(|jobs| jobs.iter().any(|job| job.running));
                 // What the user asked for; old chats can go another time.
-                let work = crate::services::sessions::retention::at_work(&engine).await;
-                let copying = matches!(work.as_deref(), Some("backup" | "import"));
+                if let Ok(work) = crate::services::sessions::retention::at_work(&engine).await {
+                    let copies = matches!(work.as_deref(), Some("backup" | "import"));
+                    was_copying.store(copies, std::sync::atomic::Ordering::Relaxed);
+                }
+                let copying = was_copying.load(std::sync::atomic::Ordering::Relaxed);
                 let launching = launches.is_some_and(|launches| launches.active_count() > 0);
                 Some(Sample {
                     sessions,

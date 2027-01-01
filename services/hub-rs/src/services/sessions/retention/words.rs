@@ -42,6 +42,8 @@ pub(super) fn both(deleted: u64, trimmed: u64) -> String {
 }
 
 /// `status` in sentences. `broken` is why the settings cannot be followed.
+/// What waits for the user (`held`, `unconfirmed`) the app words itself, beside
+/// its button.
 pub(super) fn summary(status: &Value, broken: Option<&str>, now: i64) -> Value {
     let count = |row: &Value, key: &str| row[key].as_u64().unwrap_or(0);
     let text = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_owned();
@@ -70,23 +72,6 @@ pub(super) fn summary(status: &Value, broken: Option<&str>, now: i64) -> Value {
             (done, of) => format!("{doing}: {done} of {of} done."),
         };
         say("loading", text);
-    }
-    let held = &status["held"];
-    if !held.is_null() {
-        let due = both(count(held, "chats"), count(held, "tool_outputs"));
-        say(
-            "warning",
-            format!(
-                "Suddenly {due} are old enough to be removed. This computer's clock may have been wrong, so nothing is removed until you confirm it."
-            ),
-        );
-    }
-    if status["unconfirmed"] == true {
-        say(
-            "warning",
-            "The settings file asks to keep less than you agreed to. What you agreed to stays in effect until you confirm the change."
-                .into(),
-        );
     }
     let saved = count(status, "saved");
     if saved > 0 {
@@ -129,16 +114,19 @@ pub(super) fn summary(status: &Value, broken: Option<&str>, now: i64) -> Value {
             say("error", format!("The last backup failed: {failed}"));
         }
     } else if !backup.is_null() {
-        say(
-            "success",
-            format!(
-                "Last backup on {}: {} ({}) in {}.",
-                day(&backup["at"]),
-                chats(count(backup, "chats")),
-                bytes(count(backup, "bytes")),
-                text(backup, "path")
-            ),
+        let mut text = format!(
+            "Last backup on {}: {} ({}) in {}",
+            day(&backup["at"]),
+            chats(count(backup, "chats")),
+            bytes(count(backup, "bytes")),
+            text(backup, "path")
         );
+        let failed = count(backup, "failed");
+        if failed > 0 {
+            text.push_str(&format!(", {failed} could not be read"));
+        }
+        text.push('.');
+        say(if failed == 0 { "success" } else { "warning" }, text);
     }
     let import = &status["last_import"];
     let stopped = text(import, "problem");
@@ -202,13 +190,8 @@ mod tests {
         );
         let (_, text) = one(json!({"work": {"what": "tool_output", "done": 0, "of": 0}}));
         assert_eq!(text, "Removing old tool output.");
-        let (tone, text) = one(json!({"held": {"chats": 40, "tool_outputs": 1}}));
-        assert_eq!(tone, "warning");
-        assert!(
-            text.starts_with("Suddenly 40 chats and the tool output in 1 more are old enough"),
-            "{text}"
-        );
-        assert_eq!(one(json!({"unconfirmed": true})).0, "warning");
+        let waits = json!({"held": {"chats": 40, "tool_outputs": 1}, "unconfirmed": true});
+        assert!(told(waits).is_empty());
         // Only until it begins.
         let trims = |from: i64, days: Value| {
             told(json!({"trims_from": from, "policy": {"tool_output_days": days}}))
@@ -237,6 +220,14 @@ mod tests {
         assert_eq!(
             text,
             "Last backup on 10 Jan 2026: 2 chats (1 KB) in /b/chats.db."
+        );
+        let (tone, text) = one(
+            json!({"last_backup": {"at": NOW, "path": "/b/chats.db", "chats": 2, "bytes": 400, "failed": 1}}),
+        );
+        assert_eq!(tone, "warning");
+        assert!(
+            text.ends_with("in /b/chats.db, 1 could not be read."),
+            "{text}"
         );
         let (tone, text) =
             one(json!({"last_import": {"at": NOW, "added": 3, "there": 7, "failed": 1}}));

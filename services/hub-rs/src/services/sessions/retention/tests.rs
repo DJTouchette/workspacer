@@ -1,24 +1,19 @@
 use super::*;
 use crate::{
     Hub, Options,
-    services::sessions::fleet_hooks::{LineageGuard, TrackedSend},
-};
-use std::{
-    collections::BTreeSet,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
+    services::{
+        fleet::manager_replacements::ReplacementState,
+        sessions::fleet_hooks::{LineageGuard, TrackedSend},
     },
 };
+use std::{collections::BTreeSet, sync::Mutex};
 
-/// The fence of a manager's launches and replacements.
-#[derive(Default)]
-struct Fence(AtomicBool);
+/// The fence of a manager's launches and replacements, as Fleet has it.
+struct Fence(Arc<ReplacementState>);
 
 impl ManagerLineage for Fence {
-    fn manual_admission(&self, _: &[&str]) -> Result<LineageGuard> {
-        ensure!(!self.0.load(Ordering::SeqCst), "a launch is under way");
-        Ok(Box::new(()))
+    fn manual_admission(&self, ids: &[&str]) -> Result<LineageGuard> {
+        Ok(Box::new(self.0.manual_admission(ids)?))
     }
     fn note_manual_reparent(&self, _: &str, _: &str, _: &[String], _: Value) -> Result<()> {
         unreachable!()
@@ -52,6 +47,8 @@ struct Fixture {
     /// What the stand-in engine was told, and what it counts.
     told: Arc<Mutex<Vec<(String, Value)>>>,
     counts: Arc<Mutex<Value>>,
+    /// What it says holds now; nothing: it cannot be asked.
+    status: Arc<Mutex<Option<Value>>>,
 }
 
 impl Fixture {
@@ -68,17 +65,21 @@ impl Fixture {
             source.lock().unwrap().clone().map_err(anyhow::Error::msg)
         });
         let deleted = Arc::new(Mutex::new(Vec::new()));
-        let (gone, fence) = (deleted.clone(), Arc::new(Fence::default()));
+        let replacements = ReplacementState::open(dir.path().join("replacements.json")).unwrap();
+        let (gone, fence) = (deleted.clone(), Arc::new(Fence(replacements.clone())));
+        wanted.add("the managers being replaced", move || {
+            Ok(replacements.taking_part())
+        });
         let keeper = Arc::new(Keeper {
             hub: hub.handle(),
             config: Arc::new(Config::open(path.clone())),
             wanted,
             lineage: Some(fence.clone()),
-            expire: Arc::new(move |id| {
+            expire: Arc::new(move |id, may_go| {
                 let gone = gone.clone();
                 Box::pin(async move {
-                    if id == "runs" {
-                        return Ok(Expired::Runs);
+                    if id == "runs" || !may_go.await? {
+                        return Ok(Expired::Kept);
                     }
                     gone.lock().unwrap().push(id);
                     Ok(Expired::Deleted)
@@ -89,18 +90,19 @@ impl Fixture {
         let counts = Arc::new(Mutex::new(
             json!({"chats": 3, "tool_outputs": 5, "saved": 9}),
         ));
-        let (calls, answer) = (told.clone(), counts.clone());
+        let status = Arc::new(Mutex::new(Some(json!({
+            "policy": {"keep_days": null, "tool_output_days": 90, "backup_to": null},
+            "unconfirmed": false, "held": null, "problem": null, "saved": 9, "work": null,
+        }))));
+        let (calls, answer, state) = (told.clone(), counts.clone(), status.clone());
         let engine: Ask = Box::new(move |method, path, payload| {
             let reply = match path {
-                "/chats/retention/preview" => answer.lock().unwrap().clone(),
-                _ => {
-                    json!({"policy": {"keep_days": null, "tool_output_days": 90, "backup_to": null},
-                    "unconfirmed": false, "held": null, "problem": null, "saved": 9, "work": null})
-                }
+                "/chats/retention/preview" => Some(answer.lock().unwrap().clone()),
+                _ => state.lock().unwrap().clone(),
             };
             let call = (format!("{method} {path}"), payload.unwrap_or_default());
             calls.lock().unwrap().push(call);
-            Box::pin(async move { Ok(reply) })
+            Box::pin(async move { reply.context("the engine is starting") })
         });
         Self {
             _dir: dir,
@@ -116,6 +118,7 @@ impl Fixture {
             deleted,
             told,
             counts,
+            status,
         }
     }
 
@@ -180,9 +183,9 @@ async fn an_old_chat_goes_only_while_nobody_needs_its_session() {
     let held = wanted.holds.hold(&["old"]).unwrap();
     assert!(!host.delete("old").await.unwrap());
     drop(held);
-    world.fence.0.store(true, Ordering::SeqCst);
+    let launch = world.fence.0.admit(&["old"]).unwrap();
     assert!(!host.delete("old").await.unwrap());
-    world.fence.0.store(false, Ordering::SeqCst);
+    drop(launch);
     assert!(!host.delete("runs").await.unwrap());
     // One store that cannot be read keeps every chat.
     *world.needed.lock().unwrap() = Err("disk full".into());
@@ -250,6 +253,56 @@ async fn a_shorter_time_is_saved_only_when_no_more_goes_than_the_user_was_shown(
         json!({"keepDays": 30, "toolOutputDays": 0, "backupFolder": folder})
     );
     assert_eq!(stored["ui"]["theme"], "dark");
+    world.hub.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn keeping_more_needs_no_count_and_what_was_held_back_does() {
+    let world = Fixture::new("ui: {}\n").await;
+    let service = &world.service;
+    // The engine refuses to count while it brings earlier chats in.
+    *world.counts.lock().unwrap() = json!({});
+    let status = |keep: u32, output: u32, folder: Option<&str>, held: Value| {
+        json!({"policy": {"keep_days": keep, "tool_output_days": output, "backup_to": folder},
+            "held": held})
+    };
+    let now = |status: Value| *world.status.lock().unwrap() = Some(status);
+    let folder = world.path.parent().unwrap().to_str().unwrap();
+    now(status(30, 90, Some(folder), Value::Null));
+    for more in [
+        keeping(30, 90, folder),
+        keeping(31, 0, folder),
+        keeping(0, 90, ""),
+    ] {
+        service.change(more, 0, 0).await.unwrap();
+    }
+    for less in [
+        keeping(29, 90, folder),
+        keeping(0, 89, folder),
+        // Without the backup.
+        keeping(60, 90, ""),
+    ] {
+        service.change(less, 0, 0).await.unwrap_err();
+    }
+    now(status(30, 90, None, json!({"chats": 7, "tool_outputs": 0})));
+    let confirmed = service.change(keeping(30, 90, ""), 0, 0).await;
+    confirmed.unwrap_err();
+    world.hub.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn the_state_has_its_days_whatever_cannot_be_read() {
+    let world = Fixture::new("chats:\n  keepDays: 30\n").await;
+    let days = |state: &Value| (state["keepDays"].as_u64(), state["toolOutputDays"].as_u64());
+    *world.status.lock().unwrap() = None;
+    let state = world.service.state().await.unwrap();
+    assert_eq!(days(&state), (Some(30), Some(90)));
+    let told = state["summary"][0]["text"].as_str().unwrap();
+    assert!(told.ends_with("the engine is starting"), "{told}");
+    std::fs::write(&world.path, "chats: [\n").unwrap();
+    let state = world.service.state().await.unwrap();
+    assert_eq!(days(&state), (Some(0), Some(90)));
+    assert_eq!(state["summary"].as_array().unwrap().len(), 1);
     world.hub.shutdown().unwrap();
 }
 

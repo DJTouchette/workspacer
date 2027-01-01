@@ -336,9 +336,16 @@ impl Lifecycle {
     }
     /// Who started each session this hub launched.
     pub(crate) fn parents(&self) -> BTreeMap<String, String> {
+        self.named("parentSessionId")
+    }
+    /// The session that each one launched here carries on, after a handoff.
+    pub(crate) fn predecessors(&self) -> BTreeMap<String, String> {
+        self.named("continuesFrom")
+    }
+    fn named(&self, key: &str) -> BTreeMap<String, String> {
         let records = self.records();
         let parent = |record: &LaunchRecord| {
-            let parent = record.metadata["parentSessionId"].as_str()?;
+            let parent = record.metadata[key].as_str()?;
             (!parent.is_empty()).then(|| parent.to_owned())
         };
         records

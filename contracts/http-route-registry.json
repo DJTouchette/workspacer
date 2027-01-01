@@ -160,6 +160,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/chats/retention/work",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "crate::daemon::retention::get_work"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "says whether chats are being backed up, imported or removed now, and how far that is, without looking at the chats",
+      "twin": "chats.retention",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/history",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

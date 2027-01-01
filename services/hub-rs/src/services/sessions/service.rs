@@ -101,9 +101,9 @@ fn wanted(service: &Arc<Sessions>, services: &crate::services::Services) {
         wanted.add_file("the sent messages", directory.join("sent-messages.json"));
     }
     let (queue, sent) = (service.queue.clone(), service.sent.clone());
-    services.wanted.add("the queued messages", move || {
-        Ok(queue.sessions().into_iter().collect())
-    });
+    services
+        .wanted
+        .add("the queued messages", move || Ok(queue.unsent()));
     services
         .wanted
         .add("the sent messages", move || Ok(sent.unanswered()));

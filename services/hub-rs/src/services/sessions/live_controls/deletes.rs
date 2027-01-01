@@ -104,12 +104,15 @@ pub(super) enum Done {
     Left(String),
     /// Nothing was touched, as it runs: what to tell.
     Runs(&'static str),
+    /// Nothing was touched, as [`Asked::Age`] found that it must stay.
+    Kept,
 }
 
 /// Who asks for a delete.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Asked {
     User,
+    /// The time the settings say is over.
+    Age(MayGo),
     /// Nobody now: it is one that was not finished.
     Again,
 }
@@ -136,29 +139,28 @@ impl Controls {
             Done::Deleted(receipt) => Ok(receipt),
             Done::Left(why) => bail!(why),
             Done::Runs(why) => bail!(why),
+            Done::Kept => bail!("This session was not deleted"),
         }
     }
 
     /// Delete a session whose chat was kept for as long as the settings say
     /// (`sessions::retention`), as [`Self::forget`] does. One that is refused
     /// or cut short before the engine deleted it is not tried again: it is
-    /// still in History then ([`Asked::Again`]), and due again later.
-    pub(super) async fn expire(&self, id: &str) -> Result<Expired> {
+    /// still in History then ([`Asked::Again`]), and due again later. What is
+    /// left of one that is out of History is an error, which says so.
+    pub(super) async fn expire(&self, id: &str, may_go: MayGo) -> Result<Expired> {
         segment(id)?;
-        Ok(match self.delete(id, Asked::User).await? {
+        Ok(match self.delete(id, Asked::Age(may_go)).await? {
             Done::Deleted(_) => Expired::Deleted,
-            Done::Left(why) => {
-                eprintln!("an old chat is deleted, but not everything about it: {why}");
-                Expired::Deleted
-            }
-            Done::Runs(_) => Expired::Runs,
+            Done::Left(why) => bail!(why.replacen("This session", "An old session", 1)),
+            Done::Runs(_) | Done::Kept => Expired::Kept,
         })
     }
 
     async fn delete(&self, id: &str, asked: Asked) -> Result<Done> {
         let _turn = self.deletes.turn.lock().await;
         let before = self.deletes.get(id);
-        if asked == Asked::Again && (before.is_none() || self.in_history(id).await?) {
+        if matches!(asked, Asked::Again) && (before.is_none() || self.in_history(id).await?) {
             self.deletes.end(id);
             return Ok(Done::Deleted(Value::Null));
         }
@@ -183,6 +185,14 @@ impl Controls {
         self.deletes.set(id, Some(delete)).map_err(|error| {
             anyhow::anyhow!("This session was not deleted: that could not be noted ({error:#}).")
         })?;
+        // Last, as the delete may have waited for others.
+        if let Asked::Age(may_go) = asked {
+            let may_go = may_go.await;
+            if !matches!(may_go, Ok(true)) {
+                self.deletes.end(id);
+                return may_go.map(|_| Done::Kept);
+            }
+        }
         let receipt = match self
             .request("POST", format!("/sessions/{id}/forget"), Some(json!({})))
             .await
@@ -293,7 +303,7 @@ impl Controls {
         said.retain(|id, _| unfinished.contains(id));
         for id in unfinished {
             let error = match self.delete(&id, Asked::Again).await {
-                Ok(Done::Deleted(_)) => None,
+                Ok(Done::Deleted(_) | Done::Kept) => None,
                 Ok(Done::Left(why)) => Some(why),
                 Ok(Done::Runs(why)) => Some(why.to_owned()),
                 Err(error) => Some(format!("{error:#}")),

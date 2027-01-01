@@ -42,12 +42,10 @@ mod drafts;
 mod words;
 
 /// What the engine does with the chats now: `backup`, `import`, `expiry` or
-/// `tool_output`. `None` also when it cannot say.
-pub(crate) async fn at_work(engine: &EmbeddedClient) -> Option<String> {
-    let status = request(engine, "GET", "/chats/retention", None)
-        .await
-        .ok()?;
-    Some(status["work"]["what"].as_str()?.to_owned())
+/// `tool_output`, or nothing. Cheap: it is asked every few seconds.
+pub(crate) async fn at_work(engine: &EmbeddedClient) -> Result<Option<String>> {
+    let answer = request(engine, "GET", "/chats/retention/work", None).await?;
+    Ok(answer["work"]["what"].as_str().map(str::to_owned))
 }
 
 async fn request(
@@ -96,7 +94,14 @@ impl Keeper {
         self.wanted.all().await
     }
 
-    async fn delete(&self, id: &str) -> Result<bool> {
+    /// Whether `id` may still be deleted for its age: the user may have chosen
+    /// otherwise, or begun to need it, since the engine last asked.
+    async fn may_go(&self, id: &str) -> Result<bool> {
+        let wish = read(&self.config).map_err(anyhow::Error::msg)?;
+        Ok(wish.keep_days > 0 && !self.wanted().await?.contains(id))
+    }
+
+    async fn delete(self: Arc<Self>, id: &str) -> Result<bool> {
         // Nothing may take it up between the check and the delete.
         let Some(_leaving) = self.wanted.holds.leave(id) else {
             return Ok(false);
@@ -109,12 +114,9 @@ impl Keeper {
             },
             None => None,
         };
-        // The user may have chosen otherwise since the engine last asked.
-        let wish = read(&self.config).map_err(anyhow::Error::msg)?;
-        if wish.keep_days == 0 || self.wanted().await?.contains(id) {
-            return Ok(false);
-        }
-        Ok((self.expire)(id.to_owned()).await? == Expired::Deleted)
+        let (keeper, session) = (self.clone(), id.to_owned());
+        let may_go = Box::pin(async move { keeper.may_go(&session).await });
+        Ok((self.expire)(id.to_owned(), may_go).await? == Expired::Deleted)
     }
 }
 
@@ -180,6 +182,24 @@ fn section(keeping: &Keeping) -> Value {
     })
 }
 
+/// What the engine goes by, as its `status` says.
+fn in_force(status: &Value) -> Option<Keeping> {
+    let policy = status["policy"].as_object()?;
+    let days = |key: &str| {
+        let days = policy.get(key).and_then(Value::as_u64).unwrap_or(0);
+        u32::try_from(days).unwrap_or(0)
+    };
+    Some(Keeping {
+        keep_days: days("keep_days"),
+        tool_output_days: days("tool_output_days"),
+        backup_folder: policy
+            .get("backup_to")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    })
+}
+
 fn chosen(keep_days: u32, tool_output_days: u32, backup_folder: String) -> Result<Keeping> {
     let keeping = Keeping {
         keep_days,
@@ -218,14 +238,7 @@ impl Service {
         let broken = wish.as_ref().err().map(String::as_str);
         let summary = words::summary(status, broken, now);
         // What is in effect, when the settings cannot be read.
-        let mut reply = match &wish {
-            Ok(keeping) => section(keeping),
-            Err(_) => json!({
-                "keepDays": status["policy"]["keep_days"].as_u64().unwrap_or(0),
-                "toolOutputDays": status["policy"]["tool_output_days"].as_u64().unwrap_or(0),
-                "backupFolder": status["policy"]["backup_to"].as_str().unwrap_or(""),
-            }),
-        };
+        let mut reply = section(&wish.unwrap_or_else(|_| in_force(status).unwrap_or_default()));
         let held = &status["held"];
         reply["unconfirmed"] = json!(status["unconfirmed"] == true);
         reply["held"] = match held.is_null() {
@@ -238,8 +251,31 @@ impl Service {
     }
 
     async fn state(&self) -> Result<Value> {
-        let status = self.ask("GET", "/chats/retention", None).await?;
-        Ok(self.reply(&status))
+        // The settings are told also when the engine has nothing to say.
+        Ok(match self.ask("GET", "/chats/retention", None).await {
+            Ok(status) => self.reply(&status),
+            Err(error) => self.reply(&json!({
+                "problem": format!("What became of old chats cannot be told now: {error:#}"),
+            })),
+        })
+    }
+
+    /// Whether `keeping` lets go of anything that stays by what holds now, or
+    /// would without a backup; also when that is not known. What is held back
+    /// goes once the user confirms anything.
+    async fn is_less(&self, keeping: &Keeping) -> bool {
+        let Ok(status) = self.ask("GET", "/chats/retention", None).await else {
+            return true;
+        };
+        let Some(now) = in_force(&status).filter(|_| status["held"].is_null()) else {
+            return true;
+        };
+        let shorter = |new: u32, now: u32| new > 0 && (now == 0 || new < now);
+        shorter(keeping.keep_days, now.keep_days)
+            || shorter(keeping.tool_output_days, now.tool_output_days)
+            || keeping.keep_days > 0
+                && keeping.backup_folder.is_empty()
+                && !now.backup_folder.is_empty()
     }
 
     async fn preview(&self, keeping: &Keeping) -> Result<Value> {
@@ -266,16 +302,18 @@ impl Service {
             folder.is_empty() || Path::new(folder).is_dir(),
             "There is no folder {folder}. Nothing was changed."
         );
-        let found = self.preview(&keeping).await?;
-        let (now, trimmed) = (
-            found["chats"].as_u64().unwrap_or(u64::MAX),
-            found["toolOutputs"].as_u64().unwrap_or(u64::MAX),
-        );
-        if now > chats || trimmed > tool_outputs {
-            bail!(
-                "More would be removed now than you were shown: {}. Nothing was changed; look at it again and confirm.",
-                words::both(now, trimmed)
+        if self.is_less(&keeping).await {
+            let found = self.preview(&keeping).await?;
+            let (now, trimmed) = (
+                found["chats"].as_u64().unwrap_or(u64::MAX),
+                found["toolOutputs"].as_u64().unwrap_or(u64::MAX),
             );
+            if now > chats || trimmed > tool_outputs {
+                bail!(
+                    "More would be removed now than you were shown: {}. Nothing was changed; look at it again and confirm.",
+                    words::both(now, trimmed)
+                );
+            }
         }
         let (config, wish) = (self.keeper.config.clone(), keeping.clone());
         tokio::task::spawn_blocking(move || {

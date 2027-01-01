@@ -127,6 +127,10 @@ pub(crate) fn install(
                 &proposals,
                 |proposals, id| proposals.forget(id),
             );
+            let waiting = proposals.clone();
+            services
+                .wanted
+                .add("the ticket proposals", move || Ok(waiting.proposers()));
             tickets::install(registrar, service);
             tickets::proposals::install(registrar, proposals);
         }
