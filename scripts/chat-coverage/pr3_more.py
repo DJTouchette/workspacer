@@ -1,93 +1,72 @@
 #!/usr/bin/env python3
-"""Fork, undo, hand-off and another account over: chats of the older build,
-a turn that runs, a deleted source, a compaction, a reaction.
-pr3_more.py claude|codex [old|running|deleted|compact|react|account]"""
-import sys
-import rig as shared
-from handoff_rig import *
+"""pr3_shapes.py for the rarer items: an image, a message into a running turn,
+several calls in one answer, a card allowed and one refused, a question, a
+failed turn, a task in the background, an MCP tool, /clear.
+   pr3_more.py claude|codex [transport]"""
+import base64, sys, struct, zlib
+if len(sys.argv) < 2: sys.argv.append('claude')
+import pr3_shapes as P
+from agents_lib import *
 
-provider = sys.argv[1]; parts = sys.argv[2:] or ['old', 'running', 'deleted', 'compact', 'react', 'account']
-c = None
-def ask(n): return 'ask-%d-mango\nTOOL echo tool-%d-ran\nSAY said-%d-kiwi' % (n, n, n)
-def said(id): return [w for k, t in rig.chat(id) for n in range(1, 30) for w in ('ask-%d-mango' % n, 'said-%d-kiwi' % n) if k in ('user_message', 'assistant_text') and str(t).startswith(w)]
-def want(*ns): return [w for n in ns for w in ('ask-%d-mango' % n, 'said-%d-kiwi' % n)]
-def mid(id, n): i = next(i for i in rig.items(id) if i['kind'] == 'user_message' and i['text'].startswith('ask-%d-' % n)); return i.get('uuid') or i.get('message_id')
-def turn(id, n, has=(), lacks=()):
-    at = len(rig.requests()); r = rig.tried(lambda: rig.say(id, ask(n))); ok = rig.check('turn %d' % n, lambda: (rig.has(id, 'said-%d-kiwi' % n, 40), [r, rig.chat(id)[-3:]])); rig.settled(id)
-    if ok and (has or lacks): text = json.dumps([r['turns'] for r in rig.requests(at) if any('ask-%d-' % n in t for _, t in r['turns'])][:1]); got = {k: 'said-%d-kiwi' % k in text for k in (*has, *lacks)}; rig.check('memory: %s, not %s' % (has, lacks), lambda: (got == {**{k: True for k in has}, **{k: False for k in lacks}}, got))
-def is_(id, *ns): rig.check('chat is %s' % (ns,), lambda: (said(id) == want(*ns), said(id))); rig.check('hand-off is %s' % (ns,), lambda: in_order(rig.brief(id)[2], *want(*ns)))
-def four(k=3):
-    id = rig.launch(provider, ask(1)); rig.has(id, 'said-1-kiwi'); rig.settled(id)
-    for n in range(2, k + 1): turn(id, n)
-    return id
-def fork(id, n=None):
-    r = rig.tried(lambda: rig.bus('launch.fork', dict({'sessionId': id}, **({'atMessageId': mid(id, n)} if n else {})))); ok = isinstance(r, dict) and r.get('sessionId'); rig.check('fork%s starts' % (' at %d' % n if n else ''), lambda: (bool(ok), r))
-    if ok: rig.settled(ok); time.sleep(1)
-    return ok
-def undo(id, n): r = rig.tried(lambda: rig.bus('sessions.revert', {'sessionId': id, 'userMessageId': mid(id, n)})); time.sleep(1); rig.tell('undo', str(r)[:120])
+provider, transport = P.provider, P.transport
+rig = P.rig = AgentsRig('pr3-more-' + '-'.join(sys.argv[1:])); flat, compare = P.flat, P.compare
 
 
-def old():
-    new = shared.BIN; shared.BIN = os.environ['COV_OLD']; rig.start(); id = four(); ran = four(); f = rig.bus('launch.fork', {'sessionId': id})['sessionId']; rig.settled(f); turn(f, 4)
-    if provider == 'codex': z = four(); undo(z, 3); turn(z, 5)
-    rig.end(id); rig.end(f); time.sleep(1); rig.kill(); shared.BIN = new; rig.phase = 'updated'; rig.start(); time.sleep(1); rig.settled(ran)
-    is_(id, 1, 2, 3); is_(f, 1, 2, 3, 4); is_(ran, 1, 2, 3)
-    a = fork(ran, 2); a and turn(a, 6, (1,), (2, 3)); a and is_(a, 1, 6)
-    b = fork(f); b and turn(b, 7, (1, 4)); b and is_(b, 1, 2, 3, 4, 7)
-    if provider == 'codex':
-        rig.phase = 'updated, undone before'; is_(z, 1, 2, 5); undo(ran, 3); turn(ran, 8, (1, 2), (3,)); is_(ran, 1, 2, 8); rig.end(z); rig.end(ran); time.sleep(1); rig.restart(); is_(z, 1, 2, 5); is_(ran, 1, 2, 8); rig.resume(provider, z); turn(z, 9, (1, 2, 5), (3,)); is_(z, 1, 2, 5, 9)
-    else: d = fork(id, 3); d and turn(d, 9, (1, 2), (3,)); d and is_(d, 1, 2, 9)
-    rig.resume(provider, f); turn(f, 10, (1, 4)); is_(f, 1, 2, 3, 4, 10)
+def start(*a, **k):
+    if not rig.fake or rig.fake.poll() is not None: rig.fake = subprocess.Popen(['python3', HERE + '/pr3_more_model.py', str(rig.model), rig.log])
+    return AgentsRig.start(rig, *a, **k)
+rig.start = start
 
 
-def running():
-    rig.start(); id = four(2); rig.say(id, 'ask-3-mango\nTOOL echo half-way; sleep 12\nSAY said-3-kiwi'); time.sleep(4); rig.phase = 'mid-turn'
-    a = fork(id); rig.tell('a fork in the turn shows', a and rig.chat(a)[-4:])
-    b = fork(id, 2); b and is_(b, 1); b and turn(b, 5, (1,), (2, 3)); d = fork(id, 3); d and is_(d, 1, 2)
-    a and turn(a, 4, (1, 2)); a and rig.tell('it goes on', rig.chat(a)[-8:])
-    rig.check('the source ends its turn', lambda: (rig.has(id, 'said-3-kiwi', 30), rig.chat(id)[-3:])); rig.settled(id); is_(id, 1, 2, 3)
-    rig.phase = 'then killed+up'; before = {x: [(k, str(t)) for k, t in rig.chat(x)] for x in (id, a, b, d) if x}; rig.restart(); [rig.settled(x) for x in before]
-    for x, was in before.items(): rig.check('chat as before', lambda: ([(k, str(t)) for k, t in rig.chat(x)] == was, [was[-4:], rig.chat(x)[-4:]]))
-    for x in before: rig.end(x)
-    time.sleep(1); rig.restart()
-    for x, was in before.items(): rig.check('stopped: chat as before', lambda: ([(k, str(t)) for k, t in rig.chat(x)] == was, [was[-4:], rig.chat(x)[-4:]]))
+def png():
+    chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b'\0' * 14)) + chunk(b'IEND', b'')
 
 
-def deleted():
-    rig.start(); id = four(); a = fork(id); a and turn(a, 4); rig.end(id); time.sleep(1)
-    rig.tell('forget', rig.tried(lambda: rig.bus('sessions.forget', {'sessionId': id}))); rig.phase = 'source deleted'; is_(a, 1, 2, 3, 4); rig.check('the source is gone', lambda: (rig.items(id) == [], rig.chat(id)))
-    rig.tell('outside lists', rig.bus('sessions.outside', {})['conversations']); rig.end(a); time.sleep(1); rig.restart(); is_(a, 1, 2, 3, 4); rig.resume(provider, a); turn(a, 5, (1, 4)); is_(a, 1, 2, 3, 4, 5)
-    rig.check('the source is gone', lambda: (rig.items(id) == [], rig.chat(id))); rig.tell('search', rig.bus('sessions.search', {'query': 'said-1-kiwi'})); rig.tell('outside lists', rig.bus('sessions.outside', {})['conversations']); rig.tell('fork of the deleted', rig.tried(lambda: rig.bus('launch.fork', {'sessionId': id})))
+def main():
+    rig.start(); more = {'transport': transport} if transport else {}
+    id = rig.launch(provider, 'SAY more-one', skipPermissions=False, **more); print('     one', rig.has(id, 'more-one')); rig.settled(id)
+    def turn(text, mark, wait=40, answer=None, **send):
+        rig.settled(id)
+        s = rig.http('POST', '/sessions/%s/message' % id, dict({'text': text + ('\nSAY ' + mark if mark else '')}, **send))
+        if s[0] != 200: print('      refused', s)
+        if answer:
+            p = until(lambda: rig.row(id).get('pending') or rig.row(id).get('mode') == 'approval' or 'question' in str(rig.row(id).get('mode')), 20); print('     card:', str(rig.row(id).get('mode')), str(p)[:150]); print('      ', answer())
+        print('    ', mark, rig.has(id, mark, wait) if mark else '', flush=True); rig.settled(id, 20)
+    up = rig.root + '/data/uploads'; os.makedirs(up, 0o700, exist_ok=True); pic = up + '/m-1700000000000-0123abcd.png'; open(pic, 'wb').write(png())
+    turn('look at this', 'more-pic', images=[{'path': pic}])
+    yes = lambda d: lambda: rig.http('POST', '/sessions/%s/approve' % id, {'decision': d, 'reason': 'not now'})
+    out = rig.root + '/outside-%s.txt'
+    shell = lambda n: ('CALL exec_command ' + json.dumps({'cmd': 'touch ' + out % n, 'sandbox_permissions': 'require_escalated', 'justification': 'need it'})) if provider == 'codex' else 'TOOL touch ' + out % n
+    turn(shell('a'), 'more-allowed', answer=yes('yes')); turn(shell('b'), 'more-refused', answer=yes('no'), wait=15)
+    if provider == 'claude': turn('CALL AskUserQuestion {"questions":[{"question":"Which?","header":"H","multiSelect":false,"options":[{"label":"Red","description":"r"},{"label":"Blue","description":"b"}]}]}', 'more-asked', answer=lambda: rig.http('POST', '/sessions/%s/answer' % id, {'option': 2}))
+    one = ['Read', {'file_path': rig.project + '/README.md'}] if provider == 'claude' else ['exec_command', {'cmd': 'cat README.md'}]
+    two = ['Read', {'file_path': rig.project + '/nope'}] if provider == 'claude' else ['exec_command', {'cmd': 'cat /nope'}]
+    turn('PAR ' + json.dumps([one, two, one]), 'more-par')
+    turn('CALL get_snapshot {"sessionId": "%s"}' % id, 'more-mcp')
+    rig.settled(id); rig.http('POST', '/sessions/%s/message' % id, {'text': 'SLOW 5\nSAY ' + 'long ' * 10}); time.sleep(2)
+    print('     steer', rig.http('POST', '/sessions/%s/message' % id, {'text': 'steered in\nSAY more-steered'}), rig.has(id, 'more-steered', 30)); rig.settled(id)
+    turn('FAIL 400', None); time.sleep(3); turn('after the failure', 'more-after')
+    if provider == 'claude': turn('CALL Bash {"command": "echo bg-out; sleep 3", "run_in_background": true, "description": "b"}', 'more-bg'); time.sleep(6)
+    time.sleep(2); rig.settled(id)
+    live = flat(id); json.dump(P.full(id), open(rig.root + '/live.json', 'w'), indent=1, ensure_ascii=False)
+    for l in live: print('     | ' + l[:420])
+    rig.restart(); time.sleep(4); compare('killed+up', live, flat(id))
+    if provider == 'claude':
+        before = flat(id); rig.http('POST', '/sessions/%s/message' % id, {'text': '/clear'}); time.sleep(3); rig.settled(id); turn('fresh start', 'more-cleared'); compare('/clear keeps the chat (additions only)', before, flat(id)[:len(before)])
+    turn('goes on', 'more-last'); live = flat(id)
+    rig.end(id); time.sleep(2); compare('stopped', live, flat(id))
+    rig.restart(); compare('stopped+up', live, flat(id))
+    rig.stop(); data = rig.root + '/data'; shutil.copytree(data, rig.root + '/data-kept'); shutil.copytree(rig.home, rig.root + '/home-kept', symlinks=True)
+    for own in ('.claude/projects', '.codex/sessions', '.codex/archived_sessions'): shutil.rmtree(rig.home + '/' + own, ignore_errors=True)
+    shutil.rmtree(data + '/transcripts', ignore_errors=True)
+    rig.start(); compare('files gone', live, flat(id)); rig.stop()
+    shutil.rmtree(rig.home); shutil.copytree(rig.root + '/home-kept', rig.home, symlinks=True); shutil.rmtree(data); shutil.copytree(rig.root + '/data-kept', data)
+    for f in os.listdir(data):
+        if f.startswith('chats.db'): os.remove(data + '/' + f)
+    rig.start(); compare('imported', live, flat(id))
 
 
-def compact():
-    rig.start(); id = four(); rig.tell('compact', str(rig.tried(lambda: rig.bus('sessions.compact', {'sessionId': id}, timeout=120)))[:100]); time.sleep(4); rig.settled(id); turn(id, 4); is_(id, 1, 2, 3, 4)
-    rig.phase = 'compacted'; a = fork(id, 2); a and turn(a, 5, (1,), (2, 3)); a and is_(a, 1, 5); b = fork(id, 4); b and is_(b, 1, 2, 3); b and turn(b, 6); b and is_(b, 1, 2, 3, 6)
-    if provider == 'codex': undo(id, 4); is_(id, 1, 2, 3); undo(id, 2); is_(id, 1); turn(id, 7, (1,), (2, 3)); is_(id, 1, 7); rig.restart(); rig.settled(id); is_(id, 1, 7); rig.end(id); time.sleep(1); rig.restart(); is_(id, 1, 7)
-    else: rig.restart(); [rig.end(x) for x in (a, b) if x]; time.sleep(1); a and is_(a, 1, 5); b and is_(b, 1, 2, 3, 6)
-
-
-def react():
-    rig.start(); id = four(2); m = [i for i in rig.items(id) if i['kind'] == 'assistant_text'][0]['message_id']; rig.http('POST', '/sessions/%s/react' % id, {'by': 'user', 'messageId': m, 'emoji': '👍'})
-    look = lambda x: (lambda r: {k: v for k, v in r.items() if k != 'items' and '👍' in json.dumps(v, ensure_ascii=False)} or [i for i in r['items'] if '👍' in json.dumps(i, ensure_ascii=False)])(rig.http('GET', '/sessions/%s/conversation' % x)[1])
-    live = look(id); rig.tell('reaction', live); rig.check('shown', lambda: (bool(live), live)); a = fork(id); rig.tell('in the fork', look(a))
-    for phase in ('killed+up', 'stopped+up', 'files gone'):
-        if phase == 'stopped+up': rig.end(id); time.sleep(1)
-        rig.kill(); phase == 'files gone' and rig.lose(provider); rig.start(); rig.phase = phase; rig.check('shown', lambda: (look(id) == live, look(id)))
-
-
-def account():
-    if provider != 'claude': return
-    home = rig.home + '/.claude-two'; os.makedirs(home); shutil.copy(rig.home + '/.claude/settings.json', home); shutil.copy(rig.home + '/.claude.json', home + '/.claude.json')
-    rig.start(); two = rig.bus('profiles.add', {'name': 'Two', 'configDir': home}); two = (two.get('profile') or two).get('id') or next(x['id'] for x in rig.bus('profiles.list', {})['profiles'] if x['name'] == 'Two')
-    id = four(); a = fork(id, 3); turn(a, 4, (1, 2), (3,)); b = fork(id); rig.phase = 'moved'
-    for x in (a, b, id): rig.tell('endAndResume', rig.tried(lambda: rig.bus('sessions.endAndResume', {'sessionId': x, 'profileId': two}, timeout=120))); time.sleep(1); rig.settled(x)
-    is_(a, 1, 2, 4); turn(a, 5, (1, 2, 4), (3,)); is_(a, 1, 2, 4, 5); turn(id, 6, (1, 2, 3)); is_(id, 1, 2, 3, 6); d = fork(id); d and turn(d, 7, (1, 3, 6)); is_(b, 1, 2, 3); turn(b, 8, (1, 2, 3)); is_(b, 1, 2, 3, 8)
-    shutil.rmtree(rig.home + '/.claude/projects'); rig.phase = 'moved, old account gone'; rig.restart(); [rig.settled(x) for x in (a, id)]; is_(a, 1, 2, 4, 5); rig.end(a); time.sleep(1); rig.restart(); is_(a, 1, 2, 4, 5); rig.resume(provider, a); turn(a, 9, (1, 2, 4, 5)); is_(a, 1, 2, 4, 5, 9)
-
-
-for part in parts:
-    rig = Rig('pr3-more-%s-%s' % (provider, part)); rig.who = '%s %s' % (provider, part)
-    try: {'old': old, 'running': running, 'deleted': deleted, 'compact': compact, 'react': react, 'account': account}[part]()
-    except Exception as e: rig.check('the script', lambda: (False, traceback.format_exc()[-700:]))
-    finally: shared.BIN = os.environ.get('COV_BIN', shared.BIN); rig.close()
+if __name__ == '__main__':
+    try: main()
+    finally: rig.close()

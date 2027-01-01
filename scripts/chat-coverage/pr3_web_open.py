@@ -85,7 +85,7 @@ def sub(b):
     while not kids() and time.time() < end: time.sleep(0.3)
     kid = kids()[0]['id']; print('     ', kids())
     p, n = Next(b, 'parent'), Next(b, 'child'); p.chat(id); n.hash('#/s/%s/a/%s' % (id, kid))
-    def said(t): return [w for w in ['ii%02d' % i for i in range(40)] if t.split('inner-answer-pear')[-1].count(w) != 1] if t.count('inner-answer-pear') < 2 else [w for w in ['ii%02d' % i for i in range(40)] if t.count(w) != 2]
+    def said(t): t = t.split('bad-fig\n')[-1]; return [w for w in ['ii%02d' % i for i in range(40)] if t.count(w) != 1]   # the answer, below the calls
     c('running', "left open: the child's chat shows", lambda: (n.shows('77-date', 1, '[data-tx]') or (n.shows('inner-question-lemon', 15, '[data-tx]') and (time.sleep(2), n.expand(), time.sleep(.3), '77-date' in n.tx())[-1]), n.text()[:600]))
     grown = [];
     for _ in range(8): grown.append(len(n.tx())); time.sleep(1)

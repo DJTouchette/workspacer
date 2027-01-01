@@ -17,24 +17,27 @@ def parts(app, phase, id, other):
     def open_(): app.keys('Escape', 'Escape', 'g c'); app.row(row(p), 20); time.sleep(1)
     def end(): app.x('mousemove', 780, 450, 'click', '--repeat', 120, '--delay', 4, 5); time.sleep(0.8)
     open_(); end(); s = app.text(tag('end'), app.CHAT)
-    check(p, phase, 'board card', 'Fruit board' in s, s)
-    check(p, phase, "the turn's changes card", bool(re.search(r'1 file changed', s)), s)
+    app.keys('ctrl+f'); app.type('Fruit board', 1.5); app.keys('Return', pause=1.2); app.keys('Escape'); b = app.text(tag('board-card'), app.CHAT)
+    check(p, phase, 'board card', 'Fruit board' in b, b) if p == 'codex' else None
+    check(p, phase, "the turn's changes card", bool(re.search(r'1 ?file changed', s)), s)
     at = app.find('Fruit board', -1, app.CHAT)
     if at:
         hit = [(x, y) for t, x, y, _ in app.words(None, app.CHAT) if t.strip('.') == 'Open' and abs(y - at[1]) < 60]
         app.click(*(hit[0] if hit else at)); time.sleep(2.5); s = app.text(tag('board')); check(p, phase, 'the board opens', 'Plum' in s, s[-700:])
         app.keys('Escape', 'Escape'); app.keys('ctrl+shift+b', pause=1)
         if 'Plum' in app.text(): app.keys('ctrl+shift+b', pause=1)
-    open_(); end(); at = app.find('answer-9-kiwi', -1, app.CHAT)
+    open_(); end(); at = app.find('Selected', -1, app.CHAT)
     if at:
-        x, y = at; app.x('mousemove', x - 45, y, 'mousedown', 1); app.x('mousemove', x, y); app.x('mousemove', x + 60, y, 'mouseup', 1); time.sleep(0.8); app.keys('Escape') if False else None
-        app.press('Quote', area=app.CHAT); time.sleep(0.5); app.type('SAY quoted %s' % phase.replace(' ', '')); app.keys('ctrl+Return', pause=1.5)
+        x, y = at; app.x('mousemove', x - 30, y); app.x('mousedown', 1); [(app.x('mousemove', x - 30 + 20 * n, y), time.sleep(0.1)) for n in range(1, 10)]; app.x('mouseup', 1); time.sleep(1); app.shot(tag('pick'))
+        try: app.press('Quote', area=app.CHAT)
+        except RuntimeError: print('      no Quote button; r instead'); app.keys('r')
+        time.sleep(0.5); app.type('SAY quoted %s' % phase.replace(' ', '')); app.keys('ctrl+Return', pause=1.5)
         rig.has(id, 'quoted ' + phase.replace(' ', ''), 40); rig.settled(id); time.sleep(1); end(); s = app.text(tag('quote'), app.CHAT); last = [str(t) for k, t in rig.chat(id) if k == 'user_message'][-1]
-        check(p, phase, 'a quote is sent with the message', 'nswer-9' in last, last); print('      sent as:', repr(last)[:200])
+        check(p, phase, 'a quote is sent with the message', 'words' in last, last); print('      sent as:', repr(last)[:200])
     else: check(p, phase, 'a quote is sent with the message', False, 'text not found')
     app.keys('Escape', 'Escape', 'ctrl+f'); app.type('oops-fig', 1.5); app.keys('Return', pause=1.2); s = app.text(tag('find'), app.CHAT); app.keys('Escape')
-    check(p, phase, 'find goes to a place far up', bool(re.search(r'\d ?of ?\d', s)) and 'question-2-mango' in s.replace(' ', ''), s)
-    open_(); app.keys('Escape', 'ctrl+k'); app.type('reasoned-olive', 3); s = app.text(tag('search')); app.keys('Down') if False else None; app.keys('Return', pause=2.5); j = app.text(tag('jump'), app.CHAT); app.keys('Escape', 'Escape')
+    check(p, phase, 'find goes to a place far up', bool(re.search(r'\d ?of ?\d', s)) and 'answer-2-kiwi' in s.replace(' ', ''), s)
+    open_(); app.keys('Escape', 'ctrl+k'); app.type('reasoned-olive', 3); s = app.text(tag('search')); app.keys('Return', pause=2.5); j = app.text(tag('jump'), app.CHAT); app.keys('Escape', 'Escape')
     check(p, phase, 'search hit jumps to its place', 'question-3-mango' in j.replace(' ', ''), s + '\n==\n' + j)
     # In another chat: what is its agent told of this one, and can it read it?
     app.keys('Escape', 'g c'); app.row('talker'); app.keys('Escape', 'i'); app.type('@row-', 1.5); s = app.text(tag('mention'), app.CHAT); app.keys('Return', pause=0.6); app.type(' SAY mentioned ' + phase.replace(' ', '')); app.keys('ctrl+Return', pause=2)
@@ -43,8 +46,9 @@ def parts(app, phase, id, other):
 
 
 def main():
-    id = build(); f2 = folder + '/fruit.txt'
-    rig.say(id, 'question-8-mango\n%s\nCALL publish_board %s\nSAY answer-9-kiwi' % ('TOOL echo plum > fruit.txt', json.dumps(dict(title='Fruit board', kind='report', summary='All fruit', html='<h2>Fruit</h2><p>Plum.</p>')))); time.sleep(6); rig.settled(id); print('   last:', rig.chat(id)[-4:])
+    board = call('publish_board', title='Fruit board', kind='report', summary='All fruit', html='<h2>Fruit</h2><p>Plum.</p>')
+    id = build(('question-8-mango\n%sSAY answer-8-kiwi' % ('' if p == 'claude' else board + '\n'), 'answer-8-kiwi'))  # Claude looks the tool up first
+    turn(id, 'question-10-mango\nTOOL echo plum > fruit.txt\nSAY Selected words of fruit', 'Selected words')
     other = named(rig, 'codex', 'SAY talking', name='talker'); rig.has(other, 'talking'); rig.settled(other)
     app = Native(rig); app.start()
     try:

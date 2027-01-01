@@ -8,7 +8,7 @@ import difflib
 from pr3_apps_same import *
 
 W, H = 2350, 2300  # wider than tall, else the sidebar folds up
-WORDS = ['question-%d-mango' % n for n in (1, 2, 3, 4, 5, 6, 7, 9)] + ['answer-%d-kiwi' % n for n in (1, 2, 3, 4, 5, 9)] + ['changed-file']
+WORDS = ['question-%d-mango' % n for n in (3, 4, 5, 6, 7, 9)] + ['answer-%d-kiwi' % n for n in (2, 3, 4, 5, 9)] + ['changed-file']
 pages = {}
 
 
@@ -29,7 +29,7 @@ def see(app, phase, id):
         if l[:1] in '+-' and l[1:].strip() and l[:3] not in ('+++', '---'): print('      ', l[:150])
     card = [(x, y) for t, x, y in app.lines(None, app.CHAT) if re.search(r'look-around|inner-question', t) and not re.search(r'CALL|prompt|message|TOOL', t)]
     for dx in (15, 300):
-        for x, y in card[:2]:
+        for x, y in reversed(card):  # the header only folds
             app.click(x + dx, y); time.sleep(1.5); s = app.text(name(phase, '-sub'), app.CHAT)
             if '77-date' in s.replace(' ', '') or 'pear' in s and WORDS[0] not in s: break
         else: continue

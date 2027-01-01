@@ -43,11 +43,11 @@ def main():
         print('   history then:', [l for l in app.text('pr3-old-history-1', app.CHAT).splitlines() if re.search('saved|transcript|again|Saving|left', l)], rig.bus('sessions.chatImport', {}))
         for p in WHO:
             for what, which, name in (('file there', ids, row(p)), ('file gone', lost, 'lost-' + p)):
-                app.keys('Escape', 'Escape', 'g h', pause=1); app.type(name, 1.5); app.keys('Return', pause=2); s = app.text('pr3-old-%s-%s' % (p, what.replace(' ', '-')), app.CHAT); flat = s.replace(' ', '')
+                app.keys('Escape', 'Escape', 'g h', pause=1); app.keys('ctrl+a', 'BackSpace'); app.type(name, 1.5); app.keys('Return', pause=2); s = app.text('pr3-old-%s-%s' % (p, what.replace(' ', '-')), app.CHAT); flat = s.replace(' ', '')
                 print('     items:', len(rig.items(which[p])), 'kids', [(k['id'], k['status']) for k in rig.row(which[p]).get('subagents') or []])
                 check(p, 'imported', 'native shows the old chat (%s)' % what, all(w in flat for w in ('answer-1-kiwi', 'answer-2-kiwi')), s)
         for p in WHO:
-            app.keys('Escape', 'Escape', 'g h', pause=1); app.type(row(p), 1.5); app.keys('Return', pause=1.5, *[]); app.keys('Escape', 'i'); app.type('SAY Kiwi four'); app.keys('ctrl+Return', pause=2)
+            app.keys('Escape', 'Escape', 'g h', pause=1); app.keys('ctrl+a', 'BackSpace'); app.type(row(p), 1.5); app.keys('Return', pause=1.5, *[]); app.keys('Escape', 'i'); app.type('SAY Kiwi four'); app.keys('ctrl+Return', pause=2)
             check(p, 'imported', 'a message in the window continues it', rig.has(ids[p], 'Kiwi four', 40) and any('question-1-mango' in json.dumps(r) and 'Kiwi four' in json.dumps(r) for r in rig.requests()), app.text('pr3-old-go-on-' + p, app.CHAT)); rig.settled(ids[p])
             ok, said = own.whole(ids[p], 'answer-1-kiwi', 'answer-2-kiwi', 'Kiwi four'); check(p, 'continued', 'chat whole, nothing twice', ok, said)
         rig.ws = None; app.proc.kill(); app.proc.wait(); time.sleep(1); app.launch(args=args, wait=60); own.attach(app, home); time.sleep(3)

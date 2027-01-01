@@ -52,8 +52,8 @@ def look(id, phase):
         check(p, phase, "the subagent's chat", '77-date' in said and 'inner-answer-pear' in said, said[:600])
 
 
-def build():
-    """The chat; its id."""
+def build(*more):
+    """The chat; its id. `more`: turns before the subagent, after which Codex has its own tools only."""
     from rig import HERE
     rig.fake = subprocess.Popen(['python3', HERE + '/agents_model.py', str(rig.model), rig.log])  # Codex's own spawn_agent, not Workspacer's
     os.makedirs(folder); open(f, 'w').write('alpha\n'); up(rig)
@@ -61,6 +61,7 @@ def build():
     turn(id, 'question-2-mango\nTOOL echo oops-fig >&2; exit 3\nSAY answer-2-kiwi', 'answer-2-kiwi')
     turn(id, 'question-3-mango\nTHINK reasoned-olive\nSAY answer-3-kiwi', 'answer-3-kiwi')
     turn(id, 'question-4-mango\n%s\nSAY answer-4-kiwi' % '\n'.join(EDIT), 'answer-4-kiwi')
+    for text, answer in more: turn(id, text, answer)
     turn(id, 'question-5-mango\n%s\nSAY answer-5-kiwi' % SUB, 'answer-5-kiwi'); time.sleep(4)
     try: print('compact:', rig.bus('sessions.compact', {'sessionId': id}))
     except Refused as e: print(e)
