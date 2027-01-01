@@ -872,6 +872,27 @@ struct OlderRecord {
     definitive_rejection: bool,
 }
 
+/// A development version wrote how the task begins, not a hash of it.
+#[tokio::test]
+async fn an_agents_task_in_words_leaves_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.json");
+    let hash = workspacer_hub::services::launch::agent_task::mark("count them");
+    let record = |task: &str| {
+        json!({"generation":"g","provider":"claude","cwd":dir.path(),"phase":"stopped","revocationPending":false,
+            "receipt":null,"metadata":{"parentSessionId":"old","agentTask":task}})
+    };
+    let records = json!({"words":record("count them"),"hash":record(&hash),"other":record(&hash)});
+    std::fs::write(&path, records.to_string()).unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = Lifecycle::open(path.clone(), fake.clone(), fake).unwrap();
+    let task = |id: &str| service.records()[id].metadata["agentTask"].clone();
+    assert_eq!((task("words"), task("hash")), (Value::Null, json!(hash)));
+    service.forget("other").await.unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(!written.contains("count them"), "{written}");
+}
+
 #[tokio::test]
 async fn a_deleted_sessions_record_says_nothing_but_that_its_id_was_used() {
     let dir = tempfile::tempdir().unwrap();

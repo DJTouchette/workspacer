@@ -1,5 +1,6 @@
 //! Which user messages of a conversation are the user's own words.
 
+use crate::hub_blocks::strip_hub_blocks;
 use crate::session::TAKEOVER_LEAD;
 
 /// Text the Hub, a provider or another agent put into a conversation as a
@@ -160,10 +161,13 @@ pub fn is_generated(text: &str) -> bool {
     !text.trim().is_empty() && is_all(text, after_generated)
 }
 
-/// How a message begins, to know it again by.
+/// How a message begins, to know it again by: as it was sent, as a chat has it
+/// and of what this gave, the same.
 pub fn beginning(text: &str) -> String {
+    let text = strip_hub_blocks(text).unwrap_or(text);
     let words: Vec<&str> = text.split_whitespace().take(200).collect();
-    words.join(" ").chars().take(200).collect()
+    let begins: String = words.join(" ").chars().take(200).collect();
+    begins.trim_end().to_owned()
 }
 
 /// Whether `text` is nothing but elements (`<a>…</a>`) with one of these names.
@@ -253,6 +257,7 @@ fn after_tag<'a>(text: &'a str, names: &[&str]) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub_blocks::FRESH_LINE;
 
     const REPORT: &str = "[fleet] Reports from agents you started:\n- A (session:a, cwd /x) — last reply: done\nWrite to the user only when the work they asked for is done or needs them; otherwise answer only: Noted.";
     const SUMMARY: &str = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion.\n\nSummary:\n1. Recent messages are preserved verbatim.\n\nIf you need specific details, read the full transcript at: /p/s.jsonl";
@@ -318,6 +323,33 @@ mod tests {
         let old = text.strip_suffix(MOVED_END).unwrap();
         assert!(is_generated(old), "{old}");
         assert!(!is_generated(&format!("{MOVED_LEAD}, I think. Is it so?")));
+    }
+
+    #[test]
+    fn a_beginning_begins_like_the_message_itself() {
+        let long = format!(
+            "{}b and more",
+            "a".repeat(199).replacen("aa", "a\u{a0}\r\n", 1)
+        );
+        for text in [
+            "",
+            " fix\n\tit ",
+            &long,
+            &"é ".repeat(300),
+            &format!("{FRESH_LINE}\n\nfix it"),
+        ] {
+            let begins = beginning(text);
+            assert_eq!(beginning(&begins), begins);
+            assert!(begins.chars().count() <= 200);
+        }
+        assert_eq!(
+            beginning(&format!("{FRESH_LINE}\n\nfix  it")),
+            beginning("fix it\n")
+        );
+        assert_eq!(
+            beginning(&format!("{} c", "a".repeat(199))),
+            "a".repeat(199)
+        );
     }
 
     #[test]

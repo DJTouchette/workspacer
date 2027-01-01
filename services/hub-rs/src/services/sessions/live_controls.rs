@@ -6,6 +6,7 @@ mod linked;
 pub(crate) mod summary;
 use crate::runtime::params::lenient;
 use crate::services::launch::agent_lifecycle::{Forgotten, Lifecycle, Phase};
+use crate::services::launch::agent_task;
 use crate::services::sessions::forget::Forgetters;
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, federation::Routes, protocol::Event, runtime::Caller};
@@ -532,7 +533,9 @@ impl Controls {
             // The task another agent gave it.
             let opening = hit.as_object_mut().and_then(|hit| hit.remove("opening"));
             if let (Some(opening), Some(record)) = (opening, records.get(&id))
-                && record.metadata["agentTask"] == opening
+                && opening
+                    .as_str()
+                    .is_some_and(|text| record.metadata[agent_task::KEY] == agent_task::mark(text))
             {
                 hit["kind"] = "assistant".into();
             }

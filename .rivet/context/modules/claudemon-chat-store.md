@@ -479,7 +479,7 @@ message.) Messages are not marked when they are sent: a chat read again from its
 would lose the mark. A new text the hub sends needs its first and last line there; the hub's tests
 ask `is_generated` of each. Of a message from another agent its text is found, as that agent's
 words. So is the task an agent was started with by another: a hit that is the first message of its
-chat says how that begins (`opening`), and the hub's record how the task did (`agentTask`; also for
+chat says how that begins (`opening`), and the hub's record a hash of how the task did (`agentTask`, `launch/agent_task.rs`; also for
 what the assistant or a linked hub's agent starts, and for a fork). After a revert another message
 may be the first, and is the user's. Questions in a chat that was imported from a transcript are tool calls there, and
 are not found. `GET /sessions/:id/find` looks through all of one chat, tools too, and uses no
