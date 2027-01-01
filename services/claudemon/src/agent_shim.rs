@@ -163,7 +163,8 @@ pub fn configure(db_path: &Path) -> Option<Arc<Settings>> {
         detach = mode == Mode::Detach,
         "agent shims on"
     );
-    DETACH.store(mode == Mode::Detach, Ordering::Release);
+    // A host that gave up on this start may have asked for it already.
+    DETACH.fetch_or(mode == Mode::Detach, Ordering::AcqRel);
     *SETTINGS.write().unwrap() = Some(settings.clone());
     Some(settings)
 }

@@ -1,4 +1,20 @@
 use serde_json::{Value, json};
+use workspacer_kernel::{methods, turn::TurnEnd};
+
+use crate::client::Client;
+
+/// Say in `reply`, the last message of `session` that `method` read, when it
+/// is that of a turn whose work is not done, and why.
+pub(super) async fn fell_short(client: &Client, method: &str, session: &Value, reply: &mut Value) {
+    let hub = method.strip_suffix(methods::SESSIONS_CONVERSATION);
+    let read = format!("{}{}", hub.unwrap_or(""), methods::SESSIONS_SNAPSHOT);
+    let Ok(row) = client.call(&read, json!({ "sessionId": session })).await else {
+        return;
+    };
+    if let Some(turn) = TurnEnd::read(&row["lastTurn"]).filter(|turn| turn.outcome.fell_short()) {
+        reply["turnFailed"] = turn.why().into();
+    }
+}
 
 pub(crate) fn reduce(
     value: Value,
@@ -24,6 +40,8 @@ pub(crate) fn reduce(
                 // Reasoning, compaction boundaries and model switches sit between the
                 // fragments of one reply without ending it.
                 "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => (),
+                // Nor do Workspacer's notices, which are not the agent's words.
+                "assistant_text" if item["notice"] == true => (),
                 "assistant_text" => {
                     if let Some(text) = item["text"].as_str().filter(|s| !s.is_empty()) {
                         blocks.push(text);
@@ -101,6 +119,19 @@ mod tests {
         );
         let pending = json!({"seq":43,"items":[{"kind":"assistant_text","text":"old"},{"kind":"user_message","text":"new request"}]});
         assert!(reduce(pending, true, false, None)["lastMessage"].is_null());
+        let notice = json!({"kind":"assistant_text","notice":true,"text":"The agent was cut off."});
+        let mut cut_off = json!({"seq":45,"items":[{"kind":"user_message","text":"go"},{"kind":"assistant_text","text":"half"},notice]});
+        assert_eq!(
+            reduce(cut_off.clone(), true, true, None)["lastMessage"],
+            "half"
+        );
+        cut_off["items"].as_array_mut().unwrap().remove(1);
+        assert!(reduce(cut_off.clone(), true, true, None)["lastMessage"].is_null());
+        assert_eq!(
+            reduce(cut_off.clone(), false, true, None)["items"],
+            cut_off["items"],
+            "the chat shows it"
+        );
         for odd in [
             json!({"items":[]}),
             json!({"seq":-1}),

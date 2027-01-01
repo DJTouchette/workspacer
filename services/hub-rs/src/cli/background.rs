@@ -29,7 +29,7 @@ use std::{
 };
 
 /// Longer than `serve`'s own limits, so its error arrives rather than ours.
-const START_BUDGET: Duration = Duration::from_secs(60);
+const START_BUDGET: Duration = Duration::from_secs(90);
 /// `serve` gives its agents time to stop in order.
 const STOP_BUDGET: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);

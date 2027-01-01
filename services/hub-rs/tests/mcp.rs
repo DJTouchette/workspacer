@@ -589,6 +589,9 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         .handler("sessions.conversation", |_,params| async move {
             anyhow::ensure!(params==json!({"sessionId":"remote","sinceSeq":2}),"facade options leaked to provider: {params}");
             Ok(json!({"seq":9,"items":[{"kind":"user_message","text":"task"},{"kind":"tool_result"},{"kind":"assistant_text","text":"done"},{"kind":"usage"}]}))
+        })
+        .handler("sessions.snapshot", |_, _| async {
+            Ok(json!({"lastTurn":{"outcome":"failed","reason":"It refused.","at":1}}))
         });
     remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
     remote_options.token = "peer-fixture".into();
@@ -679,7 +682,7 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     assert_eq!(
         serde_json::from_str::<Value>(response["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap(),
-        json!({"seq":9,"lastMessage":"done"})
+        json!({"seq":9,"lastMessage":"done","turnFailed":"It refused."})
     );
     hub.shutdown().unwrap();
     remote.shutdown().unwrap();

@@ -743,6 +743,9 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                     .or_else(|| value.get("subtype").and_then(Value::as_str))
                     .unwrap_or("turn failed");
                 out.push(AgentUpdate::Error(msg.to_string()));
+            } else if !aborted {
+                let reason = value.get("stop_reason").and_then(Value::as_str);
+                out.extend(reason.and_then(|r| crate::providers::cut_short("Claude", r)));
             }
             if aborted {
                 out.push(AgentUpdate::Interrupted);
@@ -1842,6 +1845,17 @@ mod tests {
             None
         );
         assert_eq!(context_window_from_model_usage(None, Some("x")), None);
+    }
+
+    #[test]
+    fn a_result_that_was_refused_or_cut_says_so() {
+        let ends = |stop: &str| {
+            let result = json!({ "type": "result", "subtype": "success", "is_error": false, "stop_reason": stop });
+            let mut updates = translate(&result, &mut StreamTotals::default());
+            updates.retain(|update| matches!(update, AgentUpdate::CutShort(_)));
+            updates.len()
+        };
+        assert_eq!(["end_turn", "refusal", "max_tokens"].map(ends), [0, 1, 1]);
     }
 
     #[test]

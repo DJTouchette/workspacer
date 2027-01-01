@@ -473,16 +473,8 @@ impl Watcher {
                 Some(TurnOutcome::Stopped) => (Kind::Finished, None),
                 _ if crate::services::sessions::session_seen::quiet(s) => (Kind::Finished, None),
                 None | Some(TurnOutcome::Finished) => {
-                    let said = s["conversation"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .rev()
-                        .find(|row| {
-                            row["role"] == "assistant" && !text(row, "content").trim().is_empty()
-                        })
-                        .map(|row| clip(&redact(text(row, "content"))))
-                        .unwrap_or_default();
+                    let said = turn.as_ref().and_then(|turn| turn.reply.as_deref());
+                    let said = clip(&redact(said.unwrap_or("")));
                     let ran = format!("Ran for {}", duration(elapsed));
                     (Kind::Finished, Some((format!("{name} landed"), ran, said)))
                 }

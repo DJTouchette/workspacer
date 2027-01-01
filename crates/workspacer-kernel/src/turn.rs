@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 pub enum TurnOutcome {
     /// The agent finished it.
     Finished,
-    /// An error ended it, or its process died.
+    /// An error ended it, its process died, or the agent gave up on it: it
+    /// refused, or came to its token or request limit.
     Failed,
     /// The account ran into a usage limit.
     Limit,

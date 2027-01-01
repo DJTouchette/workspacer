@@ -464,7 +464,7 @@ fn snapshot_edges_preferences_checkpoints_and_unicode_previews_match_source_cont
     assert_eq!(events[0].at, 1_802_000);
     // Republishing the same request does not notify again.
     assert!(watcher.snapshot(&blocked, 1_803_000).is_empty());
-    let events=watcher.snapshot(&json!({"sessionId":"worker","ambientState":"idle","label":"Task","conversation":[{"role":"assistant","content":"All done"}]}),1_804_000);
+    let events=watcher.snapshot(&json!({"sessionId":"worker","ambientState":"idle","label":"Task","lastTurn":{"outcome":"finished","reply":"All done","at":1_804_000}}),1_804_000);
     assert_eq!(events[0].kind, Kind::Finished);
     assert_eq!(events[0].detail, "All done");
     assert_eq!(events[0].ran_for, 1_803_000);
@@ -580,14 +580,14 @@ fn a_held_site_is_asked_about_once() {
 }
 #[test]
 fn a_turn_that_did_not_finish_never_landed() {
-    let row = |ambient: &str, turn: Value| {
-        json!({"sessionId":"s","label":"api","ambientState":ambient,"lastTurn":turn,
-            "conversation":[{"role":"assistant","content":"half an answer"}]})
-    };
+    let row = |ambient: &str, turn: Value| json!({"sessionId":"s","label":"api","ambientState":ambient,"lastTurn":turn});
     let ended = |outcome: &str, reason: &str, last: &str| {
         let mut watcher = watch::Watcher::default();
         watcher.snapshot(&row("thinking", Value::Null), 0);
-        let mut row = row("idle", json!({"outcome":outcome,"reason":reason,"at":1}));
+        let mut row = row(
+            "idle",
+            json!({"outcome":outcome,"reason":reason,"reply":"half an answer","at":1}),
+        );
         if last == "ended" {
             row["status"] = "ended".into();
         }

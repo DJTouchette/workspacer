@@ -1009,6 +1009,7 @@ async fn run_tui_session(
             super::wire_attach_pty(store, session_id, left.tui.clone(), None, left.replay)
                 .context("rewiring pi TUI")?;
             show_sent(conv, session_id, &left.sent);
+            let _ = left.replayed.send(());
             sent = Sent::of(left.sent);
             if left.tui.stint_before() != Some(left.stint) {
                 dropped = sent.drop_untyped();
@@ -1186,8 +1187,9 @@ async fn run_tui_session(
     let unread = lock(&sent).unread();
     if let Some(notice) = super::stopped_before("Pi", unread) {
         super::say(conv, session_id, notice);
-        super::save_chat(conv, session_id).await;
     }
+    // Its file is not read again before the next life of the session.
+    super::save_chat(conv, session_id).await;
     Ok(())
 }
 
@@ -1222,6 +1224,8 @@ struct LeftTui {
     replay: Vec<u8>,
     sent: Vec<Typed>,
     stint: String,
+    /// Told once the chat has those.
+    replayed: tokio::sync::oneshot::Sender<()>,
 }
 
 /// What the chat says when a message goes to a Pi that never said it is up.
@@ -1400,7 +1404,6 @@ pub fn reattach_tui_session(
         }
         let result = match super::reattach_pty(&found).await {
             Ok((tui, replay)) => {
-                let _ = replayed.send(());
                 run_tui_session(
                     &store,
                     &conv,
@@ -1414,6 +1417,7 @@ pub fn reattach_tui_session(
                         replay,
                         sent: cfg.sent.clone(),
                         stint: cfg.stint.clone(),
+                        replayed,
                     }),
                     cfg.launched_at,
                 )
@@ -1660,12 +1664,12 @@ async fn drive(
 
     drop(stdin);
     if agent.is_gone() && cur_mode != SessionMode::Input {
-        let cut_off = AgentUpdate::Notice(super::CUT_OFF.into());
+        let cut_off = super::cut_off(conv, session_id);
         apply_updates(
             store,
             conv,
             session_id,
-            vec![cut_off],
+            cut_off.into_iter().collect(),
             &mut cur_mode,
             &mut acc,
         );

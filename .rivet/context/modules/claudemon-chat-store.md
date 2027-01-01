@@ -35,6 +35,11 @@ before the driver runs: from `handle_managed` (`load_chat`, off the runtime) thr
 `start_native_managed`, and from `open_picked_up` for an agent an earlier engine left
 running. A log nobody opened is never saved.
 
+The file can hold chats of a provider this version does not save: a later version ran on
+it and was taken back. `save_chats_in` sets them aside (`ChatDb::leave_alone`): no reader
+or writer finds them, so the session is shown from the provider's files as before, and the
+later version goes on where it was. Only a delete from History takes them out.
+
 A driver uses a source (below) before its provider answers `true` there, or every
 reattach saves the replay again.
 
@@ -110,9 +115,23 @@ OpenCode session (`source_life`), so a resume goes on in it when the server stil
 Pi goes on under `--session-id`. Where the agent's own conversation is gone, the driver
 puts a notice in the chat.
 
+The engine waits for `replayed` (`reattach_shims`) before it answers clients. A driver sends
+it once the chat has all this engine was left: what is on record too, not only the replay.
+Of an agent that died it waits for the driver's end (its `SessionStore` is dropped): the driver
+lets go of the chat then, which would take a session's that was started again meanwhile.
+
 No provider's tool call id is unique in a chat: some models count `call_0` anew every
 turn. OpenCode's calls go by their part id, and an ACP `toolCallId` used again in a later
 turn becomes `call_0#2` (`TranslateState::calls`).
+
+A tool call is one item. An ACP agent may announce a call before it has its input
+(OpenCode does), and may never say it or the call's status, so the item waits
+(`TranslateState::held`) for the first `rawInput`, the call to run, end or ask, anything said
+after it, five seconds, or the end of the turn or the driver. Input that comes later is put
+into the item where it stands (`ConversationStore::give_input`), id and sequence as before,
+and the item is written again (`Saved::changed`). No client is told: a delta can only add,
+and a new epoch would send every client the whole chat. An open page shows the call without
+its input until it reads the chat again.
 
 A message is in the chat as soon as the driver has it, also while the agent still starts
 or works. ACP and Antigravity are the exception: theirs shows when it is sent, or when it
@@ -171,9 +190,10 @@ stopped its agent for want of an engine (30 minutes) leaves no folder, so that i
 An agent gets a grace period to end, and what it says then belongs in the chat. A driver of
 a provider that saves its chats calls `SessionStore::said_last_words` once it has read all of
 it; the app's close waits for that (`wait_for_last_words`, 3 s at most) before `close_chats`.
-A driver that never calls it makes every close take 3 s. One that reads on after its session
-shows as stopped (the Pi terminal and its file) says `is_ending` first, and a resume waits for
-it (`last_driver_over`): two drivers over one source would add the same twice.
+A driver that never calls it makes every close take 3 s. The chat is saved before
+(`save_chat`), also at the end of a session that was stopped. One that reads on after its
+session shows as stopped (the Pi terminal and its file) says `is_ending` first, and a resume
+waits for it (`last_driver_over`): two drivers over one source would add the same twice.
 
 ## Reading
 
@@ -237,7 +257,8 @@ chat is a 500 with the reason, not an empty one.
 `chats_problem()` says all of it, and `GET /health` carries it in `x-workspacer-chats` (the
 body stays `ok`). The same header is there while writes fail. The hub asks the embedded engine
 (`EmbeddedClient::chats_problem`) and puts the text in the `sessionOpen` document as
-`chatsProblem`; the native sidebar and `/m-next` show it until it is read.
+`chatsProblem`; the native sidebar, `/m-next` and the terminal app's footer show it until
+it is read. The terminal app without a hub (`--direct`) does not have it.
 `state.db` keeps its version, and an older engine never opens `chats.db`.
 
 The stored format is only ever added to. `stored.rs` pins every kind as version 1 wrote it.

@@ -131,6 +131,9 @@ A row without `ambientState` (a sparse peer update, a metadata change)
 changes nothing. Titles prefer the label, then cwd, then live cwd, then
 "Worker".
 
+The preview of a "landed" is the first words of the turn's last reply, from the
+row's `lastTurn.reply`; rows carry no conversation.
+
 Labels and previews go through `inert()` (control characters become spaces;
 bidi and format characters such as U+202A–202E and U+2066–2069 are dropped)
 and previews through `redact()`, which makes its input inert first (a
