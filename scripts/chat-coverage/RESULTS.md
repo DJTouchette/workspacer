@@ -893,6 +893,7 @@ Not in the author's list:
 | Claude subagent cards: description, model, last tool and its input, not only status and tokens | claudemon session/claude_subagents.rs:762 | yes, short |
 | Copilot's plan, from its session.db | claudemon providers/copilot.rs:551 | yes |
 | Plan and open tasks of a resumed Claude, and of a Claude terminal | session/conversation/replay.rs:21; tail.rs | yes |
+| The list of Claude's background commands, not only their output; gone after a restart without the file (old) | session/conversation/tail.rs:409, 520 | commands |
 | Commands that Codex refused, added to a running chat | providers/codex/refusals.rs | yes, and saved |
 | Antigravity: subagent cards and background tasks | providers/antigravity.rs:556; antigravity_artifacts.rs:378 | yes, short |
 | OpenCode's message list after a restart | providers/opencode.rs:1303; opencode/taken.rs | a kind of import |
@@ -927,6 +928,14 @@ Failed / checks. Every failure was looked at; "known" is a defect listed above t
 | web_misc.py cut, down, scroll | 0 | 0 | |
 | web_act.py delete; resume; edits | 1/7; 6/10; 0/13 | 1/7; 6/10; 8/13 | O18, O8, O5 |
 | web_long.py | 0/30 | 0/30 | |
+| apps_native_chat.py; apps_native_act.py | 0/29; 0/13 for both | | |
+| apps_embedded.py; apps_wrong_resume.py; apps_long.py; apps_unsaved.py | 0/15; 0/10; 0/6; 0/4 for all | | |
+| apps_tui_chat.py, also with --direct | 0/20 for both | | |
+| apps_tui_act.py | 2/12 | 2/10 | O8 |
+| pr3_native_more.py; pr3_native_tasks.py | 0/12; 7/15 | 0/16; 0/15 | P19 (2); five checks that were too strict |
+| pr3_native_rich.py | see note | 0/21 | |
+
+Note: in pr3_native_rich.py claude, five checks failed at the time of writing. The screenshots show a whole chat: a click on a subagent's card opens its page instead of unfolding it, and after a search hit the window was scrolled up.
 
 ## Not tested
 
@@ -939,6 +948,7 @@ Failed / checks. Every failure was looked at; "known" is a defect listed above t
 - Notices (N3) in Claude and Codex chats. Boards and push. The idle stop on an unused fork.
 - P14 and P15 were read from the code, not run.
 - Left to the other reviewers: lost or doubled messages, delete, rollback, speed. Seen in passing: a kill within about 0.3 s of a launch loses the first message, in old too (Codex).
+- The native panel with background output was seen over the hub only. The terminal app's jump to a search hit in an imported chat. `claudemon watch` (read only). macOS and Windows.
 
 ## Findings, ranked
 
@@ -999,4 +1009,5 @@ Failed / checks. Every failure was looked at; "known" is a defect listed above t
 - **P16. A session whose file was gone before it was ever imported** reads "No messages yet" instead of saying so. `pr3_suspects.py gone`.
 - **P17. ask_fork to a running Claude thread is refused when its file is gone**, or just after an outside chat was continued (old). `pr3_ask.py claude plain | outside`.
 - **P18. Small:** an imported Claude chat shows "[Request interrupted by user]" as the user's message; a Codex subagent reads "complete" while it works (old); a Claude terminal interrupted from outside stays on "responding" and never gets the next message (old, `pr3_pty_interrupt.py`).
+- **P19. The native app shows a finished background subagent of Claude as working** until the app is restarted (old, every run). `pr3_native_stale_card.py nokill`. Likely cause: the engine lowers `startedAt` by some ms (session/claude_subagents.rs:72, 625) and the app then takes each update for an older run (native/src/wire/dto/session.rs, older_run).
 - Still there and not claimed: O1, O5 (Codex), O8, O14, O15, O16, O18, O19.

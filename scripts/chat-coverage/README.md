@@ -12,6 +12,7 @@ network. Antigravity has no public package: `agy` here is a stand-in.
 - `matrix.py <provider> [transport]`: every plain read, with the agent running,
   stopped, after the engine was killed, and with the provider's files deleted.
 
+Set `COV_S` to a scratch folder and `COV_CLIS` to the CLIs (see `rig.py`).
 Point it at another build with `COV_BIN=<dir with workspacer-rust and wks-shim>`.
 
 - `store.py`: the store cannot be opened, a damaged page, a kill in the middle
@@ -25,6 +26,7 @@ Point it at another build with `COV_BIN=<dir with workspacer-rust and wks-shim>`
 - `apps_*.py`: the native app under Xvfb and the terminal app in tmux. Needs
   tmux, Xvfb, openbox, xdotool, ImageMagick, tesseract and a software Vulkan.
 - `codex_join.py`: when Codex in a terminal says what, against when the engine joins.
+- `pr3_*.py`: probes added for PR 3; each says what it tries. `pr3_marked.py` shows who still takes words from a provider's file.
 - `web_*.py`: `/m-next`, `/m`, `/remote` and the timeline plugin in Chromium.
 
 `*_lib.py`, `*_common.py`, `*_rig.py` and `*_model.py` are helpers. Each script's
