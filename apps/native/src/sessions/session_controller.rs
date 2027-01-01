@@ -877,27 +877,16 @@ impl ControllerLoop {
                     }
                 }
                 self.fleet_dirty = true;
-                // Pick a first session only when none is open, or
-                // the selected id never had a row here. A held one
-                // was retained above, so this never moves away from it. A
-                // chat beside the window's was opened on one session, and
-                // stays on it when it is gone.
+                // Which chat is open is the user's to say (or the window's,
+                // going back to the last one): one on screen counts as read.
+                // Only a selection that never had a row here is let go; a
+                // held one was retained above. A chat beside the window's was
+                // opened on one session, and stays on it when it is gone.
+                let selected = self.view.sessions.selected.as_ref();
                 if self.beside.is_none()
-                    && self
-                        .view
-                        .sessions
-                        .selected
-                        .as_ref()
-                        .is_none_or(|id| !self.sessions.contains_key(id))
+                    && selected.is_some_and(|id| !self.sessions.contains_key(id))
                 {
-                    // This machine's first, when it has any.
-                    let first = self
-                        .sessions
-                        .keys()
-                        .find(|id| crate::topology::federation::host_of(id.as_str()).is_none())
-                        .or_else(|| self.sessions.keys().next())
-                        .cloned();
-                    self.select(first).await;
+                    self.select(None).await;
                 }
             }
             Ok(_) => {

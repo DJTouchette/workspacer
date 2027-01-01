@@ -104,8 +104,9 @@ impl Workspace {
         }
     }
 
-    /// Filter the sidebar to a project and show its newest session, or the
-    /// New Agent form in its first folder when nothing runs there yet.
+    /// Filter the sidebar to a project and show a chat of it
+    /// ([`Self::filtered_chat`]), or the New Agent form in its first folder
+    /// when it lists none.
     pub(in crate::ui) fn open_group(
         &mut self,
         id: &str,
@@ -120,16 +121,8 @@ impl Workspace {
         self.triage.mark = None;
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        let root = self.worktree_root();
-        let session = (0..self.view.sessions.roster.len())
-            .filter(|ix| self.view.sessions.roster[*ix].folder_here().is_some())
-            .find(|ix| {
-                groups
-                    .of_session(&self.view.sessions.roster, *ix, root)
-                    .is_some_and(|g| g.id == id)
-            })
-            .map(|ix| self.view.sessions.roster[ix].id.clone());
-        match session {
+        self.linked.host_filter = Default::default();
+        match self.filtered_chat(cx) {
             Some(session) => {
                 self.show_screen(Screen::Conversation, window, cx);
                 self.project_filter = Some(group_filter(id));

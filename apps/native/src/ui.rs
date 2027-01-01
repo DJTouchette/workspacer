@@ -2480,6 +2480,7 @@ impl Workspace {
             self.show_asked_board(window, cx);
         }
         self.sync_split(window, cx);
+        self.sync_last_chat(cx);
         self.land_on_latest();
         self.sync_chat_lines(window, cx);
         self.sync_find(cx);

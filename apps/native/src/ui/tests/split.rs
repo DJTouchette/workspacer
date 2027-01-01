@@ -32,6 +32,17 @@ impl Fixture {
         width: f32,
         path: Option<std::path::PathBuf>,
     ) -> Self {
+        let mut this = Self::idle(cx, width, path);
+        this.show("a");
+        this
+    }
+
+    /// Before the hub has said anything.
+    pub(super) fn idle(
+        cx: &mut TestAppContext,
+        width: f32,
+        path: Option<std::path::PathBuf>,
+    ) -> Self {
         let (window, mut visual, commands, updates) = fixture(cx);
         visual.simulate_resize(size(px(width), px(800.)));
         visual.update(|win, cx| {
@@ -42,15 +53,13 @@ impl Fixture {
                 this.configure_settings(settings, path, "hub".into(), win, cx);
             })
         });
-        let mut this = Self {
+        Self {
             window,
             visual,
             commands,
             openings: Vec::new(),
             _updates: updates,
-        };
-        this.show("a");
-        this
+        }
     }
 
     /// The window's own connection has `id` open.

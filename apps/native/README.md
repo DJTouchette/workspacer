@@ -26,6 +26,9 @@ General → Chats side by side). Ctrl/Cmd-click or middle-click a session, choos
 beside in its menu, or press Ctrl/Cmd+\. Each split is a row in the sidebar and is kept
 per hub in `native-splits.json` beside the settings.
 
+A start opens the split or the chat that was open last time, kept in the same file. When
+there is none, or it was archived since, none opens: a chat on screen counts as read.
+
 A chat can also have a window of its own: "Open in its own window" in its menu. It
 closes with the main window and is not opened again after a restart.
 
@@ -990,7 +993,7 @@ cargo run --locked --bin native-harness -- serve --bind 127.0.0.1:17996 --sessio
 # In another terminal:
 cargo run --locked --bin wks-native -- --bus ws://127.0.0.1:17996/bus
 # Linux/X11 automation against that fixture:
-python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --no-input --scroll-pages 10
+python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --session demo-0000 --no-input --scroll-pages 10
 ```
 
 Choose **Dark**, **Light**, **Nord**, **Tokyo Night**, **Catppuccin Mocha**,

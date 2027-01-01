@@ -241,3 +241,56 @@ fn the_collapsed_rail_shows_the_filtered_project_and_clears_it(cx: &mut TestAppC
     click(&mut visual, "rail-project-filter");
     workspace.read_with(&visual, |this, _| assert_eq!(this.project_filter, None));
 }
+
+/// Opening a project shows a chat of it the sidebar lists: the one already
+/// open, else the one something last happened on. Never whichever session
+/// comes first by id, nor one that was put away.
+#[gpui::test]
+fn opening_a_project_shows_the_chat_at_the_top_of_its_list(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    open_projects(&workspace, &mut visual, &mut commands);
+    let mut view = workspace.read_with(&visual, |this, _| (*this.view).clone());
+    let at = |id: &str, cwd: &str, surfaced: i64| Session {
+        id: id.into(),
+        cwd: cwd.into(),
+        mode: Some("input".into()),
+        surfaced_at: Some(surfaced),
+        ..Default::default()
+    };
+    view.sessions.roster = Arc::new(vec![
+        at("a-archived", "/w/acme-api", 90),
+        at("b-old", "/w/acme-api", 10),
+        at("c-new", "/w/acme-api", 80),
+        at("d-other", "/w/other", 99),
+    ]);
+    view.sessions.set_archive(Some(
+        wks_native::wire::dto::session_sets::archive_set(
+            &serde_json::json!({"version": 1, "archived": {"a-archived": 1}}),
+        )
+        .unwrap(),
+    ));
+    let mut opened = |open: &str, group: bool| {
+        view.sessions.selected = Some(open.into());
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.navigation_selected = None;
+                this.update_view(Arc::new(view.clone()), window, cx);
+                match group {
+                    true => this.open_group("p_acme", window, cx),
+                    false => this.open_project_path("/w/acme-api".into(), window, cx),
+                }
+            })
+        });
+        let selects = effects(&mut commands).into_iter();
+        selects
+            .filter_map(|command| match command {
+                Command::Select(id) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for group in [true, false] {
+        assert_eq!(opened("d-other", group), ["c-new"], "group: {group}");
+        assert_eq!(opened("b-old", group), ["b-old"], "group: {group}");
+    }
+}

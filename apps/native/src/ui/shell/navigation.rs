@@ -728,7 +728,28 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_project_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// The chat to show for the project just filtered to: the one in use when
+    /// it is the project's, else the first its list shows, where something
+    /// last happened. `None`: it lists none.
+    pub(in crate::ui) fn filtered_chat(&self, cx: &App) -> Option<wks_native::kernel::SessionId> {
+        let groups = self.project_groups();
+        let mut listed = self.visible_sessions(cx);
+        // Without the managers and workers listed along with them.
+        listed.retain(|ix| self.filter_holds(&groups, *ix));
+        let id = |ix: usize| &self.view.sessions.roster[ix].id;
+        let in_use = self.session_in_use();
+        { listed.iter() }
+            .find(|ix| in_use == Some(id(**ix).as_str()))
+            .or(listed.first())
+            .map(|ix| id(*ix).clone())
+    }
+
+    pub(in crate::ui) fn open_project_path(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.requested_session.is_some() {
             self.settings_error =
                 "This window is pinned to a session. Open another window to browse projects."
@@ -740,14 +761,8 @@ impl Workspace {
         self.triage.mark = None;
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        if let Some(session) = self
-            .view
-            .sessions
-            .roster
-            .iter()
-            .find(|s| wks_native::workspace::projects::same_dir(&s.folder(), &path))
-        {
-            let id = session.id.clone();
+        self.linked.host_filter = Default::default();
+        if let Some(id) = self.filtered_chat(cx) {
             self.show_screen(Screen::Conversation, window, cx);
             self.project_filter = Some(path);
             self.go_to_session(id, window, cx);
