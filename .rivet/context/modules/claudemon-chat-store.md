@@ -115,6 +115,11 @@ OpenCode session (`source_life`), so a resume goes on in it when the server stil
 Pi goes on under `--session-id`. Where the agent's own conversation is gone, the driver
 puts a notice in the chat.
 
+The engine waits for `replayed` (`reattach_shims`) before it answers clients. A driver sends
+it once the chat has all this engine was left: what is on record too, not only the replay.
+Of an agent that died it waits for the driver's end (its `SessionStore` is dropped): the driver
+lets go of the chat then, which would take a session's that was started again meanwhile.
+
 No provider's tool call id is unique in a chat: some models count `call_0` anew every
 turn. OpenCode's calls go by their part id, and an ACP `toolCallId` used again in a later
 turn becomes `call_0#2` (`TranslateState::calls`).
@@ -185,9 +190,10 @@ stopped its agent for want of an engine (30 minutes) leaves no folder, so that i
 An agent gets a grace period to end, and what it says then belongs in the chat. A driver of
 a provider that saves its chats calls `SessionStore::said_last_words` once it has read all of
 it; the app's close waits for that (`wait_for_last_words`, 3 s at most) before `close_chats`.
-A driver that never calls it makes every close take 3 s. One that reads on after its session
-shows as stopped (the Pi terminal and its file) says `is_ending` first, and a resume waits for
-it (`last_driver_over`): two drivers over one source would add the same twice.
+A driver that never calls it makes every close take 3 s. The chat is saved before
+(`save_chat`), also at the end of a session that was stopped. One that reads on after its
+session shows as stopped (the Pi terminal and its file) says `is_ending` first, and a resume
+waits for it (`last_driver_over`): two drivers over one source would add the same twice.
 
 ## Reading
 

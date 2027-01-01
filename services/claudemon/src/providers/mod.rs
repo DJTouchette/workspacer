@@ -132,7 +132,8 @@ pub fn requested_context_window_for(model: &str) -> Option<u64> {
 /// Pick up an agent a previous engine left running under a shim, by the
 /// provider and transport recorded beside it. `None` when this engine has no
 /// driver for that kind (the shim then stops its agent once its orphan
-/// timeout passes). The receiver resolves once the journal is replayed.
+/// timeout passes). The receiver resolves once the journal is replayed and the
+/// chat has all else that the last engine left on record.
 pub fn reattach_session(
     store: crate::session::SessionStore,
     conv: crate::session::ConversationStore,
@@ -234,8 +235,21 @@ pub(crate) fn still_starting(label: &str) -> String {
     format!("{label} is still starting. It gets the message when it is ready.")
 }
 
-/// Put a notice of the driver's into the chat.
+/// [`CUT_OFF`], unless the chat has it at its end: an engine that was killed right
+/// after it said so leaves the next one the same agent to find.
+pub(crate) fn cut_off(
+    conv: &crate::session::ConversationStore,
+    session_id: &str,
+) -> Option<AgentUpdate> {
+    (!conv.ends_in_notice(session_id, CUT_OFF)).then(|| AgentUpdate::Notice(CUT_OFF.into()))
+}
+
+/// Put a notice of the driver's into the chat, unless that has it at its end
+/// (see [`cut_off`]).
 pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, notice: String) {
+    if conv.ends_in_notice(session_id, &notice) {
+        return;
+    }
     conv.push(
         session_id,
         vec![

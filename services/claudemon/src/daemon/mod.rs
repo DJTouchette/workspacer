@@ -623,12 +623,17 @@ async fn reattach_shims(
             // Its session is over, whatever its driver makes of it: only the
             // chat takes in what the agent said.
             let journal = shim.clone();
-            match crate::providers::reattach_session(SessionStore::new(), conv.clone(), shim, None)
-            {
-                Some(read) => {
+            let its_own = SessionStore::new();
+            let mut updates = its_own.subscribe();
+            match crate::providers::reattach_session(its_own, conv.clone(), shim, None) {
+                Some(_) => {
                     tracing::info!(session = %session_id, %provider, "reading the last words of an agent that is gone");
+                    // Until the driver has ended, not only read them: it lets go
+                    // of the chat then, which may be another agent's by now if
+                    // the session was started again.
                     let read = tokio::spawn(async move {
-                        let _ = read.await;
+                        use tokio::sync::broadcast::error::RecvError;
+                        while !matches!(updates.recv().await, Err(RecvError::Closed)) {}
                     });
                     replays.push((REATTACH_LIMIT, read));
                 }

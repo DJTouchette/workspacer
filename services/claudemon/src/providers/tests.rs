@@ -724,6 +724,35 @@ fn error_marker_matches_the_cross_language_contract() {
 }
 
 #[test]
+fn a_notice_that_the_chat_ends_in_is_not_said_again() {
+    let conv = ConversationStore::new();
+    let texts = || {
+        let items = conv.snapshot("s").unwrap().1.into_iter();
+        let texts = items.filter_map(|item| match item {
+            ConversationItem::AssistantNotice { text, .. } => Some(text),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>()
+    };
+    for text in ["it stopped", "one is lost", "it stopped", "one is lost"] {
+        say(&conv, "s", text.into());
+    }
+    assert_eq!(texts(), ["it stopped", "one is lost"]);
+    conv.push(
+        "s",
+        vec![ConversationItem::UserMessage {
+            text: "Go on".into(),
+            uuid: None,
+            receipt_uuid: None,
+            message_id: None,
+            timestamp: None,
+        }],
+    );
+    say(&conv, "s", "it stopped".into());
+    assert_eq!(texts(), ["it stopped", "one is lost", "it stopped"]);
+}
+
+#[test]
 fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
     use crate::session::state::TurnOutcome;
     for (reason, words) in [
