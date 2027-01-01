@@ -62,6 +62,8 @@ pub(super) const MAX_UNSAVED_ITEMS: usize = 4 * MAX_CONVERSATION_ITEMS;
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
 /// How long the engine's stop waits for the index thread to let go of the file.
 const INDEX_STOPS: Duration = Duration::from_secs(2);
+/// How much longer it waits for its chats while their file is written anew.
+const REWRITE_ENDS: Duration = Duration::from_secs(20);
 /// How often a [`ConversationStore::flush_chats`] asks again while a record
 /// is being taken in.
 const RECORD_WAIT: Duration = Duration::from_millis(5);
@@ -956,7 +958,12 @@ impl ConversationStore {
                 }
             }
         }
-        if !saver.flush(timeout, !agents_stay) {
+        // Its second half cannot be given up.
+        let more = match saver.db.stop_rewriting() {
+            true => REWRITE_ENDS,
+            false => Duration::ZERO,
+        };
+        if !saver.flush(timeout + more, !agents_stay) {
             tracing::error!("the engine stops with something of its chats not saved");
         }
         saver.bell.lock().closed = true;

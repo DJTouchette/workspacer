@@ -883,7 +883,14 @@ impl Writer<'_> {
         self.give_up(&damaged)?;
         self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         // It reads every chat, and none of the pages that belong to nobody.
-        self.conn.execute_batch("VACUUM")?;
+        self.db.rewriting.store(true, Ordering::Relaxed);
+        let stops = self.db.stops.clone();
+        let asks = move || stops.load(Ordering::Relaxed);
+        self.conn.progress_handler(1000, Some(asks))?;
+        let written = self.conn.execute_batch("VACUUM");
+        self.conn.progress_handler(0, None::<fn() -> bool>)?;
+        self.db.rewriting.store(false, Ordering::Relaxed);
+        written?;
         self.conn.execute_batch(&format!("DROP TABLE {REBUILD}"))?;
         Ok(true)
     }

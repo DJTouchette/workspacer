@@ -13,7 +13,7 @@ pub mod index;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -226,6 +226,10 @@ pub struct ChatDb {
     /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
     has_index: AtomicBool,
+    /// The file is being written anew, which holds the writer.
+    rewriting: AtomicBool,
+    /// Nobody begins that any more, or goes on with it.
+    stops: Arc<AtomicBool>,
     path: PathBuf,
 }
 
@@ -299,6 +303,8 @@ impl ChatDb {
             hidden: DashMap::new(),
             brought_up: DashMap::new(),
             has_index: AtomicBool::new(index.is_ok()),
+            rewriting: AtomicBool::new(false),
+            stops: Arc::default(),
             // A crash may have come between a delete and its end.
             log_holds_deleted: AtomicBool::new(true),
             path: path.to_owned(),
@@ -376,6 +382,13 @@ impl ChatDb {
         Ok(lock(&self.read)
             .prepare_cached("SELECT 1 FROM chats WHERE session_id = ?1")?
             .exists([session_id])?)
+    }
+
+    /// The engine stops: give up a rewrite of the file, which the next start
+    /// does again. Whether there is one, which may have come too far for that.
+    pub fn stop_rewriting(&self) -> bool {
+        self.stops.store(true, Ordering::Relaxed);
+        self.rewriting.load(Ordering::Relaxed)
     }
 
     /// How the chat of `session_id`'s subagent `agent_id` stands.

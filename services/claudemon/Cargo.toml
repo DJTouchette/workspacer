@@ -52,7 +52,7 @@ memchr = "2"
 vt100 = "0.15"
 # At least 0.44 (SQLite 3.55): with the ones before, text of a deleted chat could
 # stay in an unused part of a page, `secure_delete` or not.
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 # Shared kernel: Provider / Transport / SessionMode wire enums (domain-model §4).
 workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 # Agent shims: the protocol and journal format `wks-shim` speaks (see

@@ -949,6 +949,27 @@ fn an_index_that_cannot_be_deleted_is_given_up_and_nothing_of_it_stays() {
     assert_eq!(finds(&conv, &format!("needle{:02}", kept[1])).len(), 1);
 }
 
+/// It takes half a minute for a file of a few GB, and has the writer meanwhile.
+#[test]
+fn a_stop_gives_up_writing_the_file_anew_and_the_next_start_does_it() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("needle"); 2000]);
+    closed(conv, &path);
+    let db = ChatDb::open(&path).unwrap();
+    sql(&path, "CREATE TABLE search_rebuild (x)");
+    assert!(!db.stop_rewriting(), "nothing was going on");
+    let err = db.writer().drop_old_indexes().unwrap_err();
+    assert!(err.to_string().contains("interrupted"), "{err}");
+    let is_due = || count(&path, "sqlite_master WHERE name = 'search_rebuild'") == 1;
+    assert!(is_due());
+    drop(db);
+    let db = ChatDb::open(&path).unwrap();
+    assert!(db.writer().drop_old_indexes().unwrap());
+    assert!(!is_due());
+}
+
 #[test]
 fn damage_in_the_chats_leaves_their_index_alone_and_is_told_apart() {
     let (path, hit) = with_noise_in("items");
