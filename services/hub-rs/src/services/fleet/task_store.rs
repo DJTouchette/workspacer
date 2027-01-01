@@ -737,3 +737,5 @@ fn validate(state: &History) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests;

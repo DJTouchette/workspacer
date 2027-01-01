@@ -211,6 +211,23 @@ pub struct Run {
     #[serde(deserialize_with = "null_default")]
     pub session_id: String,
 }
+/// The sessions that `action` names, in a call it makes or a launch.
+fn named_sessions(action: &Value, ids: &mut BTreeSet<String>) {
+    match action {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match value.as_str() {
+                    Some(id) if matches!(key.as_str(), "sessionId" | "resumeSessionId") => {
+                        ids.insert(id.to_owned());
+                    }
+                    _ => named_sessions(value, ids),
+                }
+            }
+        }
+        Value::Array(steps) => steps.iter().for_each(|step| named_sessions(step, ids)),
+        _ => {}
+    }
+}
 pub fn validate(job: &Job) -> Result<()> {
     check_keys(&job.action, ACTION_FIELDS)?;
     if job.name.trim().is_empty() {
@@ -1123,11 +1140,7 @@ impl Service {
         let followed = state.following.values().filter(|run| run.peer.is_empty());
         let mut ids: BTreeSet<String> = followed.map(|run| run.session.clone()).collect();
         for job in state.jobs.iter().filter(|job| job.enabled) {
-            for named in [&job.action, &job.action["params"]] {
-                for key in ["sessionId", "resumeSessionId"] {
-                    ids.extend(named[key].as_str().map(str::to_owned));
-                }
-            }
+            named_sessions(&job.action, &mut ids);
         }
         Ok(ids)
     }

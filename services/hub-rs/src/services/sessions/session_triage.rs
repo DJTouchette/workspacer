@@ -1609,6 +1609,25 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_a_postponed_and_a_waiting_session_are_wanted() {
+        let t = SessionTriage::open(None, None);
+        t.pin(target("pinned")).unwrap();
+        t.later(target_later("later")).unwrap();
+        t.done(target("done")).unwrap();
+        assert_eq!(
+            t.kept_roots(),
+            ["later", "pinned"].map(str::to_owned).into()
+        );
+        // Its time has come: the user is shown it again, and that is all.
+        t.document.lock().unwrap()["later"]["later"]["until"] = json!(now_ms() - 1);
+        assert_eq!(t.kept_roots(), ["pinned".to_owned()].into());
+        t.observe(&blocked("asks"));
+        t.observe(&child("works", "asks", "streaming"));
+        assert_eq!(t.waiting(), ["asks".to_owned()].into());
+        assert_eq!(t.parents()["works"], "asks");
+    }
+
+    #[test]
     fn pins_append_reorder_and_unpin() {
         let t = SessionTriage::open(None, None);
         t.pin(target("a")).unwrap();

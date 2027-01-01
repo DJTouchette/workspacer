@@ -862,3 +862,33 @@ fn validate(data: &Journal) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_and_a_replacement_under_way_need_their_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ReplacementState::open(dir.path().join("replacements.json")).unwrap();
+        let op = |id: &str, phase: &str, delivery: &str| {
+            json!({"operationId":id,"sourceSessionId":format!("{id}-from"),
+                "successorSessionId":format!("{id}-to"),"phase":phase,
+                "deliveries":[{"status":delivery}]})
+        };
+        state.data.lock().unwrap().operations = vec![
+            op("running", "preparing", "delivered"),
+            op("telling", "complete", "uncertain"),
+            op("over", "complete", "delivered"),
+        ];
+        state.active.lock().unwrap().insert("starting".into(), 1);
+        let named = [
+            "running-from",
+            "running-to",
+            "starting",
+            "telling-from",
+            "telling-to",
+        ];
+        assert_eq!(state.taking_part(), named.map(str::to_owned).into());
+    }
+}

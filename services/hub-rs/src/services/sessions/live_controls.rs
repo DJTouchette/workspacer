@@ -1877,6 +1877,7 @@ mod history_tests {
             references: None,
             forgetters,
             deletes: deletes::Deletes::open(Some(unfinished.clone())),
+            wanted: Default::default(),
         };
         let http = reqwest::Client::new();
         let hook = |event: &str, id: &str| {
@@ -2047,6 +2048,9 @@ mod history_tests {
             .unwrap_err()
             .to_string();
         assert!(refused.contains("still running"), "{refused}");
+        // Nor does it go for its age, and that is not tried again either.
+        assert_eq!(controls.expire("live").await?, Expired::Runs);
+        assert_eq!(std::fs::read_to_string(&unfinished)?.trim(), "{}");
         assert!(open.ids().contains("live"));
         assert!(links.get("live").is_some());
         // A stopped one is deleted from History, the sidebar and the archive,
@@ -2137,6 +2141,9 @@ mod history_tests {
         }
         let kept = ["asked", "nothing", "live", "again"].map(|id| links.get(id).is_some());
         assert_eq!(kept, [true, false, true, true]);
+        // One that is old goes the same way.
+        assert_eq!(controls.expire("asked").await?, Expired::Deleted);
+        assert!(!listed(&controls, "asked").await && links.get("asked").is_none());
         // Asked by somebody, that one is deleted.
         let receipt = forget(&controls, "again").await.unwrap();
         assert!(links.get("again").is_none());

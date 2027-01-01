@@ -1315,6 +1315,8 @@ mod tests {
     fn armed(service: &Thresholds) {
         let params = json!({"sessionId":"worker","notifySessionId":"juno","on":["finished"]});
         service.arm(&params, now()).unwrap();
+        let wanted = service.taking_part();
+        assert!(wanted.contains("worker"), "{wanted:?}");
     }
     #[tokio::test]
     async fn watches_and_untold_reports_survive_a_restart() {

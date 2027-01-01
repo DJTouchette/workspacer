@@ -1800,6 +1800,7 @@ mod remote_tests {
                 service.tick(at).await.unwrap();
                 assert!(returns.entries.lock().unwrap().is_empty());
                 assert!(service.state.lock().unwrap().owed.contains_key("worker"));
+                assert!(service.owing().contains("worker"));
             }
             if recorded {
                 row["lastTurn"] = json!({"outcome":"finished","at":now});

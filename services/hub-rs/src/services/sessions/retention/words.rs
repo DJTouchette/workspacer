@@ -99,11 +99,7 @@ pub(super) fn summary(status: &Value, broken: Option<&str>, now: i64) -> Value {
         );
     }
     let days = count(&status["policy"], "tool_output_days");
-    if days > 0
-        && status["trims_from"]
-            .as_i64()
-            .is_some_and(|from| from > now)
-    {
+    if days > 0 && status["trims_from"].as_i64().is_some_and(|from| from > now) {
         say(
             "info",
             format!(

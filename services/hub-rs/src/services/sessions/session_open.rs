@@ -1057,6 +1057,17 @@ mod tests {
     }
 
     #[test]
+    fn a_running_and_a_paused_session_are_wanted_and_an_ended_one_is_not() {
+        let open = SessionOpen::open(None, None, None, None);
+        for id in ["runs", "ended"] {
+            open.observe(&live(id), &none());
+        }
+        open.observe(&stopped("ended"), &none());
+        open.set(json!({"sessionId":"paused","open":true})).unwrap();
+        assert_eq!(open.unended(), ["paused", "runs"].map(str::to_owned).into());
+    }
+
+    #[test]
     fn a_session_already_stopped_when_first_seen_stays_paused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session-open.json");

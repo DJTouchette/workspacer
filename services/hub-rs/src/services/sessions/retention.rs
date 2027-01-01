@@ -44,7 +44,9 @@ mod words;
 /// What the engine does with the chats now: `backup`, `import`, `expiry` or
 /// `tool_output`. `None` also when it cannot say.
 pub(crate) async fn at_work(engine: &EmbeddedClient) -> Option<String> {
-    let status = request(engine, "GET", "/chats/retention", None).await.ok()?;
+    let status = request(engine, "GET", "/chats/retention", None)
+        .await
+        .ok()?;
     Some(status["work"]["what"].as_str()?.to_owned())
 }
 
@@ -187,15 +189,27 @@ fn chosen(keep_days: u32, tool_output_days: u32, backup_folder: String) -> Resul
     chat_keeping::parse(&section(&keeping)).map_err(anyhow::Error::msg)
 }
 
+/// Asks the engine: method, path and payload.
+type Ask = Box<
+    dyn Fn(&'static str, &'static str, Option<Value>) -> BoxFuture<'static, Result<Value>>
+        + Send
+        + Sync,
+>;
+
 struct Service {
-    engine: EmbeddedClient,
+    engine: Ask,
     keeper: Arc<Keeper>,
     changing: tokio::sync::Mutex<()>,
 }
 
 impl Service {
-    async fn ask(&self, method: &str, path: &str, payload: Option<Value>) -> Result<Value> {
-        request(&self.engine, method, path, payload).await
+    async fn ask(
+        &self,
+        method: &'static str,
+        path: &'static str,
+        payload: Option<Value>,
+    ) -> Result<Value> {
+        (self.engine)(method, path, payload).await
     }
 
     fn reply(&self, status: &Value) -> Value {
@@ -356,7 +370,10 @@ pub(super) fn install(registrar: &mut crate::Registrar, services: &Services, exp
         eprintln!("old chats are not removed: {error:#}");
     }
     let service = Arc::new(Service {
-        engine,
+        engine: Box::new(move |method, path, payload| {
+            let engine = engine.clone();
+            Box::pin(async move { request(&engine, method, path, payload).await })
+        }),
         keeper,
         changing: Default::default(),
     });

@@ -299,7 +299,9 @@ mod tests {
         let sent = Arc::new(Sent::open(path.clone()));
         let mut first = claim(&sent).await;
         first.sending();
+        assert_eq!(sent.unanswered(), ["s1".to_owned()].into());
         first.settle(Some(json!({"ok": true}))).await;
+        assert!(sent.unanswered().is_empty());
         for sent in [sent, Arc::new(Sent::open(path))] {
             let Ok(Admission::Delivered(reply)) = admit(&sent).await else {
                 panic!("sent twice");

@@ -92,9 +92,10 @@ pub(crate) async fn install(
     if let Some(receiver) = &receiver {
         receiver.handlers(registrar, services.spawn_coordinator.is_some());
         let awaited = receiver.clone();
-        services
-            .wanted
-            .add("the work for linked machines", move || Ok(awaited.awaited()));
+        services.wanted.add(
+            "the work for linked machines",
+            move || Ok(awaited.awaited()),
+        );
     }
     let nodes_owner = nodes::install(registrar, host, handle.clone()).await?;
     let push_observer = push::install(registrar, host, handle.clone());
