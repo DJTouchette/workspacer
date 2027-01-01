@@ -9,6 +9,7 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod amend;
 mod claude_file;
 mod codex_file;
 mod decisions;

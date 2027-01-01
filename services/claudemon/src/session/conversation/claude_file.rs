@@ -15,6 +15,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -90,6 +91,11 @@ struct Row {
     message: u32,
     kind: Kind,
     taken_back: bool,
+    /// [`Self::taken_back`], and the chat was told of it.
+    told: bool,
+    /// Its id, and for a command its time too, as [`TakenBack::with`] has them.
+    id: u64,
+    command: Option<u64>,
     /// Where its line ends: a later line with the same uuid repeats it.
     end: u64,
 }
@@ -183,6 +189,9 @@ impl ClaudeFile {
             message: NONE,
             kind,
             taken_back: false,
+            told: false,
+            id,
+            command: None,
             end,
         };
         if parent != NONE {
@@ -200,11 +209,13 @@ impl ClaudeFile {
             let content = row.message.as_ref().and_then(|message| message.content);
             let command = content.is_some_and(|content| content.get().contains("<command-name"));
             let at = row.timestamp.as_deref().filter(|_| command);
+            new.command = at.map(record_id);
             self.said.entry(new.base).or_default().there.push(Said {
                 row: ix,
                 back: TakenBack {
                     uuid: uuid.to_owned(),
                     at: at.map(str::to_owned),
+                    with: None,
                 },
             });
         }
@@ -260,6 +271,32 @@ impl ClaudeFile {
         }
     }
 
+    /// The messages `back`, with all that is to go from the chat with them. What
+    /// went before is not named again.
+    fn told(&mut self, back: Vec<Said>) -> Vec<TakenBack> {
+        let mut with = HashSet::new();
+        let mut branch: Vec<u32> = back.iter().map(|said| said.row).collect();
+        while let Some(at) = branch.pop() {
+            let row = &mut self.rows[at as usize];
+            if std::mem::replace(&mut row.told, true) {
+                continue;
+            }
+            with.insert(row.id);
+            with.extend(row.command);
+            let mut child = row.child;
+            while child != NONE {
+                branch.push(child);
+                child = self.rows[child as usize].sibling;
+            }
+        }
+        let with = Arc::new(with);
+        let back = back.into_iter().map(|said| TakenBack {
+            with: Some(with.clone()),
+            ..said.back
+        });
+        back.collect()
+    }
+
     /// The messages that the one at `by`, written just now, takes back: all
     /// that follow the same row, but those it comes after itself. Nothing can
     /// have gone on after it.
@@ -286,12 +323,9 @@ impl ClaudeFile {
         }
         messages.there.extend(kept.into_iter().rev().chain(itself));
         messages.in_a_row = true;
-        let back = back.into_iter().rev();
-        back.map(|said| {
-            self.take_back(said.row);
-            said.back
-        })
-        .collect()
+        back.reverse();
+        back.iter().for_each(|said| self.take_back(said.row));
+        self.told(back)
     }
 
     /// The same of one that was looked over. Each is told of once: the chat
@@ -305,7 +339,7 @@ impl ClaudeFile {
         let first = gone.partition_point(|(last, _)| *last > by);
         let mut back: Vec<Said> = gone.drain(first..).map(|(_, said)| said).collect();
         back.sort_unstable_by_key(|said| said.row);
-        back.into_iter().map(|said| said.back).collect()
+        self.told(back)
     }
 }
 

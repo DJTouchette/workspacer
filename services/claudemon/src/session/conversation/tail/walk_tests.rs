@@ -38,6 +38,11 @@ struct Walk {
     /// The one that has words the chat may not have read yet.
     unread: Option<usize>,
     said: Vec<String>,
+    /// The messages of each transcript that are in the chat: what each came
+    /// after there, and its number.
+    sent: Vec<Vec<(Option<String>, usize)>>,
+    /// How many were sent at all.
+    count: usize,
     what: Vec<String>,
 }
 
@@ -58,17 +63,39 @@ impl Walk {
         if self.unread.is_some_and(|unread| unread != at) {
             self.reads().await;
         }
-        let (words, rows) = (self.said.len(), 10 * self.said.len());
+        let (words, rows) = (self.count, 10 * self.count);
+        self.count += 1;
         let (file, written) = &mut self.files[at];
         if !std::mem::replace(written, true) {
             std::fs::write(&file.path, "").unwrap();
         }
         file.rows = rows;
+        self.sent[at].push((file.tip.clone(), words));
         file.says(&format!("u{words}"), &format!("ask {words}"));
         file.replies(&format!("a{words}"), &format!("answer {words}"));
         self.said.push(format!("> ask {words}"));
         self.said.push(format!("answer {words}"));
         self.unread = Some(at);
+    }
+
+    /// Back to before a message in one of them, which takes back what came
+    /// after that there, and nothing else. Then another one is sent.
+    async fn rewinds(&mut self, at: usize) {
+        // One that came after none in a file takes none back.
+        let back = 1 + self.dice.below(3);
+        let Some(first) = self.sent[at].len().checked_sub(back).filter(|at| *at > 0) else {
+            return;
+        };
+        if self.unread.is_some_and(|unread| unread != at) {
+            self.reads().await;
+        }
+        let gone = self.sent[at].split_off(first);
+        self.files[at].0.tip = gone[0].0.clone();
+        for (_, words) in gone {
+            let of_it = [format!("> ask {words}"), format!("answer {words}")];
+            self.said.retain(|said| !of_it.contains(said));
+        }
+        self.says(at).await;
     }
 
     /// The tailer comes by.
@@ -117,7 +144,7 @@ impl Walk {
     }
 
     async fn step(&mut self) {
-        let what = self.dice.below(12);
+        let what = self.dice.below(14);
         self.what.push(format!("{what} in {}", self.now));
         match what {
             0..=2 => self.says(self.now).await,
@@ -131,6 +158,7 @@ impl Walk {
                 }
                 next.tip = None;
                 self.files.push((next, written));
+                self.sent.push(Vec::new());
                 self.goes_on_in(self.files.len() - 1);
             }
             5 | 6 => {
@@ -160,6 +188,12 @@ impl Walk {
                 }
             }
             10 => self.is_read_stopped().await,
+            11 => self.rewinds(self.now).await,
+            12 => {
+                if let Some(other) = self.another() {
+                    self.rewinds(other).await;
+                }
+            }
             _ => {
                 // Gone for a while.
                 if let Some(lost) = self.another().filter(|lost| self.unread != Some(*lost)) {
@@ -194,6 +228,8 @@ async fn walk(seed: u64) {
         now: 0,
         unread: None,
         said: Vec::new(),
+        sent: vec![Vec::new()],
+        count: 0,
         what: vec![format!("seed {seed}")],
     };
     walk.goes_on_in(0);
@@ -206,7 +242,7 @@ async fn walk(seed: u64) {
 
 #[tokio::test]
 async fn what_was_said_in_any_of_a_sessions_transcripts_is_in_its_chat_once_and_in_order() {
-    for seed in 1..=20 {
+    for seed in 1..=40 {
         walk(seed).await;
     }
 }

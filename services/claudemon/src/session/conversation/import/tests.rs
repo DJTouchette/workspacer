@@ -359,6 +359,82 @@ fn a_call_that_was_missed_beside_one_that_was_heard_gets_its_answer() {
     assert_eq!(has, ["call t1", "call t2", "out of t1", "out of t2"]);
 }
 
+/// The CLI writes the results of calls that were cut off as it is resumed, and
+/// tells its driver of none.
+#[test]
+fn a_result_learned_late_goes_behind_its_call() {
+    // Answered before it was cut off, and how much was said since. A log does
+    // not hold the calls any more where that is a lot.
+    for (answered, turns) in [(&["t2"][..], 1), (&[], 3), (&["t1"], 300), (&[], 0)] {
+        let conv = chat();
+        open(&conv, "s");
+        let life = conv.from_source("s", "life");
+        let mut transcript = Transcript::new();
+        let hears = |rows: Vec<(String, ConversationItem)>| {
+            for (uuid, item) in rows {
+                life.begin(Step::Said);
+                life.heard(&uuid);
+                life.push("s", vec![item]);
+                life.end();
+            }
+        };
+        let said = |uuid: &str, text: &str| ConversationItem::UserMessage {
+            text: text.into(),
+            uuid: Some(uuid.into()),
+            receipt_uuid: None,
+            message_id: None,
+            timestamp: None,
+        };
+        let replied = |uuid: &str, text: &str| ConversationItem::AssistantText {
+            text: text.into(),
+            message_id: Some(format!("msg_{uuid}")),
+            timestamp: None,
+        };
+        let out = |id: &str| ConversationItem::ToolResult {
+            tool_use_id: id.into(),
+            content: format!("out of {id}"),
+            is_error: false,
+            timestamp: None,
+        };
+        transcript.says("u", "both of you");
+        hears(vec![("u".into(), said("u", "both of you"))]);
+        for id in ["t1", "t2"] {
+            transcript.calls(id);
+            hears(vec![(format!("c-{id}"), tool(id))]);
+        }
+        for id in answered {
+            transcript.answers(id);
+            hears(vec![(format!("r-{id}"), out(id))]);
+        }
+        for id in ["t1", "t2"].iter().filter(|id| !answered.contains(id)) {
+            transcript.answers(id);
+        }
+        for n in 0..turns {
+            let (u, a) = (format!("u{n}"), format!("a{n}"));
+            transcript.says(&u, "on");
+            transcript.replies(&a, &a);
+            hears(vec![
+                (u.clone(), said(&u, "on")),
+                (a.clone(), replied(&a, &a)),
+            ]);
+        }
+        conv.end_saved("s");
+        transcript.import(&conv, "s");
+        let whole = chat();
+        transcript.import(&whole, "s");
+        let whole = super::tests::said(&whole, "s");
+        assert_eq!(whole.len(), 5 + 2 * turns);
+        assert_eq!(
+            super::tests::said(&conv, "s"),
+            whole,
+            "{answered:?} {turns}"
+        );
+        transcript.says("end", "three");
+        transcript.import(&conv, "s");
+        assert_eq!(super::tests::said(&conv, "s").len(), whole.len() + 1);
+    }
+}
+
 #[test]
 fn what_a_rewind_outside_took_back_goes_from_the_chat() {
     let conv = chat();

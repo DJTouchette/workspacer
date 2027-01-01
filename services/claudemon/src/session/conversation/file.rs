@@ -25,6 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +90,9 @@ pub struct TakenBack {
     pub uuid: String,
     /// When it was sent, if it may be a command: that has no id in the chat.
     pub at: Option<String>,
+    /// What goes with it: the [`record_id`]s of messages, and of the times of
+    /// commands. `None` for all there is after it.
+    pub with: Option<Arc<HashSet<u64>>>,
 }
 
 /// A record's id as it is stored in a chat's cursor (FNV-1a: it must not

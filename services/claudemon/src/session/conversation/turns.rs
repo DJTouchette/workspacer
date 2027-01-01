@@ -80,9 +80,9 @@ enum Entry {
 
 /// What the chat has since the last turn that was over, and how its log stood
 /// when that was looked up.
-struct Since {
-    items: Vec<ConversationItem>,
-    ids: Vec<u64>,
+pub(super) struct Since {
+    pub(super) items: Vec<ConversationItem>,
+    pub(super) ids: Vec<u64>,
     seq: u64,
     epoch: LogEpoch,
 }
@@ -159,7 +159,7 @@ impl ConversationStore {
     }
 
     /// The items of the chat `key` behind `from` (blocking).
-    fn since(&self, key: &str, from: u64) -> std::io::Result<Since> {
+    pub(super) fn since(&self, key: &str, from: u64) -> std::io::Result<Since> {
         loop {
             let (mut since, first, older) = {
                 let Some(log) = self.logs.get(key) else {
@@ -243,6 +243,7 @@ impl ConversationStore {
         Changes {
             from: since.ids.get(same).copied(),
             items,
+            were: Vec::new(),
             as_was,
             over,
         }
@@ -250,13 +251,15 @@ impl ConversationStore {
 
     /// Make `changes` in the chat `key`, which then has its files up to
     /// `place`: all of it or none, and that if the log went on since.
-    fn change(&self, key: &str, since: &Since, changes: Changes, place: &Place) -> bool {
+    pub(super) fn change(&self, key: &str, since: &Since, changes: Changes, place: &Place) -> bool {
         let Changes {
             from,
             items,
+            were,
             as_was,
             ..
         } = changes;
+        let mut place = place.clone();
         let delta = {
             let Some(mut log) = self.logs.get_mut(key) else {
                 return true;
@@ -267,6 +270,16 @@ impl ConversationStore {
             let sealed = log.sealed;
             if let Some(from) = from {
                 if let Some(saved) = log.saved.as_mut() {
+                    // Up to where an earlier life got, and was looked at.
+                    let now = |id: u64| match were.iter().rposition(|was| (1..=id).contains(was)) {
+                        Some(at) => since.seq + 1 + at as u64,
+                        None => id,
+                    };
+                    saved.life_from = now(saved.life_from);
+                    if let Some(cursor) = &mut saved.cursor {
+                        cursor.from = now(cursor.from);
+                    }
+                    place.sent = place.sent.map(now);
                     saved.cut_from(from);
                     saved.older = saved.older.filter(|older| *older < from);
                 }
@@ -275,8 +288,8 @@ impl ConversationStore {
             }
             if let Some(saved) = &mut log.saved {
                 let cursor = saved.cursor.get_or_insert_default();
-                if cursor.files != *place {
-                    cursor.files = place.clone();
+                if cursor.files != place {
+                    cursor.files = place;
                     saved.cursor_saved = false;
                 }
             }
@@ -311,15 +324,17 @@ impl Since {
 }
 
 /// What to change in a chat.
-struct Changes {
+pub(super) struct Changes {
     /// From this item of it on...
-    from: Option<u64>,
+    pub(super) from: Option<u64>,
     /// ...these are there instead, or come behind all.
-    items: Vec<ConversationItem>,
+    pub(super) items: Vec<ConversationItem>,
+    /// The ids these had so far, where others are to go on meaning them.
+    pub(super) were: Vec<u64>,
     /// Its last item is the last one still.
-    as_was: bool,
+    pub(super) as_was: bool,
     /// The last item then of the turns that are over, if it has a new one.
-    over: Option<u64>,
+    pub(super) over: Option<u64>,
 }
 
 /// The `turns` up to the last one that `chat` has anything of, or all of them

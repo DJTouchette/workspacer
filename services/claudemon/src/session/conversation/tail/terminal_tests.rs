@@ -143,6 +143,40 @@ async fn a_rewind_in_the_terminal_takes_the_messages_out_of_the_chat() {
 }
 
 #[tokio::test]
+async fn a_rewind_takes_nothing_of_another_conversation_out_of_the_chat() {
+    let chats = file();
+    let engine = terminal(&chats);
+    let mut one = Transcript::new();
+    one.says("u1", "one");
+    one.replies("a1", "first");
+    let there = one.tip.clone();
+    one.says("u2", "two");
+    one.replies("a2", "second");
+    tail(&engine, &one).await;
+    let mut other = Transcript::new();
+    other.says(
+        "clear",
+        "<command-name>/clear</command-name><command-args></command-args>",
+    );
+    other.says("v1", "three");
+    other.replies("b1", "third");
+    tail(&engine, &other).await;
+    one.says("u4", "four");
+    one.replies("a4", "fourth");
+    assert_eq!(tail(&engine, &one).await.len(), 9);
+    one.tip = there;
+    one.says("u5", "two, better");
+    let mut chat = tail(&engine, &one).await;
+    assert!(chat.remove(2).contains("SlashCommand"), "{chat:?}");
+    let rewound = ["> one", "first", "> three", "third", "> two, better"];
+    assert_eq!(chat, rewound);
+    let next = terminal(&chats);
+    chat = tail(&next, &one).await;
+    chat.remove(2);
+    assert_eq!(chat, rewound);
+}
+
+#[tokio::test]
 async fn words_queued_in_a_terminal_can_be_typed_again_after_an_engine_restart() {
     let chats = file();
     let mut transcript = Transcript::conversation();

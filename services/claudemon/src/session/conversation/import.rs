@@ -609,13 +609,23 @@ impl ConversationStore {
                 .is_some_and(|(place, _)| gain.ends.is_some() && gain.ends == place.tip)
         };
         let (over, mut at) = (gains.iter().rposition(ends), None);
+        let mut amended = false;
         for (nth, gain) in gains.into_iter().enumerate() {
             if !gain.took_back.is_empty() {
                 self.add(key, std::mem::take(&mut new), history, fresh);
+                amended = true;
             }
             // One that shows nothing itself is not in the chat.
-            gain.took_back.iter().any(|back| self.go_back(key, back));
-            new.extend(gain.items);
+            for back in &gain.took_back {
+                self.go_back(key, back);
+            }
+            for item in gain.items {
+                if self.answer(key, &item, &new) {
+                    amended = true;
+                } else {
+                    new.push(item);
+                }
+            }
             if over == Some(nth) {
                 self.add(key, std::mem::take(&mut new), history, fresh);
                 at = Some(self.seq(key));
@@ -630,6 +640,9 @@ impl ConversationStore {
             place.all_found(self.seq(key));
         }
         let known = self.saved_place(key).unwrap_or_default();
+        if amended && !all {
+            place.sent = known.sent;
+        }
         place.at = match at {
             None if place.tip == known.tip => {
                 known.at.or((fresh && place.tip.is_none()).then_some(0))
@@ -709,49 +722,6 @@ impl ConversationStore {
         if !self.is_importing(&delta.session_id) {
             let _ = self.tx.send(delta);
         }
-    }
-
-    /// The user went back to before the message `back`. Whether the chat
-    /// had it.
-    pub(super) fn go_back(&self, key: &str, back: &super::TakenBack) -> bool {
-        let is_it = |item: &ConversationItem| match item {
-            ConversationItem::UserMessage {
-                uuid, receipt_uuid, ..
-            } => uuid.as_ref().or(receipt_uuid.as_ref()) == Some(&back.uuid),
-            ConversationItem::SlashCommand { timestamp, .. } => {
-                timestamp.is_some() && *timestamp == back.at
-            }
-            _ => false,
-        };
-        let delta = {
-            let Some(mut log) = self.logs.get_mut(key) else {
-                return false;
-            };
-            let mut kept = log.items.iter().position(is_it);
-            if kept.is_none() {
-                let (session_id, agent_id) = owner(key);
-                let id = self.saver().and_then(|saver| {
-                    let source = format!("u:{}", back.uuid);
-                    let command = ("slash_command", back.at.as_deref());
-                    let found = saver.db.find(session_id, agent_id, &source, command);
-                    found.ok().flatten()
-                });
-                let first = log.item_ids.first().copied();
-                let (Some(id), Some(saved)) = (id, &mut log.saved) else {
-                    return false;
-                };
-                // One the log would have is gone from it, and soon from the store.
-                if first.map_or(saved.older.is_none(), |first| id >= first) {
-                    return false;
-                }
-                saved.cut_from(id);
-                saved.older = saved.older.filter(|older| *older < id);
-                kept = Some(0);
-            }
-            self.keep_first(key, &mut log, kept.unwrap_or(0))
-        };
-        self.broadcast(delta);
-        true
     }
 
     /// Those of the `known` decisions that the chat lacks. See
