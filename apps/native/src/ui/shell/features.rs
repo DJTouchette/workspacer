@@ -400,6 +400,9 @@ pub(in crate::ui) struct Extras {
     pub prewarm_sent: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
     pub archive_inflight: std::collections::BTreeMap<String, bool>,
+    /// Where an undone archive's chat goes once the hub has it back.
+    pub archive_places:
+        std::collections::BTreeMap<String, wks_native::kernel::sidebar::triage::Triage>,
     pub archive_receipt: u64,
     /// Device-only archives already offered to the hub this run.
     pub archive_migrating: std::collections::BTreeSet<String>,
@@ -676,6 +679,7 @@ impl Extras {
             suggestions: Default::default(),
             prewarm_sent: None,
             archive_inflight: Default::default(),
+            archive_places: Default::default(),
             archive_receipt: 0,
             archive_migrating: Default::default(),
             handoff_brief: Default::default(),

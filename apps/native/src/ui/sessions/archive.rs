@@ -4,8 +4,10 @@
 //! work is ended only after them, so that it loses no work; any other is ended
 //! at once, and undone it is back without its agent until the next message.
 use super::*;
+use wks_native::kernel::sidebar::triage::Triage;
 use wks_native::requests::ContextRequest;
 use wks_native::requests::SessionsRequest;
+use wks_native::sessions::requests::TriageChange;
 
 /// How long an archive can be undone.
 const UNDO: std::time::Duration = std::time::Duration::from_secs(6);
@@ -17,6 +19,8 @@ pub(in crate::ui) struct Leaving {
     pub id: String,
     /// At work: so far only hidden here, its agent not ended.
     waits: bool,
+    /// Its pin, Later or Done, which the hub drops as it archives it.
+    place: Option<Triage>,
     /// What the offer says.
     text: String,
     _expiry: gpui::Task<()>,
@@ -84,11 +88,13 @@ impl Workspace {
             // choice stranded forever waiting for one; reconnect reads truth.
             self.extras.archive_pending.clear();
             self.extras.archive_inflight.clear();
+            self.extras.archive_places.clear();
             // Not ended yet, and can no longer be.
             self.extras.archive_leaving.clear();
             self.extras.archive_migrating.clear();
         }
         let mut followups = Vec::new();
+        let mut back = Vec::new();
         for receipt in next
             .sessions
             .archive_receipts
@@ -111,12 +117,26 @@ impl Workspace {
                 if desired != receipt.archived {
                     followups.push((receipt.session.clone(), desired));
                 } else {
+                    if !desired {
+                        back.extend(self.extras.archive_places.remove_entry(&receipt.session));
+                    }
                     self.extras.archive_pending.remove(&receipt.session);
                 }
             }
         }
         for (id, archived) in followups {
             self.send_archive(&id, archived);
+        }
+        for (session, place) in back {
+            let change = match place {
+                Triage::Pinned(_) => TriageChange::Pin { session },
+                Triage::Done(_) => TriageChange::Done { session },
+                Triage::Later(later) => TriageChange::Later {
+                    session,
+                    until: later.until,
+                },
+            };
+            self.change_triage(change, cx);
         }
         // Back in the list already (restored elsewhere, or refused).
         let mut leaving = std::mem::take(&mut self.extras.archive_leaving);
@@ -297,6 +317,7 @@ impl Workspace {
             false => format!("Archived {title}."),
         };
         self.take_leaving(id);
+        self.extras.archive_places.remove(id);
         let expiry = cx.spawn({
             let id = id.to_owned();
             async move |this, cx| {
@@ -307,6 +328,7 @@ impl Workspace {
         self.extras.archive_leaving.push(Leaving {
             id: id.into(),
             waits,
+            place: self.triage_state(id),
             text,
             _expiry: expiry,
         });
@@ -338,13 +360,19 @@ impl Workspace {
     }
 
     /// Back in the list. One that waited was never touched; for any other
-    /// the hub hears it, after the archive when that is still on its way.
+    /// the hub hears it, after the archive when that is still on its way, and
+    /// then where the chat was.
     fn restore(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.take_leaving(id).is_some_and(|leaving| leaving.waits) {
+        let leaving = self.take_leaving(id);
+        if leaving.as_ref().is_some_and(|leaving| leaving.waits) {
             self.extras.archive_pending.remove(id);
             if self.extras.archive_inflight.contains_key(id) {
                 self.extras.archive_pending.insert(id.into(), false);
             }
+        } else if let Some(place) = leaving.and_then(|leaving| leaving.place)
+            && self.hub_archive()
+        {
+            self.extras.archive_places.insert(id.into(), place);
         }
         self.set_archived(id, false, cx);
     }

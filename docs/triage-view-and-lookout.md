@@ -118,8 +118,9 @@ managers and workers, as a search does; clicking it again lists all. The collaps
   after Bring back it stays. Sending it a message or an answer brings it back
   too; typing in its terminal, or writing from a linked hub, does not.
 - Archiving (including the cleanup prompt) or forgetting a Session drops its
-  triage entries, so an invisible pin never counts against the cap. Undoing
-  an archive does not put them back.
+  triage entries, so an invisible pin never counts against the cap. Restoring
+  one does not put them back; the desktop app's Undo, offered for a few seconds
+  after an archive, sets the pin, Later or Done mark again (a pin goes last).
 
 ### Hub state: `sessionTriage`
 
