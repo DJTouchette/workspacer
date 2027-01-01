@@ -62,6 +62,20 @@ fn shim() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// A port that is still free when the next engine asks for it again: below the
+/// ones a system gives to whoever asks for any.
+fn port_to_keep() -> u16 {
+    static TRIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let tried = TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port =
+            20_000 + ((std::process::id().wrapping_mul(61).wrapping_add(tried)) % 10_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 struct Engine {
     /// `None` for one inside this process.
     process: Option<Child>,
@@ -88,10 +102,7 @@ impl Engine {
     async fn start(home: &Path, shim: &Path) -> Engine {
         // A terminal goes on telling the port that it was started with.
         let known = home.join("hook-port");
-        let hooks = std::fs::read_to_string(&known).unwrap_or_else(|_| {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap().port().to_string()
-        });
+        let hooks = std::fs::read_to_string(&known).unwrap_or_else(|_| port_to_keep().to_string());
         std::fs::write(&known, &hooks).unwrap();
         let log = home.join("engine.log");
         let before = std::fs::read(&log).map_or(0, |log| log.len());
@@ -224,9 +235,29 @@ impl Engine {
 
     /// Whether a search finds this session by `words`.
     async fn finds(&self, words: &str) -> bool {
+        self.finds_in(SESSION, words).await
+    }
+
+    async fn finds_in(&self, session: &str, words: &str) -> bool {
         let found = self.get(&format!("/search?q={words}")).await;
         let hits = found["results"].as_array().cloned().unwrap_or_default();
-        hits.iter().any(|hit| hit["session_id"] == SESSION)
+        hits.iter().any(|hit| hit["session_id"] == session)
+    }
+
+    /// Whether a search finds the turns in the chat of `session`, which says
+    /// `said`, and none that it went back on.
+    async fn search_agrees(&self, session: &str, said: &[(String, String)]) {
+        for n in 1..=7 {
+            let asked = format!("please {n}");
+            let wanted = said
+                .iter()
+                .any(|(kind, text)| kind == "user_message" && text.contains(&asked));
+            let words = format!("%22please%20{n}%22");
+            self.until(&format!("search finds turn {n}: {wanted}"), async |e| {
+                e.finds_in(session, &words).await == wanted
+            })
+            .await;
+        }
     }
 
     async fn mode(&self) -> String {
@@ -720,6 +751,7 @@ async fn reads(engine: &Engine, said: &[(String, String)]) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     is(engine, said).await;
+    engine.search_agrees(SESSION, said).await;
 }
 
 async fn is(engine: &Engine, said: &[(String, String)]) {
@@ -1257,6 +1289,8 @@ async fn a_terminals_clear_compaction_and_rewind_are_in_the_chat_once() {
         engine
             .until("it is still so", async |e| kinds(&e.chat().await) == said)
             .await;
+        // A rewind shows with the next prompt.
+        assert_eq!(engine.finds("t2-b3").await, n <= 1, "{step}");
     }
     sends(&engine, "/clear").await;
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1342,6 +1376,7 @@ async fn a_fork_begins_with_the_part_of_its_source(agent: Agent) {
         engine
             .until("the fork answers", async |e| e.chat_of(id).await == wanted)
             .await;
+        engine.search_agrees(id, &wanted).await;
     }
     assert_eq!(engine.chat().await, source);
     engine.stop().await;
