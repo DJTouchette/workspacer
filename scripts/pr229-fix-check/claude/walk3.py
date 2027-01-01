@@ -202,17 +202,11 @@ def fail(s, what, why, kind):
 
 
 def known(s, kind, why):
-    """Which finding of the third review this looks like: by what the session went through."""
-    did = [d.split('.')[1] for d in s.did]; pty = s.transport == 'pty'; why = str(why)
-    if "lost ['ERR']" in why and 'killdead' in now['step']: return 'E1'   # notes.md
-    if kind == 'kids' and len(s.convs) > 1: return 'M5'
-    if pty and s.bare and kind in ('chat', 'memory', 'undelivered'): return 'M3'
-    if 'errors' in why and 'resumeback' in did: return 'R2'
-    if s.oldclear: return 'R3' if pty else 'M4'
-    if s.oldwords and s.cleared: return 'M4'
-    if pty and did[-1] in ('clearsay', 'queue'): return 'R6'
-    if 'queuedead' in did: return 'R5'
-    if kind == 'cost': return 'R9'
+    """Which finding this looks like (notes.md): by what the session went through."""
+    did = [d.split('.')[1] for d in s.did if d[0] != '-']; why = str(why); imported = 'import' in now['step']
+    if 'branch' in did and 'rewind' in did[did.index('branch'):] and 'resumeback' in did[did.index('branch'):]: return 'B1'
+    if imported and 'branch' in did and not any(e.conv is s.cur for e in s.chat): return 'B2'
+    if "lost ['ERR']" in why: return 'E2'
     return 'NEW?'
 
 
@@ -330,11 +324,13 @@ def resumeback(s, n):
     if not c or c is s.cur or not c.id or not (c.since or c.hand): raise Skip
     if not s.typed('/resume ' + c.id, 15): fail(s, '/resume back', 'the row stays at %s' % s.file(), 'chat'); return
     s.cur = c
-def rewind(s, back):
+def rewind(s, back, kill=None):
     back = len(s.cur.since) if back == 'all' else int(back); assert back < 40; s.need(s.transport == 'pty' and now['build'] == 'new' and not s.cur.loose and len(s.cur.since) >= back)
     if any('ERR' in e.tokens or 'said-' + e.w not in e.tokens for e in s.cur.since[-back - 1:]) or now.get('noback') is s.cur: raise Skip
     L.rewind(type('X', (), dict(id=s.id, chat=[], mem=[])), back); gone = s.cur.since[-back:]; s.chat, s.cur.since = [e for e in s.chat if e not in gone], s.cur.since[:-back]; s.gone |= {x for e in gone for x in e.tokens}
-    s.say()                                                         # the chat is right from the next message on
+    if kill is None: s.say(); return                                # the chat is right from the next message on
+    if kill == 'before': rig.restart(); time.sleep(1); s.say(); return
+    w, t = s.prompt(); rig.say(s.id, t); time.sleep(float(kill)); rig.kill(); time.sleep(2); rig.start(); time.sleep(1); s.settle(); s.came(w)
 def undo(s):
     """The app's undo: the files go back, the conversation does not."""
     s.need(s.transport == 'stream' and now['build'] == 'new'); u = [i for i in rig.items(s.id) if i['kind'] == 'user_message' and i.get('uuid')]
@@ -467,7 +463,7 @@ def pick():
     if s.virgin: return s.name + '.' + R.choice([x for x in ['turn', 'clear', 'clear', 'clear2'] + ['handresume.0', 'handresume.1'] * pty if fine(s) or x == 'turn'])
     many = [str(k) for k, c in enumerate(s.convs) if c is not s.cur and c.id and (c.since or c.hand)]; bad = [k for k in many if any('ERR' in e.tokens for e in s.convs[int(k)].since)]
     of = ['turn', 'turn', 'tool', 'fail', 'sub', 'sub', 'subkill.' + g(.5, 1.2, 2), 'interrupt.' + g(.5, 1.5), 'clear', 'clear', 'clear', 'clear2', 'clearsay.' + g(0, .3, 1), 'queue.1', 'queue.2', 'mid.' + g(.3, 1), 'saykill.' + g(0, .1, .4), 'killin.' + g(.3, 1, 2), 'clearkill.' + g(0, .2, .5), 'queuedead.' + g(0, .2, .7),
-          'compact', 'end', 'end', 'end', 'fails.2', 'fails.3', 'faildead.1', 'faildead.2', 'cut.end', 'cut.agent', 'cut.both'] + ['rewind.1', 'rewind.1', 'rewind.1', 'rewind.2', 'rewind.2', 'rewind.all', 'branch', 'branch', 'branch', 'handresume.0', 'handresume.1'] * pty + ['undo'] * (not pty) + ['resumeback.' + k for k in (bad * 2 + many * 3)[:8]] * pty
+          'compact', 'end', 'end', 'end', 'fails.2', 'fails.3', 'faildead.1', 'faildead.2', 'cut.end', 'cut.agent', 'cut.both'] + ['rewind.1', 'rewind.1', 'rewind.1', 'rewind.2', 'rewind.2', 'rewind.all', 'rewind.1.before', 'rewind.1.' + g(.4, .8), 'rewind.2.' + g(.4, .8), 'branch', 'branch', 'branch', 'handresume.0', 'handresume.1'] * pty + ['undo'] * (not pty) + ['resumeback.' + k for k in (bad * 2 + many * 3)[:8]] * pty
     if len(live) < CAP and len(sessions) < 7:
         at = [k for k, e in enumerate(s.chat) if k and 'ask-' + e.w in e.tokens and not e.free]; n = None
         of += ['fork', 'fork'] + (['forkat.%s' % R.choice(at)] * 2 if at else [])

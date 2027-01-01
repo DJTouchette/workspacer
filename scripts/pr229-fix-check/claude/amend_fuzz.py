@@ -13,6 +13,11 @@ A = P.parse_args(); R = random.Random(A.seed); BUILD = os.path.basename(rig_modu
 no = set(filter(None, A.no.split(',')))
 
 
+def tool_id(w):
+    """As the real ones: an id with a number at its end counts as one that a local model may use again."""
+    return 'toolu_01' + uuid.uuid5(uuid.NAMESPACE_OID, '%d %s' % (A.seed, w)).hex[:22] + 'xQ'
+
+
 class File:
     def __init__(self, id): self.id, self.rows, self.tip, self.items, self.wrote = id, [], None, [], 0
 
@@ -20,7 +25,7 @@ class File:
 class Talk:
     """A session: its files, and what its chat is to say."""
     def __init__(self, n):
-        self.n, self.id, self.t, self.k, self.moved = n, str(uuid.uuid4()), 0, 0, False; self.files = [File(self.id)]; self.cur = self.files[0]; self.chat = []; self.ops = []; self.open = []; self.root()
+        self.n, self.id, self.t, self.k, self.moved = n, str(uuid.uuid4()), 0, 0, False; self.silent = False; self.files = [File(self.id)]; self.cur = self.files[0]; self.chat = []; self.ops = []; self.open = []; self.root()
     def stamp(self): self.t += 1; return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(T0 + self.t)) + '.%03dZ' % (self.t % 1000)
     def row(self, kind, parent='tip', **more):
         f = self.cur; u = more.pop('uuid', None) or str(uuid.UUID(int=R.getrandbits(128), version=4))
@@ -45,13 +50,13 @@ class Talk:
     def turn(self): self.say(); self.reply()
     def call(self, n=1):
         m = self.name('m')
-        for _ in range(int(n)): w = self.name('C'); u = self.row('assistant', message=dict(id='msg_' + m, type='message', role='assistant', model='claude-opus-5-6', content=[dict(type='tool_use', id='toolu_' + w, name='Bash', input=dict(command=w))])); self.put(w, u); self.open.append((w, self.cur, u))
+        for _ in range(int(n)): w = self.name('C'); u = self.row('assistant', message=dict(id='msg_' + m, type='message', role='assistant', model='claude-opus-5-6', content=[dict(type='tool_use', id=tool_id(w), name='Bash', input=dict(command=w))])); self.put(w, u); self.open.append((w, self.cur, u))
     def result(self, which=0, side=''):
         """Of an open call, in the file the agent is in now (Claude: the one of the call)."""
         mine = [c for c in self.open if c[1] is self.cur or side]
         if not mine: return False
         c = mine[int(which) % len(mine)]; self.open.remove(c); w = 'R' + c[0][1:]; self.last = (c[0], w)
-        u = self.row('user', message=dict(role='user', content=[dict(type='tool_result', tool_use_id='toolu_' + c[0], content=w)])); self.put(w, u, c[0])
+        u = self.row('user', message=dict(role='user', content=[dict(type='tool_result', tool_use_id=tool_id(c[0]), content=w)])); self.put(w, u, c[0])
     def again(self, how='row'):
         """The same result once more: as the same line, or under another uuid."""
         rs = [r for r in self.cur.rows if r['type'] == 'user' and isinstance(r['message']['content'], list)]
@@ -120,7 +125,7 @@ def tell(t):
 
 
 OPS = ['turn', 'turn', 'say', 'reply', 'call.1', 'call.2', 'call.3', 'result.0', 'result.0', 'result.1', 'result.2', 'again.row', 'again.new', 'error', 'error', 'rewind.1', 'rewind.1', 'rewind.2', 'rewind.9'] + ['clear', 'go.0', 'go.1', 'go.2', 'fork', 'compact'] * (not A.plain)
-# --no late: nothing is said between a call and its result; twice: no result comes twice; wild: what Claude would not write, too
+# --no late: nothing is said between a call and its result; errs: no second error in one turn; silent: something is said in each /branch; twice: no result comes twice; wild: what Claude would not write, too
 
 
 def fits(t, a):
@@ -129,12 +134,14 @@ def fits(t, a):
     open = [c for c in t.open if c[1] is f]
     if getattr(t, 'moved', 0): kind = 'root'                        # it was just gone back to, or copied
     if a[0] in ('say', 'turn', 'rewind'): return True               # the user can, at any time: a call may be open then
-    if a[0] == 'result': return bool(open) and (kind in 'CR' or 'late' not in no)
+    if a[0] == 'result': 
+        if 'late' not in no: return bool(open)
+        mine = [c for c in t.open if c[1] is t.cur]; c = mine[int(a[1]) % len(mine)][0] if open else None; at = next((i for i, x in enumerate(t.chat) if x['tok'] == c), None); return at is not None and all(x['tok'][0] in 'CR' for x in t.chat[at:])
     if a[0] == 'again': return 'twice' not in no
     if kind == 'root': return a[0] in ('clear', 'go') and not t.moved
     if a[0] == 'reply': return kind in 'URA' or kind == 'C' and 'late' not in no
     if a[0] == 'call': return kind in 'URA'
-    if a[0] == 'error': return kind in 'URE' and not open
+    if a[0] == 'error': return (kind in 'UR' or kind == 'E' and 'errs' not in no) and not open
     if a[0] == 'compact': return kind == 'A' and not open
     return kind in 'AE' or not open                                 # clear, go, fork
 
@@ -143,7 +150,7 @@ def do(t, op):
     a = op.split('.')
     if 'wild' not in no and not fits(t, a): return
     if a[0] == 'clear' and len(t.files) > 2 or a[0] == 'fork' and len(t.files) > 2: return
-    if getattr(t, a[0])(*a[1:]) is not False: t.ops.append(op); t.moved = a[0] in ('go', 'fork')
+    if getattr(t, a[0])(*a[1:]) is not False: t.ops.append(op); t.moved = a[0] in ('go', 'fork'); t.silent = a[0] == 'fork' or t.silent and a[0] not in ('say', 'turn', 'rewind')
 
 
 def same(t, when, live=True):
@@ -165,11 +172,13 @@ def main():
         hard = R.random() < .4 and r
         if hard: rig.kill()
         for t in talks:
-            if t.plan:
+            if A.steps:
                 while t.plan and t.plan[0] != '|': do(t, t.plan.pop(0))
                 t.plan = t.plan[1:]
             else:
                 for _ in range(R.randint(1, 7)): do(t, R.choice(OPS))
+            if t.silent and 'silent' not in no: pass
+            elif t.silent: do(t, 'say')
             t.ops.append('|'); t.write()
         if not hard: rig.stop()
         for t in talks: tell(t)
