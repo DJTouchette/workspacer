@@ -14,7 +14,7 @@ round 2). The index is damaged, and ROOM times the size of `chats.db` (33 MB) is
 The engine makes a new index, then writes the file anew and runs out of room. Then: a
 message, a search, a delete, a stop, 3 starts on the disk as it is, and one with room.
 
-32 runs, half tmpfs and half ext4, 28 of them on `5e6338462`. No chat and no message was
+32 runs, 15 on tmpfs and 17 on ext4, 28 of them on `5e6338462`. No chat and no message was
 lost in any, and with room again the rewrite was done and the file sound.
 
 | `5e6338462`, the rewrite ran out of room | Runs | Free after it | Delete | Starts while full |
