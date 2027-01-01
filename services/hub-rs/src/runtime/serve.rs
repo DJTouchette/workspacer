@@ -105,6 +105,14 @@ pub(super) async fn run(
             wakes.run().await
         })
     });
+    let report_task = services.lookout_reports.clone().map(|reports| {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            if handle.ready().await.is_ok() {
+                reports.run().await;
+            }
+        })
+    });
     if let Some(coordinator) = &services.spawn_coordinator
         && let Err(error) = coordinator.recover_tracking().await
     {
@@ -591,6 +599,12 @@ pub(super) async fn run(
         wakes.close();
     }
     if let Some(task) = wake_task {
+        let _ = task.await;
+    }
+    if let Some(reports) = &core.services.lookout_reports {
+        reports.close();
+    }
+    if let Some(task) = report_task {
         let _ = task.await;
     }
     federation.shutdown().await;

@@ -190,6 +190,17 @@ impl Lookout {
         let _ = self.watches.set(watches);
     }
 
+    /// Where the agents it started leave what they have to tell it.
+    pub(crate) fn attach_reports(&self, reports: Arc<super::reports::Reports>) {
+        let _ = self.reports.set(reports);
+    }
+
+    /// Held while something goes into the current conversation: a reset
+    /// waits for it, and this for a reset in progress.
+    pub(crate) async fn hold_conversation(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.conversation.clone().read_owned().await
+    }
+
     /// Launch and end the Lookout through `launcher` instead of the spawn
     /// coordinator (tests).
     #[cfg(test)]

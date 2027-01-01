@@ -124,6 +124,9 @@ impl WakeObserver for Wakes {
     fn stopping(&self, id: &str, by_user: bool) {
         Wakes::stopping(self, id, by_user)
     }
+    fn continued(&self, from: &str, row: &Value) {
+        Wakes::continued(self, from, row)
+    }
     fn children_note(&self, id: &str) -> Option<String> {
         Wakes::children_note(self, id)
     }

@@ -58,7 +58,9 @@ impl Sessions {
         };
         // Its end is not news to the parent any more.
         if let Some(wakes) = &self.wakes {
-            wakes.forget(from);
+            let wakes = wakes.clone();
+            let (from, row) = (from.to_owned(), self.local_row(to));
+            tokio::task::spawn_blocking(move || wakes.continued(&from, &row)).await?;
         }
         for id in children.iter().map(String::as_str).chain([from, to]) {
             self.republish(id, "continued session").await;
