@@ -106,6 +106,11 @@ impl LookoutStatus {
             .filter(|_| self.state != LookoutState::Off)
     }
 
+    /// A Lookout is recorded, and nothing in the fleet waits on the user.
+    pub fn at_ease(&self) -> bool {
+        matches!(self.state, LookoutState::Idle | LookoutState::Noticing)
+    }
+
     /// The row's second line.
     pub fn summary(&self) -> String {
         match self.state {

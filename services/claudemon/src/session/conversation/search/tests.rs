@@ -35,7 +35,7 @@ fn written(conv: &ConversationStore) {
 }
 
 /// Index everything now, also what may go on.
-fn index_all(conv: &ConversationStore) {
+pub(crate) fn index_all(conv: &ConversationStore) {
     written(conv);
     let saver = conv.saver().unwrap();
     let mut reader = saver.db.reader().unwrap();
@@ -50,6 +50,38 @@ fn index_all(conv: &ConversationStore) {
             }
         }
     }
+}
+
+/// How a search for each thing said in the chat `key` differs from a look at
+/// every message of it. What is in no message any more is in one of them, or is
+/// found as well.
+pub(crate) fn search_differs(conv: &ConversationStore, key: &str) -> Option<String> {
+    let chat = conv.snapshot_window(key, None, None, Some(100_000))?;
+    let all: Vec<(u64, String)> = { chat.item_ids.iter().zip(&chat.items) }
+        .filter_map(|(id, item)| Some((*id, said(item)?.1)))
+        .collect();
+    let mut asked = std::collections::HashSet::new();
+    for (_, text) in &all {
+        // The beginning alone finds others of the same turn too.
+        for query in [text.as_str(), text.split(' ').next().unwrap_or_default()] {
+            let words = Words::new(&format!("\"{query}\""));
+            if !words.is_enough() || !asked.insert(query.to_owned()) {
+                continue;
+            }
+            let there = { all.iter() }.filter(|(_, text)| words.all_in(&fold(text)));
+            let there: Vec<u64> = there.map(|(id, _)| *id).collect();
+            let found = conv.search(&words, None, 30, &Stop::default()).unwrap();
+            let hits: Vec<u64> = found.hits.iter().map(|hit| hit.item).collect();
+            let is_right = hits.iter().all(|id| there.contains(id))
+                // More for the moment that some are only in memory.
+                && hits.len() >= there.len().min(PER_CHAT)
+                && found.left_out == 0;
+            if !is_right {
+                return Some(format!("{query:?} is in {there:?}, and found in {hits:?}"));
+            }
+        }
+    }
+    None
 }
 
 fn sql(path: &Path, statement: &str) {
@@ -841,11 +873,12 @@ fn with_noise_in(table: &str) -> (std::path::PathBuf, HashSet<i64>) {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    use std::os::unix::fs::FileExt;
-    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = std::fs::File::options().write(true).open(&path).unwrap();
     for page in &pages[pages.len() / 3..pages.len() * 2 / 3] {
         let at = (page - 1) as u64 * 4096;
-        file.write_all_at(&[0xa5; 4096], at).unwrap();
+        file.seek(SeekFrom::Start(at)).unwrap();
+        file.write_all(&[0xa5; 4096]).unwrap();
     }
     let conn = rusqlite::Connection::open(&path).unwrap();
     let hit = |chat: &i64| {

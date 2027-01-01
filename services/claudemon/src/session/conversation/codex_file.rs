@@ -33,9 +33,10 @@ use serde_json::Value;
 
 use super::file::{for_each_line, record_id, FileReader, Record, TakenBack};
 use super::import::{PART_BYTES, PART_ITEMS};
+use super::turns::{Turn, Turns};
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
-use crate::providers::codex_rollout::{rollout_by_id, rollouts_of_thread};
+use crate::providers::codex_rollout::{not_unpacked, rollout_by_id, rollouts_of_thread};
 use tools::{as_sent, shown, tool, Tools, ENDED, STARTED, TOOLS};
 
 /// The record that ends `turn`, by which the last one a driver heard and the
@@ -465,23 +466,24 @@ impl CodexFile {
         left
     }
 
-    /// The rollouts this one builds on, the oldest first.
-    fn parts(&self, base: Base) -> Vec<Part> {
+    /// The rollouts this one builds on, the oldest first. One that is gone is
+    /// left out with those before it. One that is there and cannot be read is
+    /// an error, as it may be read another time.
+    fn parts(&self, base: Base) -> std::io::Result<Vec<Part>> {
         let mut parts: Vec<Part> = Vec::new();
         let mut next = Some(base);
         while let Some(base) = next.take() {
             let path = rollout_by_id(&base.thread_id);
+            let unread = path.is_none().then(|| not_unpacked(&base.thread_id));
+            if let Some(why) = unread.flatten() {
+                let why = format!("the conversation it was forked from: {why}");
+                return Err(std::io::Error::other(why));
+            }
             let Some(path) = path.filter(|path| parts.iter().all(|part| part.path != *path)) else {
                 tracing::warn!(rollout = %base.thread_id, "the start of a Codex conversation is not there");
                 break;
             };
-            let (file, before) = match look_over(&path) {
-                Ok(read) => read,
-                Err(err) => {
-                    tracing::warn!(?err, path = %path.display(), "the start of a Codex conversation could not be read");
-                    break;
-                }
-            };
+            let (file, before) = look_over(&path)?;
             next = before;
             parts.push(Part {
                 path,
@@ -491,7 +493,7 @@ impl CodexFile {
             });
         }
         parts.reverse();
-        parts
+        Ok(parts)
     }
 }
 
@@ -545,21 +547,102 @@ impl Outlines {
 
 /// What is said in it, a part at a time.
 impl Iterator for Part {
-    type Item = Vec<ConversationItem>;
+    type Item = std::io::Result<Vec<Record>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (from, mut items) = (self.at, Vec::new());
+        let (from, mut records, mut items) = (self.at, Vec::new(), 0);
         let read = for_each_line(&self.path, from, self.kept, |line, end| {
-            items.extend(self.file.read(line, end).items);
-            items.len() < PART_ITEMS && end < from + PART_BYTES
+            let record = self.file.read(line, end);
+            items += record.items.len();
+            if record.id.is_some() || !record.items.is_empty() {
+                records.push(record);
+            }
+            items < PART_ITEMS && end < from + PART_BYTES
         });
         match read {
             Ok(end) => self.at = end,
-            Err(err) => {
-                tracing::warn!(?err, path = %self.path.display(), "the start of a Codex conversation could not be read");
+            Err(err) => return Some(Err(err)),
+        }
+        (self.at > from).then_some(Ok(records))
+    }
+}
+
+impl Part {
+    /// Where what comes after the end `tip` of a turn begins, if it is here.
+    fn after(&self, tip: u64) -> Option<u64> {
+        let ends = self.file.steps.iter();
+        let ends = ends.filter(|(end, step)| step.id == Some(tip) && **end <= self.kept);
+        let Some(end) = ends.map(|(end, _)| *end).max() else {
+            return self.after_unended(tip);
+        };
+        // That turn was dropped: what goes on does so behind the record of it.
+        let mut gone = self.file.gone.iter();
+        let gone = gone.find(|(from, to)| (*from..*to).contains(&end));
+        Some(gone.map_or(end, |(_, to)| *to))
+    }
+
+    /// The same for a turn that a driver heard end, while Codex was killed
+    /// before it wrote so.
+    fn after_unended(&self, tip: u64) -> Option<u64> {
+        let turns = self.file.turns.iter();
+        let mut turns = turns.take_while(|(_, from)| *from <= self.kept);
+        turns.find(|(turn, _)| record_id(&turn_end(turn)) == tip)?;
+        Some(turns.next().map_or(self.kept, |(_, from)| *from))
+    }
+
+    /// Read on up to where `turn` ends, or the next one begins. `false` when
+    /// that was the end of this.
+    fn read_turn(&mut self, turn: &mut Turn) -> std::io::Result<bool> {
+        let (file, from) = (&mut self.file, self.at);
+        self.at = for_each_line(&self.path, from, self.kept, |line, end| {
+            let record = file.read(line, end);
+            let items = record.items.into_iter();
+            turn.items.extend(items.map(|item| (item, record.unnamed)));
+            turn.took_back.extend(record.took_back);
+            turn.over = record.id;
+            let begins = file.turns.binary_search_by_key(&end, |(_, from)| *from);
+            turn.over.is_none() && (begins.is_err() || turn.items.is_empty())
+        })?;
+        Ok((from + 1..self.kept).contains(&self.at))
+    }
+}
+
+/// The turns of a conversation from one on.
+struct TurnsAfter {
+    /// What the thread left behind before them.
+    took_back: Vec<TakenBack>,
+    /// The rollouts they are in. The last is the conversation's own.
+    parts: VecDeque<Part>,
+    end: u64,
+}
+
+impl Turns for TurnsAfter {
+    fn next(&mut self) -> std::io::Result<Option<Turn>> {
+        let mut turn = Turn {
+            took_back: std::mem::take(&mut self.took_back),
+            ..Turn::default()
+        };
+        loop {
+            let last = self.parts.len() == 1;
+            let Some(part) = self.parts.front_mut() else {
+                return Ok((!turn.is_nothing()).then_some(turn));
+            };
+            let goes_on = part.read_turn(&mut turn)?;
+            if last {
+                self.end = part.at;
+                turn.end = Some(self.end);
+            }
+            if !goes_on {
+                self.parts.pop_front();
+            }
+            if !turn.is_nothing() {
+                return Ok(Some(turn));
             }
         }
-        (self.at > from).then_some(items)
+    }
+
+    fn end(&self) -> u64 {
+        self.end
     }
 }
 
@@ -581,6 +664,58 @@ impl FileReader for CodexFile {
         self.steps.extend(untold);
     }
 
+    fn names_turns(&self) -> bool {
+        true
+    }
+
+    fn turns_after(
+        &self,
+        path: &Path,
+        tip: Option<u64>,
+    ) -> std::io::Result<Option<Box<dyn Turns>>> {
+        // Of a subagent's chat no driver hears.
+        if self.alone {
+            return Ok(None);
+        }
+        let (file, base) = look_over(path)?;
+        let (kept, says_turns) = (file.seen, file.says_turns);
+        let mut own = Part {
+            path: path.to_owned(),
+            file,
+            kept,
+            at: 0,
+        };
+        let (mut parts, mut took_back) = (Vec::new(), Vec::new());
+        if let Some(from) = tip.and_then(|tip| own.after(tip)) {
+            own.at = from;
+        } else {
+            if let Some(base) = base {
+                parts = own.file.parts(base)?;
+            }
+            for_each_line(path, 0, kept, |line, _| {
+                took_back = own.file.left_behind(line, &parts);
+                false
+            })?;
+            if let Some(tip) = tip {
+                let found = parts.iter().enumerate().rev();
+                let found = found.filter_map(|(nth, part)| Some((nth, part.after(tip)?)));
+                let Some((nth, from)) = found.take(1).next() else {
+                    return Ok(None);
+                };
+                parts.drain(..nth);
+                parts[0].at = from;
+            } else if !says_turns {
+                return Ok(None);
+            }
+        }
+        parts.push(own);
+        Ok(Some(Box::new(TurnsAfter {
+            took_back,
+            end: 0,
+            parts: parts.into(),
+        })))
+    }
+
     fn read(&mut self, line: &[u8], end: u64) -> Record {
         let step = if end <= self.seen {
             self.steps.remove(&end).unwrap_or_default()
@@ -598,7 +733,13 @@ impl FileReader for CodexFile {
             return record;
         };
         if let Says::Began(base) = says {
-            let parts = base.map(|base| self.parts(base)).unwrap_or_default();
+            let parts = match base.map(|base| self.parts(base)).transpose() {
+                Ok(parts) => parts.unwrap_or_default(),
+                Err(err) => {
+                    record.rest = Some(Box::new(std::iter::once(Err(err))));
+                    return record;
+                }
+            };
             record.took_back = self.left_behind(line, &parts);
             if !parts.is_empty() {
                 record.rest = Some(Box::new(parts.into_iter().flatten()));
@@ -695,7 +836,8 @@ pub struct CodexTurns {
 /// The turns of the thread whose rollout is at `path` (blocking).
 pub fn codex_turns(path: &Path) -> std::io::Result<CodexTurns> {
     let (file, base) = look_over(path)?;
-    let mut parts = base.map(|base| file.parts(base)).unwrap_or_default();
+    let parts = base.map(|base| file.parts(base)).transpose()?;
+    let mut parts = parts.unwrap_or_default();
     parts.push(Part {
         path: path.to_owned(),
         kept: file.seen,

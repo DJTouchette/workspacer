@@ -4433,6 +4433,29 @@ mod federation_tests {
     }
 }
 
+/// The hub lists a closed assistant's session no more, and says so with no
+/// event: its row would stay until the next read of the roster.
+#[tokio::test]
+async fn closing_the_assistant_reads_the_roster_again() {
+    use crate::sessions::requests::Request::CloseLookout;
+    let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+    let mut ctl = ControllerLoop::new(Backend::connect(config).0);
+    ctl.event(Event::Connected).await;
+    ctl.fleet_pending = false;
+    let juno = json!({"sessionId": "look", "mode": "input", "lookout": true});
+    ctl.upsert(&juno);
+    ctl.select(Some("look".into())).await;
+    for (result, read) in [(Err(anyhow::anyhow!("no")), false), (Ok(json!({})), true)] {
+        ctl.request(CloseLookout);
+        let number = ctl.view.status("lookout-close").unwrap().number;
+        let done = Completion::Request(ctl.epoch, number, CloseLookout.into(), result);
+        ctl.complete(done).await;
+        assert_eq!(ctl.fleet_pending, read);
+        // Left open, its row would be kept.
+        assert_eq!(ctl.view.sessions.selected.is_none(), read);
+    }
+}
+
 /// Moving sessions between linked machines (`sessions.move*`): the hub's list
 /// is what this client shows, read again whenever something may have changed.
 mod session_move_tests {

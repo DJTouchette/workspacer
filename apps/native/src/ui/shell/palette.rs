@@ -9,7 +9,7 @@ use gpui::{AnyElement, Task};
 use gpui_component::input::{InputEvent, MoveDown, MoveUp};
 use std::collections::HashSet;
 use wks_native::{
-    kernel::{Provider, SessionId, methods},
+    kernel::{Provider, SessionId, methods, sidebar::menu},
     requests::{SessionsRequest, WorkspaceRequest},
     sessions::terminal::SavedRun,
     topology::federation::host_of,
@@ -37,6 +37,7 @@ enum OmniSection {
     Actions,
     Commands,
     Sessions,
+    ThisChat,
     Files,
     Messages,
     Tickets,
@@ -47,11 +48,12 @@ enum OmniSection {
 }
 
 impl OmniSection {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Actions,
         Self::Sessions,
         // After the sessions: Enter on the first row must open the chat whose
         // title was typed, not run a command that shares a word with it.
+        Self::ThisChat,
         Self::Commands,
         Self::Messages,
         Self::Tickets,
@@ -68,6 +70,7 @@ impl OmniSection {
             Self::Actions => "ACTIONS",
             Self::Commands => "PROJECT COMMANDS",
             Self::Sessions => "SESSIONS",
+            Self::ThisChat => "THIS CHAT",
             Self::Files => "FILES",
             Self::Messages => "MESSAGES",
             Self::Tickets => "TICKETS",
@@ -97,6 +100,8 @@ enum OmniAction {
     NewSessionInProject(String),
     SelectSession(SessionId),
     OpenBeside(SessionId),
+    /// A row of the right-click menu, on a session and its lineage's root.
+    OnSession(menu::Item, SessionId, SessionId),
     /// A Messages hit: its session, from the roster or (history only) as
     /// the hub named it.
     OpenSearchHit(wks_native::sessions::search::SearchHit),
@@ -590,6 +595,7 @@ impl Workspace {
         }
         if searching {
             items.extend(self.omni_commands(query, cx));
+            items.extend(self.omni_this_chat(query, cx));
         }
 
         // 2. Live sessions
@@ -1360,6 +1366,62 @@ impl Workspace {
             .collect()
     }
 
+    /// What the chat on screen offers in its right-click menu and nowhere
+    /// else for the keyboard.
+    fn omni_this_chat(&self, query: &str, cx: &App) -> Vec<OmniItem> {
+        use menu::Item;
+        let Some(session) = self
+            .session_on_screen()
+            .and_then(|id| self.view.sessions.roster.iter().find(|s| s.id == id))
+        else {
+            return Vec::new();
+        };
+        let root = self.lineage_root(session.id.as_str(), cx);
+        // A child a filter hides: what it is listed under is not known.
+        let unlisted = !session.parent_session_id.is_empty()
+            && !self
+                .visible_sessions(cx)
+                .into_iter()
+                .any(|ix| self.view.sessions.roster[ix].id == session.id);
+        let offered = self.session_menu_items(session, &root, cx);
+        let title = self.session_title(session);
+        offered
+            .into_iter()
+            .filter_map(|item| {
+                let words = match item {
+                    Item::Pin | Item::Unpin => "keep at the top",
+                    Item::Later(_) => "snooze postpone remind set aside",
+                    Item::BringBack => "restore undo later done",
+                    Item::Rename => "name title",
+                    // By name alone: a word meant for a message may not put
+                    // one of these under Enter.
+                    Item::Done | Item::Archive | Item::Restore => "",
+                    _ => return None,
+                };
+                if unlisted && item.group() == Item::Pin.group() {
+                    return None;
+                }
+                let label = item.label();
+                let rank = match_rank(query, label, &[label, words])?;
+                Some(OmniItem {
+                    id: format!("chat-{}", item.id()),
+                    section: OmniSection::ThisChat,
+                    title: label.into(),
+                    subtitle: title.clone(),
+                    badge: String::new(),
+                    key_prefix: String::new(),
+                    icon: OmniIcon::Name(crate::ui::sessions::session_menu::icon(item)),
+                    action: OmniAction::OnSession(
+                        item,
+                        session.id.clone(),
+                        SessionId::from(root.as_str()),
+                    ),
+                    rank,
+                })
+            })
+            .collect()
+    }
+
     fn move_omni_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
         let len = self.omni_items(cx).len();
         if len == 0 {
@@ -1455,13 +1517,19 @@ impl Workspace {
             OmniAction::NewSessionInProject(path) => self.new_agent_in_project(path, window, cx),
             OmniAction::SelectSession(id) => {
                 self.show_screen(Screen::Conversation, window, cx);
-                self.go_to_session(id, window, cx);
+                self.go_to_session(id.clone(), window, cx);
+                // Once it is the open one: a closed Later or Done lists that.
+                self.reveal_listed(id.as_str(), cx);
                 self.with_chat_in_use(window, cx, |chat, window, cx| {
                     chat.composer
                         .update(cx, |input, cx| input.focus(window, cx))
                 });
             }
             OmniAction::OpenBeside(id) => self.open_beside(id.as_str(), window, cx),
+            OmniAction::OnSession(item, id, root) => {
+                window.focus(&self.focus);
+                self.run_session_item(item, id, root, window, cx)
+            }
             OmniAction::OpenSearchHit(hit) => {
                 let found = self.view.sessions.search.ready();
                 let query = found.map_or_else(String::new, |found| found.query.clone());

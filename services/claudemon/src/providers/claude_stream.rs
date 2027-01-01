@@ -52,6 +52,6 @@ pub use config::SpawnConfig;
 pub(crate) use config::TODO_TOOLS_ENV;
 pub use driver::reattach_session;
 pub use driver::spawn_session;
-pub(crate) use driver::{managed_settings_path, prove_task_processes};
+pub(crate) use driver::{managed_settings_path, observe_conversations, prove_task_processes};
 pub use translate::translate;
 pub use translate::StreamTotals;

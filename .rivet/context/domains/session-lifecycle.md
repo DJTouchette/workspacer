@@ -92,9 +92,10 @@ is, its address says: `?terminal=<session id>`, in the settings of that launch a
 (`init::launch_settings`, `SessionStore::session_in`). Never guess it by folder: two
 terminals, or a Claude started by hand, share one. A teammate that Claude starts with its
 own settings is a session of its own (`SessionStart` with source `startup`, another id).
-The hooks of a terminal that an earlier release launched lack the address: a `/clear`
-there is followed only while exactly one terminal in the folder has just ended its
-conversation (`left_for`); otherwise it gets a row of its own.
+The hooks of a terminal that an earlier release launched lack the address: they are of the
+terminal whose transcript they name, and a `/clear` there is followed only while exactly one
+terminal in the folder has just ended its conversation (`terminal_of`); otherwise it gets a
+row of its own.
 
 `claudemonSessionClient.verifyAttachTarget` reports a stopped target as exited
 but keeps the viewer stream, allowing a later life of the same ID to reappear.

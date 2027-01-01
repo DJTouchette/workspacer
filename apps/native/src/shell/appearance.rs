@@ -616,6 +616,31 @@ pub fn contrast(a: u32, b: u32) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// What small text needs of what it stands on (WCAG AA).
+pub const SMALL_TEXT: f64 = 4.5;
+
+/// `top` over `under`, both opaque, with `part` of `top` in it.
+pub fn blend(top: u32, under: u32, part: f64) -> u32 {
+    let mix = |shift: u32| {
+        let [top, under] = [top, under].map(|c| ((c >> shift) & 0xff) as f64);
+        ((top * part + under * (1. - part)).round() as u32) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
+
+impl Palette {
+    /// `color` for small text on `fill`: as it is where that can be read,
+    /// else with only as much of `text` in it as that takes. So a grey stays
+    /// a step below the next one and a tone keeps its hue, in every theme.
+    pub fn legible(&self, color: u32, fill: u32) -> u32 {
+        const STEPS: u32 = 16;
+        (0..STEPS)
+            .map(|step| blend(self.text, color, step as f64 / STEPS as f64))
+            .find(|color| contrast(*color, fill) >= SMALL_TEXT)
+            .unwrap_or(self.text)
+    }
+}
+
 /// One pairing a theme should keep readable, measured.
 pub struct ContrastCheck {
     pub label: String,
@@ -892,6 +917,42 @@ mod tests {
                 "{appearance:?} muted ≤ disabled"
             );
         }
+    }
+
+    /// Row times, states and model names are small, and stand on the sidebar
+    /// and on the selected row, which is close to the greys in some themes.
+    #[test]
+    fn small_text_is_readable_on_the_sidebar_and_its_selected_row() {
+        let clay = 0xD97757;
+        for appearance in Appearance::ALL {
+            let p = appearance.palette();
+            for (name, fill) in [("base", p.base), ("selected", p.selected)] {
+                for color in [
+                    p.disabled, p.muted, p.accent, p.busy, p.warning, p.error, p.success, clay,
+                ] {
+                    let ratio = contrast(p.legible(color, fill), fill);
+                    assert!(
+                        ratio >= SMALL_TEXT,
+                        "{appearance:?} {color:06x} on {name}: {ratio:.2}"
+                    );
+                }
+                // Still quieter than the title.
+                let time = contrast(p.legible(p.disabled, fill), fill);
+                assert!(
+                    time < contrast(p.text, fill) - 0.5,
+                    "{appearance:?} on {name}"
+                );
+            }
+            // At rest, a time is no louder than the folder under it.
+            let on_base = |color| contrast(p.legible(color, p.base), p.base);
+            assert!(
+                on_base(p.disabled) <= on_base(p.muted) + 0.2,
+                "{appearance:?}"
+            );
+        }
+        // What can be read is left as the theme has it.
+        let p = Appearance::Dark.palette();
+        assert_eq!(p.legible(p.error, p.selected), p.error);
     }
 
     /// `rgba` (0xRRGGBBAA) composited over an opaque `under`.

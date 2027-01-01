@@ -49,8 +49,16 @@ fn a_newer_cli_release_shows_in_the_sidebar_and_leads_to_its_update(cx: &mut Tes
         assert!(tip.contains("2.1.345") && tip.contains("2.1.340"), "{tip}");
     });
     while commands.try_effect().is_ok() {}
-    click(&mut visual, "cli-update-pill");
-    visual.run_until_parked();
+    // It takes the keyboard, as every control does, and Enter opens it.
+    let pill = visual.debug_bounds("cli-update-pill").unwrap().center();
+    let none = gpui::Modifiers::default();
+    visual.simulate_mouse_down(pill, gpui::MouseButton::Left, none);
+    visual.simulate_mouse_up(
+        gpui::point(px(900.), px(300.)),
+        gpui::MouseButton::Left,
+        none,
+    );
+    press(&mut visual, "enter");
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.screen, Screen::Settings);
         assert_eq!(this.settings_section, settings::SettingsSection::Providers);

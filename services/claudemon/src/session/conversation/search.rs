@@ -32,7 +32,7 @@ use crate::store::chats::index::{is_index_damage, Pieces, Reader, SaidItem, Sear
 use crate::store::chats::{is_damage, owner, ChatDb, Writer};
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 /// How long nothing is said in a chat before its last words are indexed.
 const QUIET: Duration = Duration::from_secs(10);
