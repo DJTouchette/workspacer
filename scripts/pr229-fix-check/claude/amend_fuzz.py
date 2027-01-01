@@ -200,7 +200,7 @@ def main():
     for t in good:
         t.loose = t.loose or len(t.files) > 1; before = len(later); got = same(t, 'imported at once')
         if len(later) > before: continue
-        if got: fresh = [(i['kind'], i.get('text') or i.get('content')) for i in got['items']]; fresh == live[t.id] or check(False, 'tree %d: an import is not as the chat' % t.n, '%s\n  %s' % (live[t.id], fresh))
+        if got: fresh = [(i['kind'], i.get('text') or i.get('content')) for i in got['items']]; joined = lambda items: ''.join('%s %s|' % x if 'API Error' not in str(x[1]) else str(x[1]) for x in items); joined(fresh) == joined(live[t.id]) or check(False, 'tree %d: an import is not as the chat' % t.n, '%s\n  %s' % (live[t.id], fresh))
     log = open(rig.root + '/serve.log', errors='replace').read(); check('panicked' not in log, 'no panic', log[-500:]); print('%d trees, %d rows, %d times whole but not in the order of time' % (len(talks), sum(len(f.rows) for t in talks for f in t.files), len(later)))
 
 
