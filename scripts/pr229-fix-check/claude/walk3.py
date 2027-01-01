@@ -418,6 +418,7 @@ def everywhere():
     in none twice."""
     st, rows = rig.http('GET', '/history'); rows = (rows if isinstance(rows, list) else rows.get('sessions', [])) + rig.http('GET', '/sessions')[1]
     chats = {x: [w for k, t in rig.chat(x) for w in words(k, str(t)) if w[:4] in ('ask-', 'said')] for x in {r.get('id') or r.get('session_id') for r in rows}}
+    for x in chats: bad = sorted(set(re.findall(r'bad-[a-z]+-\d+x', str(rig.chat(x))))); bad and print('  .. failed ones in %s: %s' % (x[:8], bad), flush=True)
     shown = {w for ws in chats.values() for w in ws}; inf = {w for ws in rig.files().values() for w in ws}; n = 0
     for s in sessions:
         mine = [t for e in s.chat for t in e.tokens if t[:4] in ('ask-', 'said') and t in inf and t not in e.opt]; n += len(mine); none = [t for t in mine if t not in shown]

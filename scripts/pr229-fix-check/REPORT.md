@@ -201,3 +201,25 @@ Checked: `7a6f29bd3` and `10068077d` (Claude), `b00f8cf28` (Codex), `9928bfad6` 
 ### Not tested
 - Updates from older engines on `9928bfad6`, as that part changes again: `hidden/rule.txt` and the walks with older versions run on the next commit.
 - macOS, Windows, release builds, real accounts and models, CI.
+
+## Part 4: the last gate
+
+Checked: `e661bb0fc`, the head of #229, and what led to it (`bfb0f6215`, `05f6bf04d`, `7117c04a8`). Bar: no chat history lost, and no words of one chat in another for good, where main does not do so.
+
+**Verdict: merge.** Two rare cases touch the bar by its letter (K1, K2). They are no reason to wait.
+
+Found and fixed on the way:
+- L1: two terminals of one folder, one cleared under the older version, both open through the update: the other one's words stayed in a chat for good (`hidden/rule.py check live-open-clear`). 3 of 3 wrong on `05f6bf04d`, 3 of 3 right on `e661bb0fc`.
+- L2: a message to a cleared terminal was not shown until the next start (`claude/close_open.py`). Wrong on `7117c04a8`, 8 of 8 right on `e661bb0fc`.
+- S-A (`settle/middle_gone.py`), and copies of a rollout that made a chat lose text (`settle/copies_piece.py`): right.
+
+Known and left:
+- **K1.** `kill -9` within half a second after the first hook of a terminal whose row names another's file: that one's words stay in its chat. 2 of 2 when aimed at (`live-open-bkilled`, `live-open-bbothkilled`). Main drops them. No own word is lost.
+- **K2.** Pi without a terminal that exits right behind a very fast, long answer: its end is lost. 12 of 12 chats on `bfb0f6215`, 3 of 8 on main; shorter answers 16 of 16 on both (`others/fast.py pi rpc n=4 words=25000 exits`, a stand-in).
+- Several terminals in one folder, one cleared before and again after the update: what is said then stands in a session of its own. Main does the same.
+- A message sent behind a `/clear` to a terminal that was cleared before the update never arrives. Main does the same, 5 of 5; `cb1d564` 0 of 2.
+- Going back a version with two terminals open; words that stand in two sessions; single rollouts that somebody removes for good (`history/gone.py`); a packed rollout (`settle/packed_back.py`).
+
+Runs on `e661bb0fc`: `close_open.py` 8, `cleared_close.py` 12, `upgrade.py` 3, 22 live flows, the update list once (21 comparable runs: no session shows less than main did just before), one or two of each older finding. On the commits before it, which differ only in the parts above: `recheck.sh` 162 of 162, walks of Codex (145) and Claude (about 100 with older versions), 97 trees of forks and going back, stored states of older versions, bad files, fuzz, every provider once, and many agents at full speed.
+
+Not finished when this was written: `hidden/own_stays.txt` and the stored states on `e661bb0fc`, the last fuzz, and one Claude walk. Not tested: macOS and Windows beyond GitHub's own run, release builds, real accounts and models.

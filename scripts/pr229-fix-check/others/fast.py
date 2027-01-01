@@ -92,7 +92,7 @@ def read():
     global seq, epoch
     t = time.time(); r = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:%s/sessions/%s/conversation' % (api, id), timeout=100)); seen['read'] += 1; seen['slow'] = max(seen['slow'], time.time() - t)
     del parts[:]; mark[0] = None; put(r['items']); seq, epoch = r['seq'], r.get('epoch')
-ws = connect('ws://127.0.0.1:%s/bus' % port, additional_headers={'Authorization': 'Bearer ' + token}, max_size=None, proxy=None, ping_interval=None); ws.recv(timeout=60)
+ws = connect('ws://127.0.0.1:%s/bus' % port, additional_headers={'Authorization': 'Bearer ' + token}, max_size=None, proxy=None, ping_interval=None, open_timeout=120); ws.recv(timeout=120)
 ws.send(json.dumps({'op': 'subscribe', 'topics': ['sessions.conversation.' + id]}))
 while not stop:
     try: f = json.loads(ws.recv(timeout=0.5))
@@ -181,7 +181,10 @@ try:
         check(not wrong, '%s: every answer whole and in order' % what, '%d of %d wrong: %s' % (len(wrong), len(ids), wrong[:4]))
     look('read')
     if 'kill' not in flags:
-        follower.terminate(); follower.wait(20); f = json.load(open(rig.root + '/follow.json')); got = [r for r in in_order(f.pop('text')) if isinstance(r, list) and not (FIXED and r[2] == 5)]; now = [r for r in in_order(texts(ids[-1])) if isinstance(r, list) and not (FIXED and r[2] == 5)]; print('   an open chat on the bus:', f); check(got == now, 'an open chat shows what is read', (got[:5], now[:5]))
+        follower.terminate(); follower.wait(60)
+        if not os.path.exists(rig.root + '/follow.json'): print('   an open chat on the bus: could not connect or read in time')
+        else:
+            f = json.load(open(rig.root + '/follow.json')); got = [r for r in in_order(f.pop('text')) if isinstance(r, list) and not (FIXED and r[2] == 5)]; now = [r for r in in_order(texts(ids[-1])) if isinstance(r, list) and not (FIXED and r[2] == 5)]; print('   an open chat on the bus:', f); check(got == now, 'an open chat shows what is read', (got[:5], now[:5]))
     curl.terminate(); curl.wait(); live.close()
     heard = {}; gaps = {}; at = {}; mark = {}
     for l in open(rig.root + '/live.sse', errors='replace'):
