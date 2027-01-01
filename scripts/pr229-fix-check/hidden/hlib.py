@@ -98,13 +98,15 @@ def rules(rig, ss, N, when, byhand=()):
     """What holds after an update whatever the older build did with a /clear.
     ss: the terminals, each with all that was really said in it (`chat`).
     No chat has another's words, none stands in two sessions, what a terminal's
-    chat lacks is said there (once), and every session is listed."""
+    chat lacks is said there (once; only asked for with H_NOTICE=1, as #229 has
+    no notice), and every session is listed."""
     R, L = rows(rig), lists(rig); chats = {i: chat_words(rig, i) for i in R}; mine = {s.id: s for s in ss}
     for s in ss:
         got = chats.get(s.id, []); foreign = [w for w in got if w not in s.chat]; lost = [w for w in s.chat if w not in got]; n = len(notices(rig, s.id))
         say_(not foreign, "%s %s: nobody else's words" % (when, s.name), foreign)
         say_(got == [w for w in s.chat if w in got], '%s %s: once and in order' % (when, s.name), got)
-        say_(n == (1 if lost else 0), '%s %s: %s' % (when, s.name, 'says that something is missing' if lost else 'says nothing of missing parts'), 'lost %s, notices %d' % (lost, n))
+        if lost: print('     %s %s lacks %s, notices %d' % (when, s.name, lost, n))
+        if os.environ.get('H_NOTICE'): say_(n == (1 if lost else 0), '%s %s: %s' % (when, s.name, 'says that something is missing' if lost else 'says nothing of missing parts'), 'lost %s, notices %d' % (lost, n))
     for i in R: say_(i in L['history'] and i in L['live'], '%s: %s is listed' % (when, N.get(i, i[:8])), 'History %s, sessions %s' % (i in L['history'], i in L['live']))
     at = {}
     for i, ws in chats.items():

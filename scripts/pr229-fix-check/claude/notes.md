@@ -64,4 +64,4 @@ Allowed: a message right before a kill that never reached the model; words aroun
 
 `amend_fuzz.py <seed> [trees]`: made-up transcripts, read in pieces and at once. `--no late,twice,errs,silent` leaves out what is known above.
 
-Seen on c27 and d86, not for a later version to mend: with two terminals in one folder, a /clear in one can give its new file to the other. The walk puts such a session aside (`..` lines).
+Seen on c27 and d86, not for a later version to mend: with two terminals in one folder, a /clear in one can give its new file to the other, and two that were both cleared there cannot be told apart. The walk puts such sessions aside (`..` lines).

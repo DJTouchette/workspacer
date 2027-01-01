@@ -386,7 +386,8 @@ def dead(*those):
 def mixed_up():
     """An older version tells terminals apart by their folder, so after a /clear there a session's row
     can name another one's file. That is its fault, and no later version can know: put aside."""
-    files = rig.files()
+    files = rig.files(); cleared = [s for s in sessions if s.oldclear and s.transport == 'pty' and not s.aside]
+    if len(cleared) > 1: print('  .. two terminals of one folder cleared on the old version', flush=True); [setattr(s, 'aside', 'old') for s in cleared]
     for s in sessions:
         if s.aside or not s.id: continue
         path = os.path.basename(str((rig.rowdb(s.id) or {}).get('transcript_path')))[:-6]
