@@ -34,6 +34,9 @@ pub struct Splits {
     pub all: Vec<Split>,
     /// The one on screen; `None` while a chat is open by itself.
     pub open: Option<u64>,
+    /// The chat last open by itself, which the next start opens again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alone: Option<String>,
     /// The highest number of a split that a chat was taken out of, and may
     /// go back to.
     #[serde(skip)]
@@ -102,7 +105,7 @@ pub fn load(path: &Path, hub: &str) -> Splits {
 /// Write `hub`'s splits; the other hubs' stay as the file has them.
 pub fn save(path: &Path, hub: &str, splits: &Splits) -> anyhow::Result<()> {
     let mut all = read(path);
-    if splits.is_empty() {
+    if splits.is_empty() && splits.alone.is_none() {
         if all.remove(hub).is_none() {
             return Ok(());
         }
@@ -110,6 +113,14 @@ pub fn save(path: &Path, hub: &str, splits: &Splits) -> anyhow::Result<()> {
         all.insert(hub.to_owned(), serde_json::to_value(splits)?);
     }
     crate::sessions::kept_drafts::write_private(path, &serde_json::to_vec_pretty(&all)?)
+}
+
+/// Write only which chat was open by itself. Another copy of the app may have
+/// written `hub`'s splits since they were read here: those stay.
+pub fn save_alone(path: &Path, hub: &str, alone: Option<String>) -> anyhow::Result<()> {
+    let mut splits = load(path, hub);
+    splits.alone = alone;
+    save(path, hub, &splits)
 }
 
 impl Split {

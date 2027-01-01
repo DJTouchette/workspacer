@@ -27,6 +27,8 @@ pub(in crate::ui) struct TriageUi {
     /// Only the rows with this mark are listed (a count above the list was
     /// clicked).
     pub mark: Option<wks_native::kernel::sidebar::mark::Mark>,
+    /// The order kept while the pointer is over the list.
+    pub(in crate::ui) hold: Option<super::list_hold::ListHold>,
     /// Pin moves asked for while one was on its way: each is computed from
     /// the document the one before it leaves, so none is lost to its own
     /// compare-and-swap.
@@ -45,6 +47,7 @@ impl Default for TriageUi {
             open: Default::default(),
             done_shown: super::sidebar::DONE_PAGE,
             mark: None,
+            hold: None,
             moves: Default::default(),
             move_sent: false,
             receipt_seen: None,

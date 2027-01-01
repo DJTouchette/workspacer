@@ -185,6 +185,7 @@ impl SessionStore {
                 // account attribution (`claude_config_root`), which likewise
                 // went blank across a restart.
                 st.transcript_path = s.transcript_path.clone();
+                st.earlier_transcripts = s.earlier_transcripts.clone();
                 // The ACCOUNT this session billed against, as recorded at
                 // spawn. Restored rather than re-derived: re-deriving it from
                 // the transcript path is exactly the thing that merges two
@@ -323,9 +324,8 @@ impl SessionStore {
 
     /// Register an in-daemon spawn before claude's SessionStart hook fires.
     /// The session is created upfront with our chosen session_id so clients
-    /// can immediately subscribe to bytes, send input, etc. We also remember
-    /// the cwd so that when claude's SessionStart arrives later we can alias
-    /// claude's session_id to ours (see `ingest`).
+    /// can immediately subscribe to bytes, send input, etc. Claude's hooks
+    /// name it ([`Self::session_in`]).
     pub fn register_spawn(
         &self,
         session_id: &str,
@@ -364,8 +364,6 @@ impl SessionStore {
         };
         self.pty.wrappers.insert(session_id.to_string(), handle);
         self.pty.ensure_output(session_id);
-        self.pending_spawns_by_cwd
-            .insert(cwd.to_string(), session_id.to_string());
         // Fresh child — drop any paste-mode reading from a previous life of
         // this session id (resume reuses it).
         self.pty.paste_modes.remove(session_id);
@@ -527,12 +525,52 @@ impl SessionStore {
         }
     }
 
+    /// Claude goes on with the session in the conversation `to`: after a
+    /// `/clear` in one with another id, whose transcript is beside the last.
+    pub fn goes_on_as(&self, session_id: &str, to: &str) {
+        use crate::session::state::transcript_id;
+        let changed = {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return;
+            };
+            let now = entry.transcript_path.as_deref().and_then(transcript_id);
+            if now.unwrap_or(session_id) == to || !crate::daemon::api::valid_session_id(to) {
+                return;
+            }
+            let folder = match entry.transcript_path.as_deref() {
+                Some(path) => std::path::Path::new(path).parent().map(Into::into),
+                // Not written yet, or not looked for.
+                None => entry.cwd.as_deref().and_then(|cwd| {
+                    let name = crate::session::transcript::claude_project_dir_name(cwd)?;
+                    let root = entry.config_root.as_deref().unwrap_or_default();
+                    Some(crate::session::account_usage::root_projects_dir(root).join(name))
+                }),
+            };
+            let Some(folder) = folder.filter(|folder: &std::path::PathBuf| folder.is_dir()) else {
+                return;
+            };
+            let file = |id: &str| {
+                folder
+                    .join(format!("{id}.jsonl"))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            entry
+                .transcript_path
+                .get_or_insert_with(|| file(session_id));
+            entry.goes_on_in(&file(to));
+            entry.clone()
+        };
+        tracing::info!(session = %session_id, conversation = %to, "claude goes on in a new conversation");
+        self.publish_settled(changed);
+    }
+
     /// The session goes on on the account of config root key `root`, from the
     /// copy of its transcript at `path`.
     pub fn set_account(&self, session_id: &str, root: &str, path: &str) {
         if let Some(mut entry) = self.states.get_mut(session_id) {
             entry.config_root = Some(root.to_owned());
-            entry.transcript_path = Some(path.to_owned());
+            entry.goes_on_in(path);
         }
     }
 
@@ -660,7 +698,7 @@ impl SessionStore {
     /// Drop a previously-registered spawn that has not yet bound to a claude
     /// hook session. Used when /sessions/spawn fails after partial setup or
     /// the child exits before SessionStart fires.
-    pub fn drop_pending_spawn(&self, session_id: &str, cwd: &str, generation: u64) {
+    pub fn drop_pending_spawn(&self, session_id: &str, generation: u64) {
         if !self.owns_generation(session_id, generation) {
             tracing::debug!(
                 session = %session_id,
@@ -672,7 +710,7 @@ impl SessionStore {
         // A closed byte stream makes viewers inspect canonical state. Publish
         // that state first; otherwise EOF can race a still-live row forever.
         let removed = self.states.remove(session_id);
-        self.release_spawn_plumbing(session_id, cwd);
+        self.release_spawn_plumbing(session_id);
         if let Some((_, mut state)) = removed {
             // A plain shell never sends SessionEnd hooks. Publish authoritative
             // removal after deleting the row so observers re-fetch/reseed rather
@@ -736,7 +774,7 @@ impl SessionStore {
     /// Leaves the row marked [`SessionMode::Stopped`], since by definition
     /// nothing is driving it any more — `SessionEnd` usually got there first,
     /// but the two are racing and this must hold either way.
-    pub fn release_spawn(&self, session_id: &str, cwd: &str, generation: u64) {
+    pub fn release_spawn(&self, session_id: &str, generation: u64) {
         if !self.owns_generation(session_id, generation) {
             tracing::debug!(
                 session = %session_id,
@@ -759,7 +797,7 @@ impl SessionStore {
         });
         // Closing bytes is the viewer's EOF notification; it must never race
         // an authoritative live state left behind by this same teardown.
-        self.release_spawn_plumbing(session_id, cwd);
+        self.release_spawn_plumbing(session_id);
         // No SessionEnd hook said so (it did not arrive, or there are no
         // hooks): the row's end is published, and recorded, from here.
         if let Some(state) = ended {
@@ -773,17 +811,7 @@ impl SessionStore {
 
     /// The live-process plumbing shared by both teardown paths. Deliberately
     /// does not touch `states`/`aliases` — that's what distinguishes them.
-    pub(super) fn release_spawn_plumbing(&self, session_id: &str, cwd: &str) {
-        // Only clear the cwd's pending slot if it still points at THIS session:
-        // a fresh spawn in the same directory may already have claimed it while
-        // the old child was still winding down.
-        if self
-            .pending_spawns_by_cwd
-            .get(cwd)
-            .is_some_and(|canonical| canonical.value() == session_id)
-        {
-            self.pending_spawns_by_cwd.remove(cwd);
-        }
+    pub(super) fn release_spawn_plumbing(&self, session_id: &str) {
         self.pty.release_io(session_id);
         self.pending_messages.remove(session_id);
         self.first_messages.remove(session_id);
@@ -1061,6 +1089,12 @@ impl SessionStore {
         };
         if row.first_prompt.is_some() || row.copy.is_some() {
             self.note_conversation_on_record(session_id);
+        }
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            if entry.transcript_path.is_none() && !row.earlier_transcripts.is_empty() {
+                entry.transcript_path = row.transcript_path;
+                entry.earlier_transcripts = row.earlier_transcripts;
+            }
         }
         self.raise_use(
             session_id,

@@ -1361,6 +1361,7 @@ impl Workspace {
                     }),
                 )
             })
+            .children(self.render_archive_undo_rail(cx))
             .children(self.render_proposals_chip(true, cx))
             .child(
                 self.icon_button("nav-menu-rail", "Workspace", IconName::Menu, true)
@@ -1616,7 +1617,6 @@ impl Workspace {
                 )
             })
             .children(self.render_lookout_row(cx))
-            .children(self.render_archive_undo(cx))
             .children(self.render_first_tidy(cx))
             .when(no_visible_sessions, |d| {
                 d.child(
@@ -1668,7 +1668,7 @@ impl Workspace {
                 self.sync_sidebar_list(&visible_sessions);
                 let entity = cx.entity().downgrade();
                 let visible_sessions = std::rc::Rc::new(visible_sessions.clone());
-                list(self.sidebar_list.clone(), move |ix, _, cx| {
+                let rows = list(self.sidebar_list.clone(), move |ix, _, cx| {
                     let visible_sessions = visible_sessions.clone();
                     entity
                         .update(cx, |this, cx| {
@@ -2086,8 +2086,19 @@ impl Workspace {
                         .unwrap_or_else(|_| div().into_any_element())
                 })
                 .flex_1()
-                .min_h_0()
+                .min_h_0();
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.list_pointer(cx))
+                    .child(rows)
             })
+            // Below the list: above it, it would push the rows down under
+            // the pointer that archived.
+            .children(self.render_archive_undo(cx))
             .children(self.render_usage_strip(cx))
             .child(
                 div()

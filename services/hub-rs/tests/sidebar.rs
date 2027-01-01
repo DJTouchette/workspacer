@@ -323,6 +323,59 @@ async fn a_linked_machines_session_is_placed_here_and_comes_back_when_it_asks() 
     shutdown(remote).await;
 }
 
+/// A linked turn's end is told though nobody looks: as an event says it, and
+/// when that event is lost. What was idle when first seen, or opened since, is
+/// not.
+#[tokio::test]
+async fn a_linked_turn_that_ends_unheard_is_marked_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = Linked::default();
+    let rows = |mode| vec![row("long", None, mode), row("old", None, "input")];
+    machine.holds(rows("responding"));
+    let (remote, hub, client) = machine.linked(dir.path()).await;
+    let unseen = async || {
+        let document = client.call("sessionSeen.get", json!({})).await.unwrap();
+        let ids = document["unseen"].as_object().unwrap().keys().cloned();
+        ids.collect::<Vec<_>>()
+    };
+    let publish = async |mode| {
+        let row = Event::new("sessions.snapshot", "brain", row("long", None, mode));
+        remote.handle().publish_wait(row).await.unwrap();
+    };
+    publish("responding").await;
+    publish("input").await;
+    let marked = async || {
+        for _ in 0..200 {
+            if unseen().await == ["hub:box/long"] {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("marked: {:?}", unseen().await);
+    };
+    marked().await;
+    let opened = json!({"sessionId":"hub:box/long"});
+    client
+        .call("sessionSeen.mark", opened.clone())
+        .await
+        .unwrap();
+
+    // Another turn, whose end is lost.
+    publish("responding").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    machine.holds(rows("input"));
+    lost_events(&hub).await;
+    marked().await;
+    client.call("sessionSeen.mark", opened).await.unwrap();
+    lost_events(&hub).await;
+    sidebar(&client, |doc| doc["rows"].get("old").is_some()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(unseen().await, Vec::<String>::new());
+    drop(client);
+    shutdown(hub).await;
+    shutdown(remote).await;
+}
+
 /// The native app draws its own list and never reads this one, but clears
 /// through it: the clear is judged by rows that must be read first.
 #[tokio::test]

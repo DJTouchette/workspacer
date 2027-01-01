@@ -54,6 +54,15 @@ not move a row, and neither does opening it. A session from an engine that does
 not say is placed by its last turn's end, else its last activity at rest, and
 by when it was made while a turn runs (kernel `list::event_at`).
 
+In native the order of this section also holds while the pointer is over the
+list, so that a chat which starts a turn does not jump over the row about to
+be clicked: marks and words change in place, and a new lineage waits below the
+others. Only the order is held: a row above that grows, or gains a child, still
+pushes those below it, and Undo makes up for a click that went wrong. The list
+sorts
+itself again once the pointer leaves it, lies still for 10 to 20 seconds, or
+a key is pressed.
+
 **Marks replace the state headings** (kernel `mark::Mark`, `mark` on a
 `sidebar.get` row), one per row, at its left edge:
 
@@ -267,9 +276,17 @@ are involved.
   `list_agents`, `get_conversation` and `close_session`, loaded from the start
   with short schemas. `close_session` also stops an agent it started. The Fleet
   Manager and worker tools are not in its list.
-- **Not covered.** An agent started on a linked machine does not report, nor
-  does a thread the Lookout picked back up with `resume_session`; for the
-  latter, and any session it did not start, `notify_when` still works.
+- **On a linked machine.** All of this also holds for an agent it starts there
+  (`spawn_agent` with `hub`). A report names the machine: `Errand (on box)`.
+  Reports are kept there until this hub has saved them, so a restart of either
+  machine or a link that drops loses none and repeats none. A link that stays
+  down for 15 minutes is told once. To read more the Lookout uses
+  `get_conversation` with `hub`; summaries stay on the machine they are made on.
+  A machine on an older Workspacer still runs the agent, but cannot report: the
+  receipt says so (`reportsToYou: false`).
+- **Not covered.** A thread the Lookout picked back up with `resume_session`
+  does not report; for it, and any session it did not start, `notify_when`
+  still works. Nor does a custom ACP agent on a linked machine.
 
 ### Not systematized: lazy wakes
 
@@ -431,7 +448,9 @@ Provider's own memory, and reaches every conversation.
   decision and promise notes outside a project). Captured notes carry
   `origin: "capturedAtReset"` and the old conversation as their author
   (provider `hub`), and are shown as the hub's suggestions.
-- **Opening.** The first message of a fresh conversation begins with a
+- **Opening.** A report of its agents that comes before the user has written
+  carries no memory, only a note to call `lookout_briefing` first. The user's
+  first message of a fresh conversation begins with a
   line saying it is fresh, then fenced blocks: the style profile, open
   promises and watches, the recap and, with summaries off, the user's
   recent requests and the other notes. `lookout.briefing` returns the
@@ -449,8 +468,10 @@ the newest 500 for each of the newest 8 conversations), and the recap and
 capture read a user message only when its text, the hub's blocks taken
 off, is one of those (and passes the running-summary filter: never a
 `[fleet]` or `[supervisor]` message, a Peer's tell or a provider notice).
-They read the Lookout's own replies to those messages, never tool
-results, session output or a Peer's text. The user's text is kept (for
+They read the Lookout's own replies to those messages, and what it told the
+user after one of the hub's reports of its agents (not the report itself, and
+not a "Noted"), or the recap would go on calling a result owed that the user
+has had. They never read tool results, session output or a Peer's text. The user's text is kept (for
 "Your recent requests") only once its send succeeded; it is kept with
 summaries on too, capped at 30 messages of 1,000 characters, redacted,
 so that turning summaries off later still carries it over. Everything is

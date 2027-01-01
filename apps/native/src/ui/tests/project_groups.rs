@@ -241,3 +241,127 @@ fn the_collapsed_rail_shows_the_filtered_project_and_clears_it(cx: &mut TestAppC
     click(&mut visual, "rail-project-filter");
     workspace.read_with(&visual, |this, _| assert_eq!(this.project_filter, None));
 }
+
+/// Opening a project shows a chat of it the sidebar lists: the one already
+/// open, else the one something last happened on. Never whichever session
+/// comes first by id, nor one that was put away.
+#[gpui::test]
+fn opening_a_project_shows_the_chat_at_the_top_of_its_list(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    open_projects(&workspace, &mut visual, &mut commands);
+    let mut view = workspace.read_with(&visual, |this, _| (*this.view).clone());
+    let at = |id: &str, cwd: &str, surfaced: i64| Session {
+        id: id.into(),
+        cwd: cwd.into(),
+        mode: Some("input".into()),
+        surfaced_at: Some(surfaced),
+        ..Default::default()
+    };
+    view.sessions.roster = Arc::new(vec![
+        at("a-archived", "/w/acme-api", 90),
+        at("b-old", "/w/acme-api", 10),
+        at("c-new", "/w/acme-api", 80),
+        at("d-other", "/w/other", 99),
+    ]);
+    view.sessions.set_archive(Some(
+        wks_native::wire::dto::session_sets::archive_set(
+            &serde_json::json!({"version": 1, "archived": {"a-archived": 1}}),
+        )
+        .unwrap(),
+    ));
+    let mut opened = |open: &str, group: bool| {
+        view.sessions.selected = Some(open.into());
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.navigation_selected = None;
+                this.update_view(Arc::new(view.clone()), window, cx);
+                match group {
+                    true => this.open_group("p_acme", window, cx),
+                    false => this.open_project_path("/w/acme-api".into(), window, cx),
+                }
+            })
+        });
+        let selects = effects(&mut commands).into_iter();
+        selects
+            .filter_map(|command| match command {
+                Command::Select(id) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for group in [true, false] {
+        assert_eq!(opened("d-other", group), ["c-new"], "group: {group}");
+        assert_eq!(opened("b-old", group), ["b-old"], "group: {group}");
+    }
+}
+
+/// A project whose chats are all set aside opens one of those, though the
+/// closed sections do not list them, and the form only when it has none. Not
+/// before the archive has said which were put away.
+#[gpui::test]
+fn opening_a_project_finds_a_chat_that_was_set_aside(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    open_projects(&workspace, &mut visual, &mut commands);
+    let mut view = workspace.read_with(&visual, |this, _| (*this.view).clone());
+    let at = |id: &str, cwd: &str| Session {
+        id: id.into(),
+        cwd: cwd.into(),
+        mode: Some("input".into()),
+        surfaced_at: Some(5),
+        ..Default::default()
+    };
+    view.sessions.roster = Arc::new(vec![
+        at("a-archived", "/w/acme-api"),
+        at("b-done", "/w/acme-api"),
+        at("d-other", "/w/other"),
+    ]);
+    view.sessions.selected = Some("d-other".into());
+    let archive = |ids: &[&str]| {
+        let ids: serde_json::Map<_, _> = ids.iter().map(|id| (id.to_string(), 1.into())).collect();
+        wks_native::wire::dto::session_sets::archive_set(
+            &serde_json::json!({"version": 1, "archived": ids}),
+        )
+        .ok()
+    };
+    view.sessions
+        .set_triage(super::triage_view::triage(serde_json::json!({
+            "version": 1, "done": {"b-done": {"at": 10}},
+        })));
+    let mut open = |view: &View, group: bool| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.navigation_selected = None;
+                this.new_session = false;
+                this.update_view(Arc::new(view.clone()), window, cx);
+                match group {
+                    true => this.open_group("p_acme", window, cx),
+                    false => this.open_project_path("/w/acme-api".into(), window, cx),
+                }
+            })
+        });
+        let went = effects(&mut commands)
+            .iter()
+            .any(|command| matches!(command, Command::Select(id) if *id == "b-done"));
+        workspace.read_with(&visual, |this, _| {
+            assert!(this.project_filter.is_some());
+            (went, this.new_session)
+        })
+    };
+    for group in [true, false] {
+        let mut loading = view.clone();
+        loading.sessions.set_archive(None);
+        loading.put_request(wks_native::requests::RequestState {
+            number: 1,
+            request: wks_native::requests::SessionsRequest::Archive.into(),
+            loading: true,
+            value: Arc::new(serde_json::Value::Null),
+            error: None,
+        });
+        assert_eq!(open(&loading, group), (false, false), "group: {group}");
+        view.sessions.set_archive(archive(&["a-archived"]));
+        assert_eq!(open(&view, group), (true, false), "group: {group}");
+        view.sessions
+            .set_archive(archive(&["a-archived", "b-done"]));
+        assert_eq!(open(&view, group), (false, true), "group: {group}");
+    }
+}

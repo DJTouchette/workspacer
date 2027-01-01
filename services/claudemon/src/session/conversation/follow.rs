@@ -50,6 +50,12 @@ impl ReadsAlong {
     }
 }
 
+impl ReadsAlong {
+    pub(super) fn is_of(&self, path: &Path) -> bool {
+        self.this.lock().unwrap_or_else(PoisonError::into_inner).0 == path
+    }
+}
+
 impl Drop for ReadsAlong {
     fn drop(&mut self) {
         let is_it = |_: &String, one: &Along| Arc::ptr_eq(one, &self.this);
@@ -142,14 +148,20 @@ impl ConversationStore {
             let (path, seen) = &*along.lock().unwrap_or_else(PoisonError::into_inner);
             Some((path.clone(), *seen))
         };
-        let Some((file, _)) = read() else { return };
-        let Ok(now) = tokio::fs::metadata(&file).await else {
-            return;
-        };
         let until = Instant::now() + limit;
-        while self.is_driven(session_id)
-            && read().is_some_and(|(path, seen)| path == file && seen < now.len())
-        {
+        let mut now: Option<(PathBuf, u64)> = None;
+        while let Some((file, seen)) = read().filter(|_| self.is_driven(session_id)) {
+            let len = match now.take_if(|(path, _)| *path == file) {
+                Some((_, len)) => len,
+                None => match tokio::fs::metadata(&file).await {
+                    Ok(file) => file.len(),
+                    Err(_) => return,
+                },
+            };
+            if seen >= len {
+                return;
+            }
+            now = Some((file, len));
             if Instant::now() >= until {
                 tracing::warn!(session = %session_id, "a chat is shown without the end of its transcript, which is not read yet");
                 return;

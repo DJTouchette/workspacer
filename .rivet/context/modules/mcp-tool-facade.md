@@ -46,7 +46,10 @@ each such schema is in every request of the session, so `spawn_agent`,
 `send_message` and `close_session` are shown to it in a short form (calls are
 still checked against the whole schema). The Fleet Manager and worker tools are
 not offered to it at all (`HIDDEN`). Its `close_session` first stops a session
-it started; for anyone else, and any other session, one at work is refused.
+it started (the answer then says `daemon: "stopped"`, where the close itself
+found it "already-ended"); for anyone else, and any other session, one at work is
+refused. With `hub` both happen in `Origin::controlling` instead, since a
+linked machine cannot tell who calls.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
 session unless `sessionId` names another. `create_pull_request` (operator)

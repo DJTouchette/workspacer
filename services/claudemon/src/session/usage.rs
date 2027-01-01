@@ -78,6 +78,24 @@ pub struct Usage {
     pub last_request: Option<super::prompt_cache::RequestObservation>,
 }
 
+impl Usage {
+    fn spent_before(&mut self, earlier: &Usage) {
+        let priced = |usage: &Usage| usage.priced_cost_usd.unwrap_or(usage.cost_usd);
+        let priced = priced(self) + priced(earlier);
+        self.cost_usd += earlier.cost_usd;
+        if let Some(tokens) = earlier.unpriced_tokens {
+            *self.unpriced_tokens.get_or_insert_default() += tokens;
+        }
+        self.priced_cost_usd = self.unpriced_tokens.map(|_| priced);
+        if let Some(earlier) = &earlier.cache {
+            let cache = self.cache.get_or_insert_default();
+            cache.fresh += earlier.fresh;
+            cache.write += earlier.write;
+            cache.read += earlier.read;
+        }
+    }
+}
+
 struct Rates {
     /// USD per million input tokens. Cache writes bill at a multiple of this
     /// (see `CACHE_WRITE_5M_MULTIPLIER` / `CACHE_WRITE_1H_MULTIPLIER`);
@@ -182,7 +200,7 @@ impl Usage {
 /// session's own signals (see [`Usage::resolve_window`]). This is what every
 /// snapshot should use — `usage_for_path` alone can only guess the window.
 pub fn usage_for_session(state: &super::state::SessionState) -> Usage {
-    describe(usage_for_path(state.transcript_path.as_deref()), state)
+    describe(fold_session(state, None).unwrap_or_default(), state)
 }
 
 /// [`usage_for_session`], unless answering means reading more than `budget`
@@ -193,11 +211,19 @@ pub fn usage_for_session_within(
     state: &super::state::SessionState,
     budget: &mut u64,
 ) -> Option<Usage> {
-    let usage = match state.transcript_path.as_deref() {
-        Some(path) => fold_path(path, Some(budget))?,
+    Some(describe(fold_session(state, Some(budget))?, state))
+}
+
+/// The usage in `state`'s transcript, with what was spent in those before it.
+fn fold_session(state: &super::state::SessionState, mut budget: Option<&mut u64>) -> Option<Usage> {
+    let mut usage = match state.transcript_path.as_deref() {
+        Some(path) => fold_path(path, budget.as_deref_mut())?,
         None => Usage::default(),
     };
-    Some(describe(usage, state))
+    for path in &state.earlier_transcripts {
+        usage.spent_before(&fold_path(path, budget.as_deref_mut())?);
+    }
+    Some(usage)
 }
 
 /// `u`, folded from `state`'s transcript, with what only the session knows.
