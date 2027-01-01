@@ -1,6 +1,14 @@
 //! Archiving: shared through the hub; archiving a live session ends its agent.
 use super::*;
 
+/// Long enough that an archive can no longer be undone.
+fn lapse(visual: &mut VisualTestContext) {
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(7));
+    visual.run_until_parked();
+}
+
 #[gpui::test]
 fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -21,6 +29,7 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
         assert_eq!(this.view.selected_id(), Some("a"));
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep draft");
     });
+    lapse(&mut visual);
     // The live agent is ended (the hub's `sessions.signal`), nothing else:
     // no select, no act on the selected session.
     let sent = archive_effects(&mut commands);
@@ -122,6 +131,7 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep draft");
         assert!(this.settings.archived.get("test").is_none_or(Vec::is_empty));
     });
+    lapse(&mut visual);
     let sent = archive_effects(&mut commands);
     assert!(
         matches!(&sent[..], [
@@ -409,13 +419,13 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
     );
 }
 
-/// A working agent is hidden at once and only ended when the offer to undo
-/// has lapsed; undone, it was never touched.
+/// An agent is hidden at once and only ended when the offer to undo has
+/// lapsed; undone, it was never touched. The offer moves no row, and the
+/// collapsed rail has it too.
 #[gpui::test]
-fn archiving_a_session_at_work_can_be_undone(cx: &mut TestAppContext) {
+fn an_archive_can_be_undone(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let mut view = state("a");
-    Arc::make_mut(&mut view.sessions.roster)[1].mode = Some("responding".into());
+    let view = state("a");
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.settings_path = None;
@@ -427,8 +437,10 @@ fn archiving_a_session_at_work_can_be_undone(cx: &mut TestAppContext) {
     let listed = |visual: &VisualTestContext| {
         workspace.read_with(visual, |this, cx| this.visible_sessions(cx))
     };
+    let first = visual.debug_bounds("sidebar-session-0");
     click(&mut visual, "sidebar-archive-1");
     assert_eq!(listed(&visual), [0]);
+    assert_eq!(visual.debug_bounds("sidebar-session-0"), first);
     assert!(archive_effects(&mut commands).is_empty(), "not ended yet");
     click(&mut visual, "archive-undo-button-0");
     assert_eq!(listed(&visual), [0, 1]);
@@ -439,10 +451,13 @@ fn archiving_a_session_at_work_can_be_undone(cx: &mut TestAppContext) {
     assert!(archive_effects(&mut commands).is_empty(), "never ended");
 
     click(&mut visual, "sidebar-archive-1");
-    visual
-        .executor()
-        .advance_clock(std::time::Duration::from_secs(7));
-    visual.run_until_parked();
+    click(&mut visual, "sidebar-toggle");
+    click(&mut visual, "archive-undo-rail");
+    click(&mut visual, "sidebar-toggle");
+    assert_eq!(listed(&visual), [0, 1]);
+
+    click(&mut visual, "sidebar-archive-1");
+    lapse(&mut visual);
     let sent = archive_effects(&mut commands);
     assert!(
         sent.iter().any(

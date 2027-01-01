@@ -54,6 +54,7 @@ mod kept_sessions;
 mod last_chat;
 mod line_comments;
 mod linked_machines;
+mod list_order;
 mod live_rail;
 mod long_chat;
 mod lookout_row;

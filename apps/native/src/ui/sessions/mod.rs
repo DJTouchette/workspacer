@@ -16,6 +16,7 @@ pub(super) mod first_tidy;
 pub(super) mod history;
 pub(super) mod kept;
 pub(super) mod kept_drafts;
+pub(super) mod list_hold;
 pub(super) mod lookout;
 pub(super) mod message_queue;
 pub(super) mod outside;

@@ -1,15 +1,17 @@
 //! Archiving: hides a session (shared through the hub's archive where it has
-//! one, kept on this device where it does not) and ends its live agent. One
-//! that is at work is hidden at once and ended a few seconds later, so a slip
-//! of the mouse can be undone.
+//! one, kept on this device where it does not) and ends its live agent. It is
+//! hidden at once and ended a few seconds later, so a slip of the mouse can be
+//! undone.
 use super::*;
 use wks_native::requests::ContextRequest;
 use wks_native::requests::SessionsRequest;
 
-/// How long the archive of a session at work can be undone.
+/// How long an archive can be undone.
 const UNDO: std::time::Duration = std::time::Duration::from_secs(6);
+/// How many offers show at once, the newest; older ones lapse unseen.
+const OFFERED: usize = 3;
 
-/// A session at work that was archived a moment ago: hidden, not yet ended.
+/// A session that was archived a moment ago: hidden, not yet ended.
 pub(in crate::ui) struct Leaving {
     pub id: String,
     /// What it is called in the offer.
@@ -223,7 +225,7 @@ impl Workspace {
         if self.take_leaving(id) {
             // Restored from History while the offer still stood.
             cx.notify();
-        } else if archiving && self.at_work(id) {
+        } else if archiving && self.view.shell.connected {
             self.archive_soon(id, cx);
         } else {
             self.toggle_archive(id, cx);
@@ -258,15 +260,7 @@ impl Workspace {
         self.view.sessions.roster.iter().find(|s| s.id == id)
     }
 
-    /// A turn is under way or held by a card, or its agents work for it.
-    fn at_work(&self, id: &str) -> bool {
-        self.view.shell.connected
-            && self
-                .listed_session(id)
-                .is_some_and(|session| session.busy() || self.shows_working(session))
-    }
-
-    /// Hide a session at work now; end and archive it unless undone.
+    /// Hide a session now; end and archive it unless undone.
     fn archive_soon(&mut self, id: &str, cx: &mut Context<Self>) {
         let title = self
             .listed_session(id)
@@ -321,26 +315,54 @@ impl Workspace {
         true
     }
 
-    /// The Undo for sessions archived at work, at the top of the list.
+    /// What an offer to undo says.
+    fn leaving_text(&self, leaving: &Leaving) -> String {
+        let ended = self
+            .listed_session(&leaving.id)
+            .is_none_or(Session::stopped);
+        match ended {
+            true => format!("Archiving {}.", leaving.title),
+            false => format!("Archiving {}. Its agent stops.", leaving.title),
+        }
+    }
+
+    /// The Undo in the collapsed rail: for the newest archive.
+    pub(in crate::ui) fn render_archive_undo_rail(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let leaving = self.extras.archive_leaving.last()?;
+        let id = leaving.id.clone();
+        Some(
+            self.icon_button("archive-undo-rail", "Undo archive", IconName::Undo, true)
+                .debug_selector(|| "archive-undo-rail".into())
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.undo_archive(&id, window, cx)),
+                ),
+        )
+    }
+
+    /// The Undo for sessions archived a moment ago, below the list.
     pub(in crate::ui) fn render_archive_undo(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let p = self.palette();
-        self.extras
-            .archive_leaving
+        let leaving = &self.extras.archive_leaving;
+        leaving[leaving.len().saturating_sub(OFFERED)..]
             .iter()
             .enumerate()
             .map(|(ix, leaving)| {
                 let id = leaving.id.clone();
                 chrome::card(p)
                     .debug_selector(move || format!("archive-undo-{ix}"))
+                    .flex_shrink_0()
                     .mx_3()
-                    .mb_2()
+                    .my_1()
                     .px_3()
                     .py_2()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(chrome::notice_line(
-                        format!("Archiving {}. Its agent stops.", leaving.title),
+                        self.leaving_text(leaving),
                         chrome::Tone::Info,
                         p,
                     )))

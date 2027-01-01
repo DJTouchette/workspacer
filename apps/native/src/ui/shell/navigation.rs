@@ -345,6 +345,39 @@ impl Workspace {
             .collect()
     }
 
+    /// Every section with its lineages, whatever the list is filtered to, in
+    /// the order it is drawn.
+    pub(in crate::ui) fn all_sections(
+        &self,
+    ) -> Vec<(
+        wks_native::shell::navigation::SessionSection,
+        Vec<wks_native::shell::navigation::TriageLineage>,
+    )> {
+        let sessions = &self.view.sessions.roster;
+        // The Lookout row stands for the Lookout's own Session: it is not
+        // listed again below it. Only the one the status names (see
+        // `hidden_by_lookout`): old Lookouts and a linked machine's list.
+        let visible: Vec<usize> = self
+            .listable_sessions()
+            .into_iter()
+            .filter(|&ix| !self.view.sessions.hidden_by_lookout(&sessions[ix]))
+            .collect();
+        let empty = wks_native::sessions::sets::TriageSet::default();
+        let triage = self.view.sessions.triage_set().unwrap_or(&empty);
+        let now = wks_native::conversation::timing::now_ms();
+        let mut sections = wks_native::shell::navigation::triage_sections(
+            sessions,
+            &visible,
+            |ix| self.sidebar_unseen(ix),
+            triage,
+            now,
+        );
+        if let Some(hold) = &self.triage.hold {
+            hold.keep(sessions, &mut sections);
+        }
+        sections
+    }
+
     /// The sidebar's sections as drawn: each with its full count and the
     /// rows shown.
     pub(in crate::ui) fn listed_sections(
@@ -376,8 +409,7 @@ impl Workspace {
         if self.archive_loading() {
             return Vec::new();
         }
-        let visible = self.listable_sessions();
-        let mut kept = self.filtered_sessions(&visible, cx);
+        let mut kept = self.filtered_sessions(&self.listable_sessions(), cx);
         if only.is_some() {
             kept = wks_native::shell::navigation::lineage_filter(
                 &self.view.sessions.roster,
@@ -389,23 +421,7 @@ impl Workspace {
         let searching = !self.search.read(cx).value().trim().is_empty();
         let kept = |ix: &usize| kept.binary_search(ix).is_ok();
         let sessions = &self.view.sessions.roster;
-        // The Lookout row stands for the Lookout's own Session: it is not
-        // listed again below it. Only the one the status names (see
-        // `hidden_by_lookout`): old Lookouts and a linked machine's list.
-        let visible: Vec<usize> = visible
-            .into_iter()
-            .filter(|&ix| !self.view.sessions.hidden_by_lookout(&sessions[ix]))
-            .collect();
-        let empty = wks_native::sessions::sets::TriageSet::default();
-        let triage = self.view.sessions.triage_set().unwrap_or(&empty);
-        let now = wks_native::conversation::timing::now_ms();
-        let sections = wks_native::shell::navigation::triage_sections(
-            sessions,
-            &visible,
-            |ix| self.sidebar_unseen(ix),
-            triage,
-            now,
-        );
+        let sections = self.all_sections();
         // The open session's lineage is always listed, even in a collapsed
         // Later/Done section or past Done's page, so its highlight, ↑/↓ and
         // reveal never lose it.

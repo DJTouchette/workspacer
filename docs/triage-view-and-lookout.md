@@ -54,6 +54,12 @@ not move a row, and neither does opening it. A session from an engine that does
 not say is placed by its last turn's end, else its last activity at rest, and
 by when it was made while a turn runs (kernel `list::event_at`).
 
+In native the order of this section also holds while the pointer is over the
+list, so no click lands on a row that has just moved under it: marks and words
+change in place, and a new lineage waits below the others. The list sorts
+itself again once the pointer leaves it, lies still for 10 to 20 seconds, or
+a key is pressed.
+
 **Marks replace the state headings** (kernel `mark::Mark`, `mark` on a
 `sidebar.get` row), one per row, at its left edge:
 
