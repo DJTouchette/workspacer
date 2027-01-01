@@ -328,13 +328,13 @@ impl Fleet {
     fn start(
         &mut self,
         wanted: bool,
-        aside: &BTreeSet<String>,
+        followed: &BTreeSet<String>,
     ) -> Vec<(String, BTreeMap<String, String>)> {
         let hosts = &self.hosts;
         self.reads
             .iter_mut()
             .filter(|(name, read)| {
-                let needed = wanted || read.asked || aside.contains(*name);
+                let needed = wanted || read.asked || followed.contains(*name);
                 read.due && !read.running && needed && reachable(hosts, name)
             })
             .map(|(name, read)| {
@@ -722,6 +722,7 @@ impl Sidebar {
                 .unwrap_or_default()
         };
         if let Some(row) = host.and_then(|host| Self::triage_row(host, row)) {
+            self.seen.observe(&row);
             self.triage.observe(&row);
         }
         if !lifted.is_empty()
@@ -759,16 +760,33 @@ impl Sidebar {
                 .filter_map(|row| Self::triage_row(host, row))
                 .collect()
         };
+        // What events said since is newer, and was told then.
+        let newer: BTreeSet<_> = since.iter().filter_map(session_seen::row_id).collect();
+        let (rows, since) = (told(&listed.rows), told(&since));
+        for row in &rows {
+            let id = session_seen::row_id(row).and_then(super::linked_session);
+            if id.is_some_and(|(_, id)| !newer.contains(id)) {
+                self.seen.observe(row);
+            }
+        }
         self.triage.read(&session_triage::PeerFleet {
             peer: host,
-            rows: told(&listed.rows),
+            rows,
             same: listed
                 .same
                 .iter()
                 .map(|id| session_key(Some(host), id))
                 .collect(),
-            since: told(&since),
+            since,
         });
+    }
+
+    /// The linked machines this hub follows whether or not anybody looks: what
+    /// is set aside there can come back, and what works there can finish.
+    fn peers_followed(&self) -> BTreeSet<String> {
+        let mut names = self.triage.peers_set_aside();
+        names.extend(self.seen.peers_working());
+        names
     }
 
     /// Start the reads that are due and that somebody needs. The machines
@@ -786,8 +804,8 @@ impl Sidebar {
             }
         }
         let wanted = self.wanted();
-        let aside = self.triage.peers_set_aside();
-        let reads = self.fleet.lock().unwrap().start(wanted, &aside);
+        let followed = self.peers_followed();
+        let reads = self.fleet.lock().unwrap().start(wanted, &followed);
         for (name, known) in reads {
             let (client, answers) = (client.clone(), answers.clone());
             tokio::spawn(async move {
@@ -854,9 +872,9 @@ impl Sidebar {
                 _ = reseed.tick() => {
                     let Some(sidebar) = sidebar.upgrade() else { return Ok(()) };
                     let wanted = sidebar.wanted();
-                    let aside = sidebar.triage.peers_set_aside();
+                    let followed = sidebar.peers_followed();
                     let mut fleet = sidebar.fleet.lock().unwrap();
-                    fleet.unanswered_due(&aside);
+                    fleet.unanswered_due(&followed);
                     if wanted {
                         fleet.hosts_due = true;
                         fleet.older_due(Duration::ZERO);

@@ -716,31 +716,29 @@ impl SessionOpen {
 
     /// Fold one observed session row in. Returns whether the set changed.
     pub fn observe(&self, row: &Value, shells: &BTreeSet<String>) -> bool {
-        self.observe_from(row, shells, None)
+        self.observe_from(row, shells, false)
     }
 
-    /// [`Self::observe`] for a row the hub of `peer` republished: its bare id
-    /// is not this hub's session. Its finished turns are marked under
-    /// `hub:<peer>/<id>`, and triage, which the sidebar feeds such rows, does
-    /// not see it.
-    pub fn observe_from(&self, row: &Value, shells: &BTreeSet<String>, peer: Option<&str>) -> bool {
+    /// [`Self::observe`] for a row a Peer's hub republished (`peer`): its
+    /// bare id is not this hub's session, so neither the unseen marks nor
+    /// triage see it: the sidebar tells them, under the key it lists it by.
+    pub fn observe_from(&self, row: &Value, shells: &BTreeSet<String>, peer: bool) -> bool {
         if !shells.contains(row_id(row).unwrap_or("")) {
             let unseen = self.unseen.lock().unwrap().clone();
-            if let Some(unseen) = unseen {
-                match peer {
-                    Some(host) => unseen.observe_linked(host, row),
-                    None => unseen.observe(row),
-                };
+            if let Some(unseen) = unseen
+                && !peer
+            {
+                unseen.observe(row);
             }
             let triage = self.triage.lock().unwrap().clone();
             if let Some(triage) = &triage
-                && peer.is_none()
+                && !peer
             {
                 triage.observe(row);
             }
             let lookout = self.lookout.lock().unwrap().clone();
             if let Some(lookout) = lookout
-                && peer.is_none()
+                && !peer
                 && let Some(id) = row_id(row)
             {
                 // The lineage root as triage knows it (it just recorded
@@ -940,8 +938,8 @@ impl SessionOpen {
                             let shells = shells();
                             // A Peer's republished row; not a paired worker's
                             // proxy, which is this hub's own child session.
-                            let peer = Some(event.hub).filter(|hub| !hub.is_empty() && hub != PAIRED_HUB);
-                            tokio::task::spawn_blocking(move || open.observe_from(&row, &shells, peer.as_deref())).await?;
+                            let peer = !event.hub.is_empty() && event.hub != PAIRED_HUB;
+                            tokio::task::spawn_blocking(move || open.observe_from(&row, &shells, peer)).await?;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {

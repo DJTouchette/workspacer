@@ -928,7 +928,6 @@ mod tests {
                 methods::SESSION_ARCHIVE_SET,
                 json!({"sessionId":"hub:box/s","archived":true}),
             ),
-            (methods::SESSION_SEEN_MARK, json!({"sessionId":"hub:box/s"})),
             (methods::UI_HTML_CARD_DIFF, json!({"ownerId":"hub:box/s"})),
             (
                 methods::LAUNCH_SPAWN,
