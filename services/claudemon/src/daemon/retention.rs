@@ -128,10 +128,7 @@ pub(super) fn may_go(
 }
 
 /// Whether messages wait for the agent of `id` to be started again.
-fn has_queue(id: &str) -> bool {
-    let Some(home) = crate::harness_bin::home_dir() else {
-        return true;
-    };
+fn has_queue(home: &Path, id: &str) -> bool {
     ["acp-sessions", "antigravity-sessions"].iter().any(|dir| {
         let file = home
             .join(".workspacer")
@@ -242,7 +239,7 @@ impl Retention {
             // Then the chat is older than what was said last.
             || matches!(self.conv.import_note(id), Some(ImportNote::Failed(_)))
             || self.conv.is_part(id)
-            || has_queue(id)
+            || crate::harness_bin::home_dir().is_none_or(|home| has_queue(&home, id))
     }
 
     /// Whether `policy` still holds: every chat is asked about anew.
@@ -920,3 +917,6 @@ pub(super) async fn post_import(
         Err(refused) => refused,
     }
 }
+
+#[cfg(test)]
+mod tests;

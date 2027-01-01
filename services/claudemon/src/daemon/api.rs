@@ -304,7 +304,13 @@ pub(super) async fn forget(
     db: Db,
     id: String,
 ) -> StatusCode {
-    let done = forget_session(State(store), State(conv), State(db), axum::extract::Path(id)).await;
+    let done = forget_session(
+        State(store),
+        State(conv),
+        State(db),
+        axum::extract::Path(id),
+    )
+    .await;
     done.into_response().status()
 }
 

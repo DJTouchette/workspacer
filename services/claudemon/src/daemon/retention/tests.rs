@@ -1,0 +1,534 @@
+//! On real stores, with the clock that the chats are older than set back in
+//! the file.
+
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use rusqlite::{params, Connection};
+
+use super::*;
+use crate::daemon::api::ApiState;
+use crate::session::conversation::retention::Host;
+use crate::session::conversation::ConversationItem;
+use crate::session::{Provider, SessionState};
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const LONG: Duration = Duration::from_secs(20);
+const OUTPUT: &str = "what the tool put out";
+
+struct Engine {
+    me: Retention,
+    dir: tempfile::TempDir,
+}
+
+fn item(value: Value) -> ConversationItem {
+    serde_json::from_value(value).unwrap()
+}
+
+fn said(n: usize, id: &str) -> Vec<ConversationItem> {
+    let call = format!("call-{n}");
+    vec![
+        item(json!({"kind": "user_message", "text": format!("question {n} of {id}")})),
+        item(json!({"kind": "tool_use", "name": "Bash", "id": call,
+            "input": {"command": "ls", "script": "x".repeat(5000)}})),
+        item(
+            json!({"kind": "tool_result", "tool_use_id": call, "content": OUTPUT.repeat(500), "is_error": false}),
+        ),
+        item(
+            json!({"kind": "tool_use", "name": "mcp__workspacer__publish_board",
+            "id": format!("b{call}"), "input": {"html": "b".repeat(5000)}}),
+        ),
+        item(
+            json!({"kind": "tool_result", "tool_use_id": format!("b{call}"),
+            "content": format!("board {}", "b".repeat(5000)), "is_error": false}),
+        ),
+        item(json!({"kind": "assistant_text", "text": format!("answer {n} of {id}")})),
+    ]
+}
+
+impl Engine {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        Self {
+            me: open(dir.path()),
+            dir,
+        }
+    }
+
+    /// The same files, in another engine.
+    fn again(self) -> Self {
+        self.me.conv.close_chats(false, LONG);
+        Self {
+            me: open(self.dir.path()),
+            dir: self.dir,
+        }
+    }
+
+    fn sql(&self, of: &str) -> Connection {
+        let conn = Connection::open(self.dir.path().join(of)).unwrap();
+        conn.busy_timeout(LONG).unwrap();
+        conn
+    }
+
+    /// A session of `days` ago that stopped.
+    fn chat(&self, id: &str, provider: Provider, days: i64) {
+        let me = &self.me;
+        let mut row = SessionState::new(id.into(), Some("/work".into()));
+        row.mode = SessionMode::Stopped;
+        row.provider = provider;
+        row.thread_name = Some(format!("title of {id}"));
+        let facts = crate::store::history::HistoryFacts::from_state(&row);
+        me.db.record_history(&[(facts, true)]).unwrap();
+        let chat = me.conv.load_chat(id);
+        let provider = row.provider.to_string();
+        me.conv.open_chat(id, &provider, Some("/work"), chat);
+        for n in 1..=3 {
+            me.conv.push(id, said(n, id));
+        }
+        assert!(me.conv.flush_chats(LONG));
+        me.conv.forget(id);
+        self.set_back(id, days);
+    }
+
+    fn set_back(&self, id: &str, days: i64) {
+        let at = now_ms() - days * DAY_MS;
+        (self.sql("chats.db"))
+            .execute(
+                "UPDATE chats SET created_at = ?2, updated_at = ?2 WHERE session_id = ?1",
+                params![id, at],
+            )
+            .unwrap();
+        (self.sql("state.db"))
+            .execute(
+                "UPDATE sessions SET created_at = ?2, last_event_at = ?2 WHERE id = ?1",
+                params![id, at / 1000],
+            )
+            .unwrap();
+    }
+
+    fn text(&self, id: &str) -> String {
+        let of = "SELECT group_concat(body, char(10)) FROM items i JOIN chats c ON c.rowid = i.chat
+                   WHERE c.session_id = ?1";
+        (self.sql("chats.db"))
+            .query_row(of, [id], |r| r.get::<_, Option<String>>(0))
+            .unwrap()
+            .unwrap_or_default()
+    }
+
+    fn saved(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .me
+            .conv
+            .looker()
+            .unwrap()
+            .ages()
+            .unwrap()
+            .into_iter()
+            .map(|age| age.session_id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn agree(&self, policy: Policy) {
+        let response = post_agree(State(self.me.clone()), Json(policy)).await;
+        assert!(response.status().is_success());
+    }
+
+    async fn is_done(&self) {
+        let deadline = Instant::now() + LONG;
+        while self.me.conv.keeper().asked.load(Ordering::Relaxed) {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn backed_up(&self, folder: &Path) -> LastBackup {
+        let folder = folder.to_owned();
+        let response = post_backup(State(self.me.clone()), Json(BackupInto { folder })).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        self.is_done().await;
+        self.me.conv.keeper().told().last_backup.clone().unwrap()
+    }
+
+    async fn imported(&self, path: &str) -> LastImport {
+        let path = path.into();
+        let response = post_import(State(self.me.clone()), Json(ImportFrom { path })).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        self.is_done().await;
+        self.me.conv.keeper().told().last_import.clone().unwrap()
+    }
+}
+
+fn open(dir: &Path) -> Retention {
+    let db_path = dir.join("state.db");
+    let state = ApiState {
+        store: SessionStore::new(),
+        db: Db::open(&db_path).unwrap(),
+        conv: ConversationStore::new(),
+    };
+    state.db.finish_deletes().unwrap();
+    let chats = crate::store::chats::beside(&db_path);
+    state.conv.save_chats_in(&chats, &state.db);
+    state.conv.restore_reactions(state.db.reactions());
+    Retention::from_ref(&state)
+}
+
+fn keep(days: u32) -> Policy {
+    Policy {
+        keep_days: Some(days),
+        tool_output_days: None,
+        backup_to: None,
+    }
+}
+
+const PROVIDERS: [Provider; 5] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::OpenCode,
+    Provider::Pi,
+    Provider::Copilot,
+];
+
+#[tokio::test]
+async fn old_chats_of_every_provider_go_as_from_history_and_no_other() {
+    let engine = Engine::new();
+    for (n, provider) in PROVIDERS.into_iter().enumerate() {
+        engine.chat(&format!("old-{n}"), provider.clone(), 40);
+        engine.chat(&format!("young-{n}"), provider, 10);
+    }
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved().len(), 10, "nobody chose a number");
+    let counts = engine.me.preview(&keep(30)).await.unwrap();
+    assert_eq!(counts, json!({"chats": 5, "tool_outputs": 0, "saved": 10}));
+    engine.agree(keep(30)).await;
+    assert!(engine.me.pass(false).await.unwrap());
+    let young: Vec<String> = (0..5).map(|n| format!("young-{n}")).collect();
+    assert_eq!(engine.saved(), young);
+    for n in 0..5 {
+        assert!(engine
+            .me
+            .db
+            .history_row(&format!("old-{n}"))
+            .unwrap()
+            .is_none());
+    }
+    let told = engine.me.status().await;
+    assert_eq!(told["last"]["chats"], 5, "{told}");
+    let engine = engine.again();
+    assert_eq!(engine.saved(), young);
+}
+
+#[tokio::test]
+async fn whoever_is_used_stays() {
+    let engine = Engine::new();
+    let ids = ["resting", "touched", "logged", "failed", "free", "new"];
+    for id in ids {
+        engine.chat(id, Provider::OpenCode, if id == "new" { 1 } else { 99 });
+    }
+    let me = &engine.me;
+    engine
+        .sql("state.db")
+        .execute(
+            "UPDATE sessions SET stop_reason = 'idle' WHERE id = 'resting'",
+            [],
+        )
+        .unwrap();
+    me.conv.keeper().touch("touched");
+    let chat = me.conv.load_chat("logged");
+    me.conv.open_chat("logged", "opencode", Some("/work"), chat);
+    me.conv
+        .note_import("failed", Some(ImportNote::Failed("unreadable".into())));
+    engine.agree(keep(30)).await;
+    assert!(me.pass(true).await.unwrap());
+    let left = ["failed", "logged", "new", "resting", "touched"];
+    assert_eq!(engine.saved(), left);
+}
+
+/// A hub that has the settings.
+#[derive(Default)]
+struct Hub {
+    wish: Mutex<Option<Policy>>,
+    wanted: Mutex<Option<HashSet<String>>>,
+    me: Mutex<Option<Retention>>,
+    asked: Mutex<Vec<String>>,
+    /// Somebody opens the chat right before it is deleted.
+    opens: bool,
+}
+
+impl Host for Hub {
+    fn wish(&self) -> Result<Policy, String> {
+        (self.wish.lock().unwrap().clone()).ok_or_else(|| "the settings cannot be read".into())
+    }
+
+    fn wanted(&self) -> BoxFuture<'_, Result<HashSet<String>>> {
+        let wanted = self.wanted.lock().unwrap().clone();
+        Box::pin(async move { wanted.context("the sidebar is not there") })
+    }
+
+    fn delete<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<bool>> {
+        self.asked.lock().unwrap().push(session.into());
+        let me = self.me.lock().unwrap().clone().unwrap();
+        if self.opens {
+            me.conv.keeper().touch(session);
+        }
+        Box::pin(async move { me.forget(session).await })
+    }
+}
+
+fn hosted(engine: &Engine, hub: Hub) -> Arc<Hub> {
+    let hub = Arc::new(hub);
+    *hub.me.lock().unwrap() = Some(engine.me.clone());
+    let keeper = engine.me.conv.keeper();
+    keeper.set_up(engine.dir.path().join("agent-shims"), true);
+    keeper.set_host(hub.clone());
+    hub
+}
+
+#[tokio::test]
+async fn nothing_goes_when_the_settings_or_who_is_wanted_cannot_be_known() {
+    let engine = Engine::new();
+    engine.chat("old", Provider::Codex, 99);
+    engine.chat("open", Provider::Codex, 99);
+    engine.chat("young", Provider::Codex, 9);
+    engine.agree(keep(30)).await;
+    engine.me.conv.keeper().set_up("/nowhere".into(), true);
+    let why = engine.me.pass(true).await.unwrap_err();
+    assert!(why.to_string().contains("still starting"), "{why}");
+    let hub = hosted(&engine, Hub::default());
+    let why = engine.me.pass(true).await.unwrap_err();
+    assert!(why.to_string().contains("cannot be read"), "{why}");
+    *hub.wish.lock().unwrap() = Some(keep(30));
+    let why = engine.me.pass(true).await.unwrap_err();
+    assert!(format!("{why:#}").contains("sidebar"), "{why}");
+    assert_eq!(engine.saved().len(), 3);
+    *hub.wanted.lock().unwrap() = Some(HashSet::from(["open".into()]));
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved(), ["open", "young"]);
+    assert_eq!(*hub.asked.lock().unwrap(), ["old"]);
+}
+
+#[tokio::test]
+async fn an_edited_file_deletes_nothing_by_itself() {
+    let engine = Engine::new();
+    engine.chat("old", Provider::Pi, 99);
+    engine.chat("young", Provider::Pi, 1);
+    let hub = hosted(&engine, Hub::default());
+    *hub.wanted.lock().unwrap() = Some(HashSet::new());
+    *hub.wish.lock().unwrap() = Some(keep(2));
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved().len(), 2);
+    let status = engine.me.status().await;
+    assert_eq!(status["unconfirmed"], true);
+    assert!(status["policy"]["keep_days"].is_null(), "{status}");
+    engine.agree(keep(2)).await;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved(), ["young"]);
+    assert_eq!(engine.me.status().await["unconfirmed"], false);
+}
+
+#[tokio::test]
+async fn a_chat_that_is_opened_while_it_is_deleted_stays() {
+    let engine = Engine::new();
+    engine.chat("old", Provider::Copilot, 99);
+    engine.chat("young", Provider::Copilot, 1);
+    let hub = Hub {
+        opens: true,
+        ..Hub::default()
+    };
+    let hub = hosted(&engine, hub);
+    *hub.wanted.lock().unwrap() = Some(HashSet::new());
+    *hub.wish.lock().unwrap() = Some(keep(30));
+    engine.agree(keep(30)).await;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(*hub.asked.lock().unwrap(), ["old"]);
+    assert_eq!(engine.saved(), ["old", "young"]);
+    assert!(engine.text("old").contains(OUTPUT));
+}
+
+#[tokio::test]
+async fn tool_output_goes_what_was_said_and_cards_stay_and_it_does_not_come_back() {
+    let engine = Engine::new();
+    for (n, provider) in PROVIDERS.into_iter().enumerate() {
+        engine.chat(&format!("s{n}"), provider, 100);
+    }
+    engine.chat("young", Provider::Claude, 10);
+    let trim = Policy {
+        tool_output_days: Some(90),
+        ..Policy::default()
+    };
+    engine.agree(trim).await;
+    assert!(engine.me.pass(true).await.unwrap());
+    for n in 0..5 {
+        let text = engine.text(&format!("s{n}"));
+        assert!(
+            !text.contains(OUTPUT) && !text.contains(&"x".repeat(1000)),
+            "{text}"
+        );
+        for kept in [
+            "question 3 of",
+            "answer 3 of",
+            "\"ls\"",
+            "removed",
+            &"b".repeat(5000),
+        ] {
+            assert!(text.contains(kept), "{kept}");
+        }
+    }
+    assert!(engine.text("young").contains(OUTPUT));
+    let before = engine.text("s0");
+    assert_eq!(engine.me.status().await["last"]["tool_outputs"], 5);
+    // Another look finds nothing to do, and another engine no more than that.
+    engine.me.conv.keeper().told().last = None;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.me.status().await["last"], Value::Null);
+    let engine = engine.again();
+    assert_eq!(engine.text("s0"), before);
+    // The disk does not have it either.
+    engine.me.conv.close_chats(false, LONG);
+    for file in ["chats.db", "chats.db-wal"] {
+        let bytes = std::fs::read(engine.dir.path().join(file)).unwrap_or_default();
+        let count = |needle: &[u8]| {
+            bytes
+                .windows(needle.len())
+                .filter(|at| *at == needle)
+                .count()
+        };
+        assert!(count(OUTPUT.as_bytes()) <= 3 * 500, "only the young chat's");
+    }
+}
+
+#[tokio::test]
+async fn a_backup_brings_every_chat_back_once() {
+    let engine = Engine::new();
+    for (n, provider) in PROVIDERS.into_iter().enumerate() {
+        engine.chat(&format!("s{n}"), provider, 40);
+    }
+    // Something only a later version knows.
+    engine
+        .sql("chats.db")
+        .execute("UPDATE items SET kind = 'from_the_future' WHERE id = 1", [])
+        .unwrap();
+    let engine = engine.again();
+    let texts: Vec<String> = (0..5).map(|n| engine.text(&format!("s{n}"))).collect();
+    let folder = tempfile::tempdir().unwrap();
+    let made = engine.backed_up(folder.path()).await;
+    assert_eq!((made.chats, made.problem), (5, None));
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+
+    let found = engine.imported(&made.path).await;
+    assert_eq!(
+        (found.added, found.there, found.failed),
+        (0, 5, 0),
+        "{found:?}"
+    );
+    for id in ["s1", "s3"] {
+        assert!(engine.me.forget(id).await.unwrap());
+    }
+    let found = engine.imported(&made.path).await;
+    assert_eq!(
+        (found.added, found.there, found.failed),
+        (2, 3, 0),
+        "{found:?}"
+    );
+    let same = |engine: &Engine| {
+        for (n, text) in texts.iter().enumerate() {
+            assert_eq!(engine.text(&format!("s{n}")), *text, "s{n}");
+        }
+        let row = engine.me.db.history_row("s1").unwrap().unwrap();
+        assert_eq!(row.title.as_deref(), Some("title of s1"));
+    };
+    same(&engine);
+    // They are not the ones that were deleted, and as old as their return.
+    let engine = engine.again();
+    same(&engine);
+    engine.agree(keep(30)).await;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved(), ["s1", "s3"]);
+
+    // On another computer.
+    let other = Engine::new();
+    let found = other.imported(&made.path).await;
+    assert_eq!((found.added, found.failed), (5, 0), "{found:?}");
+    same(&other);
+    // What is no backup changes nothing.
+    let odd = folder.path().join("odd.db");
+    std::fs::write(&odd, "hello").unwrap();
+    let found = other.imported(&odd.display().to_string()).await;
+    assert!(found.problem.is_some());
+    let mut cut = std::fs::read(&made.path).unwrap();
+    cut.truncate(cut.len() / 2);
+    std::fs::write(&odd, cut).unwrap();
+    let found = Engine::new().imported(&odd.display().to_string()).await;
+    assert!(found.problem.is_some() && found.added == 0, "{found:?}");
+}
+
+#[tokio::test]
+async fn no_chat_expires_without_the_backup_the_user_wants() {
+    let engine = Engine::new();
+    for n in 0..4 {
+        engine.chat(&format!("old-{n}"), Provider::Codex, 99);
+    }
+    engine.chat("young", Provider::Codex, 1);
+    let folder = tempfile::tempdir().unwrap();
+    let gone = folder.path().join("gone");
+    let with = |folder: &Path| Policy {
+        backup_to: Some(folder.to_owned()),
+        ..keep(30)
+    };
+    engine.agree(with(&gone)).await;
+    let why = engine.me.pass(true).await.unwrap_err();
+    assert!(format!("{why:#}").contains("is not there"), "{why:#}");
+    assert_eq!(engine.saved().len(), 5);
+    assert!(engine.me.status().await["last_backup"]["problem"].is_string());
+    std::fs::create_dir(&gone).unwrap();
+    engine.agree(with(&gone)).await;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert_eq!(engine.saved(), ["young"]);
+    let made = engine.me.conv.keeper().told().last_backup.clone().unwrap();
+    assert_eq!((made.chats, made.problem), (4, None));
+    assert_eq!(engine.imported(&made.path).await.added, 4);
+}
+
+#[tokio::test]
+async fn a_file_from_a_killed_engine_is_removed_and_nothing_else() {
+    let engine = Engine::new();
+    engine.chat("s", Provider::Codex, 1);
+    let folder = tempfile::tempdir().unwrap();
+    let left = folder.path().join("a.db.partial");
+    std::fs::write(&left, "half").unwrap();
+    std::fs::write(folder.path().join("mine.partial"), "mine").unwrap();
+    let note = left.display().to_string();
+    engine
+        .me
+        .conv
+        .set_retention_setting(PARTIAL, Some(&note))
+        .unwrap();
+    engine.me.drop_partial().unwrap();
+    assert!(!left.exists() && folder.path().join("mine.partial").exists());
+    let other = folder.path().join("other.db");
+    std::fs::write(&other, "a whole one").unwrap();
+    let note = other.display().to_string();
+    (engine.me.conv)
+        .set_retention_setting(PARTIAL, Some(&note))
+        .unwrap();
+    engine.me.drop_partial().unwrap();
+    assert!(other.exists());
+}
+
+#[test]
+fn messages_that_wait_for_an_agent_are_seen() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".workspacer/acp-sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, record) in [
+        ("waits", r#"{"queue":{"sent":1,"waiting":["hello"]}}"#),
+        ("free", r#"{"acp_session_id":"a"}"#),
+        ("cut", r#"{"acp_ses"#),
+    ] {
+        std::fs::write(dir.join(format!("{id}.json")), record).unwrap();
+    }
+    let has = |id| has_queue(home.path(), id);
+    assert!(has("waits") && has("cut"));
+    assert!(!has("free") && !has("other"));
+}
