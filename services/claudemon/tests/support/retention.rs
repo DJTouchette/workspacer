@@ -159,6 +159,8 @@ async fn old_output_stays_away(agent: Agent) {
     } else {
         engine.stop().await;
     }
+    // What is left of it stays from now on.
+    engine.keep(None, None, None).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     engine.kill();
     assert!(!has_output(home, 1) && has_output(home, 2));
