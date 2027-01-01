@@ -942,7 +942,9 @@ async fn follow_terminal(
         Some(path) => Some(path),
         None => {
             // Nothing was said yet.
-            drop(replayed.take());
+            if let Some(replayed) = replayed.take() {
+                let _ = replayed.send(());
+            }
             discover_rollout(store, session_id, cwd, since).await
         }
     };
@@ -1057,7 +1059,9 @@ async fn tail(
         following = Some(now);
         if !behind {
             history.take();
-            drop(replayed.take());
+            if let Some(replayed) = replayed.take() {
+                let _ = replayed.send(());
+            }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
     }
