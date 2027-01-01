@@ -224,7 +224,7 @@ async fn codex_sessions_are_told_of_though_their_prompts_were_not_counted() {
         let mut session = SessionState::new(id.clone(), Some("/work".into()));
         session.provider = Provider::Codex;
         session.mode = SessionMode::Stopped;
-        session.last_turn = (n == 3).then(|| TurnEnd {
+        session.last_turn = (n == 3).then_some(TurnEnd {
             outcome: TurnOutcome::Finished,
             reply: None,
             reason: None,
