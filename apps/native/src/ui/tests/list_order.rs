@@ -249,3 +249,34 @@ fn a_chat_opened_by_key_is_scrolled_to(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert!(in_view(&visual, 40), "the next that waits");
 }
+
+/// One in a closed Later is listed once it is the open one, and scrolled to.
+#[gpui::test]
+fn a_chat_opened_from_a_closed_section_is_scrolled_to(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(60);
+    view.sessions
+        .set_triage(Some(wks_native::sessions::sets::TriageSet {
+            version: 1,
+            later: [("s40".into(), Default::default())].into(),
+            ..Default::default()
+        }));
+    show(&workspace, &mut visual, &view);
+    assert!(!listed(&workspace, &visual).contains(&"s40".to_owned()));
+    visual.simulate_keystrokes("ctrl-k");
+    visual.simulate_input("Chat 40");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, cx| {
+        let at = this.sidebar_rows(cx).iter().position(|row| {
+            matches!(
+                row,
+                sessions::sidebar::SidebarRow::Session { index: 40, .. }
+            )
+        });
+        let row = this.sidebar_list.bounds_for_item(at.unwrap());
+        let list = this.sidebar_list.viewport_bounds();
+        assert!(row.is_some_and(|row| row.bottom() <= list.bottom()));
+    });
+}

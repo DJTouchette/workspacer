@@ -580,8 +580,9 @@ impl Workspace {
             self.triage.mark = None;
         }
         self.show_screen(Screen::Conversation, window, cx);
+        self.go_to_session(id.clone(), window, cx);
+        // Once it is the open one: a closed Later or Done lists that.
         self.reveal_listed(id.as_str(), cx);
-        self.go_to_session(id, window, cx);
         true
     }
 

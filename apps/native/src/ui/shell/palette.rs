@@ -1464,8 +1464,9 @@ impl Workspace {
             OmniAction::NewSessionInProject(path) => self.new_agent_in_project(path, window, cx),
             OmniAction::SelectSession(id) => {
                 self.show_screen(Screen::Conversation, window, cx);
+                self.go_to_session(id.clone(), window, cx);
+                // Once it is the open one: a closed Later or Done lists that.
                 self.reveal_listed(id.as_str(), cx);
-                self.go_to_session(id, window, cx);
                 self.with_chat_in_use(window, cx, |chat, window, cx| {
                     chat.composer
                         .update(cx, |input, cx| input.focus(window, cx))
