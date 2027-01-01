@@ -77,3 +77,11 @@ Only (1) regressions against c27 and (2) history lost or given to the wrong sess
 
 - 3 rounds: what was left is `upgrade.py pty` (session dd; `cleared_close.py` is the short form) and `error_twice.py once branch`. `many_rewinds.py`: right, but slow.
 - Walks, seeds 3000-3079 and 3100-3139: 113 of 120 held. The other 7 were the script's own (w3004, w3035, w3109, w3129, w3134), a told refusal (w3020, `fork_gone.py`) and a fork of a conversation that an older version had not got to run (w3033); replayed with the corrected script they hold.
+
+## p7 (9928bfad6), without what needs an older engine
+
+- Nothing of groups 1 and 2. Walks with "none", seeds 4000-4079: 80 of 80 held. `error_twice.py` in six forms: 24 of 24. `errors_row.py` (new: two or three errors in one turn, equal or not, with kills, /branch, /compact, /clear, resumes): all held once its model was right.
+- `many_rewinds.py`: right, and as quick as p3.
+- `amend_fuzz.py`, seeds 800-839, 900-929 and 1000-1029, `--no twice`: 98 of 100 held. 806 and 903: results that stand in a /branch stay although that branch was rewound (later).
+- Later, c27 too: a /compact that fails with an API error leaves a terminal at "responding", and messages wait.
+- 3 rounds of `repro.txt` and `more.txt` without the lines that need an older engine: 109 of 117 without a FAIL, the other 8 are known lines.

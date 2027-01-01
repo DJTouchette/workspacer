@@ -130,7 +130,7 @@ def tell(t):
 
 later = []                                                         # imports that were whole, but not in the order of time
 OPS = ['turn', 'turn', 'say', 'reply', 'call.1', 'call.2', 'call.3', 'result.0', 'result.0', 'result.1', 'result.2', 'again.row', 'again.new', 'error', 'error', 'rewind.1', 'rewind.1', 'rewind.2', 'rewind.9'] + ['clear', 'go.0', 'go.1', 'go.2', 'fork', 'compact'] * (not A.plain)
-# --no late: nothing is said between a call and its result; errs: no second error in one turn; silent: something is said in each /branch; twice: no result comes twice; copied: no message is taken back that a /branch copied; wild: what Claude would not write, too
+# --no late: nothing is said between a call and its result; errs: no second error in one turn; silent: something is said in each /branch; twice: no result comes twice; copied: no message is taken back that a /branch copied; wild: takes the filter away, so also what Claude would never write: a failure there is no finding by itself
 
 
 def fits(t, a):

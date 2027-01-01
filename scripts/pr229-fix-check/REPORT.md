@@ -157,3 +157,47 @@ Checked: `af91f7157`. Every script was first shown to fail on `d2050ec75`, which
 - `/resume` into another Workspacer session; account moves; R10 and R11.
 - Taking back a turn in the app, as Claude offers only "undo files" there.
 - macOS, Windows, release builds, real accounts and models, CI.
+
+## Part 3: the fixes of these findings
+
+Checked: `7a6f29bd3` and `10068077d` (Claude), `b00f8cf28` (Codex), `9928bfad6` (both), with the same agents and rules. The scope was narrowed meanwhile: see SCOPE.md.
+
+**Verdict: every finding of parts 1 and 2 that is in the scope is fixed on `9928bfad6`, but it is not ready yet. Two things are to come in one more commit: S-A, which deletes saved history, and a simpler rule for sessions that an older engine cleared.**
+
+### Fixed
+
+| | On | Runs |
+|---|---|---|
+| P1 to P5, P7 to P11, C1 to C3, and the smaller ones of parts 1 and 2 | `b00f8cf28` | `recheck.sh`, 3 rounds: 162 of 162 |
+| P6 | `b00f8cf28` | 1 of 1, 20,806 items, 367 MB |
+| B1 to B4 | `9928bfad6` | held, `branch_rewind.py` but for the order of an import (a written limit) |
+| H3 to H6, B5 | | those parts are taken out again; B5 and words in two sessions are written limits, as main has both |
+| An error doubled by `/branch`, slow imports with rewinds | `9928bfad6` | 24 of 24; 200 rewinds 0.6 s (10068077d 22 s, main 0.5 s) |
+
+### Open
+
+**S-A. A missing middle rollout deletes all older history of a Codex chat, for good.** `settle/middle_gone.py off [stream|pty]`
+- Steps: Q1 to Q3; go back before Q3; Q4, Q5; go back before Q5; Q6; `kill -9` the engine, Codex ends the turn and dies too; the second of the three files is away; start and open the chat.
+- Happened: Q4, Q6. Should be: Q1, Q2, Q4, Q6. It stays so when the file is back.
+- 4 of 4 on `b00f8cf28`. `cb1d564` right (2 of 2). Main shows Q1, Q2, Q3 (1 of 1).
+- Cause (read): `chain` (session/conversation/codex_file.rs:617-640) stops at a file it does not find without a problem, and `whole` (:831-833) takes all of the first one for taken back.
+
+**Sessions that an older engine cleared** (store/mixed_up.rs). Three forms were checked; each mended main's fault in some folders and did harm in others, so it is taken out. On `9928bfad6` (`hidden/given.py`, `hidden/rule.py`): a transcript is given to a session it has nothing to do with, which then resumes in it; a resume goes on in another terminal's conversation; given words stand in the wrong place. Before: a typed `/branch` was sent back to its first file; two terminals cleared within 10 s lost their conversation.
+
+### What held up
+- Codex on `b00f8cf28`: 125 random walks with about 1,150 planned restarts, 220 interrupts and background commands, each chat against an import and that against the rollout: nothing lost, doubled or misplaced. 57 random trees of forks, going back and compaction, 18 of them with older Codex versions. Settling a whole chat nine ways, 18 of 18: notices, approvals, errors and cut answers stay. Eleven kinds of bad rollout: nothing older lost. An answer stays in one piece for a live reader, 18 of 18, better than main.
+- The repo's fuzz with 100,000 new seeds: no message, answer or heard call missing at the end.
+- Claude on `9928bfad6`: 80 of 80 walks without an older engine; errors in a row with kills, `/branch`, `/clear` and `/compact`; three rounds of the scripts, 109 of 117 without a FAIL and the other 8 known.
+- Codex beside Claude in one folder, 10 of 10.
+- Update restarts that leave agents running; going back to main and forward again.
+
+### For later
+- Codex before 0.160: a command that pauses keeps only the end of its output in the saved chat (`history/oldout.py`, 7 of 9); a refused command's result is empty.
+- The engine killed within 0.3 s of asking for a fork: its Codex is in an empty thread (main too).
+- A session stays at "responding" when Codex can't resume for a missing file, and a Claude terminal after an interrupt or a failed `/compact` (main too).
+- A message sent right before a kill is lost (a later pull request).
+- Results in a `/branch` stay after that branch was rewound (fuzz only, 2 of 100 seeds).
+
+### Not tested
+- Updates from older engines on `9928bfad6`, as that part changes again: `hidden/rule.txt` and the walks with older versions run on the next commit.
+- macOS, Windows, release builds, real accounts and models, CI.

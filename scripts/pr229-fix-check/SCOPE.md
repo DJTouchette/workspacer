@@ -1,5 +1,7 @@
 # The findings, sorted for #229
 
+The states below are those of `7a6f29bd3`. Since then: all of sections 1 and 2 are fixed on `9928bfad6`, but for S-A (new) and the sessions an older engine cleared; see part 3 of REPORT.md.
+
 #229 is to fix what it broke itself (against `27cf9aa59`, main) and what loses chat history or gives it to the wrong session. Everything else is for a later pull request.
 Numbers P and C are from REPORT.md, H and B from the check of `7a6f29bd3` (see there, part 3). "Main" says what `27cf9aa59` does.
 
