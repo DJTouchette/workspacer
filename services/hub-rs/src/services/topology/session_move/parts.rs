@@ -38,7 +38,7 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinSet};
 use workspacer_kernel::methods;
-use workspacer_kernel::user_request::{MOVED_END, MOVED_LEAD};
+use workspacer_kernel::user_request::{MOVED_END, MOVED_LEAD, MOVED_NOTES};
 
 /// The most content one `moves.read` or `moves.write` carries.
 pub(super) const CHUNK: usize = 1024 * 1024;
@@ -1240,7 +1240,7 @@ fn first_message(row: &Target, arrived: &Arrived, stays: &NotSent, brief: &str) 
     if let Some(why) = arrived.setup.as_deref().filter(|why| !why.is_empty()) {
         text += &format!(" The project's setup commands failed here: {why}.");
     }
-    format!("{text}\n\nIts notes:\n\n{brief}\n\n{MOVED_END}")
+    format!("{text}{MOVED_NOTES}{brief}\n\n{MOVED_END}")
 }
 
 /// What a move leaves on the source, in words.

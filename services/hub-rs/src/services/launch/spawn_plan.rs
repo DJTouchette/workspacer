@@ -615,12 +615,6 @@ pub fn resolve(
             metadata[key] = params[key].clone();
         }
     }
-    // Which agent wrote its first message: search does not take that for the
-    // user's. The parent may be another one later.
-    let writer = text(params, "parentSessionId");
-    if resume.is_empty() && !text(params, "message").is_empty() && !writer.is_empty() {
-        metadata["taskedBy"] = json!(writer);
-    }
     // Opt-in automatic naming (a client that has no name to give). A label the
     // user typed always wins, so a labelled launch never owes a title. The
     // opening request is kept, clipped, in the private journal: for providers

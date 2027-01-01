@@ -530,11 +530,9 @@ impl Controls {
                 continue;
             };
             // The task another agent gave it.
-            let is_opening = hit
-                .as_object_mut()
-                .is_some_and(|hit| hit.remove("opening").is_some());
-            if is_opening && { records.get(&id) }
-                .is_some_and(|r| r.metadata["taskedBy"].is_string())
+            let opening = hit.as_object_mut().and_then(|hit| hit.remove("opening"));
+            if let (Some(opening), Some(record)) = (opening, records.get(&id))
+                && record.metadata["agentTask"] == opening
             {
                 hit["kind"] = "assistant".into();
             }

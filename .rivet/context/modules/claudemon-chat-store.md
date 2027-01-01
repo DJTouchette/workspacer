@@ -472,12 +472,16 @@ notices, reasoning or context the hub adds, and not titles: `sessions.history` w
 finds those. Nor what Workspacer wrote in the user's place, such as a `[fleet]` report or
 `[Request interrupted by user]`: `user_request::is_generated` in the kernel. It takes a message
 for that only when all of it is, or when it can tell where that part ends, so what the user wrote
-after it, or about it, is found. (`is_user_request` asks less, as it decides who acts on a
+after it, or about it, is found. A message quotes others, so the last line that ends like one of its
+kind ends it, and when in doubt it is ours. Claude's elements go by whole names, here and in
+`conversation/rows.rs`: the user's own XML (`<command-line>`) is theirs. (`is_user_request` asks less, as it decides who acts on a
 message.) Messages are not marked when they are sent: a chat read again from its provider's file
 would lose the mark. A new text the hub sends needs its first and last line there; the hub's tests
 ask `is_generated` of each. Of a message from another agent its text is found, as that agent's
-words. So is the task an agent was started with by another (`taskedBy` in the hub's record, for the
-hit that is the chat's `opening`). Questions in a chat that was imported from a transcript are tool calls there, and
+words. So is the task an agent was started with by another: a hit that is the first message of its
+chat says how that begins (`opening`), and the hub's record how the task did (`agentTask`; also for
+what the assistant or a linked hub's agent starts, and for a fork). After a revert another message
+may be the first, and is the user's. Questions in a chat that was imported from a transcript are tool calls there, and
 are not found. `GET /sessions/:id/find` looks through all of one chat, tools too, and uses no
 index; with `item` it names that match however many came after it.
 

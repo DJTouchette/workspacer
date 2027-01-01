@@ -26,7 +26,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use workspacer_kernel::{ProjectPath, methods};
+use workspacer_kernel::{ProjectPath, methods, user_request::beginning};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -1455,10 +1455,18 @@ impl SpawnCoordinator {
             // Nothing ran between the two when no worktree was made and no
             // integration was awaited, so unchanged params resolve the same.
             let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign,assistant,implied_profile)?};plan.request["cwd"]=json!(execution);
-            if let Some(previous) = &previous
-                && previous.metadata["taskedBy"].is_string()
-            {
-                plan.metadata["taskedBy"] = previous.metadata["taskedBy"].clone();
+            // How the task begins that another agent started it with: search does
+            // not take that for the user's words. A resume and a fork have it in
+            // their chat.
+            let from=previous.clone().or_else(||fork.as_ref().and_then(|fork|self.lifecycle.record(&fork.session)));
+            let by_agent=reports||remote.is_some()||!text(&params,"parentSessionId").is_empty();
+            let task=match &from {
+                Some(from)=>from.metadata["agentTask"].clone(),
+                None if by_agent&&!text(&params,"message").is_empty()=>json!(beginning(text(&params,"message"))),
+                None=>Value::Null,
+            };
+            if task.is_string() {
+                plan.metadata["agentTask"]=task;
             }
             // Asked again of the folder it really runs in.
             let runs_in=PathBuf::from(&execution);

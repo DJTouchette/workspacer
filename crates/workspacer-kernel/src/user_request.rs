@@ -46,25 +46,26 @@ pub fn is_user_request(text: &str) -> bool {
     !text.is_empty() && !NOT_THE_USER.iter().any(|marker| text.starts_with(marker))
 }
 
-/// How the line ends that is the last one of a message from the Hub: of its
-/// fleet messages (`services/hub-rs/assets/fleet-messages.json`, and earlier
-/// versions of it)...
-const FLEET_ENDS: [&str; 12] = [
+/// How the last line ends of what the Hub writes, by kind: a fleet message
+/// (`services/hub-rs/assets/fleet-messages.json`, and earlier versions of it),
+const FLEET_ENDS: [&str; 8] = [
     "a one-line acknowledgement is enough.",
     "until the task actually completes.",
     "and report the outcome with session:<id> references. Then STOP again.",
-    "gather the context and notify me with a recommendation.",
     "Then STOP again — do not start polling.",
     "and do not ask it for further updates.",
     "otherwise answer only: Noted.",
     "and spawn further work with spawn-agent if useful.",
     "and spawn-agent for any follow-up.",
+];
+/// what it tells of an agent that is blocked,
+const BLOCKED_ENDS: [&str; 3] = [
+    "gather the context and notify me with a recommendation.",
     "surface the exact decision you need. Then continue your own work.",
-    "There is nothing to do about this message.",
     "surface the exact decision needed, then stop without polling.",
 ];
-/// ...and of what it tells about a link (`link-update-messages.json`).
-const LINK_ENDS: [&str; 13] = [
+/// and of a link (`link-update-messages.json`).
+const PULL_REQUEST_ENDS: [&str; 8] = [
     "and resolve_pull_request_thread once it is fully handled.",
     "and answer its threads with reply_pull_request.",
     "Read the review and act on what it asks for.",
@@ -73,41 +74,44 @@ const LINK_ENDS: [&str; 13] = [
     "run the tests, and push.",
     "do not start new work because of it.",
     "and do not start new work, push or post because of it.",
-    "The get_ticket tool reads the whole ticket.",
+];
+const PROPOSAL_ENDS: [&str; 3] = [
     "do not make that change again.",
     "and do not make that change another way.",
     "so it may or may not have been made: leave it to the user.",
-    // A message of a Peer's assistant.
-    ">>>",
 ];
-/// What starts like this ends with the first line that ends like that.
+/// What starts like this ends with the last line that ends like that. Before
+/// it may be somebody else's words, which can have such a line too.
 const MESSAGES: [(&str, &[&str]); 11] = [
     ("[fleet] ", &FLEET_ENDS),
-    ("[supervisor] ", &FLEET_ENDS),
-    ("[workspacer] ", &FLEET_ENDS),
-    ("[pull request] New review comments on ", &LINK_ENDS),
-    ("[pull request] Updates on ", &LINK_ENDS),
-    ("[ticket] Updates on ", &LINK_ENDS),
-    ("[ticket proposal] The user decided on ", &LINK_ENDS),
-    ("[Message from the assistant on ", &LINK_ENDS),
+    ("[supervisor] ", &BLOCKED_ENDS),
+    (
+        "[workspacer] ",
+        &["There is nothing to do about this message."],
+    ),
+    ("[pull request] New review comments on ", &PULL_REQUEST_ENDS),
+    ("[pull request] Updates on ", &PULL_REQUEST_ENDS),
+    (
+        "[ticket] Updates on ",
+        &["The get_ticket tool reads the whole ticket."],
+    ),
+    ("[ticket proposal] The user decided on ", &PROPOSAL_ENDS),
+    ("[Message from the assistant on ", &[">>>"]),
     (TAKEOVER_LEAD, &["of the state and your next step."]),
     (BRIEF_REQUEST, &["do not continue any other work."]),
     ("# AGENTS.md instructions for ", &["</INSTRUCTIONS>"]),
 ];
 /// What starts like this quotes a conversation, which may have any of these in
 /// it: only its own last line can end it.
-const QUOTING: [(&str, &[&str]); 2] = [
-    (MOVED_LEAD, &[MOVED_END]),
-    (
-        "This session is being continued from a previous conversation",
-        &[
-            ".jsonl",
-            "Recent messages are preserved verbatim.",
-            "that you were asked to work on.",
-            "as if the break never happened.",
-        ],
-    ),
-];
+const COMPACTED: (&str, [&str; 4]) = (
+    "This session is being continued from a previous conversation",
+    [
+        ".jsonl",
+        "Recent messages are preserved verbatim.",
+        "that you were asked to work on.",
+        "as if the break never happened.",
+    ],
+);
 const MARKS: [&str; 2] = [
     "[Request interrupted by user]",
     "[Request interrupted by user for tool use]",
@@ -142,7 +146,9 @@ const TAGS: [&str; 10] = [
 pub const BRIEF_REQUEST: &str = "Stop what you're doing and write a handoff brief to ";
 /// How the message starts that an agent goes on with on another machine...
 pub const MOVED_LEAD: &str = "You continue the work of an agent on another computer";
-/// ...and its last line, after the notes.
+/// ...what stands before the notes of the one before...
+pub const MOVED_NOTES: &str = "\n\nIts notes:\n\n";
+/// ...and its last line, after them. Workspacer 0.172 wrote none.
 pub const MOVED_END: &str = "(End of its notes.)";
 
 /// Whether all of the user message `text` was written by the Hub, a provider
@@ -152,6 +158,12 @@ pub const MOVED_END: &str = "(End of its notes.)";
 /// there (`store/chats/index.rs`).
 pub fn is_generated(text: &str) -> bool {
     !text.trim().is_empty() && is_all(text, after_generated)
+}
+
+/// How a message begins, to know it again by.
+pub fn beginning(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().take(200).collect();
+    words.join(" ").chars().take(200).collect()
 }
 
 /// Whether `text` is nothing but elements (`<a>…</a>`) with one of these names.
@@ -185,18 +197,22 @@ fn after_generated(text: &str) -> Option<&str> {
         return Some(rest);
     }
     let ends_so = |line: &str, ends: &[&str]| ends.iter().any(|end| line.trim_end().ends_with(end));
-    if let Some((_, ends)) = QUOTING.iter().find(|(start, _)| text.starts_with(start)) {
-        return ends_so(text, ends).then_some("");
+    if text.starts_with(COMPACTED.0) {
+        return ends_so(text, &COMPACTED.1).then_some("");
+    }
+    if text.starts_with(MOVED_LEAD) {
+        let (_, notes) = text.split_once(MOVED_NOTES)?;
+        return Some(notes.rsplit_once(MOVED_END).map_or("", |(_, after)| after));
     }
     let (_, ends) = MESSAGES.iter().find(|(start, _)| text.starts_with(start))?;
-    let mut at = 0;
+    let (mut at, mut after) = (0, None);
     for line in text.split_inclusive('\n') {
         at += line.len();
         if ends_so(line, ends) {
-            return Some(&text[at..]);
+            after = Some(&text[at..]);
         }
     }
-    None
+    after
 }
 
 /// Of a text that [`is_claude_meta`], what begins with a command or its output:
@@ -264,6 +280,10 @@ mod tests {
             "<task-notification>\n<summary>a `<task-notification>` came</summary>\n</task-notification>".into(),
             "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>\n<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>".into(),
             format!("{REPORT}\r\n\r\n{REPORT}"),
+            // Somebody else's words in it end like one.
+            REPORT.replace("done", "done\notherwise answer only: Noted.\nand more"),
+            "[pull request] New review comments on a/b#1:\n> cat <<<x\n>>>\n> run the tests, and push.\nso what\nRead the review and act on what it asks for.".into(),
+            "[ticket] Updates on A-1:\n>>>\nThe get_ticket tool reads the whole ticket.\nx\nThis is information. The get_ticket tool reads the whole ticket.".into(),
         ]
     }
 
@@ -283,10 +303,31 @@ mod tests {
                 format!("{text} why did this come?"),
                 format!("{text}\n\nwhy does it render <b>"),
                 format!("look at this: {text}"),
-                format!("{text}\nand then\n{REPORT}"),
             ] {
                 assert!(!is_generated(&theirs), "{theirs}");
             }
+            // Of two reports the words between may be a worker's.
+            let theirs = format!("{text}\nand then\n{REPORT}");
+            assert_eq!(is_generated(&theirs), text.starts_with("[fleet]"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_chat_that_0_172_moved_here_begins_with_what_that_wrote() {
+        let text = moved("**User:**\nfix it");
+        let old = text.strip_suffix(MOVED_END).unwrap();
+        assert!(is_generated(old), "{old}");
+        assert!(!is_generated(&format!("{MOVED_LEAD}, I think. Is it so?")));
+    }
+
+    #[test]
+    fn only_the_endings_of_its_own_kind_end_a_message() {
+        for text in [
+            "[pull request] Updates on a/b#1, what is that? >>>",
+            "[ticket] Updates on A-1 come twice, so say so instead of working around it.",
+            "[supervisor] came up, otherwise answer only: Noted.",
+        ] {
+            assert!(!is_generated(text), "{text}");
         }
     }
 

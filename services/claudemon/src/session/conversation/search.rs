@@ -23,7 +23,7 @@ use serde::Serialize;
 use workspacer_kernel::agent_message::agent_message;
 use workspacer_kernel::hub_blocks;
 use workspacer_kernel::search_text::{fold, rank, Words, BEST_MATCH};
-use workspacer_kernel::user_request::is_generated;
+use workspacer_kernel::user_request::{beginning, is_generated};
 
 use super::decisions;
 use super::saving::Saver;
@@ -103,10 +103,10 @@ pub struct Hit {
     /// The last one shown of its chat, where more messages say it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
-    /// Nothing was asked in the chat before it. An agent may have started the
-    /// session with it, which the Hub knows.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub opening: bool,
+    /// Where nothing was asked in the chat before it, how it begins. An agent may
+    /// have started the session with it, which the Hub knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening: Option<String>,
     /// Where the search goes on after it, for who does not show all of a page.
     pub cursor: String,
     #[serde(skip)]
@@ -295,7 +295,7 @@ impl Looking<'_> {
             seq: message.seq,
             rank: rank(quality, (self.now - at) / DAY_MS),
             more: false,
-            opening: false,
+            opening: (agent.is_empty() && kind == "user").then(|| beginning(&text)),
             cursor: String::new(),
             chat: message.chat,
         };
@@ -500,8 +500,9 @@ fn search(
     hits.append(&mut found.hits);
     (found.hits, found.next) = from.page(end, hits, limit);
     for hit in &mut found.hits {
-        hit.opening |=
-            hit.kind == "user" && hit.chat != 0 && snapshot.is_first(hit.chat, hit.item)?;
+        if hit.opening.is_some() && hit.chat != 0 && !snapshot.is_first(hit.chat, hit.item)? {
+            hit.opening = None;
+        }
     }
     found.from = Some(from);
     Ok(found)
@@ -578,7 +579,7 @@ impl ConversationStore {
             }
             let mut found = best.hits();
             for hit in &mut found {
-                hit.opening = Some(hit.item) == opening;
+                hit.opening.take_if(|_| Some(hit.item) != opening);
             }
             hits.append(&mut found);
         }

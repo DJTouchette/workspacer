@@ -44,7 +44,7 @@ use super::{number, owner, ChatDb, Writer};
 
 /// Counted up when [`fold`], [`pieces`] or what somebody said (`said`) changes:
 /// a chat indexed by another version is indexed anew.
-const FORMAT: i64 = 3;
+const FORMAT: i64 = 4;
 /// How much of what was said one part holds, about.
 pub const PART_BYTES: usize = 128 * 1024;
 /// This many messages are a part, however short they are: a search reads the

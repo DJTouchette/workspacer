@@ -293,14 +293,22 @@ fn a_match_says_when_nothing_was_asked_before_it() {
     let check = |when: &str| {
         let hits = look(&conv, "walrus task").hits;
         let opens: Vec<_> = { hits.iter() }
-            .map(|hit| (hit.agent_id.as_deref(), hit.kind, hit.opening))
+            .map(|hit| (hit.agent_id.as_deref(), hit.kind, hit.opening.as_deref()))
             .collect();
-        assert!(opens.contains(&(None, "user", true)), "{when} {opens:?}");
+        assert!(
+            opens.contains(&(None, "user", Some("a walrus task"))),
+            "{when} {opens:?}"
+        );
         // Nobody else than the agent talks to its subagent.
-        let of_child =
-            |open: &(Option<&str>, &str, bool)| (open.0, open.1) == (Some("a1"), "assistant");
-        assert!(opens.iter().any(of_child), "{when} {opens:?}");
-        assert!(!look(&conv, "another walrus").hits[0].opening, "{when}");
+        assert!(
+            opens.contains(&(Some("a1"), "assistant", None)),
+            "{when} {opens:?}"
+        );
+        assert_eq!(
+            look(&conv, "another walrus").hits[0].opening,
+            None,
+            "{when}"
+        );
     };
     check("from memory");
     written(&conv);
