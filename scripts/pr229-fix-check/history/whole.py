@@ -12,7 +12,8 @@ P = lambda path, body: r.http('POST', '/sessions/%s/%s' % (id, path), body)
 chat = lambda i=None: plain(whole(r, i or id))
 def esc(n): return 'CALL exec_command ' + json.dumps({'cmd': 'echo m-esc%d > %s/o%d' % (n, r.root, n), 'sandbox_permissions': 'require_escalated', 'justification': 'need it'}) + '\n'
 def kids(i=None): return [plain(r.bus('sessions.subagentConversation', {'sessionId': i or id, 'agentId': k['id']}).get('items') or []) for k in r.row(i or id).get('subagents') or []]
-def reactions(i=None): c = r.http('GET', '/sessions/%s/conversation?reactions=x' % (i or id))[1]; n = {x.get('message_id') or x.get('uuid'): (x.get('text') or '')[:8] for x in c['items']}; return sorted((x['emoji'], n.get(x['message_id'], '??')) for x in (c.get('reactions') or {}).get('items', []))
+def reactions(i=None):
+    c = r.http('GET', '/sessions/%s/conversation?reactions=x' % (i or id))[1]; n = {x.get('message_id') or x.get('uuid'): (x.get('text') or '')[:8] for x in c['items']}; return sorted((x['emoji'], n.get(x['message_id'], '??')) for x in (c.get('reactions') or {}).get('items', []))
 def card(): return r.until(lambda: r.row(id).get('mode') == 'approval' or r.row(id).get('pending'), 20)
 def over(e): r.has(id, e, 40) or print('   (no %s: %s)' % (e, show(chat()[-4:]))); r.settled(id, 20); time.sleep(.4)
 def part(p):
@@ -60,6 +61,6 @@ try:
     if way == 'outback1': check('what was taken back is gone', '' if 'end-50' not in str(chat()) else '      it is there')
     if r.row(id).get('mode', 'stopped') == 'stopped': r.launch('codex', None, resume=id, transport=t); r.settled(id); time.sleep(1); check('resumed', lost(a, x(chat())))
     r.say(id, 'Q70 d\nTOOL echo m-70\nWAIT 3\n%sSAY end-70' % (FO % 70)); time.sleep(1.2); r.restart(); over('end-70'); check('a turn with a kill', lost(a, x(chat()))); print('last  ', show(x(chat()), 44))
-    r.restart(); time.sleep(1); check('killed again', lost(a, x(chat()))); way == 'outback1' or check('reactions', '' if 'fork' in way or reactions() == ra else '      %s, were %s' % (reactions(), ra)); print('reactions', reactions()); k = kids(); check('kids', '' if not ka or 'fork' in way or [[i for i in y if 'm-fo-' not in i[1]] for y in k] == [[i for i in y if 'm-fo-' not in i[1]] for y in ka] else '      %s' % [show(y, 20) for y in k]) r.end(id); time.sleep(1); was = chat(); r.anew(); own = lambda l: [i for i in l if not re.match('Denied|Q25 ', i[1])]; check('all of an import is there, in its order', lost([i for i in own(chat()) if 'm-fo-' not in i[1]], own(was))); f = [i for i in was if 'm-fo-' in i[1] and i[0] == 'tool_use']
+    r.restart(); time.sleep(1); check('killed again', lost(a, x(chat()))); way == 'outback1' or check('reactions', '' if 'fork' in way or reactions() == ra else '      %s, were %s' % (reactions(), ra)); print('reactions', reactions()); k = kids(); check('kids', '' if not ka or 'fork' in way or [[i for i in y if 'm-fo-' not in i[1]] for y in k] == [[i for i in y if 'm-fo-' not in i[1]] for y in ka] else '      %s' % [show(y, 20) for y in k]); r.end(id); time.sleep(1); was = chat(); r.anew(); own = lambda l: [i for i in l if not re.match('Denied|Q25 ', i[1])]; check('all of an import is there, in its order', lost([i for i in own(chat()) if 'm-fo-' not in i[1]], own(was))); f = [i for i in was if 'm-fo-' in i[1] and i[0] == 'tool_use']
     check('calls only the file has are in their place', lost([i for i in own(chat()) if 'm-fo-' not in i[1] or i in f or i[0] == 'user_message'], own(was))); done(r)
 finally: r.close()

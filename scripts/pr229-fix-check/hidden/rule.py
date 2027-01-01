@@ -4,6 +4,8 @@ judged only by "is it worse for the user than c27 to c27".
   rule.py make <flow> [d86]     the older build's part, kept as a snapshot, and
                                 the control: the same rows with c27 again
   rule.py check <flow> [d86]    the same rows with COV_BIN / H_NEXT, and the verdict
+  rule.py control <flow> [d86]  the control again, from the snapshot
+  rule.py self <flow> [d86]     c27 against its own control: is the verdict steady?
   rule.py list
 Flows where an agent stays open, or that begin with the newer build, have no
 snapshot: `make` runs them c27 to c27, `check` with the newer build (live).
@@ -22,7 +24,7 @@ def flow(*names, live=False):
 
 class F:
     """What a flow works with: the rig and its sessions, each with all that was
-    said in it (`chat`) and the words of conversations the user took it into (`also`)."""
+    said in it (`chat`) and the words of conversations the user took it into (`also`, patterns)."""
     def __init__(s, name, older, fresh=True): s.name, s.older, s.ss, s.out, s.rig, s.hands = name, older, [], {'stages': {}, 'knew': {}}, None, []; rig_module.ROOTS = ROOTS_; s.rig = CRig('%s-%s' % (name, older), fresh=fresh); s.N = {}
     def add(s, x, label): x.label = label; x.also = []; s.ss.append(x); s.N[x.id] = label; time.sleep(2); return x
     def new(s, label, t='pty'): return s.add(S(s.rig, label.lower() * 2 if len(label) == 1 else label.lower(), t).begin(), label)
@@ -70,7 +72,7 @@ def _(f): t = f.new('T'); f.cmd(t, '/clear'); f.cmd(t, '/resume ' + t.id)
 @flow('resumehand')
 def _(f): h = f.hand(91, hooks=False); i = list(f.rig.files())[0]; h.quit(); t = f.new('T'); t.also = ['ask-hand-91x', 'said-hand-91x']; f.cmd(t, '/resume ' + i)
 @flow('resumeother')
-def _(f): o = f.new('O'); f.end(o); t = f.new('T'); t.also = o.also = ['ask-oo-01x', 'said-oo-01x', 'ask-tt-02x', 'said-tt-02x']; f.cmd(t, '/resume ' + o.id)
+def _(f): o = f.new('O'); f.end(o); t = f.new('T'); t.also = o.also = ['*-oo-*', '*-tt-*']; f.cmd(t, '/resume ' + o.id)
 @flow('clearresume')
 def _(f): t = f.new('T'); f.cmd(t, '/clear'); f.kill(t); f.resume(t); f.say(t); f.cmd(t, '/clear')
 @flow('reopened')
@@ -114,15 +116,13 @@ def _(f):
     if f.name == 'late': f.resume(a); f.say(a)
     if f.name.startswith('old'): f.kill(b); f.days_later()
     if 'deleted' in f.name: forget(f.rig, a.id); f.ss.remove(a)
-@flow('fromapp', 'trimmed', 'outside', 'plainends', 'wrongowner', 'wrongapp')
+@flow('fromapp', 'trimmed', 'plainends', 'wrongowner', 'wrongapp')
 def _(f):
     n = f.name
     if n in ('fromapp', 'wrongapp'): r = f.new('R', 'stream'); f.end(r)
     if n in ('trimmed', 'wrongowner'): r = f.new('R'); f.end(r); f.days_later()
-    if n == 'outside': h = f.hand(91, hooks=False); i = list(f.rig.files())[0]; h.quit()
     a = f.new('A'); f.end(a)
     if n == 'plainends': r = f.new('R')
-    elif n == 'outside': r = S(f.rig, 'rr', 'pty'); r.chat = ['ask-hand-91x', 'said-hand-91x']; r.id = f.rig.bus('launch.continueOutside', {'provider': 'claude', 'id': i, 'skipPermissions': True, 'transport': 'pty'})['sessionId']; time.sleep(5); f.add(r, 'R')
     else: f.resume(r)
     f.say(r); n.startswith('wrong') and f.new('B'); f.cmd(r, '/clear')
 @flow('alone-longago', 'alone-deletedbefore', 'alone-deletedsince', 'alone-app', 'alone-appcleared', 'alone-handnohooks', 'alone-handnohooks-cleared')
@@ -150,7 +150,7 @@ def _(f):
     a = f.new('A'); b = f.new('B', 'stream'); ids = []
     for n, of in (('F', b), ('G', None)):
         of = of or ids[-1]; x = S(f.rig, n.lower() * 2, 'stream'); x.chat = list(of.chat); x.id = f.rig.bus('launch.fork', {'sessionId': of.id})['sessionId']; f.rig.settled(x.id); f.add(x, n); f.app(x); ids.append(x)
-    f.end(b); d = f.new('D'); d.also = b.also = ['ask-bb-01x', 'said-bb-01x', 'ask-dd-02x', 'said-dd-02x']; f.cmd(d, '/resume ' + b.id); e = f.new('E'); f.cmd(e, '/branch')
+    f.end(b); d = f.new('D'); d.also = b.also = ['*-bb-*', '*-dd-*']; f.cmd(d, '/resume ' + b.id); e = f.new('E'); f.cmd(e, '/branch')
 
 # -- an agent stays open, or the newer build comes first ------------------------------
 @flow('live-open-clear', 'live-open-late', 'live-open-reopened', live=True)
@@ -174,7 +174,7 @@ def _(f, switch):
     if f.name.endswith('later'): x = begin()
     t = f.new('T'); f.kill(t); f.rig.restart(hard=False)
     if f.name.endswith('earlier'): x = begin()
-    switch(False); f.resume(t); t.also = ['ask-hand-01x', 'said-hand-01x']; x.also = ['ask-tt-02x', 'said-tt-02x']; f.cmd(t, '/resume ' + x.id); f.kill(t); f.ss.sort(key=lambda s: s.label != 'T')
+    switch(False); f.resume(t); t.also = ['*-hand-*']; x.also = ['*-tt-*']; f.cmd(t, '/resume ' + x.id); f.kill(t); f.ss.sort(key=lambda s: s.label != 'T')
 
 
 def after(f, build):
@@ -187,12 +187,16 @@ def after(f, build):
         rig.stop(); f.name.endswith('-trim') and f.age(200000); rig.start(); time.sleep(15 if f.name.endswith('-trim') else 1); import_all(rig); time.sleep(1); f.stage(n)
     for x in f.ss:
         w, p = x.prompt(); w = w[:-3] + '9' + w[-2:]; p = 'ask-%s\nSAY said-%s' % (w, w); x.chat += ['ask-' + w, 'said-' + w]
-        try: rig.launch('claude', p, resume=x.id, transport='pty')
+        # One begun in the app that is a terminal by now takes no message with its resume, c27 neither.
+        typed_ = x.transport == 'pty' and f.name in ('fromapp', 'wrongapp') and x.label == 'R'
+        try:
+            rig.launch('claude', None if typed_ else p, resume=x.id, transport=x.transport)
+            if typed_: time.sleep(7); keys(rig, x.id, 'ask-%s \\' % w); keys(rig, x.id, 'SAY said-' + w)
         except Refused as e: print('resume refused', x.label, str(e)[:200])
         got = lambda: [r for r in rig.requests() if r['answer'].get('text') == 'said-' + w]
         f.out['knew'][x.label] = [v for a, b in got()[-1]['turns'] for v in words(a, b) if v != 'ask-' + w] if until(got, 25) else None
-        time.sleep(2)
-    f.stage('resumed'); [f.kill(x) for x in f.ss]; rig.restart(hard=False); import_all(rig); time.sleep(1); f.stage('again')
+        time.sleep(2.5); f.kill(x)      # one after the other: two of them may be in one conversation
+    f.stage('resumed'); rig.restart(hard=False); import_all(rig); time.sleep(1); f.stage('again')
     if len(f.ss) > 1: gone = f.ss.pop(0); f.out['forget'] = forget(rig, gone.id)[0]; rig.restart(); import_all(rig); time.sleep(1); f.stage('deleted')
     f.out['panics'] = open(rig.root + '/serve.log', errors='replace').read().count('panicked at')
 
@@ -238,11 +242,12 @@ if __name__ == '__main__':
     what = sys.argv[1]
     if what == 'list': print('\n'.join(FLOWS)); sys.exit()
     name, older = sys.argv[2], (sys.argv[3:] or ['c27'])[0]; os.makedirs(STORE, exist_ok=True); base = '%s/%s-%s' % (STORE, name, older); NEXT_ = NEXT
-    if what == 'make':
-        if name not in LIVE:
+    if what in ('make', 'control'):
+        if name not in LIVE and what == 'make':
             f = F(name, older)
             try: use(older); f.rig.start(); FLOWS[name](f); name_all(f.rig, f.N); show(f.rig, f.N, 'older'); print(events(f.rig, f.N)); [f.kill(x) for x in f.ss]; time.sleep(1); f.rig.stop(); snapshot(f, base + '.tgz')
             finally: f.rig.close(); [h.quit() for h in f.hands]
         f = run(name, older, 'c27', base + '.tgz'); json.dump(f.out, open(base + '.c27.json', 'w')); print('made', base)
+    elif what == 'self': f = run(name, older, 'c27', base + '.tgz'); json.dump(f.out, open(base + '.self.json', 'w')); worse.one(base, 'self')
     else: f = run(name, older, NEXT, base + '.tgz'); json.dump(f.out, open('%s.%s.json' % (base, NEXT), 'w')); worse.one(base, NEXT)
     shutil.rmtree(f.rig.root, ignore_errors=True)

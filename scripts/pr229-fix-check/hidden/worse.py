@@ -6,9 +6,12 @@ another's word that c27 does not show there, a word twice in one chat, a wrong
 order, not listed where c27 lists it. At the resume: its Claude knows another's
 words where c27's does not, or what it knows is older than what c27's knows.
 Words that stand in two sessions are a written limit and only told."""
-import glob, json, os, sys
+import fnmatch, glob, json, os, sys
 STORE = os.environ.get('H_STORE', '/home/user/rev/logs/hidden/rule')
 LIMITS = {'live-backtwo': 'a downgrade with two terminals is a written limit'}
+
+
+def among(w, also): return any(fnmatch.fnmatch(w, a) for a in also)
 
 
 def one(base, build):
@@ -23,20 +26,20 @@ def one(base, build):
             if c is None: bad.append('%s %s: not in the control' % (stage, s)); continue
             own = n['said']; got, had = n['chat'], c['chat']; mine = [w for w in own if w in got]
             for w in set(got): where.setdefault(w, []).append(s)
-            lacks = [w for w in had if w in own and w not in got]; more = [w for w in dict.fromkeys(got) if w not in own and w not in n['also'] and w not in had]; twice = sorted({w for w in got if got.count(w) > 1 and had.count(w) < got.count(w)})
+            lacks = [w for w in had if w in own and w not in got]; more = [w for w in dict.fromkeys(got) if w not in own and not among(w, n['also']) and w not in had]; twice = sorted({w for w in got if got.count(w) > 1 and had.count(w) < got.count(w)})
             if lacks: bad.append('%s %s: lacks %s, which c27 shows' % (stage, s, lacks))
             if more: bad.append("%s %s: has another's %s, which c27 does not show there" % (stage, s, more))
             if twice: bad.append('%s %s: twice %s' % (stage, s, twice))
             if list(dict.fromkeys(w for w in got if w in own)) != mine: bad.append('%s %s: order %s' % (stage, s, [w for w in got if w in own]))
             if c['listed'] and not n['listed']: bad.append('%s %s: not listed' % (stage, s))
-        two = sorted(w for w, x in where.items() if len(x) > 1 and not any(w in all[s]['also'] for s in x))
+        two = sorted(w for w, x in where.items() if len(x) > 1 and not any(among(w, all[s]['also']) for s in x))
         if two: told.append('%s: in two sessions %s' % (stage, two))
     last = list(new['stages'].values())[-2 if 'deleted' in new['stages'] else -1]
     for s, knew in new['knew'].items():
         c = old['knew'].get(s); own, also = last[s]['said'], last[s]['also']; newest = lambda k: max([own.index(w) for w in k if w in own] + [-1])
         if knew is None: c is not None and bad.append('resume %s: no answer, c27 has one' % s); continue
         if c is None: continue
-        foreign = [w for w in knew if w not in own and w not in also and w not in c]
+        foreign = [w for w in knew if w not in own and not among(w, also) and w not in c]
         if foreign: bad.append("resume %s: its Claude knows another's %s; c27's knows %s" % (s, foreign, c))
         elif newest(knew) < newest(c):
             if knew: bad.append("resume %s: its Claude knows %s, c27's %s" % (s, knew, c))

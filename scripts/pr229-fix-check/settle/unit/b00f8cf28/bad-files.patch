@@ -1,0 +1,368 @@
+diff --git a/services/claudemon/src/providers/codex.rs b/services/claudemon/src/providers/codex.rs
+index ff6844c..bf8c45d 100644
+--- a/services/claudemon/src/providers/codex.rs
++++ b/services/claudemon/src/providers/codex.rs
+@@ -33,6 +33,8 @@ mod client;
+ mod extras;
+ #[cfg(test)]
+ mod joining_tests;
++#[cfg(test)]
++mod settle_speed_tests;
+ mod messages;
+ mod models;
+ mod persistent;
+diff --git a/services/claudemon/src/providers/codex/joining_tests.rs b/services/claudemon/src/providers/codex/joining_tests.rs
+index 96b1b20..368265b 100644
+--- a/services/claudemon/src/providers/codex/joining_tests.rs
++++ b/services/claudemon/src/providers/codex/joining_tests.rs
+@@ -36,7 +36,7 @@ use script::{
+ const LONG: Duration = Duration::from_secs(60);
+ /// So many frames at most are on their way to a driver.
+ const LAG: usize = 3;
+-const WORKERS: u64 = 8;
++
+ 
+ /// How an engine comes to run an agent.
+ enum Comes<'a> {
+@@ -52,6 +52,98 @@ enum Comes<'a> {
+     Joins(&'a Path),
+ }
+ 
++/// What else goes on: WKS_BAD, a sum of these, in so many of a hundred places (WKS_BAD_IN).
++const CUT: u64 = 1;
++const EMPTY: u64 = 2;
++const AWAY: u64 = 4;
++const ZEROS: u64 = 8;
++const BASE_CUT: u64 = 16;
++const BASE_AWAY: u64 = 32;
++const OLDER: u64 = 64;
++const NO_PLACE: u64 = 128;
++const NOTES: u64 = 256;
++const TORN: u64 = 512;
++const ARCHIVED: u64 = 1024;
++const SWAPPED: u64 = 2048;
++
++/// A file as it was before something happened to it for a moment.
++struct Spoiled(Vec<(PathBuf, Vec<u8>)>, Vec<PathBuf>);
++
++impl Drop for Spoiled {
++    fn drop(&mut self) {
++        for path in &self.1 {
++            let _ = std::fs::remove_file(path);
++        }
++        for (path, was) in &self.0 {
++            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++            std::fs::write(path, was).unwrap();
++        }
++    }
++}
++
++fn spoil(random: &mut Random, now: &Path) -> (Option<Spoiled>, PathBuf) {
++    let bad = number("WKS_BAD", 0);
++    let usual = (None, now.to_owned());
++    let kinds: Vec<u64> = [CUT, EMPTY, AWAY, ZEROS, BASE_CUT, BASE_AWAY, OLDER, TORN, ARCHIVED, SWAPPED].into_iter().filter(|kind| bad & kind != 0).collect();
++    if kinds.is_empty() || !random.percent(number("WKS_BAD_IN", 30) as usize) {
++        return usual;
++    }
++    let kind = kinds[random.below(kinds.len())];
++    let dir = now.parent().unwrap();
++    let mut all: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().flatten().map(|file| file.path()).filter(|path| path.extension().is_some_and(|e| e == "jsonl")).collect();
++    all.sort();
++    let others: Vec<PathBuf> = all.into_iter().filter(|path| path != now).collect();
++    let read = |path: &Path| (path.to_owned(), std::fs::read(path).unwrap());
++    let of_others = matches!(kind, BASE_CUT | BASE_AWAY | OLDER | SWAPPED);
++    if of_others && others.is_empty() {
++        return usual;
++    }
++    let path = match of_others {
++        true => others[random.below(others.len())].clone(),
++        false => now.to_owned(),
++    };
++    let was = read(&path);
++    let len = was.1.len();
++    match kind {
++        CUT | BASE_CUT => std::fs::write(&path, &was.1[..random.below(len)]).unwrap(),
++        EMPTY => std::fs::write(&path, "").unwrap(),
++        AWAY | BASE_AWAY => std::fs::remove_file(&path).unwrap(),
++        ZEROS => {
++            let mut text = was.1.clone();
++            let from = random.below(len);
++            text[from..].fill(0);
++            std::fs::write(&path, text).unwrap();
++        }
++        // The newest is not found: the one before it is taken for the thread's.
++        OLDER => return (None, path),
++        TORN => {
++            let mut text = was.1.clone();
++            text.extend(b"{\"timestamp\":\"2026-12-31T10:00:00.000Z\",\"type\":\"event_msg\",\"payl");
++            std::fs::write(&path, text).unwrap();
++        }
++        ARCHIVED => {
++            // A copy of it, and of all others, in the other folder too.
++            let to = dir.to_str().unwrap().replacen("/sessions/", "/archived_sessions/", 1);
++            std::fs::create_dir_all(&to).unwrap();
++            let mut copies = Vec::new();
++            for file in others.iter().map(PathBuf::as_path).chain([now]) {
++                let copy = Path::new(&to).join(file.file_name().unwrap());
++                std::fs::copy(file, &copy).unwrap();
++                copies.push(copy);
++            }
++            return (Some(Spoiled(Vec::new(), copies)), now.to_owned());
++        }
++        // Another one of the threads is there in its place.
++        SWAPPED => {
++            let own = read(now);
++            std::fs::write(now, &was.1).unwrap();
++            return (Some(Spoiled(vec![own], Vec::new())), now.to_owned());
++        }
++        _ => unreachable!(),
++    }
++    (Some(Spoiled(vec![was], Vec::new())), now.to_owned())
++}
++
+ /// An engine and its driver.
+ struct Engine {
+     conv: ConversationStore,
+@@ -72,6 +164,7 @@ struct Engine {
+     gone: HashSet<String>,
+     /// What went all the same.
+     lost: Vec<String>,
++    fails: bool,
+ }
+ 
+ fn reader() -> Box<dyn FileReader> {
+@@ -119,6 +212,7 @@ impl Engine {
+         comes: &Comes<'_>,
+         headless: bool,
+         gone: &HashSet<String>,
++        no_place: bool,
+     ) -> Self {
+         let before = shown(&conv, key);
+         let import = |rollout: &Path| {
+@@ -127,9 +221,9 @@ impl Engine {
+                 hold: true,
+                 ..History::default()
+             };
+-            conv.import_chat(key, "codex", rollout, reader, &history)
+-                .unwrap();
++            conv.import_chat(key, "codex", rollout, reader, &history).is_ok()
+         };
++        let mut fails_now = false;
+         let mut missed_from = None;
+         match comes {
+             // As `bring_up_to_go_on` does.
+@@ -140,7 +234,15 @@ impl Engine {
+                 conv.forget(key);
+             }
+             Comes::Forks => {}
+-            Comes::Starts { rollout, .. } => rollout.iter().for_each(|rollout| import(rollout)),
++            Comes::Starts { rollout, .. } => {
++                if rollout.is_some_and(|rollout| !import(rollout)) {
++                    fails_now = true;
++                    conv.open_chat(key, "codex", None, conv.load_chat(key));
++                    say(&conv, key, format!("{MISSING}it is broken now"));
++                    conv.lacks_some(key);
++                    conv.forget(key);
++                }
++            }
+             // As `open_picked_up` does.
+             Comes::Joins(rollout) => {
+                 let chat = conv.load_chat(key);
+@@ -156,6 +258,9 @@ impl Engine {
+         }
+         let handle = conv.from_source(key, life);
+         handle.caught_up();
++        if no_place {
++            handle.loses_place(key);
++        }
+         let store = SessionStore::new();
+         store.register_managed(key, "/w", "codex");
+         let mut it = Self {
+@@ -174,6 +279,7 @@ impl Engine {
+             headless,
+             gone: gone.clone(),
+             lost: Vec::new(),
++            fails: fails_now,
+         };
+         it.check(&before, "as it started");
+         if matches!(comes, Comes::Joins(_) | Comes::Forks) || it.handle.is_unsettled(key) {
+@@ -194,8 +300,15 @@ impl Engine {
+     fn settles(&mut self, rollout: &Path) -> Option<Settled> {
+         let before = shown(&self.conv, &self.key);
+         let settled = self.handle.catch_up(&self.key, rollout, &*reader());
+-        let settled = settled.unwrap();
+-        self.input.settling.settled(&settled.as_ref().unwrap().told);
++        // As `settle` does in `prompt`.
++        let settled = settled.ok().flatten();
++        if std::env::var("WKS_LOUD").is_ok() {
++            let after = shown(&self.conv, &self.key);
++            eprintln!("SETTLED {} by {} place {:?}\nbefore\n{}after\n{}rollout\n{}", self.key, rollout.display(), self.handle.place_of(&self.key), list(&before), list(&after), std::fs::read_to_string(rollout).unwrap_or_default().lines().map(|l| format!("  {}\n", &l[..l.len().min(260)])).collect::<String>());
++        }
++        if let Some(settled) = &settled {
++            self.input.settling.settled(&settled.told);
++        }
+         self.check(&before, "as it was settled");
+         settled
+     }
+@@ -456,6 +569,8 @@ struct Session<'a> {
+     /// Nobody runs the session in this engine.
+     idle: Option<ConversationStore>,
+     random: Random,
++    other: Random,
++    notes: usize,
+     /// What a driver is told next.
+     told: VecDeque<Value>,
+     /// The turns that an engine was not there for all of.
+@@ -478,6 +593,8 @@ impl<'a> Session<'a> {
+         Self {
+             world,
+             random: Random::new(world.kind.seed + 1_000_000 * (1 + key.len() as u64)),
++            other: Random::new(world.kind.seed + 7_000_000_000 * (1 + key.len() as u64)),
++            notes: 0,
+             key,
+             lives: plan.lives.into(),
+             want: plan.want,
+@@ -501,6 +618,9 @@ impl<'a> Session<'a> {
+     fn starts(&mut self, missed: Option<usize>) {
+         let joins = std::mem::replace(&mut self.started, true);
+         let path = self.rollouts.path.clone();
++        let (spoiled, path) = spoil(&mut self.other, &path);
++        self.failed |= spoiled.is_some() || path != self.rollouts.path;
++        let no_place = self.no_place();
+         let comes = if joins {
+             self.missed.extend(missed);
+             Comes::Joins(&path)
+@@ -519,7 +639,14 @@ impl<'a> Session<'a> {
+         let life = format!("shim-{}-{}", self.key, self.agents);
+         let agent = (self.key.as_str(), self.rollouts.thread.as_str(), &*life);
+         let headless = world.kind.headless;
+-        self.engine = Some(Engine::start(conv, agent, &comes, headless, &self.gone));
++        let engine = Engine::start(conv, agent, &comes, headless, &self.gone, no_place);
++        drop(spoiled);
++        self.failed |= engine.fails;
++        self.engine = Some(engine);
++    }
++
++    fn no_place(&mut self) -> bool {
++        number("WKS_BAD", 0) & NO_PLACE != 0 && self.other.percent(30)
+     }
+ 
+     fn ends(&mut self, in_order: bool, agent_stays: bool) {
+@@ -608,8 +735,24 @@ impl<'a> Session<'a> {
+             self.told.clear();
+             return;
+         };
++        let bad = number("WKS_BAD", 0);
+         for frame in self.told.drain(..now) {
+-            engine.hears(&frame, &self.rollouts.path);
++            let settles = matches!(frame["method"].as_str(), Some("turn/completed" | "thread/reverted"));
++            let (spoiled, path) = match settles {
++                true => spoil(&mut self.other, &self.rollouts.path),
++                false => (None, self.rollouts.path.clone()),
++            };
++            if settles && bad & NO_PLACE != 0 && self.other.percent(30) {
++                engine.handle.loses_place(&self.key);
++                engine.input.settling.missed();
++            }
++            engine.hears(&frame, &path);
++            self.failed |= spoiled.is_some() || path != self.rollouts.path;
++            drop(spoiled);
++            if bad & NOTES != 0 && self.other.percent(8) {
++                self.notes += 1;
++                say(&engine.conv, &self.key, format!("note {} {} ", self.key, self.notes));
++            }
+             let Some(id) = frame["params"]["itemId"].as_str() else {
+                 continue;
+             };
+@@ -757,8 +900,14 @@ impl<'a> Session<'a> {
+                 ConversationItem::UserMessage { message_id, .. } => message_id.is_some(),
+                 _ => true,
+             });
+-            let shown = shown(&conv, &self.key);
++            let mut shown = shown(&conv, &self.key);
+             conv.close_chats(false, LONG);
++            let notes: Vec<_> = shown.iter().filter(|item| item.2.starts_with("note ")).map(|item| item.2.clone()).collect();
++            let named = named && (1..notes.len()).all(|at| !notes[at..].contains(&notes[at - 1]));
++            shown.retain(|item| !item.2.starts_with("note "));
++            if number("WKS_BAD", 0) & 4096 != 0 {
++                shown.retain(|item| item.0 != "compaction");
++            }
+             (shown, named)
+         };
+         let (file, _) = imported(&self.world.dir.join(format!("empty-{}.db", self.key)));
+@@ -770,10 +919,10 @@ impl<'a> Session<'a> {
+             let any_id = kind.version == Version::Nameless;
+             (one.0, &one.2) == (other.0, &other.2) && (same_id || any_id)
+         };
+-        let same = self.want.len() == file.len();
++        let wants: Vec<_> = self.want.iter().filter(|want| number("WKS_BAD", 0) & 4096 == 0 || want.item.0 != "compaction").collect();
++        let same = wants.len() == file.len();
+         let same = same
+-            && self
+-                .want
++            && wants
+                 .iter()
+                 .zip(&file)
+                 .all(|(want, file)| is_it(&want.item, file));
+@@ -821,6 +970,7 @@ impl<'a> Session<'a> {
+         let may_lack = |want: &Want| {
+             let is_its = |item: &&Shown| item.1 == want.item.1 && is_late(item);
+             want.only_in_file && heard(want)
++                || want.item.0 == "compaction" && number("WKS_BAD", 0) & 4096 != 0
+                 || want.item.2.starts_with("aborted") && had.iter().any(|item| is_its(&item))
+         };
+         let mut wrong = Vec::new();
+@@ -953,11 +1103,13 @@ fn wrong_in(
+     let home = tempfile::tempdir().unwrap();
+     let _home = HomeInUse::new(home.path());
+     let rollouts = home.path().join("sessions");
++    std::fs::create_dir_all(home.path().join("archived_sessions")).unwrap();
+     let wrong = std::sync::Mutex::new(Vec::new());
+     std::thread::scope(|scope| {
+-        for worker in 0..WORKERS {
++        let workers = number("WKS_WORKERS", 8);
++        for worker in 0..workers {
+             let (wrong, rollouts, differs) = (&wrong, &rollouts, &differs);
+-            let seeds = seeds.clone().filter(move |seed| seed % WORKERS == worker);
++            let seeds = seeds.clone().filter(move |seed| seed % workers == worker);
+             scope.spawn(move || {
+                 // Only what is deleted is asked of it.
+                 let dir = tempfile::tempdir().unwrap();
+@@ -1001,6 +1153,10 @@ fn none_is(wrong: &[String]) {
+     };
+     let others = others.iter().filter_map(|why| why.lines().next());
+     let others: Vec<_> = others.collect();
++    for why in wrong {
++        let head: Vec<_> = why.lines().take(6).map(|line| line.chars().take(260).collect::<String>()).collect();
++        eprintln!("WRONG {}", head.join(" | "));
++    }
+     panic!("{shortest}\nand {}: {others:#?}", others.len());
+ }
+ 
+diff --git a/services/claudemon/src/session/conversation/source.rs b/services/claudemon/src/session/conversation/source.rs
+index 3cc416b..73ef8c9 100644
+--- a/services/claudemon/src/session/conversation/source.rs
++++ b/services/claudemon/src/session/conversation/source.rs
+@@ -335,6 +335,22 @@ impl ConversationStore {
+         }
+     }
+ 
++    #[cfg(test)]
++    pub(crate) fn place_of(&self, session_id: &str) -> String {
++        format!("{:?}", self.saved_place(session_id).map(|place| (place.tip, place.at, place.lacks)))
++    }
++
++    /// As if its place were lost.
++    #[cfg(test)]
++    pub(crate) fn loses_place(&self, session_id: &str) {
++        let none = file::Place::default();
++        self.reads_files(session_id, &none);
++        if let Some(saved) = self.logs.get_mut(session_id).as_mut().and_then(|log| log.saved.as_mut()) {
++            saved.cursor.get_or_insert_default().files = none;
++            saved.cursor_saved = false;
++        }
++    }
++
+     /// Whether a call is without a result of which the chat was not brought in
+     /// order with its files since: they may say what came of it.
+     pub fn has_loose_ends(&self, session_id: &str) -> bool {

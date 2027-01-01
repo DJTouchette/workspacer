@@ -34,3 +34,6 @@ x1-twoterms-c27-both|python3 /home/user/workspacer/scripts/pr229-fix-check/claud
 x1-twoterms-d86-unsaid|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/two_terminals.py d86 unsaid
 fuzz-1|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/amend_fuzz.py $((RANDOM)) 30 --no late,twice
 fuzz-2|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/amend_fuzz.py $((RANDOM)) 30 --no late,twice,errs,silent,copied
+e3-row-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/errors_row.py stream 400,400,400 kill,kill,kill say,fail,end,resume
+e3-row-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/errors_row.py pty 400,403,400 - compact,say,branch,say
+q1-rewinds|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/many_rewinds.py 200 20

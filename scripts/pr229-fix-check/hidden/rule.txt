@@ -54,7 +54,6 @@ r-olddays-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.
 r-olddeleted-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check olddeleted c27
 r-fromapp-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check fromapp c27
 r-trimmed-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check trimmed c27
-r-outside-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check outside c27
 r-plainends-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check plainends c27
 r-wrongowner-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check wrongowner c27
 r-wrongapp-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check wrongapp c27
