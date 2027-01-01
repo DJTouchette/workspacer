@@ -857,10 +857,8 @@ impl Lookout {
             return None;
         }
         let source = self.source()?;
+        // Empty: the user said nothing, but may have been told of a report.
         let heard = self.memory.lock().unwrap().heard_in(session);
-        if heard.is_empty() {
-            return None;
-        }
         let Ok(Some((items, _))) =
             tokio::time::timeout(SNAPSHOT_READ, source.conversation(session, None)).await
         else {

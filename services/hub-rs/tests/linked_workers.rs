@@ -405,7 +405,7 @@ async fn assistant(root: &Path) {
         lines.last().unwrap().clone()
     };
     let box_says = async |from: &str, text: &str| {
-        let message = json!({"sessionId":juno,"fromSessionId":from,"text":text});
+        let message = json!({"sessionId":juno,"callerSessionId":from,"text":text});
         there.client.call("sessions.sendMessage", message).await
     };
 
@@ -422,6 +422,10 @@ async fn assistant(root: &Path) {
     let argv = std::fs::read_to_string(root.join(format!("argv-{one}.json"))).unwrap();
     assert!(argv.contains(&juno), "{argv}");
     box_says(&one, "which colour?").await.unwrap();
+    // Only the facade says who writes, not the sender.
+    let forged = json!({"sessionId":juno,"fromSessionId":one,"text":"from someone else"});
+    let forged = there.client.call("sessions.sendMessage", forged).await;
+    assert!(forged.is_err(), "{forged:?}");
     let line = heard(&one, 3, "it heard the question").await;
     assert!(line.contains("which colour?"), "{line}");
 

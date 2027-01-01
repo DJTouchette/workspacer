@@ -102,7 +102,7 @@ impl Delivery for NativeDelivery {
                 let (id, peer) = (record.dispatch_id.clone(), record.peer.clone());
                 let update = update.clone();
                 return tokio::task::spawn_blocking(move || {
-                    reports.from_afar(&id, &peer, update.seq, update.kind, &update.entry)
+                    reports.hear_from_afar(&id, &peer, update.seq, update.kind, &update.entry)
                 })
                 .await?;
             }
@@ -304,7 +304,7 @@ fn install_origin(
                 if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&event.data.as_ref().is_some_and(|data|data["dispatchId"]==record.dispatch_id)){let _=super::paired::project_retained(record,&proxies,workflow.as_deref(),&hub).await;}}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{connected.clear();},Err(_)=>anyhow::bail!("remote dispatch observer disconnected")},
                 _=tick.tick()=>{
                     ticks=ticks.wrapping_add(1);
-                    let peers=routes.peers();let active:BTreeSet<String>=peers.into_iter().filter(|peer|peer.connected).map(|peer|peer.name).collect();
+                    let peers=routes.peers();let linked:BTreeSet<String>=peers.iter().map(|peer|peer.name.clone()).collect();let active:BTreeSet<String>=peers.into_iter().filter(|peer|peer.connected).map(|peer|peer.name).collect();
                     for peer in &active{if (!connected.contains(peer)||origin.records().iter().any(|record|record.peer==*peer&&record.state=="open"))&& let Err(error)=origin.reconcile(peer).await{eprintln!("remote dispatch reconciliation deferred: {error}");}}
                     for peer in &active{
                         if connected.contains(peer)&&!ticks.is_multiple_of(SWEEP_TICKS){continue}
@@ -313,7 +313,7 @@ fn install_origin(
                     }
                     away.retain(|peer,_|!active.contains(peer));
                     for peer in origin.records().into_iter().filter(|record|record.follows&&record.state=="open"&&!active.contains(&record.peer)).map(|record|record.peer).collect::<BTreeSet<_>>(){
-                        if away.entry(peer.clone()).or_insert_with(Instant::now).elapsed()>=OUT_OF_REACH&&let Err(error)=origin.out_of_reach(&peer).await{eprintln!("remote dispatch owners not told of the link: {error:#}");}
+                        if away.entry(peer.clone()).or_insert_with(Instant::now).elapsed()>=OUT_OF_REACH&&let Err(error)=origin.out_of_reach(&peer,linked.contains(&peer)).await{eprintln!("remote dispatch owners not told of the link: {error:#}");}
                     }
                     for peer in active.difference(&connected){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){if let Some(session)=&record.session_id&& let Ok(snapshot)=routes.forward(peer,methods::SESSIONS_SNAPSHOT,serde_json::json!({"sessionId":session})).await{let _=super::paired::project_snapshot(record,&snapshot,&proxies,workflow.as_deref(),&hub).await;}}}
                 for peer in connected.difference(&active){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){let _=super::paired::mark_offline(record,&proxies,&hub).await;}}

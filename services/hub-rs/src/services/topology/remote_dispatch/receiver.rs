@@ -115,6 +115,8 @@ pub struct Receiver {
     by_session: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     execution: Arc<dyn Execution>,
     owed: std::sync::OnceLock<Owed>,
+    /// Dispatches whose session is being started: no row says so yet.
+    starting: std::sync::Mutex<std::collections::BTreeSet<String>>,
     hub: Handle,
     operations: tokio::sync::Mutex<()>,
     closing: AtomicBool,
@@ -178,7 +180,7 @@ impl Receiver {
                 if let Some(update) = &row.last {
                     update.validate()?;
                     if update.dispatch_id != row.id
-                        || update.session_id != row.session
+                        || !row.follow && update.session_id != row.session
                         || update.seq > row.seq
                     {
                         bail!("invalid retained dispatch update")
@@ -200,6 +202,7 @@ impl Receiver {
             by_session: std::sync::Mutex::new(sessions),
             execution,
             owed: Default::default(),
+            starting: Default::default(),
             hub,
             operations: tokio::sync::Mutex::new(()),
             closing: AtomicBool::new(false),
@@ -233,8 +236,9 @@ impl Receiver {
         tokio::spawn(async move { active.0.prepare_owned(caller, params).await }).await?
     }
     async fn prepare_owned(&self, caller: Caller, params: Value) -> Result<Value> {
-        let p: Prepare = serde_json::from_value(params)?;
+        let mut p: Prepare = serde_json::from_value(params)?;
         Self::origin(&caller, &p.remote_origin)?;
+        p.assistant = p.assistant.map(Assistant::checked).transpose()?;
         let _operation = self.operations.lock().await;
         let capabilities = self.execution.capabilities().await?;
         if !capabilities.executes || capabilities.protocol != PROTOCOL {
@@ -303,12 +307,24 @@ impl Receiver {
             claimed: false,
             prepared: !p.worktree,
         };
+        // A hub that is gone for good never takes the rest: after those with
+        // nothing to tell, such a one makes room too.
+        let over: std::collections::BTreeSet<String> = self
+            .journal
+            .list()
+            .into_iter()
+            .filter(|row| row.rests() || row.follow && !self.working(row))
+            .map(|row| row.id)
+            .collect();
         self.journal.change(|rows| {
             if rows.len() >= 1024
                 && let Some(oldest) = rows
                     .values()
-                    .filter(|row| row.rests())
-                    .min_by_key(|row| row.acked_at)
+                    .filter(|row| over.contains(&row.id))
+                    .min_by_key(|row| {
+                        let waits = row.outbox.last().map(|update| update.ts);
+                        (waits.is_some(), waits.unwrap_or(row.acked_at))
+                    })
                     .map(|row| row.id.clone())
             {
                 rows.remove(&oldest);
@@ -432,7 +448,10 @@ impl Receiver {
         };
         let expected = admission.session.clone();
         let dispatch = admission.dispatch.clone();
-        let result = match self.execution.spawn(caller, admission, params).await {
+        self.starting.lock().unwrap().insert(dispatch.clone());
+        let result = self.execution.spawn(caller, admission, params).await;
+        self.starting.lock().unwrap().remove(&dispatch);
+        let result = match result {
             Ok(result) => result,
             Err(error) => {
                 // The caller is told. Nothing waits for its end any more; if
@@ -521,6 +540,11 @@ impl Receiver {
         }
         self.report(session, Kind::Progress, entry).await
     }
+    #[cfg(test)]
+    pub(super) fn recall(&self, session: &str, id: &str) {
+        let mut sessions = self.by_session.lock().unwrap();
+        sessions.insert(session.into(), id.into());
+    }
     pub fn forget(&self, session: &str) {
         self.by_session.lock().unwrap().remove(session);
     }
@@ -529,7 +553,8 @@ impl Receiver {
             return Ok(false);
         };
         let update = self.journal.change(|rows| {
-            let Some(row) = rows.get_mut(&id) else {
+            // Its work may just have gone on as another session.
+            let Some(row) = rows.get_mut(&id).filter(|row| row.session == session) else {
                 return Ok(None);
             };
             if row.follow {
@@ -630,11 +655,17 @@ impl Receiver {
             .as_ref()
             .is_none_or(|lease| lease.owner != caller.token_id)
         {
+            if params.follow == Some(true) {
+                // Linked anew since: that connection has no claim to it, and
+                // whoever waits for it there must hear so.
+                return Ok(json!({"state":"unknown","dispatchId":id}));
+            }
             bail!("dispatch unavailable for this connection")
         }
         if row.follow && params.follow == Some(true) {
             let mut row = row;
-            if let (Some(now), Some(known)) = (params.assistant, &row.assistant)
+            let assistant = params.assistant.map(Assistant::checked).transpose()?;
+            if let (Some(now), Some(known)) = (assistant, &row.assistant)
                 && (now.session_id != known.session_id || now.name != known.name)
             {
                 row = self.journal.change(|rows| {
@@ -739,7 +770,7 @@ impl Receiver {
         } else {
             row
         };
-        let owed = self.owes(&row);
+        let owed = self.owes(&row) || self.starting.lock().unwrap().contains(&row.id);
         if row.outbox.is_empty()
             && row.awaited()
             && !owed

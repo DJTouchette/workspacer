@@ -64,8 +64,8 @@ pub(super) struct FakeExecution {
     starts: AtomicUsize,
     pub launches: Mutex<Vec<Value>>,
     uncertain: AtomicBool,
-    paused: AtomicBool,
-    release: tokio::sync::Notify,
+    pub paused: AtomicBool,
+    pub release: tokio::sync::Notify,
     allocations: AtomicUsize,
     cleanups: AtomicUsize,
     allocation_failed: AtomicBool,
@@ -178,6 +178,8 @@ pub(super) struct Sink {
     /// Its owner takes nothing, for now.
     pub refuses: AtomicBool,
     pub uncertain: AtomicBool,
+    /// Its owner is there no more.
+    pub gone: AtomicBool,
     /// The assistant's conversation.
     pub assistant: Mutex<Option<String>>,
     /// Agents it closed itself.
@@ -200,9 +202,10 @@ impl Delivery for Sink {
         })
     }
     fn recipient<'a>(&'a self, owner: &'a str) -> Operation<'a, Option<String>> {
-        Box::pin(
-            async move { Ok((matches!(owner, "local-owner" | ASSISTANT)).then(|| owner.into())) },
-        )
+        Box::pin(async move {
+            let there = !self.gone.load(Ordering::SeqCst);
+            Ok((there && matches!(owner, "local-owner" | ASSISTANT)).then(|| owner.into()))
+        })
     }
     fn deliver<'a>(
         &'a self,
@@ -581,6 +584,7 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
     sink.uncertain.store(true, Ordering::SeqCst);
     let record = OriginRecord {
         follows: false,
+        unclaimed: false,
         unreachable: false,
         dispatch_id: "abcdefghijklmnop".into(),
         peer: "worker".into(),
@@ -1140,6 +1144,7 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
     let ids=tasks.accept(json!({"owner":owner,"projectCwd":root.path(),"sessionId":session,"executionCwd":"Q:\\remote","executionTarget":"paired","provider":"claude"}),||Ok(())).unwrap().unwrap();
     let record = OriginRecord {
         follows: false,
+        unclaimed: false,
         unreachable: false,
         dispatch_id: "abcdefghijklmnop".into(),
         peer: "worker".into(),
@@ -1197,6 +1202,7 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
     // session keeps its own name.
     let record = OriginRecord {
         follows: false,
+        unclaimed: false,
         unreachable: false,
         local_session_id: None,
         ..record
@@ -1251,6 +1257,7 @@ async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields(
     let session = format!("paired:{}", uuid::Uuid::new_v4());
     let record = OriginRecord {
         follows: false,
+        unclaimed: false,
         unreachable: false,
         dispatch_id: "abcdefghijklmnop".into(),
         peer: "worker".into(),

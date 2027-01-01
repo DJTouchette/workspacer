@@ -107,11 +107,28 @@ pub struct Origin {
     /// Sessions there that an agent here stopped. The peer says that the user
     /// did.
     stopped: Mutex<BTreeMap<String, Stop>>,
+    /// Dispatches whose launch has not answered yet: the peer may not know
+    /// them for as long as that takes.
+    launching: Mutex<BTreeSet<String>>,
+}
+/// A dispatch in [`Origin::launching`].
+struct Launching<'a>(&'a Origin, &'a str);
+impl<'a> Launching<'a> {
+    fn of(origin: &'a Origin, id: &'a str) -> Self {
+        origin.launching.lock().unwrap().insert(id.into());
+        Self(origin, id)
+    }
+}
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        self.0.launching.lock().unwrap().remove(self.1);
+    }
 }
 /// Its outcome is known here, whether or not its owner took it yet.
 fn resolved(row: &OriginRecord) -> bool {
     row.state == "done"
         || row.state == "failed"
+        || row.unclaimed
         || row.last_update.as_ref().is_some_and(|update| {
             // One that was told already has gone on since.
             update.terminal && !(row.follows && update.seq <= row.acked_seq)
@@ -146,11 +163,13 @@ impl Origin {
                 }
                 if let Some(update) = &record.last_update {
                     update.validate()?;
+                    // Work that is followed can go on as another session.
                     if update.dispatch_id != record.dispatch_id
-                        || record
-                            .session_id
-                            .as_ref()
-                            .is_some_and(|session| session != &update.session_id)
+                        || !record.follows
+                            && record
+                                .session_id
+                                .as_ref()
+                                .is_some_and(|session| session != &update.session_id)
                     {
                         bail!("invalid retained remote evidence")
                     }
@@ -188,6 +207,7 @@ impl Origin {
             fetching: Default::default(),
             unknown: Default::default(),
             stopped: Default::default(),
+            launching: Default::default(),
         }))
     }
     pub(crate) fn migrate_paired_peer(&self, peer: &str) -> Result<()> {
@@ -291,16 +311,24 @@ impl Origin {
         } else {
             owner
         };
-        if assistant.is_some() && !self.reports_back(peer, &params).await {
+        let acp = params["provider"] == "acp";
+        if assistant.is_some() && (acp || !self.reports_back(peer).await?) {
             let map = params.as_object_mut().unwrap();
             map.remove("dispatchOwnerSessionId");
             map.remove("parentSessionId");
             let mut receipt = self.link.call(peer, methods::LAUNCH_SPAWN, params).await?;
             if let Some(receipt) = receipt.as_object_mut() {
                 receipt.insert("reportsToYou".into(), false.into());
+                let why = if acp {
+                    "a custom (ACP) agent on a linked machine has no way to.".to_owned()
+                } else {
+                    format!(
+                        "{peer} runs an older Workspacer, which cannot send its reports. Tell the user that updating {peer} fixes it."
+                    )
+                };
                 receipt.insert(
                     "note".into(),
-                    format!("This agent does NOT report to you: {peer} runs an older Workspacer, which cannot send its reports. Tell the user that updating {peer} fixes it. Until then look yourself (get_conversation with hub {peer} and lastMessage:true) when the user asks.").into(),
+                    format!("This agent does NOT report to you: {why} Look yourself (get_conversation with hub {peer} and lastMessage:true) when the user asks.").into(),
                 );
             }
             return Ok(receipt);
@@ -370,6 +398,7 @@ impl Origin {
         let id = dispatch_id()?;
         let record = OriginRecord {
             follows,
+            unclaimed: false,
             unreachable: false,
             dispatch_id: id.clone(),
             peer: peer.into(),
@@ -420,6 +449,7 @@ impl Origin {
                 serde_json::to_value(&record)?,
             ))
             .await?;
+        let _launching = Launching::of(self, &id);
         // Until the peer is asked to spawn, no worker can have started.
         let mut asked = false;
         let result=async{
@@ -559,18 +589,19 @@ impl Origin {
     }
     /// Whether an agent started on `peer` with `params` can report each of its
     /// turns to this hub.
-    async fn reports_back(&self, peer: &str, params: &Value) -> bool {
-        if params["provider"] == "acp" {
-            return false;
-        }
+    async fn reports_back(&self, peer: &str) -> Result<bool> {
         let asked = self
             .link
             .call(peer, methods::FLEET_DISPATCH_CAPABILITIES, Value::Null)
             .await;
-        asked
-            .ok()
-            .and_then(|caps| serde_json::from_value::<Capabilities>(caps).ok())
-            .is_some_and(|caps| caps.follow_ups && caps.protocol == PROTOCOL)
+        match asked {
+            Ok(caps) => Ok(serde_json::from_value::<Capabilities>(caps)
+                .is_ok_and(|caps| caps.follow_ups && caps.protocol == PROTOCOL)),
+            // So old that it cannot be asked. Any other failure says nothing of
+            // its version, and nothing has been started.
+            Err(error) if format!("{error:#}").contains("no provider for") => Ok(false),
+            Err(error) => Err(error),
+        }
     }
     /// Get what the peer has to report of dispatch `id`, and tell its owner,
     /// one report after the other. Each fetch acknowledges the ones before, and
@@ -595,10 +626,18 @@ impl Origin {
                 // Its conversation may have been reset since.
                 ask["assistant"] = serde_json::to_value(self.delivery.assistant(ASSISTANT))?;
             }
-            let reply = self
-                .link
-                .call(peer, methods::AGENTS_DISPATCH_REPLAY, ask)
-                .await?;
+            let replay = methods::AGENTS_DISPATCH_REPLAY;
+            let reply = match self.link.call(peer, replay, ask).await {
+                Ok(reply) => reply,
+                Err(error) => {
+                    // An older version refuses to have news acknowledged.
+                    let ask = json!({"dispatchId":id,"follow":true});
+                    match self.link.call(peer, replay, ask).await {
+                        Ok(reply) if reply["updates"].is_null() => reply,
+                        _ => return Err(error),
+                    }
+                }
+            };
             if reply["state"] == "unknown" {
                 return self.unknown(&record).await;
             }
@@ -643,8 +682,12 @@ impl Origin {
                             row.settled = true;
                             row.unreachable = false;
                             row.note = None;
-                            if let Some(session) = session {
+                            if let Some(session) = session
+                                && row.session_id.as_deref() != Some(session)
+                            {
                                 row.session_id = Some(session.into());
+                                // It is of the session before.
+                                row.last_update = None;
                             }
                         }
                         Ok(())
@@ -652,12 +695,29 @@ impl Origin {
                 }
                 return Ok(());
             }
+            let ends = updates.iter().any(|update| update.terminal);
             for update in updates {
                 let seq = update.seq;
                 let _serial = self.deliveries.lock().await;
                 self.accept_and_deliver(peer, update).await?;
                 if self.journal.get(id).is_none_or(|row| row.acked_seq < seq) {
-                    // Nobody takes it now. It is fetched again.
+                    // Nobody takes it now. It is fetched again, but must not
+                    // hold up other work for an owner that is gone.
+                    let away = ends
+                        && !record.unclaimed
+                        && self
+                            .delivery
+                            .recipient(&record.owner_session_id)
+                            .await?
+                            .is_none();
+                    if away {
+                        self.journal.change(|rows| {
+                            if let Some(row) = rows.get_mut(id) {
+                                row.unclaimed = true;
+                            }
+                            Ok(())
+                        })?;
+                    }
                     return Ok(());
                 }
             }
@@ -667,6 +727,9 @@ impl Origin {
     /// never reached it. Its owner hears so once, and nothing waits any more.
     async fn unknown(&self, record: &OriginRecord) -> Result<()> {
         let id = &record.dispatch_id;
+        if self.launching.lock().unwrap().contains(id) {
+            return Ok(());
+        }
         let since = *(self.unknown.lock().unwrap())
             .entry(id.clone())
             .or_insert_with(now);
@@ -674,24 +737,52 @@ impl Origin {
         if now() - since < UNKNOWN_MS {
             return Ok(());
         }
-        let rested = record.state == "done";
-        if !rested {
+        if record.state != "done" {
             let what = match &record.session_id {
                 Some(_) => {
                     "no longer knows that it reports to you, so you will not hear from it again. Look at it yourself with get_conversation."
                 }
                 None => "never started it. Start it again if it is still needed.",
             };
-            self.notice(record, &format!("{} {what}", record.peer))
-                .await?;
+            let text = format!("{} {what}", record.peer);
+            if !self.tell_last(record, &text).await? {
+                return Ok(());
+            }
         }
         self.unknown.lock().unwrap().remove(id);
+        self.give_up(record, "Its machine has no record of it")
+    }
+    /// The last that the owner of `record` hears of it. `false`: nobody takes
+    /// it now. It is tried again, and holds up no other work meanwhile.
+    async fn tell_last(&self, record: &OriginRecord, text: &str) -> Result<bool> {
+        let Err(error) = self.notice(record, text).await else {
+            return Ok(true);
+        };
+        if error.downcast_ref::<NotDelivered>().is_none() {
+            // It may have arrived.
+            eprintln!("remote dispatch notice uncertain: {error:#}");
+            return Ok(true);
+        }
+        if !record.unclaimed {
+            self.journal.change(|rows| {
+                if let Some(row) = rows.get_mut(&record.dispatch_id) {
+                    row.unclaimed = true;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(false)
+    }
+    /// Nothing more comes of `record`, for the reason in `note`.
+    fn give_up(&self, record: &OriginRecord, note: &str) -> Result<()> {
         self.journal.change(|rows| {
-            if let Some(row) = rows.get_mut(id) {
-                row.state = if rested { "done" } else { "failed" }.into();
+            if let Some(row) = rows.get_mut(&record.dispatch_id) {
+                if row.state != "done" {
+                    row.state = "failed".into();
+                }
                 row.follows = false;
                 row.settled = true;
-                row.note = Some("Its machine has no record of it".into());
+                row.note = Some(note.into());
             }
             Ok(())
         })
@@ -704,7 +795,7 @@ impl Origin {
     /// Tell the owner of `record` something this hub found out itself.
     async fn notice(&self, record: &OriginRecord, text: &str) -> Result<()> {
         let Some(recipient) = self.delivery.recipient(&record.owner_session_id).await? else {
-            bail!("the owner of a remote dispatch is away")
+            return Err(NotDelivered("the owner of a remote dispatch is away".into()).into());
         };
         let session = record.session_id.clone().unwrap_or_default();
         let label = Some(record.label.as_str()).filter(|label| !label.is_empty());
@@ -725,14 +816,25 @@ impl Origin {
         self.delivery.deliver(&recipient, record, &update).await
     }
     /// `peer` has been out of reach for long: whoever waits for an agent there
-    /// hears that it may be a while, once until it is back.
-    pub(crate) async fn out_of_reach(&self, peer: &str) -> Result<()> {
+    /// hears that it may be a while, once until it is back. One that is not
+    /// `linked` any more does not come back.
+    pub(crate) async fn out_of_reach(&self, peer: &str, linked: bool) -> Result<()> {
         for record in self.journal.list() {
             if record.peer != peer
                 || !record.follows
                 || record.state != "open"
-                || record.unreachable
+                || record.unreachable && linked
             {
+                continue;
+            }
+            let _serial = self.deliveries.lock().await;
+            if !linked {
+                let text = format!(
+                    "{peer}, the machine it runs on, is no longer linked under that name, so you will not hear from it again."
+                );
+                if self.tell_last(&record, &text).await? {
+                    self.give_up(&record, "Its machine is no longer linked")?;
+                }
                 continue;
             }
             // First, so that it is never said twice.
@@ -745,7 +847,6 @@ impl Origin {
             let text = format!(
                 "{peer}, the machine it runs on, has been out of reach for a while. Nothing is lost: what it has to report comes when {peer} is back. There is nothing to do but tell the user, if they wait for it."
             );
-            let _serial = self.deliveries.lock().await;
             if let Err(error) = self.notice(&record, &text).await {
                 eprintln!("remote dispatch owner not told of the link: {error:#}");
             }
@@ -952,7 +1053,9 @@ impl Origin {
         // The peer repeats it every few seconds while nobody takes it.
         if !known || record.session_id.is_none() {
             self.journal.change(|rows| {
-                let record = rows.get_mut(&update.dispatch_id).unwrap();
+                let record = rows
+                    .get_mut(&update.dispatch_id)
+                    .ok_or_else(|| anyhow!("unknown dispatch"))?;
                 if record.session_id.is_none() || follows {
                     record.session_id = Some(update.session_id.clone());
                 }
@@ -974,18 +1077,18 @@ impl Origin {
             }
             return Ok(false);
         }
+        let stop = {
+            let stopped = self.stopped.lock().unwrap();
+            stopped.get(&update.session_id).copied()
+        };
+        if stop == Some(Stop::Closed) && assistant {
+            // However that ended it: it knows.
+            self.acknowledge(&update)?;
+            return Ok(true);
+        }
         if update.entry["ended"] == STOPPED_BY_USER
-            && let Some(stop) = self
-                .stopped
-                .lock()
-                .unwrap()
-                .get(&update.session_id)
-                .copied()
+            && let Some(stop) = stop
         {
-            if stop == Stop::Closed && assistant {
-                self.acknowledge(&update)?;
-                return Ok(true);
-            }
             // An agent here did, not the user there.
             let entry = update.entry.as_object_mut().unwrap();
             entry.remove("ended");
@@ -1006,7 +1109,9 @@ impl Origin {
             return Ok(false);
         };
         self.journal.change(|rows| {
-            let record = rows.get_mut(&update.dispatch_id).unwrap();
+            let record = rows
+                .get_mut(&update.dispatch_id)
+                .ok_or_else(|| anyhow!("unknown dispatch"))?;
             record.delivering_seq = Some(update.seq);
             record.note = Some(
                 "Wake delivery in progress; interruption is unknown, never resend blindly".into(),
@@ -1022,7 +1127,9 @@ impl Origin {
                     (update.seq, count, now() + wait),
                 );
                 self.journal.change(|rows| {
-                    let record = rows.get_mut(&update.dispatch_id).unwrap();
+                    let record = rows
+                        .get_mut(&update.dispatch_id)
+                        .ok_or_else(|| anyhow!("unknown dispatch"))?;
                     record.delivering_seq = None;
                     record.note = Some("Its owner did not take the wake yet".into());
                     Ok(())
@@ -1064,6 +1171,7 @@ impl Origin {
                 .get_mut(&update.dispatch_id)
                 .ok_or_else(|| anyhow!("unknown dispatch"))?;
             record.acked_seq = record.acked_seq.max(update.seq);
+            record.unclaimed = false;
             record.delivering_seq = None;
             record.note = None;
             if update.terminal {

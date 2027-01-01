@@ -547,6 +547,10 @@ impl Wakes {
             .await
             .map(|(_, reply)| reply)
             .unwrap_or_default();
+        // Its finish may have been told while that was read.
+        if !self.awaited(id) && !self.owes(id) {
+            return;
+        }
         let mut entry = json!({"label":label(&row),"sessionId":id,"cwd":row["cwd"]});
         let ended = switched
             .map(|to| format!("{}session:{to}", child_finishes::SWITCHED))

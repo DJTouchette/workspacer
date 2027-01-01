@@ -1231,10 +1231,8 @@ impl Sessions {
         }
 
         // So is one to the assistant of the linked machine that started it.
-        if let Some(author) = author(
-            params.from_session_id.as_ref(),
-            params.caller_session_id.as_deref(),
-        ) && let Some(wakes) = self.wakes.clone()
+        if let Some(author) = agent_caller(params.caller_session_id.as_deref()).filter(|_| !peer)
+            && let Some(wakes) = self.wakes.clone()
             && self.rows.read().unwrap().get(id.as_str()).is_none()
             && wakes
                 .tell_assistant(author, &id, text.as_deref().unwrap_or(""))

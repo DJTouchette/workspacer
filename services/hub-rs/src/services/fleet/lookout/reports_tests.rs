@@ -555,7 +555,7 @@ async fn reports_from_a_linked_machine_are_told_once_and_say_where_from() {
     let entry = |note: &str| json!({"label":"Fix","sessionId":"far-1","cwd":"/there","note":note});
     let put = |reports: &Reports, seq: u64, kind: Sent, entry: Value| {
         reports
-            .from_afar("dispatch-1", "box", seq, kind, &entry)
+            .hear_from_afar("dispatch-1", "box", seq, kind, &entry)
             .unwrap();
     };
     put(&desk.reports, 1, Sent::Progress, entry("halfway"));
@@ -596,7 +596,7 @@ async fn a_question_on_a_linked_machine_is_told_while_it_waits() {
         let entry = json!({"label":"Fix","sessionId":"far-1","blockedOn":"approval"});
         let put = desk
             .reports
-            .from_afar("dispatch-1", "box", seq, Sent::Blocked, &entry);
+            .hear_from_afar("dispatch-1", "box", seq, Sent::Blocked, &entry);
         put.unwrap();
     };
     waits(1);

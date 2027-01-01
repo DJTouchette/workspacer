@@ -256,7 +256,7 @@ hub, so its row on the peer names no parent. How it goes gets back over
 - **The Lookout's dispatches** have the owner `@lookout` (`reports::PARENT`),
   not a session, so a reset changes nothing. `Delivery::assistant` recognises
   its conversations. They are put in its `lookout-reports.json` by
-  `Reports::from_afar`, which remembers the last `seq` of each dispatch, so an
+  `Reports::hear_from_afar`, which remembers the last `seq` of each dispatch, so an
   uncertain delivery can simply be repeated. The peer takes any folder for them
   and the access asked for, as the raw `launch.spawn` did. `prepare` and each
   fetch carry the assistant's name and conversation: the worker's contract
@@ -268,6 +268,15 @@ hub, so its row on the peer names no parent. How it goes gets back over
   it, puts that right, and stops the Lookout's own agent before it closes it.
 - Nothing waits for ever: a link down for 15 minutes (`OUT_OF_REACH`) and a
   dispatch its peer does not know for 2 minutes (`UNKNOWN_MS`) are told once.
+  A launch under way is "running" (`Receiver::starting`), however long it takes.
+  Linking a machine anew gives it a new token: to that connection its older
+  dispatches are `unknown`, and they end that way. Those of a peer that is no
+  longer linked end after the 15 minutes.
+- An end that nobody is there to take (`OriginRecord::unclaimed`, its owner was
+  closed) stays at the peer and is told if the owner comes back, but makes room
+  for new dispatches on both hubs.
+- Only the facade's `callerSessionId` says which worker writes to the Lookout of
+  the other hub; `fromSessionId` is the writer's own claim.
 - The origin's `Delivery` returns `NotDelivered` when the wake certainly did not
   arrive; it is sent again with `fleet::delivery::retry_after`. Any other
   failure may have arrived and is never repeated, but no longer blocks a later

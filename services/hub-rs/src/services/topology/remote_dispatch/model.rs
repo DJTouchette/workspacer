@@ -355,6 +355,21 @@ pub struct Assistant {
     pub earlier: Vec<String>,
 }
 impl Assistant {
+    /// What another hub says, as the worker may be told it: neither part can
+    /// carry more than it is.
+    pub fn checked(self) -> Result<Self> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        let id = &self.session_id;
+        if id.is_empty() || id.len() > 128 || !id.bytes().all(plain) {
+            bail!("malformed assistant session id")
+        }
+        Ok(Self {
+            name: line(&self.name.into(), 60)
+                .ok_or_else(|| anyhow::anyhow!("the assistant needs a name"))?,
+            session_id: self.session_id,
+            earlier: Vec::new(),
+        })
+    }
     /// `id` is a conversation it has or had.
     pub fn is(&self, id: &str) -> bool {
         self.session_id == id || self.earlier.iter().any(|earlier| earlier == id)
@@ -436,6 +451,9 @@ pub struct OriginRecord {
     /// means that the worker rests, and a later turn opens it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follows: bool,
+    /// An end waits at the peer that its owner is not there to take.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unclaimed: bool,
     /// Its owner was told that the peer has been out of reach for long.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreachable: bool,

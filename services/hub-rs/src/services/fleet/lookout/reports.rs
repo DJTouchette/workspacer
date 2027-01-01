@@ -191,7 +191,7 @@ impl Reports {
     /// machine `hub`; `seq` 0 is this hub's own word about it. Each is put here
     /// once, however often it is sent. An error: it is not saved, and has to be
     /// sent again. Blocks.
-    pub(crate) fn from_afar(
+    pub(crate) fn hear_from_afar(
         &self,
         dispatch: &str,
         hub: &str,
