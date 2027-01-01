@@ -1070,6 +1070,12 @@ next to `native-theme.json`. These are local client preferences; the shared hub
 configuration and running agents are unaffected. Missing settings use defaults;
 invalid files produce a startup diagnostic. Save errors are shown in the view.
 
+**Settings → Background → Saved chats** sets how long the connected hub keeps chats
+(forever unless you choose a number of days) and their tool output (90 days to start
+with), whether chats are backed up before they expire, and backs up or imports chats
+now. Keeping less first says how many chats would go and asks. Linked machines keep
+their own settings, and a hub from before them shows no such group.
+
 Vim navigation is enabled by default. The sidebar shows **NORMAL** when navigation
 has focus and **INSERT** when a text field has focus. Text fields retain ordinary
 editing; this is Vim-style app navigation, not a modal text editor.
