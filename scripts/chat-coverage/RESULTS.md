@@ -870,7 +870,7 @@ Paths: engine rows are under `services/claudemon/src`, hub and CLI rows under `s
 
 `claude/backup-pr3` at `49af306f` (#226, #227, #228 and main), 2027-01-01. "Old" is `7a3d614f`, main with #225 and without PR 3. Real debug builds of `workspacer serve`, `wks-shim`, `wks-tui` and `wks-native`; Claude Code 2.1.358, Codex 0.180.0, Copilot 1.0.129, OpenCode 1.19.6 and Pi 1.12.0 from npm in an empty home folder, against the fake model. No account, and never the signed-in `claude`. No app code was changed.
 
-**In short:** the saved chat is the source for every reader and every provider: none was missed for the text of a main chat. Three defects should be fixed before merging (P1 is fixed in `e1d7b2c`, which came during the check). P1 is a page that stays wrong; P2 and P3 put wrong things into the saved chat for good.
+**In short:** the saved chat is the source for every reader and every provider: none was missed for the text of a main chat. Three defects had to be fixed before merging; at `4ef3b2c1` they are (see "Rerun for #229"). P1 is a page that stays wrong; P2 and P3 put wrong things into the saved chat for good.
 
 ## The author's claims
 
@@ -966,6 +966,40 @@ Note: in pr3_native_rich.py claude, five checks failed at the time of writing. T
 | P7 | Still there (`pr3_unsaid_fork.py claude`, 5 of 8) |
 
 **Also to look at in `e1d7b2c`** (read, not run): `until_read` in session/conversation/follow.rs:145 has `read().filter(|_| false)`, so it always returns at once and the wait before a terminal's chat is read (daemon/chat_import.rs:112, 144) never happens. Only the last commit, "Backup of uncommitted work", has it; it looks like a change made to see a test fail and left in.
+
+### Rerun for #229 at `4ef3b2c1`
+
+2027-01-01, `claude/ecstatic-babbage-n5vc1n` at `4ef3b2c115bc`. Real hub and engine (debug), real Claude Code 2.1.358 and Codex 0.180.0, the fake model, no account, WORKSPACER_USAGE_POLL_ON_BOOT=0. "Base" is `27cf9aa59`. Failed / checks.
+
+**P1, P2, P3, P4, P6 and P7 are fixed. P8 is fixed but for a page reloaded on History (P20). Nothing new must be fixed before merging.**
+
+| | Result | Run |
+|---|---|---|
+| P1 | Fixed | `pr3_web_open.py revert codex` 0/5; `misses codex` 0 of 12 kills, and 0 of 12 in a terminal (`misses codex pty`) |
+| P2 | Fixed | `pr3_split_reply.py stream` 0/8, `pty` 0/4 |
+| P3 | Fixed | `pr3_error_again.py claude clear stop` 0/4, with a kill before it 0/6, in a terminal 0/4; `pr3_clear_twice.py claude` 0/6 |
+| P4 | Fixed | `pr3_clear.py stream` and `pty`: nothing missing after a cut, a stop, a resume or an import, and the agent remembers what came after /clear. New `pr3_after_clear.py`, fork and fork at a message before and after /clear, running, restarted, stopped: 0/51 in stream, 0/51 in a terminal. ask_fork after /clear: `pr3_ask.py claude plain` 1/35, and that one is P17 |
+| P5 | Not run, its fix is elsewhere | |
+| P6 | Fixed | `pr3_same_id.py codex` 0/4, `pty` 0/4 |
+| P7 | Fixed | `pr3_unsaid_fork.py claude` 0/16, `codex` 0/16; `pr3_suspects.py emptyfork` goes on for both |
+| P8 | Fixed in the engine and when History is opened from the list | `pr3_web_open.py import codex` 0/7. On a reload: P20 |
+| P11 | Fixed | `pr3_first_after.py codex` 0/17, `claude` 0/13 |
+| P12 | Fixed | `pr3_gone.py claude` 0/14, `codex` 3/20. Those three want an answer, which Codex cannot give; the chat now says "Codex no longer has this conversation. Hand it off to go on with it in a new session.", and the handoff works |
+| P14 | Slash commands are in get_transcript | `pr3_suspects.py transcript`; the rest not run |
+
+`until_read` has no `.filter(|_| false)` in this commit.
+
+Seen on the way, neither needs to hold the merge:
+
+- **P20. /m-next: the import row is missing when the page is loaded on History** (Claude and Codex; the row is new with this PR, so base has no such row)
+  - Steps: have saved sessions, open History, reload the page. `pr3_import_row.py claude | codex`: there 0 of 10 times after a reload, 10 of 10 when opened from the list. "Refresh" brings it back.
+  - Cause (read): m-next/js/views/history.js:220 asks once when the view opens; readImport (:99) returns when the bus is not connected yet, and nothing asks again.
+- **P21. Codex: when its app-server does not start, the message a session was launched with is not sent** (old: the same in base, 3 of 3 in both)
+  - Steps: a codex that refuses `app-server`, launch with a message. `pr3_fallback_first.py`. It also happened by itself once, with five rigs at a time on 4 cores.
+  - What: the text stays in Codex's composer, and goes out joined to the next message. Another session started in that folder after it showed the first one's chat and not its own (1 of 3 in both builds).
+  - The one page in `misses codex` that seemed short was this: the answer was there, above the joined message.
+
+Not run at this commit: the native and terminal apps, linked machines, the matrix, the other providers, P9, P10, P13, P15 to P19 (P17 was seen again). Not checked: /clear with subagents or in a chat that was imported.
 
 ### Must fix before merging
 

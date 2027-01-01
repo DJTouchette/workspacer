@@ -4,7 +4,7 @@ both against how it read live. pr3_web_open.py <part> <provider>
   rich    failed command, long output, edit, several lines, quotes: live, killed, stopped, files gone
   sub     a subagent's chat, its page left open: running, killed, done, files gone
   cuts    engine killed at five moments of an answer, page left open
-  misses  killed twelve times in an answer that ends while the engine is down, page left open (N6)
+  misses  killed twelve times in an answer that ends while the engine is down, page left open (N6); `misses codex pty` in a terminal
   revert  a turn taken back while the page is open (Codex)
   far     over 500 items, scrolled up past the loaded ones, over a kill
   import  History and an open chat while 40 old sessions are saved from their files, the row and its retry"""
@@ -121,8 +121,9 @@ def cuts(b):
 
 
 def misses(b):
+    more = {'transport': 'pty'} if 'pty' in sys.argv else {}
     """N6: the seq after the restart is the one the page held, so it never asks for the end of the answer."""
-    id = rig.launch(provider, ask(1)); rig.has(id, 'answer-1-kiwi'); rig.settled(id); n = Next(b, 'open'); n.chat(id); bad = []
+    id = rig.launch(provider, ask(1), **more); rig.has(id, 'answer-1-kiwi'); rig.settled(id); n = Next(b, 'open'); n.chat(id); bad = []
     seq = lambda: (lambda r: (r.get('seq'), r.get('epoch')))(rig.http('GET', '/sessions/%s/conversation?limit=1' % id)[1])
     for i in range(2, 14):
         words = ['w%02d%02d' % (i, k) for k in range(40)]; n.send('question-%d-mango\nSLOW 8\nSAY %s answer-%d-kiwi' % (i, ' '.join(words), i)); time.sleep(2.5 + i * 0.17); was = seq()
@@ -187,7 +188,7 @@ def importing(b):
     gone = paths[ids[3]] + paths[ids[4]]
     for p in gone: os.rename(p, p + '.away')
     copies = rig.root + '/data/transcripts'; os.path.isdir(copies) and os.rename(copies, copies + '.away')
-    rig.start(); n = Next(b, 'h'); n.hash('#/history'); note = lambda: n.text('[data-import]').replace('\n', ' ')
+    rig.start(); n = Next(b, 'h'); n.hash('#/'); time.sleep(2); n.hash('#/history'); note = lambda: n.text('[data-import]').replace('\n', ' ')
     seen = []; end = time.time() + 60; opened = False
     while time.time() < end:
         t = note()
