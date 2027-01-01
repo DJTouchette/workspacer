@@ -10,6 +10,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use claudemon::daemon::embedded::{EmbeddedDaemon, Options};
@@ -86,7 +87,7 @@ impl Engine {
         let api = port();
         // A terminal goes on telling the port that it was started with.
         let known = home.join("hook-port");
-        let hooks = std::fs::read_to_string(&known).unwrap_or_else(|_| port());
+        let hooks = std::fs::read_to_string(&known).unwrap_or_else(|_| port_to_keep());
         std::fs::write(&known, &hooks).unwrap();
         let process = Command::new(env!("CARGO_BIN_EXE_claudemon"))
             .args(["serve", "--hook-port", &hooks, "--api-port", &api])
@@ -1322,6 +1323,19 @@ async fn a_queue_of_an_earlier_engine_is_shown_and_never_sent() {
 /// How the stand-ins start from here on: after so many seconds, or "not".
 fn starts(home: &Path, how: &str) {
     std::fs::write(home.join("starts"), how).unwrap();
+}
+
+/// A free port that the system gives to nobody while the engine is down: it is
+/// below the ones that it hands out.
+fn port_to_keep() -> String {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 10_000 + (std::process::id() % 20_000) as u16;
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port.to_string();
+        }
+    }
 }
 
 /// How many messages the agent was given.
