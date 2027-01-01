@@ -15,7 +15,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -445,9 +445,34 @@ impl FileReader for ClaudeFile {
     }
 }
 
-/// The [`TakenBack::with`] ids of what the transcripts `files` have, without
-/// what was taken back in them (blocking, reads them all).
-pub(super) fn still_there(files: &[std::path::PathBuf]) -> HashSet<u64> {
+/// What the transcripts of a session have, if there are several.
+#[derive(Clone, Default)]
+pub struct StillThere {
+    files: Vec<std::path::PathBuf>,
+    ids: Arc<OnceLock<HashSet<u64>>>,
+}
+
+impl StillThere {
+    pub fn of(files: Vec<std::path::PathBuf>) -> Self {
+        let ids = Arc::default();
+        Self { files, ids }
+    }
+
+    pub(super) fn is_of(&self, files: &[std::path::PathBuf]) -> bool {
+        self.files == files
+    }
+
+    /// The [`TakenBack::with`] ids of it, without what was taken back. Read
+    /// once (blocking).
+    pub(super) fn ids(&self) -> &HashSet<u64> {
+        self.ids.get_or_init(|| match &self.files[..] {
+            [] | [_] => HashSet::new(),
+            files => still_there(files),
+        })
+    }
+}
+
+fn still_there(files: &[std::path::PathBuf]) -> HashSet<u64> {
     let mut there = HashSet::new();
     for path in files {
         let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
