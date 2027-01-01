@@ -82,11 +82,9 @@ pub(super) struct Tools {
     unshown: HashSet<String>,
     /// Shown calls without a result yet.
     open: HashSet<u64>,
-    /// Calls with a result, and the line it is on if that is an output whose
-    /// item can still come: until the turn ends.
-    done: HashMap<u64, Option<u64>>,
-    /// The ones of those with a line.
-    outputs: Vec<u64>,
+    done: HashMap<u64, Done>,
+    /// The ones of those that are not over.
+    halves: Vec<u64>,
     /// Calls to Codex's own tools for subagents: which, and for which agents.
     agents: HashMap<String, (&'static str, Vec<String>)>,
     /// Commands that go on after their call was answered, by Codex's number
@@ -101,6 +99,37 @@ struct Running {
     call: String,
     key: u64,
     said: String,
+}
+
+/// A call with a result, on the line that ends there. Until its turn ends the
+/// other half of it can come: what the model was answered, or the app-server's
+/// item.
+#[derive(Clone)]
+enum Done {
+    Output(u64, String),
+    /// With what a command said, as the item has it.
+    Item(u64, Option<String>),
+    Over,
+}
+
+/// Where what a call says comes from.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// It is not shown, or was.
+    Nothing,
+    Output,
+    /// It takes more than the output to tell: this is the app-server's item.
+    Item(Value),
+    /// The item on the line that ends there lacks some of this.
+    More(u64, String),
+}
+
+/// Whether `all` is what `part` says, with more before it. Before 0.160 the item
+/// of a command that paused has only what it said after that, and the one of a
+/// command that was refused has nothing.
+pub(in super::super) fn has_more(all: &str, part: &str) -> bool {
+    let (all, part) = (all.trim_end(), part.trim_end());
+    all.len() > part.len() && all.ends_with(part)
 }
 
 /// What the app-server's item of a call comes to.
@@ -128,13 +157,12 @@ impl Tools {
         let input = || parsed(arguments).unwrap_or_default();
         let shown = match name {
             _ if TOLD_OTHERWISE.contains(&name) => false,
-            "write_stdin" if self.has_items => false,
             "write_stdin" => {
                 let command = input()["session_id"].as_u64();
                 let command = command.filter(|command| self.running.contains_key(command));
                 self.polls
                     .extend(command.map(|command| (id.to_owned(), command)));
-                command.is_none()
+                command.is_none() && !self.has_items
             }
             // A script, whose input is not JSON, and the call that waits for the
             // rest of one. What it ran has items.
@@ -162,18 +190,34 @@ impl Tools {
         shown
     }
 
-    /// Take in the item of a call of `turn`.
-    pub(super) fn item(&mut self, turn: &str, id: &str) -> ItemSays {
+    /// Take in the item of a call of `turn` on the line that ends at `end`, and
+    /// what it has of what a command said. That again if all of it is known.
+    pub(super) fn item(
+        &mut self,
+        (turn, id): (&str, &str),
+        said: Option<String>,
+        end: u64,
+    ) -> (ItemSays, Option<String>) {
         let key = call_key(turn, id);
         let was_open = self.open.remove(&key);
         self.told.begun.insert(key);
         self.told.over.insert(key);
-        match self.done.insert(key, None) {
-            Some(Some(line)) => ItemSays::Instead(line),
-            Some(None) => ItemSays::Nothing,
+        let running = self.running.values().find(|ran| ran.key == key);
+        let mut all = running.map(|ran| ran.said.clone());
+        let says = match self.done.remove(&key) {
+            Some(Done::Output(line, output)) => {
+                all = Some(output);
+                ItemSays::Instead(line)
+            }
+            Some(_) => ItemSays::Nothing,
             None if was_open => ItemSays::Result,
             None => ItemSays::All,
-        }
+        };
+        let has_more = |all: &String| said.as_ref().is_some_and(|said| has_more(all, said));
+        let all = all.filter(has_more);
+        self.done.insert(key, Done::Item(end, said));
+        self.halves.push(key);
+        (says, all)
     }
 
     /// Whether the call is one of this file, or of one it builds on.
@@ -181,22 +225,31 @@ impl Tools {
         self.told.begun.contains(&call_key(turn, id))
     }
 
-    fn answer(&mut self, key: u64, line: Option<u64>) {
+    fn answer(&mut self, key: u64, done: Done) {
         self.open.remove(&key);
         self.told.over.insert(key);
-        self.done.insert(key, line);
-        self.outputs.extend(line.map(|_| key));
+        self.done.insert(key, done);
+        self.halves.push(key);
+    }
+
+    /// All that a command said, if its item lacks some of it.
+    fn rest_of(&self, key: u64, all: &str) -> Answer {
+        match self.done.get(&key) {
+            Some(Done::Item(line, Some(said))) if has_more(all, said) => {
+                Answer::More(*line, all.to_owned())
+            }
+            _ => Answer::Nothing,
+        }
     }
 
     /// Take in the output, a JSON value on the line ending at `end`, of a call
-    /// of `turn`. `Err` for one that is not shown, and the app-server's item
-    /// where it takes more than the output to tell.
+    /// of `turn`.
     pub(super) fn output(
         &mut self,
         (turn, id): (&str, &str),
         output: &str,
         end: u64,
-    ) -> Result<Option<Value>, ()> {
+    ) -> Answer {
         let text = || serde_json::from_str::<String>(output).unwrap_or_default();
         let goes_on = || {
             let goes_on = memchr::memmem::find(output.as_bytes(), RUNNING.as_bytes()).is_some();
@@ -207,44 +260,45 @@ impl Tools {
         };
         if self.unshown.remove(id) {
             let polled = self.polls.remove(id);
-            let item = polled.and_then(|command| self.more(command, &text()));
-            return item.map(Some).ok_or(());
+            return polled.map_or(Answer::Nothing, |command| self.more(command, &text()));
         }
         let key = call_key(turn, id);
-        if self.has_items {
-            if self.open.contains(&key) && goes_on().is_some() {
-                return Err(());
-            }
-            if self.done.contains_key(&key) {
-                return Err(());
-            }
-            // It did not come to run, was interrupted, or its item is late.
-            self.answer(key, Some(end));
-            return Ok(None);
+        if self.has_items && self.done.contains_key(&key) {
+            return self.rest_of(key, &said_in(output));
         }
         if let Some((tool, agents)) = self.agents.remove(id) {
-            self.answer(key, None);
-            return Ok(answered(id, tool, &agents, &text()));
+            self.answer(key, Done::Over);
+            return answered(id, tool, &agents, &text()).map_or(Answer::Output, Answer::Item);
         }
-        let Some(text) = goes_on() else {
-            self.answer(key, None);
-            return Ok(None);
+        let is_open = !self.has_items || self.open.contains(&key);
+        let goes_on = goes_on().filter(|_| is_open);
+        let Some((text, command)) = goes_on.and_then(|text| {
+            let said = ran(&text)?;
+            Some((said.text.to_owned(), said.goes_on?))
+        }) else {
+            // It did not come to run, was interrupted, or its item is late.
+            let done = match self.has_items {
+                true => Done::Output(end, said_in(output)),
+                false => Done::Over,
+            };
+            self.answer(key, done);
+            return Answer::Output;
         };
-        let said = ran(&text).ok_or(())?;
-        let command = said.goes_on.ok_or(())?;
-        let (call, said) = (id.to_owned(), said.text.to_owned());
+        let (call, said) = (id.to_owned(), text);
         self.running.insert(command, Running { call, key, said });
-        Err(())
+        Answer::Nothing
     }
 
     /// What the commands said that go on as the turn ends. What they say later
     /// is shown where it is asked for.
     pub(super) fn turn_ended(&mut self) -> Vec<Value> {
-        for key in std::mem::take(&mut self.outputs) {
-            self.done.entry(key).and_modify(|line| *line = None);
+        for key in std::mem::take(&mut self.halves) {
+            self.done.entry(key).and_modify(|done| *done = Done::Over);
         }
-        let left: Vec<_> = std::mem::take(&mut self.running).into_values().collect();
-        left.iter().for_each(|ran| self.answer(ran.key, None));
+        let mut left: Vec<_> = std::mem::take(&mut self.running).into_values().collect();
+        // Their items come once they end.
+        left.retain(|_| !self.has_items);
+        left.iter().for_each(|ran| self.answer(ran.key, Done::Over));
         let left = left.into_iter();
         left.map(
             |ran| json!({"type": "commandExecution", "id": ran.call, "aggregatedOutput": ran.said}),
@@ -253,13 +307,20 @@ impl Tools {
     }
 
     /// Take in what a running command said since: its item, once it has ended.
-    fn more(&mut self, command: u64, output: &str) -> Option<Value> {
-        let said = ran(output)?;
-        self.running.get_mut(&command)?.said.push_str(said.text);
-        let code = said.code?;
-        let ran = self.running.remove(&command)?;
-        self.answer(ran.key, None);
-        Some(
+    fn more(&mut self, command: u64, output: &str) -> Answer {
+        let Some((said, running)) = ran(output).zip(self.running.get_mut(&command)) else {
+            return Answer::Nothing;
+        };
+        running.said.push_str(said.text);
+        let Some(code) = said.code else {
+            return Answer::Nothing;
+        };
+        let ran = self.running.remove(&command).expect("just found");
+        if self.has_items {
+            return self.rest_of(ran.key, &ran.said);
+        }
+        self.answer(ran.key, Done::Over);
+        Answer::Item(
             json!({"type": "commandExecution", "id": ran.call, "aggregatedOutput": ran.said,
             "exitCode": code}),
         )
@@ -451,6 +512,15 @@ fn ran(output: &str) -> Option<Ran<'_>> {
             .find_map(|name| value(name))?;
         }
         rest = after;
+    }
+}
+
+/// What an output, a JSON value, says itself.
+fn said_in(output: &str) -> String {
+    let output: Value = serde_json::from_str(output).unwrap_or_default();
+    match output.as_str().and_then(ran) {
+        Some(said) => said.text.to_owned(),
+        None => output_text(&output).0,
     }
 }
 

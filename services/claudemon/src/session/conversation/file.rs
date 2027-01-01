@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::codex_file::Conversation;
+use super::codex_file::{Conversation, Others};
 use super::reactions::error_in;
 use super::stored::source_of;
 use super::{ConversationItem, ConversationStore};
@@ -108,6 +108,14 @@ fn hash(bytes: &[u8]) -> u64 {
     })
 }
 
+/// Counted up when more is read from a file than before: a chat of an earlier
+/// count is settled whole once more.
+pub(super) const READ_AS: u32 = 1;
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
 /// How much of the provider's files a chat holds, saved with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -127,6 +135,15 @@ pub(super) struct Place {
     /// read as its session went on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) lacks: bool,
+    /// How the other files of its conversation stood when it was last settled
+    /// with them. If they do not any more, or were not whole, all of it is to be
+    /// settled again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) settled_with: Option<Others>,
+    /// What [`READ_AS`] was when all of it was settled, or it began, if it has
+    /// an [`Self::at`].
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(super) read_as: u32,
     /// Messages sent into a running turn were looked for in the files up to
     /// this item (see [`Held::steered`])...
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +170,11 @@ impl Place {
     pub(super) fn all_found(&mut self, last: u64) {
         self.sent = Some(last);
         self.found.clear();
+    }
+
+    /// More would be read from its files now.
+    pub(super) fn is_outdated(&self) -> bool {
+        self.at.is_some() && self.read_as < READ_AS
     }
 
     pub(super) fn files(&self) -> impl Iterator<Item = &FilePlace> {
@@ -244,7 +266,7 @@ impl FilePlace {
     }
 
     /// Whether `file`, `len` bytes long, goes on from here.
-    fn is_in(&self, file: &mut std::fs::File, len: u64) -> bool {
+    pub(super) fn is_in(&self, file: &mut std::fs::File, len: u64) -> bool {
         self.end > 0
             && self.end <= len
             && before(file, self.end).is_ok_and(|before| before == self.before)
@@ -524,6 +546,8 @@ pub(super) struct Joining {
     /// the way of the item before it.
     with_known: bool,
     lacks: bool,
+    settled_with: Option<Others>,
+    read_as: u32,
 }
 
 /// What a line adds to the chat.
@@ -608,6 +632,8 @@ impl Joining {
             undecided: undecided.then(|| (from, Vec::new())),
             with_known: matches!(tip, Tip::Before(tip) if tip > from),
             lacks: place.lacks,
+            settled_with: place.settled_with.clone(),
+            read_as: place.read_as,
         })
     }
 
@@ -780,6 +806,8 @@ impl Joining {
             left,
             at: None,
             lacks: self.lacks,
+            settled_with: self.settled_with.clone(),
+            read_as: self.read_as,
             sent: self.sent,
             found: self.found.clone(),
             file: Some(file),

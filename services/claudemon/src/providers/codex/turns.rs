@@ -534,6 +534,8 @@ pub(super) struct TurnInput {
     pub(super) turns: TurnTracker,
     pub(super) inflight: HashMap<u64, Inflight>,
     pub(super) held: VecDeque<Held>,
+    /// Codex has not taken the thread up yet, so messages are held.
+    pub(super) is_unjoined: bool,
     /// Images already handed to codex (`localImage` copies the daemon owns),
     /// deleted once the turn that read them ends ([`Self::reap_images`]).
     pub(super) sent_images: Vec<crate::session::images::ImageInput>,
@@ -747,7 +749,7 @@ impl TurnInput {
         thread_id: &str,
         policy: &TurnPolicy,
     ) {
-        if self.steer_pending() {
+        if self.is_unjoined || self.steer_pending() {
             return;
         }
         let Some(front) = self.held.front() else {
@@ -807,7 +809,7 @@ impl TurnInput {
         let Some(front) = self.held.front() else {
             return false;
         };
-        if self.steer_pending() {
+        if self.is_unjoined || self.steer_pending() {
             return false;
         }
         let quiet_since = self
@@ -863,8 +865,7 @@ impl TurnInput {
                     self.next_switch = Some(switch);
                 }
                 self.turns.start_failed();
-                // Its resume was refused: the files of the thread, or of the one
-                // it was forked from, are gone.
+                // Its files are gone, or those of the one it was forked from.
                 let mut updates = vec![AgentUpdate::Error(
                     if msg.starts_with("thread not found") {
                         "Codex no longer has this conversation. Hand it off to go on with it in a new session.".into()

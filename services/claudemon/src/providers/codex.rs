@@ -39,6 +39,7 @@ mod persistent;
 mod prompt;
 mod reattach;
 mod refusals;
+mod rejoin;
 mod requests;
 mod rpc;
 mod screen;

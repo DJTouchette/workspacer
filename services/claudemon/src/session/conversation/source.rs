@@ -316,6 +316,9 @@ impl ConversationStore {
         if let Some(source) = &self.source {
             let mut place = source.place();
             if !place.muted {
+                if place.now.files.at.is_none() {
+                    place.now.files.read_as = file::READ_AS;
+                }
                 place.now.files.tip = Some(file::record_id(record));
                 place.now.files.at = self.last_item(&source.session_id);
             }

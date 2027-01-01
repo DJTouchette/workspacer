@@ -63,6 +63,8 @@ pub(super) struct Kind {
     /// How many items a log holds, if that is few.
     pub(super) holds: Option<usize>,
     pub(super) seed: u64,
+    /// Files of the thread are not always there.
+    pub(super) spoils: bool,
 }
 
 /// An item as it is compared: its kind, its id and what it says.

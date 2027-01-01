@@ -1,5 +1,5 @@
 use super::super::codex_file::tests::{home, items, records, shown};
-use super::super::saving::tests::{engine, file, open, LONG};
+use super::super::saving::tests::{engine, file, open, user, LONG};
 use super::super::tests::Scratch;
 use super::super::{turn_end, ApiErrorMarking, ClaudeFile, CodexFile, ConversationItem, Step};
 use super::*;
@@ -144,6 +144,44 @@ fn a_branch_that_goes_on_after_it_was_taken_back_is_there_at_the_next_reading() 
         conv.take_news("s", &following, news);
         let all = said(&conv);
         assert_eq!(all[6..], ["> u2", "a2"], "{all:?}");
+    }
+}
+
+/// The chat is new, and what it is told of next says nothing of that.
+#[test]
+fn a_new_chat_gets_all_of_a_rollout_that_was_cut_at_first() {
+    let before = Thread::begins(1, serde_json::Value::Null)
+        + &Thread::says(1, "one")
+        + &Thread::says(2, "two");
+    let all = before.clone() + &Thread::says(3, "three");
+    let ends = before.match_indices('\n').map(|(at, _)| at + 1);
+    let cuts: Vec<usize> = ends.flat_map(|end| [end - 20, end]).collect();
+    for cut in std::iter::once(0).chain(cuts) {
+        let thread = Thread::new();
+        let path = thread.write(1, false, &before[..cut]);
+        let conv = engine(&file());
+        let history = History::default();
+        let begun = conv.import_chat("s", "codex", &path, reader, &history);
+        open(&conv, "s");
+        let handle = conv.from_source("s", "life");
+        if begun.is_err() {
+            handle.lacks_some("s");
+        }
+        handle.begin(Step::Said);
+        let mut three = user("three");
+        if let ConversationItem::UserMessage { uuid, .. } = &mut three {
+            *uuid = Some("three".into());
+        }
+        handle.push("s", vec![three]);
+        handle.heard(&turn_end("three"));
+        handle.end();
+        assert!(conv.flush_chats(LONG));
+        conv.forget("s");
+        thread.write(1, false, &all);
+        conv.import_chat("s", "codex", &path, reader, &history)
+            .unwrap();
+        let case = format!("cut at {cut} of {}", before.len());
+        assert_eq!(said(&conv), ["> one", "> two", "> three"], "{case}");
     }
 }
 
@@ -369,6 +407,80 @@ fn a_thread_that_went_back_twice_to_the_same_message_leaves_out_both() {
     let third = thread.write(5, true, &rows);
     for conv in &chats {
         assert_eq!(catches_up(conv, &third), ["> one", "> four"]);
+    }
+}
+
+/// A thread in three files, as it went back twice. Whichever of them is missing,
+/// or not all there, or cannot be read: nothing goes from the chat before they
+/// all are there again.
+#[test]
+fn nothing_goes_from_a_chat_while_not_all_of_its_files_are_there() {
+    let based = |id: &str, rows: &str| json!({ "thread_id": id, "end_byte_offset": rows.len() });
+    let first = Thread::begins(1, serde_json::Value::Null)
+        + &Thread::says(1, "one")
+        + &Thread::says(2, "two");
+    let middle = Thread::begins(4, based(Thread::ID, &first)) + &Thread::says(5, "four");
+    let last = Thread::begins(7, based(&Thread::part(4), &middle)) + &Thread::says(8, "six");
+    let all = [
+        first + &Thread::says(3, "three"),
+        middle + &Thread::says(6, "five"),
+        last,
+    ];
+    for nth in 0..all.len() {
+        for how in ["gone", "half a line", "fewer lines", "unreadable"] {
+            for is_driven in [false, true] {
+                let thread = Thread::new();
+                let write = |nth: usize, rows: &str| thread.write([1, 4, 7][nth], nth > 0, rows);
+                let conv = engine(&file());
+                let paths = [0, 1].map(|nth| write(nth, &all[nth]));
+                conv.import_chat("s", "codex", &paths[1], reader, &History::default())
+                    .unwrap();
+                let had = ["> one", "> two", "> four", "> five"];
+                assert_eq!(said(&conv), had);
+
+                let paths = [0, 1, 2].map(|nth| write(nth, &all[nth]));
+                std::fs::remove_file(&paths[nth]).unwrap();
+                let rows = &all[nth];
+                match how {
+                    "gone" => {}
+                    "half a line" => drop(write(nth, &rows[..rows.len() - 20])),
+                    "fewer lines" => {
+                        let ends = rows.trim_end().rfind('\n').unwrap();
+                        write(nth, &rows[..ends + 1]);
+                    }
+                    _ => std::os::unix::fs::symlink(&paths[nth], &paths[nth]).unwrap(),
+                }
+                // Some of these are told of.
+                if is_driven {
+                    open(&conv, "s");
+                    let _ = conv.catch_up("s", &paths[2], &*reader());
+                    assert!(conv.flush_chats(LONG));
+                    conv.forget("s");
+                } else {
+                    let history = History::default();
+                    let _ = conv.import_chat("s", "codex", &paths[2], reader, &history);
+                }
+                let now = said(&conv);
+                let mut kept = had[..3].iter();
+                let case = format!("file {nth} {how}, driven {is_driven}: {now:?}");
+                assert!(kept.all(|one| now.iter().any(|now| now == one)), "{case}");
+                assert!(
+                    now.is_sorted_by_key(|one| {
+                        let order = ["> one", "> two", "> four", "> five", "> six"];
+                        order.iter().position(|other| one == other)
+                    }),
+                    "{case}"
+                );
+
+                let _ = std::fs::remove_file(&paths[nth]);
+                write(nth, rows);
+                for _ in 0..2 {
+                    conv.import_chat("s", "codex", &paths[2], reader, &History::default())
+                        .unwrap();
+                    assert_eq!(said(&conv), ["> one", "> two", "> four", "> six"], "{case}");
+                }
+            }
+        }
     }
 }
 

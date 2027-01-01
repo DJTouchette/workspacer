@@ -16,12 +16,28 @@ pub(super) struct Settling {
     told: Told,
     /// The message or thought that is being written.
     writing: Option<String>,
+    /// Codex tells only what a command said last, if it paused.
+    tells_ends: bool,
+}
+
+/// Whether the Codex that answers `initialize` with `result` is older than
+/// 0.160. What it does not tell of a command's output is in the rollout.
+fn tells_ends(result: &Value) -> bool {
+    let named = result["userAgent"].as_str().unwrap_or_default();
+    let version = named.split_once('/').map_or("", |(_, version)| version);
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    matches!((parts.next().flatten(), parts.next().flatten()), (Some(0), Some(minor)) if minor < 160)
 }
 
 impl Settling {
     /// Something of the thread was missed until now.
     pub(super) fn missed(&mut self) {
         self.missed = true;
+    }
+
+    /// Codex answered `initialize` with `result`.
+    pub(super) fn talks_to(&mut self, result: &Value) {
+        self.tells_ends = tells_ends(result);
     }
 
     /// Whether the chat is to be settled before the end of a turn is taken in
@@ -78,6 +94,9 @@ impl Settling {
         let turn = params["turnId"].as_str().unwrap_or_default();
         let id = params["item"]["id"].as_str().unwrap_or_default();
         let (mut known, mut left) = (Vec::new(), Vec::new());
+        self.missed |= self.tells_ends
+            && method == "item/completed"
+            && params["item"]["type"] == "commandExecution";
         for update in updates.drain(..) {
             let is_known = match &update {
                 AgentUpdate::ToolUse { id, .. } => self.told.begun.contains(&call_key(turn, id)),
@@ -171,6 +190,26 @@ mod tests {
         );
         let another = json!({ "turnId": "t2", "item": { "id": "c2" } });
         assert_eq!(left(&mut settling, "item/completed", &another), 1);
+    }
+
+    #[test]
+    fn a_command_of_an_older_codex_is_looked_up_in_the_rollout() {
+        let conv = ConversationStore::new();
+        let over = json!({ "turnId": "t", "item": { "type": "commandExecution", "id": "c" } });
+        for (agent, is_due) in [
+            ("workspacer/0.149.0 (Ubuntu 24.4.0; x86_64) unknown (workspacer; 0.1)", true),
+            ("workspacer/0.159.3-alpha.1 (Mac OS 15; arm64)", true),
+            ("workspacer/0.160.0 (Ubuntu 24.4.0; x86_64)", false),
+            ("workspacer/1.2.0 (Ubuntu 24.4.0; x86_64)", false),
+            ("", false),
+        ] {
+            let mut settling = Settling::default();
+            settling.talks_to(&json!({ "userAgent": agent }));
+            settling.known("item/started", &over, &mut Vec::new());
+            assert!(!settling.is_due(&conv, "s"));
+            settling.known("item/completed", &over, &mut Vec::new());
+            assert_eq!(settling.is_due(&conv, "s"), is_due, "{agent}");
+        }
     }
 
     #[test]

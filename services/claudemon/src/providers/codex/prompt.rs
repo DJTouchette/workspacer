@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use workspacer_kernel::CodexAccess;
 
+use super::rejoin::{cannot_go_on, Rejoin};
 use super::settling::Settling;
 use super::*;
 use crate::protocol::Signal;
@@ -460,6 +461,7 @@ pub(super) async fn run_session(
     // id 1 = initialize, 2 = thread/resume, 100 = thread/loaded/list poll,
     // 101 = thread/start (headless); the user's turns take ids from 3 up.
     let mut req_id: u64 = 2;
+    let mut rejoin: Option<Rejoin> = None;
     // Headless bootstrap: no TUI to discover — this client starts the thread.
     // Sent right behind `initialize` (the out task serializes them in order);
     // `handle_message` picks the thread id off the id-101 response (or the
@@ -476,6 +478,7 @@ pub(super) async fn run_session(
         // send neither param and keep codex's resolved defaults.
         match (&thread_id, &fork) {
             (Some(tid), _) => {
+                rejoin = Some(Rejoin::asked(std::time::Instant::now()));
                 let _ = out_tx.send(thread_resume_request(
                     tid,
                     headless,
@@ -543,6 +546,7 @@ pub(super) async fn run_session(
     // our requests in flight, and messages waiting for a turn to take them.
     let mut input = TurnInput {
         settings_update: aux.initialize_capabilities().is_some(),
+        is_unjoined: rejoin.is_some(),
         ..Default::default()
     };
     // Which turn each of our messages landed in, for compact / revert / fork.
@@ -687,6 +691,21 @@ pub(super) async fn run_session(
                         }
                         conv.end();
                         if applied.is_none() { break 'driver DriverExit::Superseded; }
+                        rejoin.take_if(|_| subscribed);
+                        let refused = rejoin.as_mut().and_then(|it| it.refused(&value, std::time::Instant::now()));
+                        if let Some(why) = refused {
+                            // The chat is to have what the files still say.
+                            if is_behind {
+                                settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
+                                is_behind = false;
+                            }
+                            if store.with_generation(session_id, evidence.generation, || {
+                                if !input.held.is_empty() {
+                                    crate::providers::say(conv, session_id, cannot_go_on(&why));
+                                }
+                                apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
+                            }).is_none() { break 'driver DriverExit::Superseded; }
+                        }
                         let joined = joins_running && subscribed && !was_subscribed;
                         if joined || own && method == "thread/reverted" {
                             settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
@@ -812,6 +831,10 @@ pub(super) async fn run_session(
                     expire_parked(store, session_id, &out_tx, &mut requests, &mut cur_mode, now, input.turns.running());
                     if let Some(tid) = thread_id.as_deref() {
                         input.watchdog(now, &out_tx, &mut req_id, tid, &policy);
+                        let waits = !input.held.is_empty();
+                        if rejoin.as_mut().is_some_and(|it| it.asks_now(false, waits, now)) {
+                            let _ = out_tx.send(thread_resume_request(tid, headless, policy.access.get(), policy.access.stated()));
+                        }
                     }
                 }).is_none() { break DriverExit::Superseded; }
             },
@@ -969,15 +992,26 @@ pub(super) async fn run_session(
             prompt.text = with_instructions(&mut pending_instructions, text);
             history.expect(prompt.clone());
             match &thread_id {
-                Some(tid) => input.submit_images(
-                    &out_tx,
-                    &mut req_id,
-                    tid,
-                    prompt,
-                    images,
-                    delivery,
-                    &policy,
-                ),
+                Some(tid) => {
+                    input.submit_images(
+                        &out_tx,
+                        &mut req_id,
+                        tid,
+                        prompt,
+                        images,
+                        delivery,
+                        &policy,
+                    );
+                    let now = std::time::Instant::now();
+                    if rejoin.as_mut().is_some_and(|it| it.asks_now(true, true, now)) {
+                        let _ = out_tx.send(thread_resume_request(
+                            tid,
+                            headless,
+                            policy.access.get(),
+                            policy.access.stated(),
+                        ));
+                    }
+                }
                 // Thread not open yet — buffer the (already-wrapped) prompt;
                 // the buffer is text, so images travel as path markers to the
                 // uploads (the daemon's copies are not needed) — and say so.

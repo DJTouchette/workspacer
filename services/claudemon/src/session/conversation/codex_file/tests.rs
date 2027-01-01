@@ -744,6 +744,72 @@ fn a_rollout_with_items_shows_those() {
     );
 }
 
+/// Before 0.160 the item of a command has only what it said after a pause, and
+/// nothing of a refusal.
+#[test]
+fn what_an_item_lacks_of_an_output_is_what_the_model_was_answered() {
+    let call = |id: &str, name: &str, arguments: Value| {
+        let call = json!({"type": "function_call", "name": name, "call_id": id,
+            "arguments": arguments.to_string()});
+        row("response_item", call)
+    };
+    let output = |id: &str, output: &str| {
+        let answer = json!({"type": "function_call_output", "call_id": id, "output": output});
+        row("response_item", answer)
+    };
+    let ran = |id: &str, said: &str, status: &str| {
+        let item = json!({"type": "CommandExecution", "id": id, "command": ["sh", "-c", id],
+            "status": status, "aggregated_output": said, "exit_code": null});
+        row("event_msg", json!({"type": "item_completed", "item": item}))
+    };
+    let exited = |said: &str| {
+        format!("Chunk ID: 1\nWall time: 2.0 seconds\nProcess exited with code 0\nOutput:\n{said}")
+    };
+    let goes_on = "Chunk ID: 1\nWall time: 1.0 seconds\nProcess running with session ID 7\n\
+                   Output:\none\n";
+    let run = |id: &str| call(id, "exec_command", json!({"cmd": id}));
+    let poll = |id: &str| call(id, "write_stdin", json!({"session_id": 7, "chars": ""}));
+    let rows = [
+        run("item first"),
+        ran("item first", "two\n", "completed"),
+        output("item first", &exited("one\ntwo\n")),
+        run("output first"),
+        output("output first", &exited("one\ntwo\n")),
+        ran("output first", "two\n", "completed"),
+        run("went on"),
+        output("went on", goes_on),
+        poll("p1"),
+        ran("went on", "two\n", "completed"),
+        output("p1", &exited("two\n")),
+        run("refused"),
+        ran("refused", "", "declined"),
+        output("refused", "exec_command failed: rejected by user"),
+        // The model is answered less than it said.
+        run("long"),
+        ran("long", "one\ntwo\n", "completed"),
+        output("long", &exited("two\n")),
+        run("other"),
+        ran("other", "two\n", "completed"),
+        output("other", &exited("one\nthree\n")),
+    ];
+    let file = written(&rows);
+    let all = r#""one\ntwo\n" false"#;
+    assert_eq!(
+        tools_told(file.path())
+            .into_iter()
+            .filter(|told| !told.contains(" shell "))
+            .collect::<Vec<_>>(),
+        [
+            format!("item first {all}"),
+            format!("output first {all}"),
+            format!("went on {all}"),
+            r#"refused "exec_command failed: rejected by user" true"#.to_owned(),
+            format!("long {all}"),
+            r#"other "two\n" false"#.to_owned(),
+        ]
+    );
+}
+
 #[test]
 fn a_rollout_with_nothing_said_has_nothing_to_go_on_from() {
     let meta = row("session_meta", json!({"id": "t"}));

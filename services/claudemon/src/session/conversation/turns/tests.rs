@@ -38,7 +38,7 @@ fn turn(items: &[ConversationItem], over: bool) -> Turn {
 /// What becomes of `chat`: its items by where they were in it, `+` before new
 /// ones, and `|` where the turns that are over end.
 fn settled(chat: &[ConversationItem], turns: &[Turn]) -> String {
-    let (entries, over, _) = in_order(chat, turns, true);
+    let (entries, over, _) = in_order(chat, turns, (true, true));
     let mut shown: Vec<String> = entries
         .iter()
         .map(|entry| match entry {
@@ -155,4 +155,36 @@ fn where_every_call_has_the_same_id_one_is_known_by_what_it_says() {
     // The third is not in the file yet.
     let begun = turn(&all[..4], false);
     assert_eq!(settled(&chat, &[begun]), "| 0 1 +call_0 +call_0 2 3");
+}
+
+#[test]
+fn a_result_that_has_only_the_end_gets_the_rest() {
+    let result = |id: &str, content: &str| ConversationItem::ToolResult {
+        tool_use_id: id.into(),
+        content: content.into(),
+        is_error: true,
+        timestamp: None,
+    };
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "one\ntwo\n"),
+        tool("b"),
+        result("b", "rejected by user"),
+        tool("c"),
+        result("c", "two\n"),
+    ];
+    let mut chat = all.clone();
+    chat[2] = result("a", "two\n");
+    chat[4] = result("b", "");
+    chat[6] = result("c", "one\ntwo\n");
+    let (entries, ..) = in_order(&chat, &[turn(&all, true)], (true, true));
+    let now = entries.iter().map(|entry| match entry {
+        Entry::Held(at) => chat[*at].clone(),
+        Entry::New(item) => (**item).clone(),
+    });
+    let mut whole = all;
+    whole[6] = chat[6].clone();
+    let text = |items: &[ConversationItem]| format!("{items:?}");
+    assert_eq!(text(&now.collect::<Vec<_>>()), text(&whole));
 }
