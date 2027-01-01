@@ -8,10 +8,13 @@ use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
+use wks_native::kernel::sidebar::mark::Mark;
 use wks_native::shell::splits::Split;
 
-/// The rows' room at most; more of them scroll.
+/// The rows' room at most; more of them scroll. In a low window it is a share
+/// of the height, so that the sessions below keep theirs.
 const MAX_HEIGHT: f32 = 240.;
+const MAX_SHARE: f32 = 0.2;
 /// How many the rail shows; the full sidebar lists them all.
 const RAIL_MOST: usize = 4;
 const RAIL_MARK: f32 = 30.;
@@ -19,6 +22,12 @@ const NAME_MOST: usize = 80;
 
 #[derive(Default)]
 pub(in crate::ui) struct SplitRows {
+    /// Only the heading shows.
+    folded: bool,
+    scroll: gpui::ScrollHandle,
+    /// The open split last scrolled to, and how high the rows were then.
+    revealed: Option<(u64, Pixels)>,
+    room: f32,
     menu: Option<(u64, Point<Pixels>)>,
     naming: Option<Naming>,
 }
@@ -138,13 +147,16 @@ impl Workspace {
         all.filter(|split| named(split) || has(split)).collect()
     }
 
-    /// What needs noticing about a chat, as the rail's ring says it.
-    fn split_chat_color(&self, session: Option<&Session>, p: Palette) -> u32 {
+    /// What needs noticing about a chat, as its row and the rail say it.
+    pub(in crate::ui) fn split_chat_color(&self, session: Option<&Session>, p: Palette) -> u32 {
         let Some(session) = session.filter(|_| self.view.shell.connected) else {
             return p.disabled;
         };
-        if self.unseen_since(session).is_some() {
-            return p.success;
+        if self.unreachable(session) {
+            return p.disabled;
+        }
+        if let Some(mark) = self.row_mark(session).filter(|m| *m != Mark::Working) {
+            return tone_color(mark.tone(), p);
         }
         match self.status_of(session, p).1 {
             color if color == p.success || color == p.muted => p.disabled,
@@ -152,14 +164,66 @@ impl Workspace {
         }
     }
 
+    /// The Undo for chats that were just separated, below the list.
+    pub(in crate::ui) fn render_separate_undo(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let title = self.split_title(self.separated()?);
+        let undo = self
+            .quiet_button("split-undo-button", "Undo", IconName::Undo, true)
+            .debug_selector(|| "split-undo-button".into())
+            .on_click(cx.listener(|this, _, window, cx| this.undo_separate(window, cx)));
+        Some(
+            super::archive::undo_offer(format!("Separated {title}."), undo, self.palette())
+                .debug_selector(|| "split-undo".into()),
+        )
+    }
+
+    /// The same in the collapsed rail.
+    pub(in crate::ui) fn render_separate_undo_rail(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        self.separated()?;
+        Some(
+            self.icon_button(
+                "split-undo-rail",
+                "Undo Separate chats",
+                IconName::Undo,
+                true,
+            )
+            .debug_selector(|| "split-undo-rail".into())
+            .on_click(cx.listener(|this, _, window, cx| this.undo_separate(window, cx))),
+        )
+    }
+
     /// The section above the sessions; nothing without a split.
-    pub(in crate::ui) fn render_split_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_split_rows(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let splits = self.listed_splits(cx);
         if splits.is_empty() {
             return None;
         }
+        // Once, as it opens: then the section scrolls freely.
+        let room = MAX_HEIGHT.min(unzoom(window.viewport_size().height) * MAX_SHARE);
+        // Measured when last drawn: a new height is there in the next frame.
+        let height = self.split_rows.scroll.bounds().size.height;
+        if self.split_rows.room != room {
+            self.split_rows.room = room;
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let open = self.open_split().map(|open| (open.id, height));
+        if !self.split_rows.folded && self.split_rows.revealed != open {
+            let id = open.map(|open| open.0);
+            if let Some(at) = splits.iter().position(|split| Some(split.id) == id) {
+                self.split_rows.scroll.scroll_to_item(at);
+            }
+            self.split_rows.revealed = open;
+        }
         let p = self.palette();
         let count = splits.len();
+        let folded = self.split_rows.folded;
         let rows = splits.iter().map(|split| self.render_split_row(split, cx));
         let rows: Vec<_> = rows.collect();
         Some(
@@ -172,24 +236,34 @@ impl Workspace {
                         .px_4()
                         .pb_1()
                         .flex()
-                        .gap_2()
                         .text_size(px(scale::OVERLINE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
-                        .child("SPLITS")
-                        .child(div().text_color(rgb(p.disabled)).child(count.to_string())),
+                        .child(
+                            self.section_toggle("SPLITS", count, folded)
+                                .debug_selector(|| "sidebar-splits-toggle".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.split_rows.folded = !this.split_rows.folded;
+                                    this.split_rows.revealed = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
-                .child(
-                    div()
-                        .id("sidebar-splits-scroll")
-                        .max_h(px(MAX_HEIGHT))
-                        .overflow_y_scroll()
-                        .px_2()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(rows),
-                )
+                .when(!folded, |d| {
+                    d.child(
+                        div()
+                            .id("sidebar-splits-scroll")
+                            .debug_selector(|| "sidebar-splits-rows".into())
+                            .track_scroll(&self.split_rows.scroll)
+                            .max_h(px(room))
+                            .overflow_y_scroll()
+                            .px_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(rows),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -308,6 +382,7 @@ impl Workspace {
         {
             splits.swap(at, RAIL_MOST - 1);
         }
+        let more = splits.len().saturating_sub(RAIL_MOST);
         splits.truncate(RAIL_MOST);
         let mark =
             |split: Split| {
@@ -354,7 +429,27 @@ impl Workspace {
                     }))
                     .into_any_element()
             };
-        splits.into_iter().map(mark).collect()
+        let mut marks: Vec<_> = splits.into_iter().map(mark).collect();
+        if more > 0 {
+            marks.push(
+                chrome::interactive_control(div().id("split-rail-more"), p, true)
+                    .debug_selector(|| "split-rail-more".into())
+                    .flex_shrink_0()
+                    .px_1()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .hover(move |d| d.text_color(rgb(p.text)))
+                    .cursor_pointer()
+                    .child(format!("+{more}"))
+                    .tooltip(|window, cx| Tooltip::new("Show every split").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.split_rows.folded = false;
+                        this.open_peek(shell::portrait::Peek::Pinned, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        marks
     }
 
     fn open_split_menu(&mut self, id: u64, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -369,6 +464,12 @@ impl Workspace {
         self.split_rows.menu.take().is_some()
     }
 
+    pub(in crate::ui) fn split_menu_shown(&self) -> bool {
+        self.split_rows
+            .menu
+            .is_some_and(|(id, _)| self.kept_splits().get(id).is_some())
+    }
+
     pub(in crate::ui) fn render_split_menu(
         &self,
         window: &Window,
@@ -377,10 +478,11 @@ impl Workspace {
         let (id, position) = self.split_rows.menu?;
         let split = self.kept_splits().get(id)?;
         let p = self.palette();
-        let row = |id: &'static str, icon, label: &'static str| {
-            menu_row(id, id.to_owned(), icon, label, false, p)
+        let row = |at, id: &'static str, icon, label: &'static str| {
+            self.menu_stop(at, id, menu_row(id, id.to_owned(), icon, label, false, p))
         };
-        let list = menu_surface("split-menu", p)
+        let list = self
+            .with_menu_keys(menu_surface("split-menu", p), cx)
             .max_w(px(MENU_MAX_WIDTH))
             .child(
                 div()
@@ -393,7 +495,7 @@ impl Workspace {
                     .child(self.split_title(split)),
             )
             .child(
-                row("split-menu-open", IconName::ArrowRight, "Open").on_click(cx.listener(
+                row(1, "split-menu-open", IconName::ArrowRight, "Open").on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.split_rows.menu = None;
                         this.open_split_on(id, None, window, cx);
@@ -401,7 +503,7 @@ impl Workspace {
                 )),
             )
             .child(
-                row("split-menu-rename", IconName::Replace, "Rename…").on_click(cx.listener(
+                row(2, "split-menu-rename", IconName::Replace, "Rename…").on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.split_rows.menu = None;
                         this.name_split(id, window, cx);
@@ -410,7 +512,7 @@ impl Workspace {
             )
             .child(menu_divider(p))
             .child(
-                row("split-menu-separate", IconName::Close, "Separate chats").on_click(
+                row(4, "split-menu-separate", IconName::Close, "Separate chats").on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.split_rows.menu = None;
                         this.separate_split(id, window, cx);
@@ -441,6 +543,7 @@ impl Workspace {
             },
         );
         let chats = self.split_title(&chats);
+        self.split_rows.folded = false;
         // The rail has no room for it.
         if self.sidebar_collapsed {
             self.open_peek(shell::portrait::Peek::Pinned, cx);

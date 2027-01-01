@@ -244,8 +244,7 @@ class Claude:
         os.makedirs(self.folder, exist_ok=True)
         self.begin(session)
         if resumed:
-            with open(self.path) as file:
-                rows = [json.loads(row) for row in file]
+            rows = self.goes_on(session)
             if '--resume-session-at' in args:
                 last = next(n for n, row in enumerate(rows) if row.get('uuid') == option('--resume-session-at'))
                 rows = rows[:last + 1]
@@ -253,9 +252,20 @@ class Claude:
                 self.begin(option('--session-id'))
                 # Written with the first message.
                 self.copied = [{**row, 'sessionId': self.session} for row in rows]
-            self.tip = rows[-1]['uuid']
-            self.said = [(row['parentUuid'], row['message']['content']) for row in rows
-                         if row['type'] == 'user' and isinstance(row['message']['content'], str)]
+            self.knows(rows)
+
+    def goes_on(self, session):
+        """In another conversation."""
+        self.begin(session)
+        with open(self.path) as file:
+            rows = [json.loads(row) for row in file]
+        self.knows(rows)
+        return rows
+
+    def knows(self, rows):
+        self.tip = rows[-1]['uuid']
+        self.said = [(row['parentUuid'], row['message']['content']) for row in rows
+                     if row['type'] == 'user' and isinstance(row['message']['content'], str)]
 
     def begin(self, session):
         self.session, self.tip, self.said, self.copied = session, None, [], []
@@ -310,6 +320,40 @@ class Claude:
         frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
 
+    def ask(self, prompt, id=None, frame=lambda value: None, delta=lambda of, word: None):
+        """A short turn, which says what it knows of. One with `kid` is done by a subagent."""
+        frame({'type': 'system', 'subtype': 'init', 'session_id': self.session, 'cwd': os.getcwd(), 'tools': [],
+               'model': 'claude-opus-5-6', 'permissionMode': 'default', 'claude_code_version': '2.1.358'})
+        knows = [said.split()[1] for _, said in self.said if said.startswith('ask ')]
+        frame({**self.user(prompt, id), 'isReplay': True})
+        said = prompt.split()[1]
+        if 'kid' in prompt:
+            call = 'toolu_' + uuid.uuid4().hex[:12]
+            frame(self.block('msg_' + uuid.uuid4().hex, {'type': 'tool_use', 'id': call, 'name': 'Agent',
+                                                         'input': {'description': said, 'prompt': said}}))
+            self.child(said)
+            frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'it did', 'is_error': False}]))
+        of, answer = 'msg_' + uuid.uuid4().hex, ' '.join(['said', said, 'after', *knows])
+        delta(of, answer)
+        frame(self.block(of, {'type': 'text', 'text': answer}))
+        frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
+               'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
+
+    def child(self, said):
+        """The transcript of a subagent, `a<said>`."""
+        folder = self.path[:-len('.jsonl')] + '/subagents'
+        os.makedirs(folder, exist_ok=True)
+        rows = [{'role': 'user', 'content': 'do ' + said},
+                {'id': 'msg_' + uuid.uuid4().hex, 'role': 'assistant', 'model': 'claude-opus-5-6', 'usage': {},
+                 'content': [{'type': 'text', 'text': 'did ' + said}]}]
+        with open('%s/agent-a%s.jsonl' % (folder, said), 'w') as file:
+            tip = None
+            for message in rows:
+                row = {'parentUuid': tip, 'isSidechain': True, 'agentId': 'a' + said, 'type': message['role'], 'uuid': str(uuid.uuid4()),
+                       'timestamp': now(), 'sessionId': self.session, 'cwd': os.getcwd(), 'version': '2.1.358', 'message': message}
+                file.write(json.dumps(row) + '\n')
+                tip = row['uuid']
+
     def fail(self, prompt, id, frame):
         """A turn that ends with an error of the API's."""
         frame({**self.user(prompt, id), 'isReplay': True})
@@ -363,6 +407,8 @@ def claude_stream():
                 # Only the next turn's frames name the new one.
             elif text == 'fail':
                 chat.fail(text, id, line)
+            elif text.startswith('ask '):
+                chat.ask(text, id, line, delta)
             else:
                 chat.turn(text, id, frame=line, delta=delta)
 
@@ -403,12 +449,23 @@ def claude_terminal():
         while True:
             prompt = inbox.get()
             if prompt == '/clear':
+                # What was typed behind it is gone.
+                time.sleep(.1)
+                inbox.queue.clear()
                 hook('SessionEnd', reason='clear')
                 chat.begin(str(uuid.uuid4()))
                 chat.command('clear', '')
                 hook('SessionStart', source='clear')
+            elif prompt.startswith('/resume '):
+                hook('SessionEnd', reason='resume')
+                chat.goes_on(prompt[len('/resume '):])
+                hook('SessionStart', source='resume')
             elif prompt == '/compact':
                 chat.compact()
+            elif prompt.startswith('ask '):
+                hook('UserPromptSubmit', prompt=prompt)
+                chat.ask(prompt)
+                hook('Stop')
             elif prompt == 'fail':
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.fail(prompt, None, lambda value: None)
@@ -932,7 +989,9 @@ elif args[:1] == ['attach']:
 elif '--version' in args:
     print('2.1.358 (Claude Code)')
 elif '--outside' in args:
-    claude_chat().turn(option('--outside'))
+    text = option('--outside')
+    chat = claude_chat()
+    (chat.ask if text.startswith('ask ') else chat.turn)(text)
 elif '--input-format' in args:
     claude_stream()
 elif '--settings' in args:

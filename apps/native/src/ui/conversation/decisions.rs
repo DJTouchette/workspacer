@@ -793,6 +793,9 @@ impl Workspace {
         if self.deciding() {
             return Some(chrome::notice_line("Sending…", chrome::Tone::Loading, p));
         }
+        if let Some(away) = self.away_notice() {
+            return Some(chrome::notice_line(away, chrome::Tone::Warning, p));
+        }
         match &self.decision.sent {
             Some((key, Sent::Failed(error))) if Some(key) == pending_key(&self.view).as_ref() => {
                 Some(

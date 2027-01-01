@@ -1,0 +1,212 @@
+//! A Claude session goes through several transcripts (`/clear`, `/resume`, an
+//! older engine, the plain CLI), in any order. Whatever happened, its chat has
+//! what was said in each of them once, in the order it was said.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use super::super::import::tests::{said, Transcript};
+use super::super::saving::tests::{engine, file, LONG};
+use super::super::ConversationStore;
+use super::terminal_tests::terminal;
+use super::*;
+use crate::session::state::all_but;
+use crate::session::{SessionMode, SessionStore};
+
+/// Numbers that look random, and are the same each time.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+struct Walk {
+    /// Where they are, and an empty one to begin each with.
+    folder: Transcript,
+    dice: Dice,
+    chats: PathBuf,
+    engine: (SessionStore, ConversationStore),
+    /// The session's transcripts, its own first, and whether each was written.
+    files: Vec<(Transcript, bool)>,
+    /// The one the session is in, by its place in `files`.
+    now: usize,
+    /// The one that has words the chat may not have read yet.
+    unread: Option<usize>,
+    said: Vec<String>,
+    what: Vec<String>,
+}
+
+impl Walk {
+    fn path(&self, at: usize) -> String {
+        self.files[at].0.path.to_str().unwrap().to_owned()
+    }
+
+    fn goes_on_in(&mut self, at: usize) {
+        self.now = at;
+        let path = self.path(at);
+        self.engine
+            .0
+            .edit_state("s", |state| state.goes_on_in(&path));
+    }
+
+    async fn says(&mut self, at: usize) {
+        if self.unread.is_some_and(|unread| unread != at) {
+            self.reads().await;
+        }
+        let (words, rows) = (self.said.len(), 10 * self.said.len());
+        let (file, written) = &mut self.files[at];
+        if !std::mem::replace(written, true) {
+            std::fs::write(&file.path, "").unwrap();
+        }
+        file.rows = rows;
+        file.says(&format!("u{words}"), &format!("ask {words}"));
+        file.replies(&format!("a{words}"), &format!("answer {words}"));
+        self.said.push(format!("> ask {words}"));
+        self.said.push(format!("answer {words}"));
+        self.unread = Some(at);
+    }
+
+    /// The tailer comes by.
+    async fn reads(&mut self) {
+        let (store, conv) = &self.engine;
+        let until = Instant::now() + LONG;
+        let read = tail_catching_up(store, conv, "s", &self.path(self.now), until).await;
+        let nothing_there = self.files.iter().all(|(file, _)| !file.path.exists());
+        assert!(read.is_ok() || nothing_there, "{read:?} {:?}", self.what);
+        self.is_whole();
+    }
+
+    fn is_whole(&mut self) {
+        assert!(self.engine.1.flush_chats(LONG));
+        assert_eq!(said(&self.engine.1, "s"), self.said, "{:?}", self.what);
+        self.unread = None;
+    }
+
+    /// Killed, and started again with what it kept.
+    fn killed(&mut self) {
+        let state = self.engine.0.get("s").unwrap();
+        self.engine = terminal(&self.chats);
+        self.engine.0.edit_state("s", |now| *now = state);
+    }
+
+    /// Nobody runs it, and somebody opens it.
+    async fn is_read_stopped(&mut self) {
+        self.killed();
+        self.engine = (self.engine.0.clone(), engine(&self.chats));
+        let (store, conv) = &self.engine;
+        store.edit_state("s", |state| state.mode = SessionMode::Stopped);
+        let db = crate::store::Db::open(self.chats.with_extension("state")).unwrap();
+        let brought = crate::daemon::chat_import::bring_up_whole(conv, &db, "s", store.get("s"));
+        brought.await.unwrap();
+        self.is_whole();
+        self.engine
+            .0
+            .edit_state("s", |state| state.mode = SessionMode::Input);
+    }
+
+    /// One that the session is not in, and that can be found.
+    fn another(&mut self) -> Option<usize> {
+        let at = self.dice.below(self.files.len());
+        let (file, written) = &self.files[at];
+        (at != self.now && *written && file.path.exists()).then_some(at)
+    }
+
+    async fn step(&mut self) {
+        let what = self.dice.below(12);
+        self.what.push(format!("{what} in {}", self.now));
+        match what {
+            0..=2 => self.says(self.now).await,
+            3 | 4 => {
+                let mut next = self.folder.copied(&format!("c{}.jsonl", self.files.len()));
+                // Written with its first words, or with what the command said.
+                let written = self.dice.below(2) == 0;
+                match written {
+                    true => std::fs::write(&next.path, "{\"type\":\"mode\"}\n").unwrap(),
+                    false => std::fs::remove_file(&next.path).unwrap(),
+                }
+                next.tip = None;
+                self.files.push((next, written));
+                self.goes_on_in(self.files.len() - 1);
+            }
+            5 | 6 => {
+                if let Some(back) = self.another() {
+                    self.goes_on_in(back);
+                }
+            }
+            7 => {
+                if let Some(other) = self.another() {
+                    self.says(other).await;
+                }
+            }
+            8 => self.killed(),
+            // An older engine knows the first one alone.
+            9 if self.files[0].1 && self.files[0].0.path.exists() => {
+                self.says(0).await;
+                let (path, in_the_row) = (self.path(0), self.dice.below(2) == 0);
+                self.killed();
+                if in_the_row {
+                    self.engine.0.edit_state("s", |state| {
+                        // The row has them all.
+                        let all = state.transcripts().cloned().collect();
+                        state.earlier_transcripts = all_but(all, Some(&path));
+                        state.transcript_path = Some(path);
+                    });
+                    self.now = 0;
+                }
+            }
+            10 => self.is_read_stopped().await,
+            _ => {
+                // Gone for a while.
+                if let Some(lost) = self.another().filter(|lost| self.unread != Some(*lost)) {
+                    let path = self.files[lost].0.path.clone();
+                    let away = path.with_extension("away");
+                    std::fs::rename(&path, &away).unwrap();
+                    self.reads().await;
+                    self.killed();
+                    self.reads().await;
+                    std::fs::rename(&away, &path).unwrap();
+                }
+            }
+        }
+        if self.dice.below(3) > 0 {
+            self.reads().await;
+        }
+    }
+}
+
+async fn walk(seed: u64) {
+    let folder = Transcript::new();
+    crate::session::transcript::allow_root(folder.path.parent().unwrap().to_path_buf());
+    let own = folder.copied("s.jsonl");
+    std::fs::remove_file(&own.path).unwrap();
+    let chats = file();
+    let mut walk = Walk {
+        folder,
+        dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)),
+        engine: terminal(&chats),
+        chats,
+        files: vec![(own, false)],
+        now: 0,
+        unread: None,
+        said: Vec::new(),
+        what: vec![format!("seed {seed}")],
+    };
+    walk.goes_on_in(0);
+    for _ in 0..40 {
+        walk.step().await;
+    }
+    walk.reads().await;
+    walk.is_read_stopped().await;
+}
+
+#[tokio::test]
+async fn what_was_said_in_any_of_a_sessions_transcripts_is_in_its_chat_once_and_in_order() {
+    for seed in 1..=20 {
+        walk(seed).await;
+    }
+}

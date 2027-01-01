@@ -31,6 +31,9 @@ const POLL: std::time::Duration = std::time::Duration::from_secs(10);
 /// A machine whose newest reading is older than this says so.
 const STALE_MS: i64 = 90_000;
 const GRAPH: f32 = 44.;
+/// How soon after it was queued an agent counts as started at once. One that
+/// had to wait leaves the reader where they are.
+const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Workspace {
     /// Watch host and queue events, read now, and keep re-reading while
@@ -190,8 +193,57 @@ impl Workspace {
                     self.spawn_error.clear();
                     self.open_feature(Screen::Hosts, window, cx);
                     self.extras.notice = line;
+                    self.extras.queue_follow = state
+                        .value
+                        .as_deref()
+                        .map(|p| (p.host.clone(), p.item.id.clone(), std::time::Instant::now()));
                 }
             }
+        }
+    }
+
+    /// A launch through the queue opens its chat when it starts at once, as a
+    /// direct one does, unless the reader has left the Hosts page meanwhile.
+    pub(in crate::ui) fn follow_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((host, item, since)) = &self.extras.queue_follow else {
+            return;
+        };
+        if self.screen != Screen::Hosts
+            || self.new_session
+            || self.extras.limits_open
+            || since.elapsed() > AT_ONCE
+        {
+            self.extras.queue_follow = None;
+            return;
+        }
+        let topology = &self.view.topology;
+        // This hub's own landing carries the hub's name, not a link's.
+        let peer = topology.peers.links.contains_key(host).then_some(host);
+        let key = peer.map_or(hosts::LOCAL, String::as_str);
+        // Its start may be an event, or already in the page's own read.
+        let listed = topology.host_snapshot().and_then(|snapshot| {
+            let card = hosts::cards(snapshot, &topology.hosts_live)
+                .into_iter()
+                .find(|card| card.host == key)?;
+            card.items.into_iter().find(|i| i.id == *item)
+        });
+        let live = || topology.hosts_live.items.get(key)?.get(item).cloned();
+        let Some(id) = listed
+            .or_else(live)
+            .map(|item| item.session_id)
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let id = match peer {
+            Some(host) => wks_native::topology::federation::qualify(host, &id),
+            None => id.into(),
+        };
+        // Its row follows its start.
+        if self.view.sessions.roster.iter().any(|s| s.id == id) {
+            self.extras.queue_follow = None;
+            self.extras.notice.clear();
+            self.pick_session(id, false, window, cx);
         }
     }
 

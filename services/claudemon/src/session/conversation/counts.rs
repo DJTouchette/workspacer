@@ -62,9 +62,9 @@ impl TailLog {
 }
 
 impl TailLog {
-    /// The items from the `kept`th on are to enter again.
-    pub(super) fn uncount_from(&mut self, kept: usize) {
-        for item in &self.items[kept..] {
+    /// `items`, which it had, are to enter again or to make room for others.
+    pub(super) fn uncount(&mut self, items: &[ConversationItem]) {
+        for item in items {
             let counted = match item {
                 ConversationItem::UserMessage { .. } => &mut self.used.prompts,
                 ConversationItem::ToolUse { .. } => &mut self.used.tool_calls,

@@ -235,6 +235,7 @@ impl Workspace {
         };
         let handle = own.handle;
         self.split.raised = Some(session.to_owned());
+        self.note_raised(session);
         self.split.last_raised = self.split.raised.clone();
         let this = cx.entity().downgrade();
         cx.defer(move |cx| {

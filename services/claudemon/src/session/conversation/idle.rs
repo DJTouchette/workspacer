@@ -4,28 +4,29 @@
 //! is not remembered gets no name in its `ready`, and its reader reads again.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Sessions whose file is remembered for their `ready`.
 pub(super) const IDLE_MEMO_CAP: usize = 1024;
 
-/// The file each session's chat was last read from, least recently noted
+/// The files each session's chat was last read from, least recently noted
 /// first, at most [`IDLE_MEMO_CAP`] sessions.
 #[derive(Clone, Default)]
 pub(super) struct IdleMemo(Arc<Mutex<IdleMemoInner>>);
 
 #[derive(Default)]
 struct IdleMemoInner {
-    paths: HashMap<String, String>,
+    paths: HashMap<String, Vec<PathBuf>>,
     order: VecDeque<String>,
 }
 
 impl IdleMemo {
-    pub(super) fn note(&self, session_id: &str, path: &str) {
+    pub(super) fn note(&self, session_id: &str, paths: &[PathBuf]) {
         let mut memo = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if memo
             .paths
-            .insert(session_id.to_string(), path.to_string())
+            .insert(session_id.to_string(), paths.to_vec())
             .is_some()
         {
             memo.order.retain(|id| id != session_id);
@@ -38,7 +39,7 @@ impl IdleMemo {
         }
     }
 
-    pub(super) fn path(&self, session_id: &str) -> Option<String> {
+    pub(super) fn paths(&self, session_id: &str) -> Option<Vec<PathBuf>> {
         let memo = self.0.lock().unwrap_or_else(|p| p.into_inner());
         memo.paths.get(session_id).cloned()
     }

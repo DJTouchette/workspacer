@@ -537,8 +537,8 @@ pub(super) async fn run_session(
     // Which turn each of our messages landed in, for compact / revert / fork.
     let mut history = HistoryControls::default();
     let mut messages = super::messages::Messages::default();
-    // The thread may be in the middle of a turn when we join it, and what it
-    // said before is only in its rollout.
+    // The thread may be in the middle of a turn when we join it, or about to
+    // begin one. What we do not hear of that is only in its rollout.
     let mut missed = joins_running;
     let mut asks_of_turn = joins_running;
     // What codex refused without asking, at a sandboxed access level.
@@ -618,7 +618,6 @@ pub(super) async fn run_session(
                         }
                         let (mut torn, mut theirs) = (false, None);
                         if own {
-                            missed &= method != "turn/started";
                             torn = messages.is_torn(conv, session_id, method, params);
                             theirs = history.observe(method, params);
                         }

@@ -102,7 +102,20 @@ fn a_last_chat_on_a_linked_machine_is_waited_for(cx: &mut TestAppContext) {
     drop(f);
     let mut f = start(cx, &path);
     assert!(show(&mut f, listed()).is_empty());
-    assert_eq!(show(&mut f, there()), ["hub:studio/s1"]);
+    // Its row is kept while the machine is away: nothing could be read.
+    let mut away = there();
+    let link = |connected| wks_native::topology::federation::Link {
+        connected,
+        ..Default::default()
+    };
+    let links = &mut away.topology.peers.links;
+    links.insert("studio".into(), link(false));
+    assert!(show(&mut f, away.clone()).is_empty());
+    away.topology
+        .peers
+        .links
+        .insert("studio".into(), link(true));
+    assert_eq!(show(&mut f, away), ["hub:studio/s1"]);
     drop(f);
 
     // Not once the user is in another chat.

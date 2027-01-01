@@ -13,7 +13,8 @@ pub(in crate::session::conversation) struct Transcript {
     pub(in crate::session::conversation) path: PathBuf,
     /// What the next row follows.
     pub(in crate::session::conversation) tip: Option<String>,
-    rows: usize,
+    /// How many it has, which also says when the next one was written.
+    pub(in crate::session::conversation) rows: usize,
 }
 
 impl Transcript {
@@ -1002,29 +1003,60 @@ fn a_file_that_ends_the_engine_again_and_again_is_left_out() {
     let transcript = Transcript::conversation();
     let path = file();
     // An engine that is killed leaves it noted that it was reading.
-    let killed = |far: u64| {
+    let killed = |far: u64, goes_on: bool| {
         let conv = engine(&path);
-        let times = conv.hold_writer().begin_reading("s", far).unwrap();
-        drop(conv);
-        times
+        let most = LEFT_OUT_AFTER + u32::from(goes_on);
+        assert!(conv.hold_writer().begin_reading("s", far, most).unwrap());
     };
-    killed(0);
-    assert_eq!(killed(0), 1);
+    killed(0, false);
+    killed(0, false);
     // That one got further than those before.
-    assert_eq!(killed(10), 0);
-    assert_eq!(killed(10), 1);
+    killed(10, false);
+    killed(10, false);
     let conv = engine(&path);
-    for _ in 0..2 {
-        let why = transcript.import_with(&conv, "s", &History::default());
-        let why = why.unwrap_err().to_string();
-        assert!(why.starts_with("Workspacer stopped 2 times"), "{why}");
+    let fails = |goes_on: bool| {
+        let history = History {
+            goes_on,
+            ..History::default()
+        };
+        let why = transcript.import_with(&conv, "s", &history).unwrap_err();
         assert!(said(&conv, "s").is_empty());
+        why.to_string()
+    };
+    for _ in 0..3 {
+        let why = fails(false);
+        assert!(why.starts_with("Workspacer stopped 2 times"), "{why}");
     }
+    // A session that is resumed needs it now: it is read once more for that.
+    killed(10, true);
+    let why = fails(true);
+    assert!(why.starts_with("Workspacer stopped 3 times"), "{why}");
     // By hand it is tried again, and what ends well is no longer noted.
     conv.clear_import_notes();
     transcript.import(&conv, "s");
     assert_eq!(said(&conv, "s"), CONVERSATION);
-    assert_eq!(conv.hold_writer().begin_reading("s", 0).unwrap(), 0);
+    assert!(conv.hold_writer().begin_reading("s", 0, 1).unwrap());
+}
+
+/// The session goes on, so its chat grows. Its file is no better for it.
+#[test]
+fn a_file_that_was_left_out_stays_so_once_its_session_was_used() {
+    let transcript = Transcript::conversation();
+    let conv = engine(&file());
+    for _ in 0..2 {
+        conv.hold_writer().begin_reading("s", 0, 2).unwrap();
+    }
+    for used in [false, true] {
+        if used {
+            open(&conv, "s");
+            conv.push("s", vec![super::super::saving::tests::user("more")]);
+            conv.end_saved("s");
+        }
+        let why = transcript.import_with(&conv, "s", &History::default());
+        let why = why.unwrap_err().to_string();
+        assert!(why.starts_with("Workspacer stopped 2 times"), "{why}");
+    }
+    assert_eq!(said(&conv, "s"), ["> more"]);
 }
 
 /// A queued message that also has a row of its own, many parts later.
