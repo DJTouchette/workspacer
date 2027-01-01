@@ -40,9 +40,13 @@ only one of its arguments is not read-only (`ticket_proposals` withdraws,
 
 Claude Code hides MCP tools behind its ToolSearch, which costs a request. The
 Lookout's credential carries `lookout: true` (`session_facade.rs`), and its
-`tools/list` marks the few tools it uses all the time (`LOOKOUT_LOADED` in
-`mcp.rs`) with `_meta["anthropic/alwaysLoad"]`. Nobody else's does: each such
-schema is in every request of the session.
+`tools/list` marks the few tools it uses all the time (`LOADED` in
+`mcp/assistant.rs`) with `_meta["anthropic/alwaysLoad"]`. Nobody else's does:
+each such schema is in every request of the session, so `spawn_agent`,
+`send_message` and `close_session` are shown to it in a short form (calls are
+still checked against the whole schema). The Fleet Manager and worker tools are
+not offered to it at all (`HIDDEN`). Its `close_session` first stops a session
+it started; for anyone else, and any other session, one at work is refused.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
 session unless `sessionId` names another. `create_pull_request` (operator)

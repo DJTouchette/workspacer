@@ -16,6 +16,7 @@
 //! path they typed, or with `git` output, match. Stored identity keeps the
 //! canonical spelling (see `platform::paths::git_argument`); every tool that
 //! takes a cwd canonicalizes it again, so either spelling is accepted back.
+use crate::services::launch::result_contracts::REPORTS_TO_LOOKOUT;
 use crate::services::platform::paths::plain_path;
 use crate::services::sessions::{row::SessionRow, service::fleet_list::fleet_view};
 use serde_json::Value;
@@ -82,10 +83,13 @@ fn camel(key: &str) -> String {
 /// they end; the overview is of the ones that run or that a message resumes,
 /// and of `caller`'s own children that the closing app paused: work it is
 /// still waiting for, though only the user can bring them back.
-pub(super) fn overview(rows: Value, include_ended: bool, caller: &str) -> Value {
-    let paused_child = |row: &Value| {
-        !caller.is_empty() && row["pausedWithApp"] == true && row["parentSessionId"] == caller
+/// `lookout`: the caller is the assistant, whose agents are marked as its own.
+pub(super) fn overview(rows: Value, include_ended: bool, caller: &str, lookout: bool) -> Value {
+    let own = |row: &Value| {
+        !caller.is_empty() && row["parentSessionId"] == caller
+            || lookout && row[REPORTS_TO_LOOKOUT] == true
     };
+    let paused_child = |row: &Value| row["pausedWithApp"] == true && own(row);
     let Value::Array(rows) = rows else {
         return rows;
     };
@@ -129,7 +133,7 @@ mod tests {
             "not-an-object"
         ]);
         assert_eq!(
-            overview(rows, false, ""),
+            overview(rows, false, "", false),
             json!([
                 {
                     "sessionId": "a",
@@ -146,10 +150,10 @@ mod tests {
     #[test]
     fn non_array_results_pass_through() {
         assert_eq!(
-            overview(json!({"error": "x"}), false, ""),
+            overview(json!({"error": "x"}), false, "", false),
             json!({"error": "x"})
         );
-        assert_eq!(overview(Value::Null, false, ""), Value::Null);
+        assert_eq!(overview(Value::Null, false, "", false), Value::Null);
     }
 
     #[test]
@@ -165,8 +169,14 @@ mod tests {
                 .map(|row| row["sessionId"].as_str().unwrap().to_owned())
                 .collect()
         };
-        assert_eq!(ids(overview(rows.clone(), false, "")), ["live", "paused"]);
-        assert_eq!(ids(overview(rows, true, "")), ["live", "paused", "over"]);
+        assert_eq!(
+            ids(overview(rows.clone(), false, "", false)),
+            ["live", "paused"]
+        );
+        assert_eq!(
+            ids(overview(rows, true, "", false)),
+            ["live", "paused", "over"]
+        );
     }
 
     #[test]
@@ -176,11 +186,11 @@ mod tests {
             {"sessionId": "closed", "status": "ended", "mode": "stopped", "parentSessionId": "p"},
             {"sessionId": "other", "status": "ended", "mode": "stopped", "parentSessionId": "q", "pausedWithApp": true},
         ]);
-        let listed = overview(rows.clone(), false, "p");
+        let listed = overview(rows.clone(), false, "p", false);
         assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
         assert_eq!(listed[0]["sessionId"], "mine");
         assert_eq!(listed[0]["pausedWithApp"], true);
-        assert_eq!(overview(rows, false, ""), json!([]));
+        assert_eq!(overview(rows, false, "", false), json!([]));
     }
 
     #[test]
@@ -197,7 +207,7 @@ mod tests {
             "pendingQuestions": null, "pendingRequestId": "r1",
         }]);
         assert_eq!(
-            overview(row, false, ""),
+            overview(row, false, "", false),
             json!([{
                 "sessionId": "a", "status": "active",
                 "promptCache": {"contextTokens": 5}, "statusLine": {"costUSD": 1},
@@ -213,7 +223,8 @@ mod tests {
             overview(
                 json!([{"sessionId": "a", "new_field": 1, "pending": {"kind": "new"}}]),
                 false,
-                ""
+                "",
+                false
             ),
             json!([{"sessionId": "a", "new_field": 1, "pending": {"kind": "new"}}])
         );

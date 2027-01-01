@@ -2,6 +2,7 @@
 //! of the hub (a crash, an update, the app closed and opened) loses nothing:
 //! which children were working, and which finished without their parent having
 //! been told. [`super::wakes`] keeps it and delivers from it.
+use super::lookout::reports;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -47,8 +48,14 @@ impl Owed {
     /// A row to report it from when the hub has none: a session of an earlier
     /// run is only in the engine's history.
     pub fn row(&self, id: &str) -> Value {
-        json!({"sessionId":id,"label":self.label,"cwd":self.cwd,"ambientState":"idle",
-            "parentSessionId":self.parent,"lastActivity":self.at})
+        let mut row = json!({"sessionId":id,"label":self.label,"cwd":self.cwd,
+            "ambientState":"idle","lastActivity":self.at});
+        if self.parent == reports::PARENT {
+            row[reports::MARK] = true.into();
+        } else {
+            row["parentSessionId"] = self.parent.clone().into();
+        }
+        row
     }
 }
 

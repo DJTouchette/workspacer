@@ -647,6 +647,11 @@ impl Sessions {
         };
         self.roster.mark(row)
     }
+    /// The row of `id`, or what its launch record says of it.
+    fn local_row(&self, id: &str) -> Value {
+        let row = self.rows.read().unwrap().get(id).cloned();
+        self.enrich(row.unwrap_or_else(|| json!({"sessionId": id})))
+    }
     fn sender_label(&self, id: &str) -> Option<String> {
         // Attribution names the recorded agent, never a cwd display rename.
         let row = self.enrichers.apply(json!({"sessionId":id}));
@@ -1040,7 +1045,8 @@ impl Sessions {
             eprintln!("resumed session snapshot was not published: {error}");
         }
     }
-    async fn close_agent(&self, params: &handlers::Target) -> Result<Value> {
+    /// `by_user`: an agent did not ask for it.
+    async fn close_agent(&self, params: &handlers::Target, by_user: bool) -> Result<Value> {
         let id = handlers::session(&params.session_id)?;
         let _mutation = self.mutations.lock().await;
         let _lineage = self
@@ -1095,6 +1101,7 @@ impl Sessions {
             }
             self.confirmed.forget(id);
             if let Some(wakes) = &self.wakes {
+                wakes.stopping(id, by_user);
                 wakes.forget(id);
             }
             self.queue_forget(id).await;

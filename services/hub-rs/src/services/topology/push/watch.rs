@@ -471,6 +471,7 @@ impl Watcher {
             let (kind, words) = match turn.as_ref().map(|turn| turn.outcome) {
                 // Whoever stopped it knows.
                 Some(TurnOutcome::Stopped) => (Kind::Finished, None),
+                _ if crate::services::sessions::session_seen::quiet(s) => (Kind::Finished, None),
                 None | Some(TurnOutcome::Finished) => {
                     let said = s["conversation"]
                         .as_array()
