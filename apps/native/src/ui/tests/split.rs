@@ -1002,6 +1002,39 @@ fn separating_a_split_leaves_the_chat_in_use(cx: &mut TestAppContext) {
     assert!(!f.drawn("sidebar-splits") && f.beside().is_empty());
 }
 
+/// Separating a split by a slip is undone with its name, widths and place.
+#[gpui::test]
+fn separating_a_split_can_be_undone(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, 1700., None);
+    f.open("b");
+    let window = f.window.clone();
+    f.visual.update(|_, cx| {
+        window.update(cx, |this, cx| {
+            this.rename_split(1, Some("Login".into()), cx)
+        })
+    });
+    let before = f.split();
+    let separate = |f: &mut Fixture| {
+        right_click(f, "split-row-1");
+        click(&mut f.visual, "split-menu-separate");
+        f.settle();
+        f.show("b");
+        assert!(f.split().is_none() && f.drawn("split-undo"));
+    };
+    separate(&mut f);
+    click(&mut f.visual, "split-undo-button");
+    f.settle();
+    assert_eq!(f.split(), before);
+    assert_eq!(f.sides(), ["a"]);
+    assert!(f.drawn("split-row-1") && !f.drawn("split-undo"));
+    // The offer lapses.
+    separate(&mut f);
+    let executor = f.visual.executor();
+    executor.advance_clock(std::time::Duration::from_secs(7));
+    f.settle();
+    assert!(!f.drawn("split-undo"));
+}
+
 /// A search lists the splits that have what it lists.
 #[gpui::test]
 fn a_search_filters_the_splits_too(cx: &mut TestAppContext) {

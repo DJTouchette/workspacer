@@ -26,6 +26,26 @@ pub(in crate::ui) struct Leaving {
     _expiry: gpui::Task<()>,
 }
 
+/// What was done and its `undo`, for the few seconds that it is offered.
+pub(super) fn undo_offer(text: String, undo: Stateful<Div>, p: Palette) -> Div {
+    chrome::card(p)
+        .flex_shrink_0()
+        .mx_3()
+        .my_1()
+        .px_3()
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(chrome::notice_line(text, chrome::Tone::Info, p)),
+        )
+        .child(undo)
+}
+
 impl Workspace {
     /// Hidden from the normal list. The hub's shared archive (so web and
     /// every other client agree) plus any device-only archive not yet moved
@@ -408,33 +428,19 @@ impl Workspace {
             .enumerate()
             .map(|(ix, leaving)| {
                 let id = leaving.id.clone();
-                chrome::card(p)
-                    .debug_selector(move || format!("archive-undo-{ix}"))
-                    .flex_shrink_0()
-                    .mx_3()
-                    .my_1()
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(chrome::notice_line(
-                        leaving.text.clone(),
-                        chrome::Tone::Info,
-                        p,
-                    )))
-                    .child(
-                        self.quiet_button(
-                            SharedString::from(format!("archive-undo-{id}")),
-                            "Undo",
-                            IconName::Undo,
-                            true,
-                        )
-                        .debug_selector(move || format!("archive-undo-button-{ix}"))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.undo_archive(&id, window, cx),
-                        )),
+                let undo = self
+                    .quiet_button(
+                        SharedString::from(format!("archive-undo-{id}")),
+                        "Undo",
+                        IconName::Undo,
+                        true,
                     )
+                    .debug_selector(move || format!("archive-undo-button-{ix}"))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.undo_archive(&id, window, cx)),
+                    );
+                undo_offer(leaving.text.clone(), undo, p)
+                    .debug_selector(move || format!("archive-undo-{ix}"))
             })
             .collect()
     }

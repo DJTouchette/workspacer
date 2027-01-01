@@ -153,6 +153,37 @@ impl Workspace {
         }
     }
 
+    /// The Undo for chats that were just separated, below the list.
+    pub(in crate::ui) fn render_separate_undo(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let title = self.split_title(self.separated()?);
+        let undo = self
+            .quiet_button("split-undo-button", "Undo", IconName::Undo, true)
+            .debug_selector(|| "split-undo-button".into())
+            .on_click(cx.listener(|this, _, window, cx| this.undo_separate(window, cx)));
+        Some(
+            super::archive::undo_offer(format!("Separated {title}."), undo, self.palette())
+                .debug_selector(|| "split-undo".into()),
+        )
+    }
+
+    /// The same in the collapsed rail.
+    pub(in crate::ui) fn render_separate_undo_rail(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        self.separated()?;
+        Some(
+            self.icon_button(
+                "split-undo-rail",
+                "Undo Separate chats",
+                IconName::Undo,
+                true,
+            )
+            .debug_selector(|| "split-undo-rail".into())
+            .on_click(cx.listener(|this, _, window, cx| this.undo_separate(window, cx))),
+        )
+    }
+
     /// The section above the sessions; nothing without a split.
     pub(in crate::ui) fn render_split_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let splits = self.listed_splits(cx);

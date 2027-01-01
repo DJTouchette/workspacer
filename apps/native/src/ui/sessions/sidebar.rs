@@ -1409,6 +1409,7 @@ impl Workspace {
                 )
             })
             .children(self.render_archive_undo_rail(cx))
+            .children(self.render_separate_undo_rail(cx))
             .children(self.render_proposals_chip(true, cx))
             .child(
                 self.icon_button("nav-menu-rail", "Workspace", IconName::Menu, true)
@@ -2155,6 +2156,7 @@ impl Workspace {
             // Below the list: above it, it would push the rows down under
             // the pointer that archived.
             .children(self.render_archive_undo(cx))
+            .children(self.render_separate_undo(cx))
             .children(self.render_usage_strip(cx))
             .child(
                 div()
