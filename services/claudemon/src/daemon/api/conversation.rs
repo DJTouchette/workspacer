@@ -188,6 +188,14 @@ pub(super) async fn forget_session(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
+    // For its age: unless somebody began to use it.
+    if let Some(used_at) = conv.keeper().expiring(&id) {
+        let (store, conv, db, id) = (store.clone(), conv.clone(), db.clone(), id.clone());
+        let may_go = move || crate::daemon::retention::may_go(&store, &conv, &db, &id, used_at);
+        if !matches!(tokio::task::spawn_blocking(may_go).await, Ok(Ok(true))) {
+            return (StatusCode::CONFLICT, "the chat is in use").into_response();
+        }
+    }
     let live = || {
         let why = "session is live; stop it before deleting it from history";
         (StatusCode::CONFLICT, why).into_response()

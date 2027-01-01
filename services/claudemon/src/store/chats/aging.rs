@@ -176,6 +176,16 @@ impl Looker {
         Ok(chats.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the chats of `session_id` hold something a tool put out that was
+    /// not looked at yet.
+    pub fn has_output(&self, session_id: &str) -> Result<bool> {
+        let of = "SELECT 1 FROM chats c JOIN items i ON i.chat = c.rowid
+              WHERE c.session_id = ?1 AND c.agent_id NOT LIKE ?2 || '%'
+                AND i.id > COALESCE((SELECT through FROM trimmed t WHERE t.chat = c.rowid), -1)
+                AND i.kind IN ('tool_use', 'tool_result', 'command_output')";
+        Ok((self.0.prepare_cached(of)?).exists([session_id, UNFINISHED])?)
+    }
+
     /// The items of the chat `key` after `through` that a tool was given or
     /// put out, until they are about `bytes`; `None` when there is no such chat.
     pub fn outputs(&self, key: &str, through: u64, bytes: usize) -> Result<Option<Outputs>> {

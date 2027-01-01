@@ -15,9 +15,9 @@
 //!   before a chat goes, by whoever deletes it ([`Keeper::may_go`]).
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Context, Result};
@@ -79,7 +79,10 @@ impl Default for Policy {
 
 impl Policy {
     pub fn check(&self) -> Result<()> {
-        for days in [self.keep_days, self.tool_output_days].into_iter().flatten() {
+        for days in [self.keep_days, self.tool_output_days]
+            .into_iter()
+            .flatten()
+        {
             ensure!(
                 (1..=MOST_DAYS).contains(&days),
                 "a period is between 1 and {MOST_DAYS} days"
@@ -183,6 +186,22 @@ impl Settings {
         Ok((found, false))
     }
 
+    /// The user wants things kept longer than before, and was not asked. `was`:
+    /// what held when that was seen.
+    pub fn lengthen(&mut self, longer: &Policy, was: &Policy, now: i64) {
+        if self.agreed == *was {
+            self.agreed = in_force(longer, was);
+            self.passed = self.passed.at_most(&self.agreed, now);
+        }
+    }
+
+    /// All that `policy` has no use for at `now` is gone.
+    pub fn went(&mut self, policy: &Policy, now: i64) {
+        if self.agreed == *policy {
+            self.passed = Passed::all_of(policy, now);
+        }
+    }
+
     fn first(ages: &[Age], now: i64) -> Self {
         let agreed = Policy::default();
         // Should the clock be ahead on this very day, nothing says so but that
@@ -256,7 +275,12 @@ pub struct Facts<'a> {
 /// When a session was last used: by its chats, by History, or by being put back
 /// from a backup. `None` when that is not known, or not yet.
 fn used_at(age: &Age, history: Option<i64>, now: i64) -> Option<i64> {
-    let times = [Some(age.first_at), Some(age.last_at), history, age.restored_at];
+    let times = [
+        Some(age.first_at),
+        Some(age.last_at),
+        history,
+        age.restored_at,
+    ];
     let times = || times.iter().flatten().copied();
     let known = times().all(|at| (KNOWN_FROM..=now + AHEAD).contains(&at));
     times().max().filter(|_| known)
@@ -305,8 +329,7 @@ pub fn plan(
     let all = facts.ages.len();
     let go = |due: Vec<Due>, passed: i64| {
         let count = due.len();
-        let (mut go, new): (Vec<_>, Vec<_>) =
-            due.into_iter().partition(|due| due.used_at < passed);
+        let (mut go, new): (Vec<_>, Vec<_>) = due.into_iter().partition(|due| due.used_at < passed);
         let sudden = new.len() > SUDDEN.max(all / 5) || !new.is_empty() && count == all;
         match (steady, sudden) {
             (_, true) => (go, new.len()),
@@ -398,6 +421,11 @@ struct Clock {
 #[derive(Default)]
 pub struct Keeper {
     host: RwLock<Option<Arc<dyn Host>>>,
+    /// Where agents that outlive their engine are recorded, and whether there
+    /// is to be a host: until it is there, nothing goes.
+    place: OnceLock<(PathBuf, bool)>,
+    /// Held to change what is kept in [`Settings`].
+    settings: Mutex<()>,
     told: Mutex<Told>,
     clock: Mutex<Option<Clock>>,
     /// Sessions that are about to expire, and when each was last used.
@@ -417,6 +445,18 @@ pub struct Keeper {
 }
 
 impl Keeper {
+    pub fn set_up(&self, shims: PathBuf, hosted: bool) {
+        let _ = self.place.set((shims, hosted));
+    }
+
+    pub fn shims(&self) -> &Path {
+        self.place.get().map_or(Path::new(""), |(shims, _)| shims)
+    }
+
+    pub fn is_hosted(&self) -> bool {
+        self.place.get().is_some_and(|(_, hosted)| *hosted)
+    }
+
     pub fn set_host(&self, host: Arc<dyn Host>) {
         *self.host.write().unwrap_or_else(PoisonError::into_inner) = Some(host);
     }
@@ -426,6 +466,10 @@ impl Keeper {
         host.clone()
     }
 
+    fn changes(&self) -> MutexGuard<'_, ()> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn told(&self) -> MutexGuard<'_, Told> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -433,8 +477,7 @@ impl Keeper {
     /// Somebody begins to use the chat of `session`: to show it, to go on with
     /// it, to fork it or to hand it over.
     pub fn touch(&self, session: &str) {
-        self.touched
-            .retain(|_, at| at.elapsed() < IN_USE_FOR);
+        self.touched.retain(|_, at| at.elapsed() < IN_USE_FOR);
         self.touched.insert(session.to_owned(), Instant::now());
     }
 
@@ -463,7 +506,11 @@ impl Keeper {
             Some(was) => {
                 let passed = looked.duration_since(was.looked).as_millis() as i64;
                 let jumped = (wall - was.wall - passed).abs() > JUMP_MS;
-                if jumped { looked } else { was.even_since }
+                if jumped {
+                    looked
+                } else {
+                    was.even_since
+                }
             }
             None => looked,
         };
@@ -502,9 +549,9 @@ pub(crate) fn now_ms() -> i64 {
 /// What came of taking tool output out of some of a chat.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Trimmed {
-    /// There is more; go on after this item.
-    Next(u64),
-    Done,
+    /// There is more; go on after this item. Whether something was taken out.
+    Next(u64, bool),
+    Done(bool),
     /// Somebody uses it, or it changed: another time.
     Busy,
 }
@@ -526,7 +573,13 @@ impl ConversationStore {
     }
 
     fn aging(&self) -> Result<&Arc<Saver>> {
-        let no = || anyhow::anyhow!("{}", self.chats_problem().unwrap_or_else(|| "chats are not saved".into()));
+        let no = || {
+            anyhow::anyhow!(
+                "{}",
+                self.chats_problem()
+                    .unwrap_or_else(|| "chats are not saved".into())
+            )
+        };
         self.saver().ok_or_else(no)
     }
 
@@ -537,13 +590,33 @@ impl ConversationStore {
     /// What was agreed to, and noted on the first look.
     pub fn retention_settings(&self, from: &Looker, ages: &[Age], now: i64) -> Result<Settings> {
         let (settings, new) = Settings::read(from, ages, now)?;
+        if !new {
+            return Ok(settings);
+        }
+        let _one = self.keeper.changes();
+        let (settings, new) = Settings::read(from, ages, now)?;
         if new {
             self.keep_retention_settings(&settings)?;
         }
         Ok(settings)
     }
 
-    pub fn keep_retention_settings(&self, settings: &Settings) -> Result<()> {
+    /// What the user agreed to last.
+    pub fn agreed(&self) -> Result<Policy> {
+        Ok(Settings::read(&self.looker()?, &[], now_ms())?.0.agreed)
+    }
+
+    /// Change what is kept beside the chats, as it is at that moment.
+    pub fn change_retention(&self, change: impl FnOnce(&mut Settings, i64)) -> Result<Settings> {
+        let _one = self.keeper.changes();
+        let (from, now) = (self.looker()?, now_ms());
+        let (mut settings, _) = Settings::read(&from, &[], now)?;
+        change(&mut settings, now);
+        self.keep_retention_settings(&settings)?;
+        Ok(settings)
+    }
+
+    fn keep_retention_settings(&self, settings: &Settings) -> Result<()> {
         let mut writer = self.aging()?.db.writer();
         // The policy last: without it, none of the others counts.
         writer.set_setting(PASSED, Some(&serde_json::to_string(&settings.passed)?))?;
@@ -552,16 +625,31 @@ impl ConversationStore {
         writer.set_setting(AGREED, Some(&serde_json::to_string(&settings.agreed)?))
     }
 
+    pub fn set_retention_setting(&self, key: &str, value: Option<&str>) -> Result<()> {
+        self.aging()?.db.writer().set_setting(key, value)
+    }
+
     /// The user agrees to `policy`, and so to all that is due by it now.
-    pub fn agree(&self, policy: Policy, now: i64) -> Result<()> {
+    pub fn agree(&self, policy: Policy) -> Result<()> {
         policy.check()?;
-        let mut settings = self.retention_settings(&self.looker()?, &[], now)?;
-        settings.passed = Passed::all_of(&policy, now);
-        // Whoever chose has had the time to.
-        settings.trims_from = settings.trims_from.min(now);
-        settings.backed_up_at = 0;
-        settings.agreed = policy;
-        self.keep_retention_settings(&settings)
+        self.change_retention(move |settings, now| {
+            settings.passed = Passed::all_of(&policy, now);
+            // Whoever chose has had the time to.
+            settings.trims_from = settings.trims_from.min(now);
+            settings.backed_up_at = 0;
+            settings.agreed = policy;
+        })?;
+        Ok(())
+    }
+
+    /// The engine is stopping, and saves nothing more.
+    pub fn stops(&self) -> bool {
+        self.saver().is_some_and(|saver| saver.is_closed())
+    }
+
+    /// Whether `session` was deleted, and is only not out of the file yet.
+    pub fn is_gone(&self, session: &str) -> bool {
+        self.is_deleting(session) || self.saver().is_some_and(|it| it.db.is_hidden(session))
     }
 
     /// Keep what can be told over a restart.
@@ -589,7 +677,8 @@ impl ConversationStore {
     /// Whether the chat of `session` is one that this version saves, and no
     /// reader was told that it is gone.
     pub fn is_served(&self, session: &str) -> bool {
-        self.saver().is_some_and(|saver| saver.db.is_served(session))
+        self.saver()
+            .is_some_and(|saver| saver.db.is_served(session))
     }
 
     /// Whether nobody is at the chats of `session`: no log of it or of one of
@@ -622,7 +711,7 @@ impl ConversationStore {
         bytes: usize,
     ) -> Result<Trimmed> {
         let Some(outputs) = from.outputs(key, through, bytes)? else {
-            return Ok(Trimmed::Done);
+            return Ok(Trimmed::Done(false));
         };
         let bodies: Vec<(u64, String)> = (outputs.items.iter())
             .filter_map(|item| Some((item.id, super::trim::trimmed(item)?)))
@@ -639,8 +728,8 @@ impl ConversationStore {
             .trim(key, outputs.head, &bodies, outputs.through)?;
         Ok(match (trimmed, outputs.more) {
             (false, _) => Trimmed::Busy,
-            (true, true) => Trimmed::Next(outputs.through),
-            (true, false) => Trimmed::Done,
+            (true, true) => Trimmed::Next(outputs.through, !bodies.is_empty()),
+            (true, false) => Trimmed::Done(!bodies.is_empty()),
         })
     }
 

@@ -9,6 +9,7 @@ pub mod init;
 pub mod mcp_ask;
 pub mod oneshot;
 pub mod outside;
+mod retention;
 // Test-only: derives contracts/claudemon-routes.json from the two routers above
 // and fails when the fixture drifts. See the module doc.
 #[cfg(test)]
@@ -305,6 +306,14 @@ async fn run_controlled(
 
     // Chats of sessions from before they were saved, or that went on outside.
     chat_import::spawn(store.clone(), conv.clone(), db.clone());
+    // And those that were kept long enough.
+    let shims = cfg.db_path.with_file_name("agent-shims");
+    conv.keeper().set_up(shims, control.is_some());
+    retention::spawn(retention::Retention {
+        store: store.clone(),
+        conv: conv.clone(),
+        db: db.clone(),
+    });
 
     // Account-usage poller: fills the 5h/7d/monthly gauges for stream-transport
     // Claude sessions, whose wire events carry reset times but (in practice) no

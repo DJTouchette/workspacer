@@ -345,6 +345,11 @@ impl Saver {
         }
     }
 
+    /// The engine is stopping.
+    pub(super) fn is_closed(&self) -> bool {
+        self.bell.lock().closed
+    }
+
     pub(super) fn tidy_in(&self, pause: Duration) {
         let mut signal = self.bell.lock();
         let at = Instant::now() + pause;

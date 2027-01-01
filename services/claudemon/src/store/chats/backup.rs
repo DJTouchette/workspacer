@@ -71,7 +71,8 @@ struct ChatRow {
     updated_at: i64,
 }
 
-const CHAT: &str = "SELECT rowid, agent_id, provider, cwd, seq, revision, cursor, created_at, updated_at
+const CHAT: &str =
+    "SELECT rowid, agent_id, provider, cwd, seq, revision, cursor, created_at, updated_at
    FROM chats WHERE session_id = ?1 AND agent_id NOT LIKE ?2 || '%' ORDER BY agent_id";
 
 fn chat_rows(conn: &Connection, session: &str) -> rusqlite::Result<Vec<ChatRow>> {
@@ -242,8 +243,8 @@ impl Backup {
 
     /// Sync the file, read all of it back and give it its name. An error is a
     /// backup that is not to be relied on; nothing of it is left. Returns
-    /// how long the file is.
-    pub fn finish(mut self, rest: &mut dyn FnMut()) -> Result<u64> {
+    /// how long the file is. `rest` is called now and then, and may stop it.
+    pub fn finish(mut self, rest: &mut dyn FnMut() -> Result<()>) -> Result<u64> {
         let conn = std::mem::replace(&mut self.conn, Connection::open_in_memory()?);
         for (key, value) in [
             ("made_at", now_ms().to_string()),
@@ -280,7 +281,7 @@ impl Backup {
         Ok(len)
     }
 
-    fn check(&self, rest: &mut dyn FnMut()) -> Result<()> {
+    fn check(&self, rest: &mut dyn FnMut() -> Result<()>) -> Result<()> {
         let back = Saved::open(&self.partial)?;
         let sessions = back.sessions()?;
         ensure!(
@@ -295,7 +296,7 @@ impl Backup {
                 self.sums.get(&session) == Some(&found),
                 "a chat is not the same"
             );
-            rest();
+            rest()?;
         }
         Ok(())
     }
@@ -408,8 +409,8 @@ impl Saved {
 
     /// The sessions whose chats are in it.
     pub fn sessions(&self) -> Result<Vec<String>> {
-        let mut found =
-            (self.conn).prepare("SELECT session_id FROM chats WHERE agent_id = '' ORDER BY rowid")?;
+        let mut found = (self.conn)
+            .prepare("SELECT session_id FROM chats WHERE agent_id = '' ORDER BY rowid")?;
         let sessions = found.query_map([], |r| r.get(0))?;
         Ok(sessions.collect::<rusqlite::Result<_>>()?)
     }
@@ -494,7 +495,9 @@ impl Writer<'_> {
     pub fn has_chat(&self, session: &str) -> Result<bool> {
         Ok(self
             .conn
-            .prepare_cached("SELECT 1 FROM chats WHERE session_id = ?1 AND agent_id NOT LIKE ?2 || '%'")?
+            .prepare_cached(
+                "SELECT 1 FROM chats WHERE session_id = ?1 AND agent_id NOT LIKE ?2 || '%'",
+            )?
             .exists([session, UNFINISHED])?)
     }
 

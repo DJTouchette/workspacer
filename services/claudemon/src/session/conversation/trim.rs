@@ -20,7 +20,8 @@ const SHORT: usize = 1000;
 const HEAD: usize = 400;
 /// In the body of an item that something was taken out of.
 const MARK: &str = "cleared";
-const REMOVED: &str = "[This output was removed to save space: Workspacer keeps tool output for a limited time]";
+const REMOVED: &str =
+    "[This output was removed to save space: Workspacer keeps tool output for a limited time]";
 
 /// What of a call stays whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,8 +74,12 @@ fn keeps(name: &str, input: &Value) -> Keeps {
     let name = plain(name);
     let is = |names: &[&str]| names.contains(&name.as_str());
     let ends = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
-    let cards = ends(&["publishboard", "spawnagent", "askuserquestion", "exitplanmode"])
-        || name.contains("workflow")
+    let cards = ends(&[
+        "publishboard",
+        "spawnagent",
+        "askuserquestion",
+        "exitplanmode",
+    ]) || name.contains("workflow")
         || name.starts_with("requestuserinput")
         || name.starts_with("todo")
         || is(&[
@@ -120,7 +125,13 @@ fn has(input: &Value, keys: &[&str]) -> bool {
 /// called: an ACP agent may call it "Update main.rs".
 fn changes_files(input: &Value) -> bool {
     const OLD: [&str; 5] = ["old_string", "oldString", "old_str", "oldText", "Target"];
-    const NEW: [&str; 5] = ["new_string", "newString", "new_str", "newText", "Replacement"];
+    const NEW: [&str; 5] = [
+        "new_string",
+        "newString",
+        "new_str",
+        "newText",
+        "Replacement",
+    ];
     const PATH: [&str; 7] = [
         "file_path",
         "notebook_path",
@@ -138,13 +149,22 @@ fn changes_files(input: &Value) -> bool {
         || has(input, &OLD)
         || has(input, &NEW)
         || has(input, &PATH) && has(input, &CONTENT)
-        || input.get("input").and_then(Value::as_str).is_some_and(is_patch)
+        || input
+            .get("input")
+            .and_then(Value::as_str)
+            .is_some_and(is_patch)
 }
 
 fn is_patch(text: &str) -> bool {
-    ["*** Begin Patch", "*** Update File:", "*** Add File:", "*** Delete File:", "diff --git "]
-        .iter()
-        .any(|sign| text.contains(sign))
+    [
+        "*** Begin Patch",
+        "*** Update File:",
+        "*** Add File:",
+        "*** Delete File:",
+        "diff --git ",
+    ]
+    .iter()
+    .any(|sign| text.contains(sign))
 }
 
 /// The body of `item` without what goes, or `None` when it stays as it is.
@@ -158,10 +178,7 @@ pub(super) fn trimmed(item: &Output) -> Option<String> {
             let call = item.call.as_deref();
             let call = call.and_then(|call| serde_json::from_str::<Value>(call).ok());
             let kept = match &call {
-                Some(call) => keeps(
-                    call["name"].as_str().unwrap_or_default(),
-                    &call["input"],
-                ),
+                Some(call) => keeps(call["name"].as_str().unwrap_or_default(), &call["input"]),
                 None => NOTHING,
             };
             // Without its call, what it says is all there is to go by.
@@ -216,7 +233,10 @@ fn shorten(value: &mut Value) -> bool {
             if long <= SHORT {
                 return false;
             }
-            let head = text.char_indices().nth(HEAD).map_or(text.len(), |(at, _)| at);
+            let head = text
+                .char_indices()
+                .nth(HEAD)
+                .map_or(text.len(), |(at, _)| at);
             text.truncate(head);
             text.push_str(&format!(
                 "…\n[{} more characters were removed to save space]",
@@ -225,7 +245,9 @@ fn shorten(value: &mut Value) -> bool {
             true
         }
         // Every one of them, not only the first.
-        Value::Array(items) => items.iter_mut().fold(false, |any, item| shorten(item) | any),
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |any, item| shorten(item) | any),
         Value::Object(map) => map
             .values_mut()
             .fold(false, |any, item| shorten(item) | any),
@@ -327,14 +349,26 @@ mod tests {
     fn what_shows_as_a_diff_stays_by_name_or_by_shape() {
         let long = "x".repeat(5000);
         for (name, given) in [
-            ("Edit", json!({"file_path": "a", "old_string": long, "new_string": "b"})),
+            (
+                "Edit",
+                json!({"file_path": "a", "old_string": long, "new_string": "b"}),
+            ),
             ("Write", json!({"file_path": "a", "content": long})),
             ("MultiEdit", json!({"edits": [{"old_string": long}]})),
-            ("apply_patch", json!({"changes": [{"path": "a", "diff": long}]})),
+            (
+                "apply_patch",
+                json!({"changes": [{"path": "a", "diff": long}]}),
+            ),
             ("apply_patch", json!(format!("*** Begin Patch\n{long}"))),
-            ("Update main.rs", json!({"path": "a", "oldText": "b", "newText": long})),
+            (
+                "Update main.rs",
+                json!({"path": "a", "oldText": "b", "newText": long}),
+            ),
             ("replace", json!({"TargetFile": "a", "Replacement": long})),
-            ("anything", json!({"input": format!("*** Update File: a\n{long}")})),
+            (
+                "anything",
+                json!({"input": format!("*** Update File: a\n{long}")}),
+            ),
             ("mcp__workspacer__report_progress", json!({"note": long})),
         ] {
             assert_eq!(input(name, given.clone()), None, "{name}");

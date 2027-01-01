@@ -26,9 +26,9 @@ mod source;
 mod stored;
 mod tail;
 mod tasks;
-mod trim;
 #[cfg(test)]
 pub(crate) mod tests;
+mod trim;
 
 use std::sync::Arc;
 
