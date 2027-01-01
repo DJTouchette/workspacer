@@ -1,0 +1,4 @@
+r4 needle 794 ms (71244 B); session 712 ms (130105 B); zzqxv 656 ms (92 B); session%20store 800 ms (131691 B); strasse 733 ms (67037 B); %22session%20store%22 873 ms (16525 B)
+pr3 needle 522 ms (71155 B); session 488 ms (130072 B); zzqxv 498 ms (92 B); session%20store 567 ms (131590 B); strasse 550 ms (1157 B); %22session%20store%22 565 ms (16525 B)
+r4 needle 790 ms (71244 B); session 712 ms (130105 B); zzqxv 710 ms (92 B); session%20store 834 ms (131691 B); strasse 763 ms (67037 B); %22session%20store%22 890 ms (16525 B)
+pr3 needle 526 ms (71155 B); session 472 ms (130072 B); zzqxv 455 ms (92 B); session%20store 529 ms (131590 B); strasse 525 ms (1157 B); %22session%20store%22 549 ms (16525 B)

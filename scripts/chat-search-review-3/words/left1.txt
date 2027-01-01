@@ -1,0 +1,5 @@
+deleted True
+deleted True
+fork's chat: ['mine now\nSAY b', 'b']
+the deleted task is left in []
+after a restart []

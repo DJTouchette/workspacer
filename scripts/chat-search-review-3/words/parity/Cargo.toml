@@ -1,0 +1,9 @@
+[package]
+name = "parity"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+workspacer-kernel = { path = "/tmp/claude-0/s/685939380405/scratchpad/w/r3/crates/workspacer-kernel" }
+serde_json = "1"
+anyhow = "1"

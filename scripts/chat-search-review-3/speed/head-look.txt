@@ -1,0 +1,1 @@
+{"cpu_ms_look": 164, "cpu_ms_after": 14, "bin": "head", "ready_s": 41.7, "agents": 0, "work": false, "looks": {"n": 8, "p50": 166.4, "p95": 233.5, "max": 233.5}, "after": {"n": 24, "p50": 21.0, "p95": 25.5, "max": 63.6}, "incomplete": 0, "hits": 1, "cpu_s": 1.66, "rss": 114.8}
