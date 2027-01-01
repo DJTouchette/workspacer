@@ -945,6 +945,18 @@ pub(super) fn shown<'a>(listed: &'a [Value], open: &Value, all: bool) -> Vec<(&'
     });
     shown
 }
+/// The machines that are linked to this hub. Their sessions are not in its
+/// lists.
+async fn linked(client: &Client) -> Vec<String> {
+    let peers = client.call("federation.peers", json!({})).await;
+    let peers = peers.ok().and_then(|peers| peers.as_array().cloned());
+    let names = peers.into_iter().flatten().filter_map(|peer| {
+        let name = transcript::line(peer["name"].as_str()?, 40);
+        (!name.is_empty()).then_some(name)
+    });
+    names.collect()
+}
+
 pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Result<i32> {
     let target = target::require(args).await?;
     let client = target.connect().await?;
@@ -952,6 +964,10 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
     let listed = match (listed?, all) {
         (listed, true) => with_older(&client, listed).await?,
         (listed, false) => listed,
+    };
+    let linked = match args.json {
+        true => Vec::new(),
+        false => linked(&client).await,
     };
     client.close();
     let shown = shown(&listed, &open, all);
@@ -1034,6 +1050,9 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
             writeln!(out, "  {held}")?;
         }
     }
+    if !linked.is_empty() {
+        writeln!(out, "Not listed: the sessions on {}.", linked.join(", "))?;
+    }
     Ok(0)
 }
 
@@ -1086,7 +1105,7 @@ pub(super) async fn logs(
         }
         return Ok(0);
     }
-    let read = watch.conversation(&id, None).await?;
+    let read = watch.whole_conversation(&id).await?;
     watch.close();
     let items = tail(&read, logs.tail);
     if args.json {
@@ -1122,6 +1141,7 @@ fn counts_anew(seen: Option<u64>, epoch: &Value, read: &Value) -> bool {
     seen.is_some_and(|seen| seen > 0 && read["seq"].as_u64().is_none_or(|seq| seq < seen))
         && read["epoch"] != *epoch
 }
+
 /// Print the transcript as it is written, until the turn ends.
 #[allow(clippy::too_many_arguments)]
 async fn follow(
@@ -1141,7 +1161,6 @@ async fn follow(
     let mut seen: Option<u64> = None;
     let mut epoch = Value::Null;
     // Entries after `seen` already printed (`--json`).
-
     let mut printed = 0;
     // The request already shown: someone may settle it anywhere.
     let mut asked = Value::Null;
@@ -1781,6 +1800,9 @@ mod tests {
         assert!(counts_anew(Some(9), &json!(6), &read));
         // A paused agent's transcript has no epoch until it runs again.
         assert!(counts_anew(Some(9), &Value::Null, &read));
+        // A saved chat after a rewind: what it holds from here on is new.
+        let read = json!({"seq":11,"epoch":8,"items":[{}, {}]});
+        assert!(!counts_anew(Some(9), &json!(7), &read));
     }
 
     #[test]
@@ -1800,9 +1822,6 @@ mod tests {
         // One "login" has ended: the name means the other.
         assert_eq!(find("login").unwrap(), "3f2a91c0-aaaa");
         let ambiguous = find("3f2a91c0").unwrap_err();
-        // A saved chat after a rewind: what it holds from here on is new.
-        let read = json!({"seq":11,"epoch":8,"items":[{}, {}]});
-        assert!(!counts_anew(Some(9), &json!(7), &read));
         assert_eq!(code(&ambiguous), exit::FAILED);
         assert!(ambiguous.to_string().contains("3f2a91c0-a"), "{ambiguous}");
         // Several like that: the newest.

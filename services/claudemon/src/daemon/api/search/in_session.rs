@@ -149,7 +149,7 @@ pub(in crate::daemon::api) async fn get_find(
             before = first;
         }
         older_omitted |= match &log {
-            Retained::Live(_) => log.truncated(&id),
+            Retained::Live(_) | Retained::Withheld(_) => log.truncated(&id),
             // What it does not hold in memory was read from the file above.
             Retained::Replayed(_) => log.omits_older() || (before.is_some() && !whole),
         };

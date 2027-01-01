@@ -509,6 +509,8 @@ pub(super) fn clip_chars(text: &mut String, chars: usize) {
 pub(super) enum Retained {
     Live(ConversationStore),
     Replayed(ReplayedLog),
+    /// Its chat may well be saved in a file that cannot be opened now: why.
+    Withheld(String),
 }
 
 impl Retained {
@@ -518,6 +520,7 @@ impl Retained {
         Ok(match self {
             Self::Live(conv) => whole_chat(conv, id).await?.map(|chat| chat.items),
             Self::Replayed(log) => Some(log.snapshot(id).1),
+            Self::Withheld(why) => anyhow::bail!("{why}"),
         })
     }
 
@@ -547,13 +550,14 @@ impl Retained {
                     .ok()
             }
             Self::Replayed(log) => Some(log.snapshot_window(id, since, before, limit)),
+            Self::Withheld(why) => anyhow::bail!("{why}"),
         })
     }
 
     /// The file a replay was read from, as it was just before the read.
     pub(super) fn replayed_from(&self) -> Option<&crate::session::conversation::ReplayKeyOf> {
         match self {
-            Self::Live(_) => None,
+            Self::Live(_) | Self::Withheld(_) => None,
             Self::Replayed(log) => log.source(),
         }
     }
@@ -570,6 +574,7 @@ impl Retained {
         match self {
             Self::Live(conv) => conv.history_truncated(id),
             Self::Replayed(log) => log.snapshot_truncated(),
+            Self::Withheld(_) => false,
         }
     }
 
@@ -584,6 +589,7 @@ impl Retained {
             }
             Self::Live(conv) => conv.summary_source(id),
             Self::Replayed(log) => Ok(log.summary_source(id)),
+            Self::Withheld(why) => anyhow::bail!("{why}"),
         }
     }
 }
@@ -609,12 +615,7 @@ pub(super) fn unreadable(err: &anyhow::Error) -> Response {
 
 /// Why nothing is shown of stopped session `id`, when its chat may well be
 /// saved in a file that cannot be opened now.
-fn withheld(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-) -> Option<anyhow::Error> {
+fn withheld(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str) -> Option<String> {
     let why = conv.chats_unavailable()?;
     let provider = match store.get(id) {
         Some(state) if state.mode != SessionMode::Stopped => return None,
@@ -623,7 +624,7 @@ fn withheld(
     };
     crate::providers::adapter::managed_adapter(&provider)
         .is_some_and(|adapter| adapter.saves_chats())
-        .then(|| anyhow::anyhow!("this chat cannot be read now: {why}"))
+        .then(|| format!("this chat cannot be read now: {why}"))
 }
 
 /// `id`'s whole conversation, for a reader that must not work from a view's
@@ -685,7 +686,10 @@ pub(super) async fn retained_conversation(
     }
     // Only the path that leaves the live log: a replay or a history lookup.
     let started = std::time::Instant::now();
-    let retained = replayed_conversation(store, conv, db, id).await;
+    let mut retained = replayed_conversation(store, conv, db, id).await;
+    if let (Retained::Live(_), Some(why)) = (&retained, withheld(store, conv, db, id)) {
+        retained = Retained::Withheld(why);
+    }
     tracing::debug!(
         session = %id,
         replayed = matches!(retained, Retained::Replayed(_)),
@@ -944,6 +948,7 @@ pub(super) async fn settle_reactions(
         // log let go of was settled while it held it.
         Retained::Live(conv) => conv.snapshot(id).map(|(_, items)| items),
         Retained::Replayed(log) => Some(log.snapshot(id).1),
+        Retained::Withheld(_) => None,
     };
     let Some(items) = items else { return };
     let moved = conv.settle_reactions(id, &items);
@@ -1013,9 +1018,6 @@ pub(super) async fn get_conversation(
         Err(err) => return unreadable(&err),
     };
     let Some(mut window) = window else {
-        if let Some(why) = withheld(&store, &conv, &db, &id) {
-            return unreadable(&why);
-        }
         // Nothing replayed, so nothing named: a reader cannot be told that a
         // file which was not there still is not, and reads again after ready.
         let mut reply =

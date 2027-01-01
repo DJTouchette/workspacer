@@ -232,6 +232,36 @@ async fn a_delete_the_chats_refuse_keeps_the_session_in_history() {
     assert!(!state.conv.has_saved("s"));
 }
 
+/// Every reader of the chat of "s" is told that it cannot be read.
+async fn no_reader_gets_it(state: &ApiState) {
+    let handoff = post_json("/sessions/s/handoff", json!({ "no_persist": true }));
+    for (what, asked) in [
+        ("conversation", get("/sessions/s/conversation")),
+        ("summary", get("/sessions/s/conversation?summary_source=1")),
+        ("find", get("/sessions/s/find?q=answer")),
+        ("handoff", handoff),
+    ] {
+        let (status, why) = request(state.clone(), asked).await;
+        let why = String::from_utf8(why).unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{what}: {why}");
+        assert!(why.contains("cannot be read"), "{what}: {why}");
+    }
+}
+
+#[tokio::test]
+async fn no_reader_takes_a_chat_in_a_file_that_does_not_open_for_an_empty_one() {
+    let dir = folder();
+    stopped(&dir, "s", 3);
+    let conn = rusqlite::Connection::open(dir.join("chats.db")).unwrap();
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    drop(conn);
+    let state = engine(&dir);
+    assert!(state.conv.chats_unavailable().is_some());
+    no_reader_gets_it(&state).await;
+    // A session that never had one there is empty as before.
+    assert!(texts(&read(&state, "/sessions/other/conversation").await).is_empty());
+}
+
 #[tokio::test]
 async fn a_chat_that_cannot_be_read_is_an_error_and_not_an_empty_one() {
     let dir = folder();
@@ -249,20 +279,7 @@ async fn a_chat_that_cannot_be_read_is_an_error_and_not_an_empty_one() {
     bytes[at..at + 4096].fill(0);
     std::fs::write(&chats, bytes).unwrap();
     let state = engine(&dir);
-    for uri in [
-        "conversation",
-        "conversation?summary_source=1",
-        "find?q=answer",
-    ] {
-        let uri = format!("/sessions/s/{uri}");
-        let (status, why) = request(state.clone(), get(&uri)).await;
-        let why = String::from_utf8(why).unwrap();
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {why}");
-        assert!(why.contains("cannot be read"), "{why}");
-    }
-    let handoff = post_json("/sessions/s/handoff", json!({ "no_persist": true }));
-    let (status, _) = request(state.clone(), handoff).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    no_reader_gets_it(&state).await;
     let end = read(&state, "/sessions/s/conversation?limit=10").await;
     assert_eq!(texts(&end).len(), 10, "what can be read is");
 

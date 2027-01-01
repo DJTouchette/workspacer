@@ -8,6 +8,7 @@
 use super::{Sessions, params, segment, send, sent, snapshots};
 use crate::Registrar;
 use crate::runtime::params::{lenient, parse};
+use crate::services::sessions::whole_chat;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -415,7 +416,7 @@ fn chat_as_transcript(mut chat: Value) -> Value {
             let (role, block) = match kind.as_str() {
                 "user_message" => ("user", json!({"type": "text", "text": take("text")})),
                 "assistant_text" => ("assistant", json!({"type": "text", "text": take("text")})),
-                "thinking" => (
+                "reasoning" => (
                     "assistant",
                     json!({"type": "thinking", "thinking": take("text")}),
                 ),
@@ -1082,10 +1083,16 @@ impl Sessions {
             return transcript;
         }
         let path = format!("{}/conversation", root(session(&params.session_id)?));
-        match self.request("GET", path, None).await {
-            Ok(chat) if chat["seq"].as_u64().unwrap_or(0) > 0 => Ok(chat_as_transcript(chat)),
-            _ => transcript,
+        // The chat may be there: that it cannot be read is the answer.
+        let mut chat = self.request("GET", path.clone(), None).await?;
+        if chat["seq"].as_u64().unwrap_or(0) == 0 {
+            return transcript;
         }
+        while let Some(before) = whole_chat::before(&chat) {
+            let older = format!("{path}?before={before}");
+            whole_chat::put_before(&mut chat, self.request("GET", older, None).await?)?;
+        }
+        Ok(chat_as_transcript(chat))
     }
 
     async fn conversation(self: Arc<Self>, params: Conversation) -> Result<Value> {
@@ -1777,7 +1784,7 @@ mod tests {
     fn a_chat_reads_as_the_messages_of_a_claude_file() {
         let chat = json!({"seq":6,"items":[
             {"kind":"user_message","text":"fix it","timestamp":"2026-01-01T00:00:00Z"},
-            {"kind":"thinking","text":"hm"},
+            {"kind":"reasoning","item_id":"r","text":"hm"},
             {"kind":"tool_use","id":"t","name":"Read","input":{"file_path":"/a"}},
             {"kind":"tool_result","tool_use_id":"t","content":"text","is_error":false},
             {"kind":"assistant_text","text":"fixed"},

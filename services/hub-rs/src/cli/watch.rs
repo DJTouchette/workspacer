@@ -4,6 +4,7 @@ use super::{
     transcript,
 };
 use crate::client::Client;
+use crate::services::sessions::whole_chat;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
@@ -230,6 +231,16 @@ impl<'a> Watch<'a> {
             params["sinceSeq"] = since.into();
         }
         self.read(methods::SESSIONS_CONVERSATION, params).await
+    }
+    /// The conversation of `id` from its first item on.
+    pub async fn whole_conversation(&mut self, id: &str) -> Result<Value> {
+        let mut chat = self.conversation(id, None).await?;
+        while let Some(before) = whole_chat::before(&chat) {
+            let older = json!({"sessionId":id,"beforeSeq":before});
+            let older = self.read(methods::SESSIONS_CONVERSATION, older).await?;
+            whole_chat::put_before(&mut chat, older)?;
+        }
+        Ok(chat)
     }
     pub fn close(&self) {
         self.client.close();
