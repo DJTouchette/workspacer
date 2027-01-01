@@ -150,6 +150,9 @@ pub(in crate::ui) struct Extras {
     /// A `queue.submit` from the form is on its way.
     pub queue_sent: bool,
     pub queue_receipt: u64,
+    /// The item that launch became (its host and id), and when: its chat
+    /// opens if it starts while its confirmation is still being read.
+    pub queue_follow: Option<(String, String, std::time::Instant)>,
     /// The job whose Remove was clicked once; the second click removes it.
     pub job_confirm_remove: Option<String>,
     /// The access the user picked for a proposal, by its id, until they
@@ -397,6 +400,9 @@ pub(in crate::ui) struct Extras {
     pub prewarm_sent: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
     pub archive_inflight: std::collections::BTreeMap<String, bool>,
+    /// Where an undone archive's chat goes once the hub has it back.
+    pub archive_places:
+        std::collections::BTreeMap<String, wks_native::kernel::sidebar::triage::Triage>,
     pub archive_receipt: u64,
     /// Device-only archives already offered to the hub this run.
     pub archive_migrating: std::collections::BTreeSet<String>,
@@ -532,6 +538,7 @@ impl Extras {
             link_choose: None,
             queue_sent: false,
             queue_receipt: 0,
+            queue_follow: None,
             job_confirm_remove: None,
             job_access_picks: HashMap::new(),
             job_worktree_picks: HashMap::new(),
@@ -672,6 +679,7 @@ impl Extras {
             suggestions: Default::default(),
             prewarm_sent: None,
             archive_inflight: Default::default(),
+            archive_places: Default::default(),
             archive_receipt: 0,
             archive_migrating: Default::default(),
             handoff_brief: Default::default(),
@@ -1284,6 +1292,11 @@ impl Workspace {
                     .roster
                     .iter()
                     .find(|old| old.id == s.id)?;
+                // Kept since an earlier run, it says nothing of what is new.
+                let host = wks_native::topology::federation::host_of(s.id.as_str());
+                if host.is_some_and(|host| self.view.sessions.kept_hosts.contains(host)) {
+                    return None;
+                }
                 let wants = |kind| self.alerts(kind, s.id.as_str());
                 let (kind, title) = attention_transition(old, s, wants)?;
                 // It is in front of the user, in a window of its own.

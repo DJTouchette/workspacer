@@ -219,6 +219,9 @@ pub enum FollowUp {
     PeersChanged,
     /// A session's move began, went on or was cancelled: re-read the moves.
     MovesChanged,
+    /// The assistant was closed: the hub ends its session and lists it no
+    /// more, with no event to say so.
+    LookoutClosed,
     /// A triage change lost its compare-and-swap: re-read the document.
     TriageStale,
 }

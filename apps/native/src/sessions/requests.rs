@@ -1046,6 +1046,7 @@ pub fn apply(
         Request::Lookout => {
             state.adopt_lookout_read(reply);
         }
+        Request::CloseLookout => return Some(FollowUp::LookoutClosed),
         // An older page joins the list it was asked for; one asked for a
         // list since replaced (a refresh) is dropped.
         Request::HistoryPage {

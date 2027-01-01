@@ -140,3 +140,143 @@ fn a_pointer_that_leaves_the_window_lets_the_order_go(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert_eq!(listed(&workspace, &visual)[0], "s2");
 }
+
+/// Opening a chat may clear the mark it was listed for: with a count clicked
+/// it stays where it is, and what nobody opened still leaves.
+#[gpui::test]
+fn a_chat_opened_from_a_narrowed_list_stays_in_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(5);
+    let mode = |view: &mut View, at: usize, mode: &str| {
+        Arc::make_mut(&mut view.sessions.roster)[at].mode = Some(mode.into());
+    };
+    for at in 1..4 {
+        mode(&mut view, at, "responding");
+    }
+    show(&workspace, &mut visual, &view);
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&workspace, &visual), ["s1", "s2", "s3"]);
+    for (at, id) in [(1, "s1"), (2, "s2")] {
+        view.sessions.selected = Some(id.into());
+        mode(&mut view, at, "input");
+        show(&workspace, &mut visual, &view);
+        assert_eq!(listed(&workspace, &visual), ["s1", "s2", "s3"], "{id}");
+    }
+    mode(&mut view, 3, "input");
+    show(&workspace, &mut visual, &view);
+    assert_eq!(listed(&workspace, &visual), ["s1", "s2"]);
+
+    // Picked again, it starts over.
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&workspace, &visual).len(), 5);
+    mode(&mut view, 4, "responding");
+    show(&workspace, &mut visual, &view);
+    click(&mut visual, "sidebar-count-working");
+    assert_eq!(listed(&workspace, &visual), ["s4"]);
+}
+
+#[gpui::test]
+fn a_chat_started_here_ends_a_search_that_hides_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(3);
+    show(&workspace, &mut visual, &view);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.search
+                .update(cx, |input, cx| input.set_value("chat 1", window, cx));
+            this.spawn_pending = true;
+        })
+    });
+    assert_eq!(listed(&workspace, &visual), ["s1"]);
+    Arc::make_mut(&mut view.sessions.roster).push(Session {
+        id: "new".into(),
+        ..Default::default()
+    });
+    view.sessions.selected = Some("new".into());
+    view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+        number: 1,
+        session: Some("new".into()),
+        error: None,
+        unsent_message: None,
+    });
+    show(&workspace, &mut visual, &view);
+    assert!(listed(&workspace, &visual).contains(&"new".to_owned()));
+}
+
+/// Rows never drawn have no measured height: a far-off chat still ends up in
+/// view, and one in view does not move the list.
+#[gpui::test]
+fn a_chat_opened_by_key_is_scrolled_to(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(60);
+    Arc::make_mut(&mut view.sessions.roster)[40].approval = Some(
+        wks_native::wire::dto::session::approval(&serde_json::json!({"toolName": "Bash"})),
+    );
+    show(&workspace, &mut visual, &view);
+    let in_view = |visual: &VisualTestContext, ix: usize| {
+        workspace.read_with(visual, |this, cx| {
+            // Every heading above the rows counts as an item.
+            let rows = this.sidebar_rows(cx);
+            let id = format!("s{ix}");
+            let at = rows.iter().position(|row| {
+                matches!(row, sessions::sidebar::SidebarRow::Session { index, .. }
+                    if this.view.sessions.roster[*index].id == *id)
+            });
+            let list = this.sidebar_list.viewport_bounds();
+            let row = this.sidebar_list.bounds_for_item(at.unwrap());
+            row.is_some_and(|row| row.top() >= list.top() && row.bottom() <= list.bottom())
+        })
+    };
+    let top = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, _| {
+            let top = this.sidebar_list.logical_scroll_top();
+            (top.item_ix, top.offset_in_item)
+        })
+    };
+    visual.simulate_keystrokes("shift-g");
+    visual.run_until_parked();
+    assert!(in_view(&visual, 59), "the last");
+    visual.simulate_keystrokes("g g");
+    visual.run_until_parked();
+    assert!(in_view(&visual, 0), "the first");
+    let before = top(&visual);
+    view.sessions.selected = Some("s0".into());
+    show(&workspace, &mut visual, &view);
+    visual.simulate_keystrokes("j");
+    visual.run_until_parked();
+    assert_eq!(top(&visual), before, "the next is in view");
+    visual.simulate_keystrokes("ctrl-j");
+    visual.run_until_parked();
+    assert!(in_view(&visual, 40), "the next that waits");
+}
+
+/// One in a closed Later is listed once it is the open one, and scrolled to.
+#[gpui::test]
+fn a_chat_opened_from_a_closed_section_is_scrolled_to(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = many(60);
+    view.sessions
+        .set_triage(Some(wks_native::sessions::sets::TriageSet {
+            version: 1,
+            later: [("s40".into(), Default::default())].into(),
+            ..Default::default()
+        }));
+    show(&workspace, &mut visual, &view);
+    assert!(!listed(&workspace, &visual).contains(&"s40".to_owned()));
+    visual.simulate_keystrokes("ctrl-k");
+    visual.simulate_input("Chat 40");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, cx| {
+        let at = this.sidebar_rows(cx).iter().position(|row| {
+            matches!(
+                row,
+                sessions::sidebar::SidebarRow::Session { index: 40, .. }
+            )
+        });
+        let row = this.sidebar_list.bounds_for_item(at.unwrap());
+        let list = this.sidebar_list.viewport_bounds();
+        assert!(row.is_some_and(|row| row.bottom() <= list.bottom()));
+    });
+}

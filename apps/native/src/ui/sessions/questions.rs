@@ -221,6 +221,7 @@ impl Workspace {
             || self.view.sessions.child.is_some()
             || self.view.shell.busy
             || !self.view.shell.connected
+            || self.away_notice().is_some()
             || self.view.conversation.loading
             || self
                 .navigation_selected
@@ -373,7 +374,7 @@ impl Workspace {
 
     /// Toggle (multiple choice) or choose (single choice) one option. A choice
     /// replaces typed text for that question, as typing replaces a choice.
-    fn pick_option(
+    pub(in crate::ui) fn pick_option(
         &mut self,
         ix: usize,
         option_ix: usize,
@@ -385,6 +386,7 @@ impl Workspace {
             || self.extras.answer_submission.is_some()
             || self.view.shell.busy
             || !self.view.shell.connected
+            || self.away_notice().is_some()
         {
             return;
         }
@@ -607,6 +609,8 @@ impl Workspace {
                     )
                     .into_any_element(),
             )
+        } else if let Some(away) = self.away_notice() {
+            Some(chrome::notice_line(away, chrome::Tone::Warning, p).into_any_element())
         } else if self.view.shell.busy || self.extras.answer_submission.is_some() {
             Some(chrome::notice_line("Sending…", chrome::Tone::Loading, p).into_any_element())
         } else if compact {
