@@ -19,6 +19,8 @@ for run in range(runs):
         r.restart(); time.sleep(2); got['and a restart'] = line(whole(r, id)); got['import'] = line(j.says(id))
         twice = [k for k, v in got.items() if v.count('C:m-2') != 1]
         check('%s %s %s s, run %d: the call is there once' % (t, ids, secs, run), '      not in: %s' % twice if twice else '')
+        bare = [k for k, v in got.items() if k != 'live' and 'R:' not in v.split('C:m-2')[-1].split(' U')[0]]
+        check('%s %s %s s, run %d: the call has a result after a restart' % (t, ids, secs, run), '      not in: %s' % bare if bare else '')
         for k, v in got.items(): print('      %-16s %s' % (k, v))
     finally:
         if j: j.close()
