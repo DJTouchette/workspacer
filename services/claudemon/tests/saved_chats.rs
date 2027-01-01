@@ -1911,6 +1911,8 @@ fn by_an_older_engine(home: &Path, row: &str) {
     let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
     let set = "UPDATE sessions SET earlier_transcripts = NULL, transcript_path = ?1 WHERE id = ?2";
     db.execute(set, [row, SESSION]).unwrap();
+    // The one before was not killed right behind a message.
+    db.execute("DELETE FROM unsent", []).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2645,6 +2647,63 @@ async fn a_codex_gets_what_was_sent_before_a_kill_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_codex_with_a_terminal_gets_what_was_sent_before_a_kill_once() {
     messages_before_a_kill(CODEX_TERMINAL).await;
+}
+
+/// No hook tells of an interrupt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_that_was_interrupted_takes_the_next_message() {
+    for (how, last) in [
+        ("text", "so far"),
+        ("call", "call_1 Bash"),
+        ("nothing", "wait for nothing"),
+    ] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        let first = format!("wait for {how}");
+        engine.launch(TERMINAL, home, false, &first).await;
+        shows(&engine, last).await;
+        // It is at work for as long as nobody stops it.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(engine.mode().await, "responding", "{how}");
+        let interrupt = json!({ "signal": "SIGINT" });
+        engine.session("/signal", interrupt).await;
+        engine.at_its_prompt().await;
+        let row = engine.get(&format!("/sessions/{SESSION}")).await;
+        assert_eq!(row["last_turn"]["outcome"], "stopped", "{how}: {row}");
+        sends(&engine, "ask 2").await;
+        shows(&engine, "said 2 after").await;
+        engine.at_its_prompt().await;
+        engine.kill();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_whose_turn_ended_without_an_engine_takes_the_next_message() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "please 1").await;
+    shows(&engine, "call_1 bash").await;
+    engine.kill();
+    std::fs::remove_file(home.join("hold")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Also by an engine that had learned of it from the one before.
+    for asks in [None, Some("ask 2")] {
+        let engine = Engine::start(home, &shim).await;
+        let end = engine.end_of_its_turn().await;
+        assert!(
+            end["reply"].as_str().unwrap().starts_with("t1-b1 "),
+            "{end}"
+        );
+        engine.at_its_prompt().await;
+        if let Some(asks) = asks {
+            sends(&engine, asks).await;
+            shows(&engine, "said 2 after").await;
+        }
+        engine.kill();
+    }
 }
 
 /// The user stops an agent that is still starting, and says more to the next

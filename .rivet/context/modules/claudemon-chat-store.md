@@ -170,8 +170,8 @@ What Claude's CLI was sent is in its shim's journal: the next engine sends what 
 Codex the rollout or a turn tells that it has a message, for a terminal its transcript or a
 prompt hook. What was on its way to these two (`Step::Handed`, `Typed`) when the engine went
 is not sent again: if nothing tells that they have it, the chat says so. What waits for a
-terminal's turn waits for its `Stop` hook; if that came while there was no engine, the end
-of the transcript stands in for it (`ends_a_turn`).
+terminal's turn waits for its `Stop` hook, or for what stands in for a missed one
+(`session/missed_ends.rs`, see session-lifecycle).
 
 After a power cut the chat tells what is on record as not got. What OpenCode had been sent
 and not begun to answer (`unread` there) it "may not have got": it can have come to that

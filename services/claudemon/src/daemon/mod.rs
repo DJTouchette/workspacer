@@ -317,6 +317,8 @@ async fn run_controlled(
     // deltas to clients so they never re-read the JSONL themselves.
     conversation::spawn_tailer(store.clone(), conv.clone());
 
+    tokio::spawn(crate::session::missed_ends::watch(store.clone()));
+
     // What became of the messages that agents are sent.
     tokio::spawn(unsent::watch(store.clone(), conv.clone()));
 

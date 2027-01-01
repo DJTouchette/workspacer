@@ -161,8 +161,8 @@ def pi_file(session):
     return '%s/%s_%s.jsonl' % (folder, now().replace(':', '-').replace('.', '-'), session)
 
 
-def typed(inbox):
-    """The messages pasted into the terminal."""
+def typed(inbox, interrupt=None):
+    """The messages pasted into the terminal, and a Ctrl-C."""
     # What was pasted before the terminal was raw ends in a newline.
     typed = b''
     while True:
@@ -170,6 +170,9 @@ def typed(inbox):
         if not data:
             return
         typed += data
+        if interrupt and b'\x03' in typed:
+            typed = typed.replace(b'\x03', b'')
+            interrupt.set()
         while True:
             pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
             if not pasted:
@@ -344,9 +347,30 @@ class Claude:
                 work()
         of, answer = 'msg_' + uuid.uuid4().hex, ' '.join(['said', said, 'after', *knows])
         delta(of, answer)
-        frame(self.block(of, {'type': 'text', 'text': answer}))
+        frame(self.block(of, {'type': 'text', 'text': answer}, 'end_turn'))
         frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
+
+    def interrupted(self, prompt, interrupt):
+        """A turn that goes on until it is interrupted: in its `text`, in a `call`, or before it says a word,
+        when only the file of its process tells that it is at its prompt."""
+        self.user(prompt)
+        of = 'msg_' + uuid.uuid4().hex
+        if prompt.endswith('text'):
+            self.block(of, {'type': 'text', 'text': 'so far'})
+        elif prompt.endswith('call'):
+            self.block(of, {'type': 'tool_use', 'id': 'toolu_cut', 'name': 'Bash', 'input': {'command': 'sleep'}}, 'tool_use')
+        interrupt.wait()
+        interrupt.clear()
+        if prompt.endswith('text'):
+            self.user([{'type': 'text', 'text': '[Request interrupted by user]'}])
+        elif prompt.endswith('call'):
+            self.user([{'type': 'tool_result', 'tool_use_id': 'toolu_cut', 'content': 'The user does not want this.', 'is_error': True}])
+            self.user([{'type': 'text', 'text': '[Request interrupted by user for tool use]'}])
+        else:
+            os.makedirs(HOME + '/.claude/sessions', exist_ok=True)
+            with open('%s/.claude/sessions/%d.json' % (HOME, os.getpid()), 'w') as file:
+                json.dump({'pid': os.getpid(), 'sessionId': self.session, 'status': 'idle', 'statusUpdatedAt': ms()}, file)
 
     def child(self, said):
         """The transcript of a subagent, `a<said>`."""
@@ -442,6 +466,7 @@ def claude_stream():
 def claude_terminal():
     import subprocess, termios, tty, urllib.request
     tty.setraw(0, termios.TCSANOW)
+    interrupt = threading.Event()
     chat = claude_chat()
     with open(option('--settings')) as file:
         hooks = json.load(file)['hooks']
@@ -486,6 +511,9 @@ def claude_terminal():
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.ask(prompt)
                 hook('Stop')
+            elif prompt.startswith('wait for '):
+                hook('UserPromptSubmit', prompt=prompt)
+                chat.interrupted(prompt, interrupt)
             elif prompt.startswith('fail'):
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.fail(prompt, None, lambda value: None)
@@ -500,7 +528,7 @@ def claude_terminal():
     starts()
     hook('SessionStart', source='resume' if '--resume' in args else 'startup')
     threading.Thread(target=run, daemon=True).start()
-    typed(inbox)
+    typed(inbox, interrupt)
 
 
 def opencode():

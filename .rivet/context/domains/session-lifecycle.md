@@ -130,8 +130,13 @@ The PTY settle/verify pipeline uses `FLUSH_DELAY_MS = 300`, `input_since`, and
 that PTY timing rule as though every managed adapter types terminal bytes.
 See [the HTTP API](claudemon-http-api.md#message-and-action-responses).
 
-A transcript interruption marker can supply a stop transition when no Stop hook
-arrives. It still goes through the hook-owned state path rather than clearing a
+Claude fires no `Stop` hook for an interrupt, and one that fires while no engine
+runs is not heard. For a Claude terminal at work `session/missed_ends.rs` looks
+each second at the last row of the transcript: an interruption marker, an API
+error or an `end_turn` that is newer than the last hook of a turn supplies the
+transition. Interrupted before a word was said, a turn leaves no such row; then
+`<config>/sessions/<pid>.json`, in which Claude says itself that it is `idle`,
+stands in. It still goes through the hook-owned state path rather than clearing a
 managed/federated decision unconditionally.
 
 ## Pending decisions: feed ownership and request ownership

@@ -10,12 +10,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
 use super::conversation::{ConversationItem, ConversationStore};
 use super::prompt_cache::now_ms;
 use super::provider_status::MessageReceipt;
-use super::state::{HookEvent, Provider, SessionMode, SessionState, Transport};
+use super::state::{Provider, SessionMode, SessionState, Transport};
 use super::SessionStore;
 use crate::providers::adapter::session_adapter;
 use crate::providers::{
@@ -607,23 +605,6 @@ pub(crate) async fn watch(store: SessionStore, conv: ConversationStore) {
     }
 }
 
-/// Whether the last that a transcript has is the end of a turn.
-async fn ends_a_turn(transcript: Option<String>) -> bool {
-    let read = tokio::task::spawn_blocking(move || {
-        let end = crate::providers::codex_usage::read_tail(transcript?.as_ref(), 256 * 1024)?;
-        let rows = end.lines().rev();
-        let mut rows = rows.filter_map(|row| serde_json::from_str::<Value>(row).ok());
-        let last = rows.find(|row| {
-            let of_the_chat = ["user", "assistant"]
-                .map(Value::from)
-                .contains(&row["type"]);
-            of_the_chat && row["isSidechain"] != true
-        })?;
-        Some(last["type"] == "assistant" && last["message"]["stop_reason"] == "end_turn")
-    });
-    read.await.ok().flatten().unwrap_or(false)
-}
-
 async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &SessionState) {
     let id = &state.session_id;
     let way = store.unsent().of(id);
@@ -664,24 +645,6 @@ async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &Session
         true => Vec::new(),
         false => in_chat(conv, id, &typed),
     };
-    // A hook tells that a terminal's turn is over, which no engine may have
-    // heard: what waits for it would wait forever.
-    let waits = || messages.iter().any(|message| message.step == Step::Waiting);
-    if state.mode == SessionMode::Responding
-        && state.provider.is_claude()
-        && state.transport != Transport::Stream
-        && time::OffsetDateTime::now_utc() - state.updated_at > TAKES
-        && waits()
-        && ends_a_turn(state.transcript_path.clone()).await
-    {
-        store.ingest(HookEvent {
-            event: "Stop".to_owned(),
-            session_id: id.clone(),
-            cwd: None,
-            timestamp: None,
-            payload: serde_json::Map::new(),
-        });
-    }
     let at_prompt = at_prompt.is_some_and(|since| since.elapsed() >= TAKES);
     let mut doubted = Vec::new();
     for (message, found) in typed.iter().zip(found) {
