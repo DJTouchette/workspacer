@@ -26,7 +26,7 @@ def parts(app, phase, id, other):
         app.click(*(hit[0] if hit else at)); time.sleep(2.5); s = app.text(tag('board')); check(p, phase, 'the board opens', 'Plum' in s, s[-700:])
         app.keys('Escape', 'Escape'); app.keys('ctrl+shift+b', pause=1)
         if 'Plum' in app.text(): app.keys('ctrl+shift+b', pause=1)
-    open_(); end(); at = app.find('Selected', -1, app.CHAT)
+    open_(); end(); at = next(((x + 30, y) for t, x, y in app.lines(None, app.CHAT) if t.startswith('Selected words')), None)
     if at:
         x, y = at; app.x('mousemove', x - 30, y); app.x('mousedown', 1); [(app.x('mousemove', x - 30 + 20 * n, y), time.sleep(0.1)) for n in range(1, 10)]; app.x('mouseup', 1); time.sleep(1); app.shot(tag('pick'))
         try: app.press('Quote', area=app.CHAT)

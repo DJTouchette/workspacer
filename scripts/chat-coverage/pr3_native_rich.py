@@ -27,15 +27,9 @@ def see(app, phase, id):
     first = next(iter(pages)); print('      like the first look: %.3f' % difflib.SequenceMatcher(None, '\n'.join(pages[first]), said).ratio())
     for l in difflib.unified_diff(pages[first], pages[phase], lineterm='', n=0):
         if l[:1] in '+-' and l[1:].strip() and l[:3] not in ('+++', '---'): print('      ', l[:150])
-    card = [(x, y) for t, x, y in app.lines(None, app.CHAT) if re.search(r'look-around|inner-question', t) and not re.search(r'CALL|prompt|message|TOOL', t)]
-    for dx in (15, 300):
-        for x, y in reversed(card):  # the header only folds
-            app.click(x + dx, y); time.sleep(1.5); s = app.text(name(phase, '-sub'), app.CHAT)
-            if '77-date' in s.replace(' ', '') or 'pear' in s and WORDS[0] not in s: break
-        else: continue
-        break
-    else: s = 'no card: %s' % card
-    check(p, phase, "native opens the subagent's chat", 'inner-answer-pear' in s.replace(' ', '') and 'question-1-mango' not in s.replace(' ', ''), s)
+    said = app.child(r'general-purpose . look|codex .{1,3}inner') or ('no card', ''); app.shot(name(phase, '-sub'))
+    for where, t in zip(('in its card', 'by itself'), said):
+        flat = t.replace(' ', ''); check(p, phase, "native: the subagent's chat " + where, '77-date' in flat and bool(re.search(r'^inner-answer-pear', flat, re.M)), t)
     app.keys('Escape', 'Escape', 'g c')
 
 

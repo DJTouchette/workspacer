@@ -7,7 +7,7 @@ import sys
 from apps_lib import *
 from rig import HERE
 
-p = sys.argv[1]; rig = Rig('pr3-ntasks-' + p); W, H = 1950, 1900  # wider than tall, else the sidebar folds up
+p = (sys.argv + ['claude'])[1]; p = p if p == 'codex' else 'claude'; rig = Rig('%s-%s' % (os.path.basename(sys.argv[0])[:-3], '-'.join(sys.argv[1:]))); W, H = 1950, 1900  # wider than tall, else the sidebar folds up
 INNER = 'inner-question-lemon\nTOOL echo $((70+7))-date\nSLOW %d\nSAY inner-answer-pear ' + ' '.join('nn%02d' % i for i in range(20)) + ' inner-end-fig'
 SUB = {'claude': lambda s: 'CALL Agent ' + json.dumps({'description': 'look-around', 'prompt': INNER % s, 'subagent_type': 'general-purpose', 'run_in_background': True}),
        'codex': lambda s: 'OWN\nCALL spawn_agent ' + json.dumps({'message': INNER % s})}[p]
@@ -19,20 +19,17 @@ return said"""
 
 def main():
     rig.fake = subprocess.Popen(['python3', HERE + '/agents_model.py', str(rig.model), rig.log])
-    up(rig); id = named(rig, p, 'question-1-mango\nSAY answer-1-kiwi'); rig.has(id, 'answer-1-kiwi'); rig.settled(id)
+    up(rig); id = named(rig, p, 'question-1-mango\nSAY answer-1-kiwi', name='walnut'); rig.has(id, 'answer-1-kiwi'); rig.settled(id)
     app = Native(rig, W, H); app.SIDE, app.CHAT, app.ALL = (0, 0, 325, H), (325, 20, W - 325, H - 20), (0, 0, W, H); app.start()
     n = [0]
     def see(phase, ended=True):
-        n[0] += 1; tag = 'pr3-tasks-%s-%d-%s' % (p, n[0], re.sub(r'\W', '-', phase)); app.row(row(p), 20); time.sleep(2); s = app.text(tag, app.CHAT); side = app.text(None, app.SIDE)
+        n[0] += 1; tag = 'pr3-tasks-%s-%d-%s' % (p, n[0], re.sub(r'\W', '-', phase)); app.row('walnut', 20); time.sleep(2); s = app.text(tag, app.CHAT); side = app.text(None, app.SIDE)
         print('--', phase, '| sidebar:', side.replace('\n', ' / ')[-300:])
-        rows = [(t, x, y) for t, x, y in app.lines(None, app.CHAT) if re.search('general-purpose|look-around|^.{0,6}codex|inner-question', t) and not re.search('CALL|"', t)]
-        print('   cards:', [r[0] for r in rows])
-        if ended: check(p, phase, 'nothing is shown as running', not re.search(r'Running|running', s), [l for l in s.splitlines() if 'unning' in l])
-        for t, x, y in reversed(rows):
-            app.click(x + 15, y); time.sleep(2); c = app.text(tag + '-sub', app.CHAT)
-            if 'question-1-mango' not in c.replace(' ', ''): break
-        else: c = 'no card opens'
-        flat = c.replace(' ', ''); check(p, phase, "the subagent's chat opens%s" % (' whole' if ended else ''), '77-date' in flat and (not ended or flat.count('inner-end-fig') == 2), c)
+        for who, r in (('engine', rig.row(id)), ('hub', rig.bus('sessions.snapshot', {'sessionId': id}))): print('   %s:' % who, r.get('mode'), [(k.get('status'), k.get('tokens')) for k in r.get('subagents') or []], [(t.get('taskType'), t.get('status')) for t in r.get('background_task_list') or r.get('backgroundTaskList') or []])
+        if ended: check(p, phase, 'nothing is shown as running', not re.search(r'Running|running|Working|working', s + side), [l for l in (s + side).splitlines() if 'unning' in l or 'orking' in l])
+        said = app.child(r'general-purpose . look|codex .{1,3}inner') or ('no card', ''); app.shot(tag + '-sub')
+        for where, t in zip(('in its card', 'by itself'), said):
+            flat = t.replace(' ', ''); check(p, phase, "the subagent's chat %s%s" % (where, ', whole' if ended else ''), '77-date' in flat and (not ended or flat.count('inner-end-fig') >= 2 and bool(re.search(r'^inner-answer-pear', flat, re.M))), t)
         return tag
     try:
         rig.say(id, 'question-2-mango\n' + SUB(25) + ('\nCALL Workflow %s\nCALL Bash %s' % (json.dumps({'script': FLOW}), json.dumps({'command': 'for i in $(seq 1 30); do echo tick-$i; sleep 1; done; echo ticks-over', 'run_in_background': True, 'description': 'ticks'})) if p == 'claude' else '') + '\nSAY answer-2-kiwi')

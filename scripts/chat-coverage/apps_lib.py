@@ -214,6 +214,16 @@ class Native:
             self.press(name, wait=wait, area=self.SIDE); self.x('mousemove', self.size[0] - 5, 60); time.sleep(1)
             if name in self.text(None, (325, 20, 925, 65)): break
 
+    def child(self, child):
+        """Opens the chat of the subagent whose card has `child`, first in its card
+        and then by itself; what each showed, or None without a card."""
+        rows = [(x, y) for t, x, y in self.lines(None, self.CHAT) if re.search(child, t)]
+        ends = [(x, y) for t, x, y, _ in self.words(None, self.CHAT) if t.strip('.>') in ('Completed', 'Working', 'Finished', 'Failed') for _, at in rows if abs(at - y) < 9]
+        if not ends: return None
+        self.click(*ends[-1]); time.sleep(1.5); inside = self.text('.' + self.tag + 'child', self.CHAT)
+        try: self.press('Open as chat', area=self.CHAT); time.sleep(1.5); return inside, self.text(None, self.CHAT)
+        except RuntimeError: return inside, ''
+
     def quit(self):
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()

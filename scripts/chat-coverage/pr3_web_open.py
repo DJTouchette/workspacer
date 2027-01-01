@@ -130,8 +130,13 @@ def misses(b):
         t = n.tx().split('question-%d-mango' % i)[-1]; lost = [w for w in words if t.count(w) != 2]; bad += [i] if lost else []
         print('     kill %d: seq %s, then %s; words missing on the open page: %d' % (i - 1, was, seq(), len(lost)), flush=True)
         if lost: n.shot('%s-misses-%d' % (provider, i))
-    c('killed in an answer, 8 s away', 'left open: whole, 12 times', lambda: (not bad, 'short after kills %s' % [i - 1 for i in bad]))
-    if bad: rig.say(id, ask(20)); rig.has(id, 'answer-20-kiwi'); rig.settled(id); time.sleep(3); t = n.tx().split('question-%d-mango' % bad[0])[1].split('question-%d-mango' % (bad[0] + 1))[0]; c('a turn later', 'the page healed by itself', lambda: (t.count('w%02d39' % bad[0]) == 2, t[-300:]))
+        if len(bad) == 2: break
+    c('killed in an answer, 8 s away', 'left open: whole after every kill (up to 12)', lambda: (not bad, 'short after kills %s' % [i - 1 for i in bad]))
+    if lost:   # the last one: no later restart has made the page read anew
+        rig.say(id, ask(20)); rig.has(id, 'answer-20-kiwi'); rig.settled(id); time.sleep(3)
+        part = lambda: n.tx().split('question-%d-mango' % i)[1].split('question-20-mango')[0].count(words[-1]) == 2
+        c('a turn later', 'the page healed by itself', lambda: (part(), n.tx()[-500:])); n.hash('#/'); time.sleep(2); n.chat(id); time.sleep(4); c('closed and opened', 'the page healed by itself', part)
+        n.reload(); time.sleep(3); n.chat(id); n.shows('answer-20-kiwi', 15, '[data-tx]'); c('page reloaded', 'whole', part)
 
 
 def revert(b):
