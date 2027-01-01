@@ -424,8 +424,30 @@ async fn who_stopped_it_is_told_as_it_was() {
     two.origin.sweep("box").await.unwrap();
     two.heard();
     close(Some("someone")).await;
+    {
+        let sent = two.sink.sent.lock().unwrap();
+        assert!(sent[0].entry["stopped"] == true && sent[0].entry["ended"].is_null());
+    }
+    two.heard();
+    // Only its turn: the session is there as before.
+    two.finishes(&session, "and more").await;
+    two.origin.sweep("box").await.unwrap();
+    two.heard();
+    let turn = json!({"sessionId":session,"signal":"SIGINT"});
+    let call = async |_| {
+        let ended = json!({"ended":STOPPED_BY_USER,"_told":"turn"});
+        two.says(&session, Kind::WorkerFinished, ended).await;
+        Ok(json!({"ok":true}))
+    };
+    let signal = methods::SESSIONS_SIGNAL;
+    let stopped = two
+        .origin
+        .controlling(Some("juno-1"), "box", signal, turn, call);
+    let stopped: Result<Value> = stopped.await;
+    stopped.unwrap();
+    two.origin.sweep("box").await.unwrap();
     let sent = two.sink.sent.lock().unwrap();
-    assert!(sent[0].entry["stopped"] == true && sent[0].entry["ended"].is_null());
+    assert!(sent[0].entry["stopped"].is_null() && sent[0].entry["ended"].is_null());
 }
 
 #[tokio::test]

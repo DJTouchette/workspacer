@@ -81,6 +81,15 @@ pub(crate) trait Booking: Send + Sync {
     fn prepare<'a>(&'a self, record: &'a OriginRecord, prepared: &'a Value)
     -> Operation<'a, Value>;
 }
+/// What an agent of this hub stopped there.
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    /// Only the turn.
+    Turn,
+    Session,
+    /// The assistant closed its own agent: it needs no news of that.
+    Closed,
+}
 pub struct Origin {
     journal: Journal<OriginRecord>,
     link: Arc<dyn Link>,
@@ -95,9 +104,9 @@ pub struct Origin {
     fetching: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Dispatches their peer does not know, and since when.
     unknown: Mutex<BTreeMap<String, i64>>,
-    /// Sessions there that an agent here stopped, and whether it was the
-    /// assistant closing one of its own. The peer says that the user did.
-    stopped: Mutex<BTreeMap<String, bool>>,
+    /// Sessions there that an agent here stopped. The peer says that the user
+    /// did.
+    stopped: Mutex<BTreeMap<String, Stop>>,
 }
 /// Its outcome is known here, whether or not its owner took it yet.
 fn resolved(row: &OriginRecord) -> bool {
@@ -787,15 +796,15 @@ impl Origin {
         peer: &str,
         method: &str,
         params: &Value,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let session = params["sessionId"].as_str().unwrap_or("");
         let signal = params["signal"].as_str().unwrap_or("");
         let closes = method == methods::SESSIONS_CLOSE;
         let stops = closes
             || method == methods::SESSIONS_SIGNAL
-                && matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP");
+                && matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP" | "SIGINT");
         let Some(record) = self.dispatched(peer, session).filter(|_| stops) else {
-            return Ok(());
+            return Ok(false);
         };
         let its_own =
             record.owner_session_id == ASSISTANT && self.delivery.assistant(caller).is_some();
@@ -804,10 +813,15 @@ impl Origin {
             if stopped.len() >= 1024 {
                 stopped.clear();
             }
-            stopped.insert(session.into(), closes && its_own);
+            let stop = match signal {
+                _ if closes && its_own => Stop::Closed,
+                "SIGINT" => Stop::Turn,
+                _ => Stop::Session,
+            };
+            stopped.insert(session.into(), stop);
         }
         if !(closes && its_own) {
-            return Ok(());
+            return Ok(false);
         }
         let row = async || {
             let ask = json!({"sessionId":session});
@@ -815,7 +829,7 @@ impl Origin {
         };
         let runs = |row: &Value| crate::services::sessions::agent_ops::validate_close(row).is_err();
         if !row().await.is_ok_and(|row| runs(&row)) {
-            return Ok(());
+            return Ok(false);
         }
         let stop = json!({"sessionId":session,"signal":"SIGTERM"});
         self.link.call(peer, methods::SESSIONS_SIGNAL, stop).await?;
@@ -827,7 +841,7 @@ impl Origin {
             );
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        Ok(())
+        Ok(true)
     }
     /// `call` a method of `peer` that stops a session there or sends it a
     /// message, for the agent in session `agent` (`None`: the user).
@@ -858,7 +872,12 @@ impl Origin {
             return call(params).await;
         };
         let answer = match self.controls(agent, peer, method, &named).await {
-            Ok(()) => call(params).await,
+            Ok(stopped) => call(params).await.map(|mut answer| {
+                if stopped {
+                    crate::services::sessions::agent_ops::stopped_first(&mut answer);
+                }
+                answer
+            }),
             Err(error) => Err(error),
         };
         self.controlled(method, &named, answer.is_ok()).await;
@@ -870,7 +889,7 @@ impl Origin {
         let known = self.stopped.lock().unwrap().get(session).copied();
         if !worked {
             self.stopped.lock().unwrap().remove(session);
-        } else if known == Some(true)
+        } else if known == Some(Stop::Closed)
             && method == methods::SESSIONS_CLOSE
             && let Err(error) = self.delivery.forget(session).await
         {
@@ -956,21 +975,23 @@ impl Origin {
             return Ok(false);
         }
         if update.entry["ended"] == STOPPED_BY_USER
-            && let Some(closed) = self
+            && let Some(stop) = self
                 .stopped
                 .lock()
                 .unwrap()
                 .get(&update.session_id)
                 .copied()
         {
-            if closed && assistant {
+            if stop == Stop::Closed && assistant {
                 self.acknowledge(&update)?;
                 return Ok(true);
             }
             // An agent here did, not the user there.
             let entry = update.entry.as_object_mut().unwrap();
             entry.remove("ended");
-            entry.insert("stopped".into(), true.into());
+            if stop != Stop::Turn {
+                entry.insert("stopped".into(), true.into());
+            }
         }
         let refusals = {
             let refused = self.refused.lock().unwrap();

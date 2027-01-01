@@ -803,12 +803,14 @@ impl ServerHandler for Adapter {
                 // asked.
                 spawn::call(&client, &method, params.clone()).await?
             } else {
-                if identity.lookout
+                let stopped = if identity.lookout
                     && method == "sessions.close"
                     && let Some(id) = params["sessionId"].as_str()
                 {
-                    assistant::stop(&client, id).await?;
-                }
+                    assistant::stop(&client, id).await?
+                } else {
+                    false
+                };
                 if pending::handles(&request.name) {
                     pending::named(&client, &request.name, &method, &params).await?;
                 }
@@ -837,9 +839,13 @@ impl ServerHandler for Adapter {
                 } else {
                     crate::protocol::provider_timeout(&method, crate::protocol::CALL_BUDGET)
                 };
-                client
+                let mut value = client
                     .call_with_timeout(&method, params.clone(), budget)
-                    .await?
+                    .await?;
+                if stopped {
+                    crate::services::sessions::agent_ops::stopped_first(&mut value);
+                }
+                value
             };
             let value = if fleet {
                 fleet::merge(&client, &method, params, value).await

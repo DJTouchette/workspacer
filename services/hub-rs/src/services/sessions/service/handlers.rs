@@ -1507,7 +1507,7 @@ impl Sessions {
             return Ok(json!({"ok":true}));
         }
         // Whoever waits for this session is told who ended it.
-        if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP")
+        if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP" | "SIGINT")
             && let Some(wakes) = &self.wakes
         {
             let by_user = !caller.hub_service && !self.is_agent(caller.token_id).await;

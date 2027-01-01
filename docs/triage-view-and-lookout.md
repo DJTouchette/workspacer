@@ -439,7 +439,9 @@ Provider's own memory, and reaches every conversation.
   decision and promise notes outside a project). Captured notes carry
   `origin: "capturedAtReset"` and the old conversation as their author
   (provider `hub`), and are shown as the hub's suggestions.
-- **Opening.** The first message of a fresh conversation begins with a
+- **Opening.** A report of its agents that comes before the user has written
+  carries no memory, only a note to call `lookout_briefing` first. The user's
+  first message of a fresh conversation begins with a
   line saying it is fresh, then fenced blocks: the style profile, open
   promises and watches, the recap and, with summaries off, the user's
   recent requests and the other notes. `lookout.briefing` returns the
@@ -457,8 +459,10 @@ the newest 500 for each of the newest 8 conversations), and the recap and
 capture read a user message only when its text, the hub's blocks taken
 off, is one of those (and passes the running-summary filter: never a
 `[fleet]` or `[supervisor]` message, a Peer's tell or a provider notice).
-They read the Lookout's own replies to those messages, never tool
-results, session output or a Peer's text. The user's text is kept (for
+They read the Lookout's own replies to those messages, and what it told the
+user after one of the hub's reports of its agents (not the report itself, and
+not a "Noted"), or the recap would go on calling a result owed that the user
+has had. They never read tool results, session output or a Peer's text. The user's text is kept (for
 "Your recent requests") only once its send succeeded; it is kept with
 summaries on too, capped at 30 messages of 1,000 characters, redacted,
 so that turning summaries off later still carries it over. Everything is

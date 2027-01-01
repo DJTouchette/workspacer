@@ -118,15 +118,16 @@ pub(super) fn spawn_defaults(params: &mut Value) {
     }
 }
 /// Before a `close_session`: end the session's work, when the Lookout started
-/// it. Any other working session is still refused by the close itself.
-pub(super) async fn stop(client: &Client, id: &str) -> Result<()> {
+/// it. Any other working session is still refused by the close itself. Whether
+/// it was at work: the close then finds it ended already.
+pub(super) async fn stop(client: &Client, id: &str) -> Result<bool> {
     let row = || client.call(methods::SESSIONS_SNAPSHOT, json!({"sessionId": id}));
     // A close of a session that is gone succeeds.
     let Ok(known) = row().await else {
-        return Ok(());
+        return Ok(false);
     };
     if known[REPORTS_TO_LOOKOUT] != true || agent_ops::validate_close(&known).is_ok() {
-        return Ok(());
+        return Ok(false);
     }
     let signal = json!({"sessionId": id, "signal": "SIGTERM"});
     client.call(methods::SESSIONS_SIGNAL, signal).await?;
@@ -141,7 +142,7 @@ pub(super) async fn stop(client: &Client, id: &str) -> Result<()> {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

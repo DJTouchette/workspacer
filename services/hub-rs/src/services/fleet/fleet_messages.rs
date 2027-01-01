@@ -172,6 +172,9 @@ pub fn build(kind: &str, entries: &[Value], ordinary_parent: bool) -> Result<Str
     if entries.iter().any(|row| !text(row, "hub").is_empty()) {
         extras.push(text(assets, "hubNote").into());
     }
+    if entries.iter().any(|row| row["fresh"] == true) {
+        extras.push(text(assets, "freshNote").into());
+    }
     if entries.iter().any(|row| row["running"].as_u64() > Some(0)) {
         extras.push(text(assets, "runningNote").into());
     }

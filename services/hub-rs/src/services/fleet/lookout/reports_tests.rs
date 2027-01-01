@@ -145,6 +145,27 @@ impl Desk {
     }
 }
 
+/// What the hub kept comes with the user's next message, so a report before
+/// that says that there is something to look up.
+#[tokio::test]
+async fn a_report_that_opens_a_fresh_conversation_says_so() {
+    let desk = Desk::new().await;
+    desk.juno.say("count the words");
+    for fresh in [false, true] {
+        if fresh {
+            desk.juno.reset().await;
+            let id = desk.juno.current();
+            desk.see(agent(&id, "idle"));
+        }
+        desk.start("counter");
+        desk.finish("counter", if fresh { "two" } else { "one" });
+        desk.pass(2_000).await;
+        let told = desk.told().join("\n");
+        assert!(told.contains("last reply: "), "{told}");
+        assert_eq!(told.contains("This is a fresh conversation"), fresh);
+    }
+}
+
 #[tokio::test]
 async fn an_agent_it_started_reports_every_time_it_finishes() {
     let desk = Desk::new().await;

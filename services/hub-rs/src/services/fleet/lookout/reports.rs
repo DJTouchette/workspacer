@@ -384,7 +384,12 @@ impl Reports {
             return None;
         }
         let away = self.blocked_afar().await;
-        let (batch, entries) = self.batch(&host.lookup, &away);
+        let (batch, mut entries) = self.batch(&host.lookup, &away);
+        if lookout.unbriefed(&id)
+            && let Some(entry) = entries.first_mut()
+        {
+            entry["fresh"] = true.into();
+        }
         let settle = |refused: bool| {
             let now = now.max(now_ms());
             let mut state = self.state.lock().unwrap();

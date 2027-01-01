@@ -266,7 +266,7 @@ impl Wakes {
     pub(crate) fn closed(&self, id: &str) -> bool {
         self.state.lock().unwrap().closed.contains(id)
     }
-    /// `id` is about to be stopped, by the user or by an agent.
+    /// `id`, or its turn, is about to be stopped, by the user or by an agent.
     pub fn stopping(&self, id: &str, by_user: bool) {
         self.state.lock().unwrap().stops.insert(id.into(), by_user);
     }
@@ -1180,7 +1180,11 @@ impl Wakes {
             } else if over(&current) {
                 self.ending(&current)
             } else {
-                None
+                // The user stopped only its turn: no finish either.
+                let stopped = current["lastTurn"]["outcome"]
+                    == workspacer_kernel::turn::TurnOutcome::Stopped.as_str();
+                let by_user = self.state.lock().unwrap().stops.get(&id) == Some(&true);
+                (stopped && by_user).then(|| child_finishes::STOPPED_BY_USER.into())
             }
             .or_else(|| {
                 let state = self.state.lock().unwrap();
@@ -1992,6 +1996,26 @@ mod remote_tests {
             for (_, entry) in entries.iter() {
                 assert_eq!(entry["ended"], child_finishes::STOPPED_BY_USER);
             }
+        }
+    }
+    /// The user stopped its turn, and the session stays: it did not finish.
+    #[tokio::test]
+    async fn a_worker_whose_turn_the_user_stopped_did_not_finish() {
+        for by_user in [true, false] {
+            let (service, returns, rows, _) = fixture();
+            let mut row = rows.lock().unwrap()["worker"].clone();
+            row["ambientState"] = json!("streaming");
+            service.prime(&[row.clone()]);
+            service.stopping("worker", by_user);
+            row["ambientState"] = json!("idle");
+            row["lastTurn"] = json!({"at":1,"outcome":"stopped"});
+            rows.lock().unwrap().insert("worker".into(), row.clone());
+            let now = chrono::Utc::now().timestamp_millis();
+            service.observe(&row, now);
+            service.tick(now + 2_000).await.unwrap();
+            let entries = returns.entries.lock().unwrap();
+            let ended = by_user.then_some(child_finishes::STOPPED_BY_USER);
+            assert_eq!(entries[0].1["ended"].as_str(), ended);
         }
     }
     /// Its hub hears of each turn: the answer to a later message too, and once

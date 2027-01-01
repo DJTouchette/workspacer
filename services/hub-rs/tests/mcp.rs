@@ -2493,6 +2493,8 @@ async fn the_assistant_stops_an_agent_it_started_and_no_other() {
         let reply = result(rpc(&http, &address, &assistant.token, "tools/call", call).await).await;
         assert_ne!(reply["result"]["isError"], true, "{reply}");
         assert_eq!(*calls.lock().unwrap(), expected);
+        let said = reply.to_string().contains("wasLive");
+        assert_eq!(said, id == "mine", "{reply}");
     }
     // One on a linked machine is closed there, never one of that id here.
     calls.lock().unwrap().clear();
