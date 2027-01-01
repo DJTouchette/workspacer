@@ -36,6 +36,7 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/saving.rs` | who writes when; open, forget, delete, every read |
 | `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
 | `conversation/file.rs` | what of a provider's file a chat lacks |
+| `conversation/turns.rs` | putting Codex's turns in order that a driver heard only a part of |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
 | `conversation/import.rs` | adding that to a chat nobody runs |
 | `conversation/doubles.rs` | what an engine from before saved Claude and Codex chats added a second time |
@@ -234,11 +235,7 @@ transcript.
    before it was heard, or is not to be shown.
 3. The ids. An item without one goes with the item before it.
 
-What is new goes behind what the chat has of the lines before it (`Gained::after`,
-`in_place`), within the last 200 items; mostly that is the end. Where it is not, the chat is
-cut there and its items are added again behind the new ones, in a new epoch: a Codex call
-that only the rollout has would else stand in the middle of the answer that was being
-written when the engine ended. A new message of the user's always goes to the end.
+What is new goes to the end. For Codex that is not enough, see "Turns heard in part" below.
 
 A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
 new file (`/clear`, a resume with another id) goes on in the same chat: the hooks of a
@@ -337,9 +334,23 @@ turn the chat has whole.
 | proposed plan, async message | the plan item's id, the call's id | all seen |
 | a review's answer | its `msg_…`; before that `<turn>/review` live, unnamed in the file | 0.155 |
 
-The place (`Place::tip`) is only ever the end of a turn (`turn_end`), so a kill within a turn
-reads that turn again and joins it by id. Seen with 0.104, 0.118, 0.132, 0.142, 0.149, 0.155,
-0.160 and 0.180.
+**Turns heard in part** (`turns.rs`). Codex goes on without the engine, and there are calls it
+tells no driver of at all (`view_image` of a file that is not there, `get_goal`, bad arguments,
+an unknown tool). So no item of a turn that an engine joined has a place by itself. The place
+(`Place::tip`, `Place::at` in the chat) is only ever the end of a turn (`turn_end`), and
+`settle_turns` lays all that the chat has since beside all that the rollout has since, and
+writes the chat again, in a new epoch, from where the two differ. The rollout says what there
+is, once, and in which order; an item both have stays as the chat has it; what only the chat
+has stays behind what it followed, and an answer that is not in the file yet is the last of its
+turn. An id names an item only within its turn: a model may count its calls from `call_0` in
+each. Where it calls every one `call_0`, what the call says tells them apart. It is done as an
+engine joins, at the end of the first turn it hears end, and by the import. Do not place single
+items instead: that was tried twice. `providers/codex/joining_tests.rs` plays random sessions
+with engines that are killed, and compares each chat with an import of the same rollout
+(`WKS_JOINING_FROM`, `WKS_JOINING_COUNT` for more of them). In a turn of which no engine missed
+anything, the calls Codex tells nobody of are not in the chat.
+
+Seen with 0.104, 0.118, 0.132, 0.142, 0.149, 0.155, 0.160 and 0.180.
 
 Easy to get wrong:
 
