@@ -1,11 +1,12 @@
 """cody_model.py with more: a script's lines may also be parted by ' ;; ' (a terminal takes one line), and
   FAIL x      this response fails (response.failed)       FAIL1 x    the first time only
+  POLL <json> write_stdin to the command that was last said to go on
   CUT <text>  the stream breaks in the middle of <text>   CUT1 ...   the first time only
 argv 3: how calls are named (unique|turn|same), argv 4: `noid` = messages and thoughts have no id."""
 import os, sys
 source = open('/home/user/rev/cody/cody_model.py').read().split("\ndef responses_api")[0]
 exec(compile(source, 'cody_model.py', 'exec'))
-WORD = r'^\s*(\+?TOOL|\+?CALL|SAY|THINK|WAIT|SLOW|FAIL1?|CUT1?) (.*)$'
+WORD = r'^\s*(\+?TOOL|\+?CALL|POLL|SAY|THINK|WAIT|SLOW|FAIL1?|CUT1?) (.*)$'
 noid = 'noid' in sys.argv[4:]
 base_turns, base_event = turns, Model.event
 failed = set()
@@ -27,6 +28,9 @@ def more(body):
     steps, have, done = script(body)
     out = []
     for k, v in steps:
+        if k == 'POLL':
+            runs = re.findall(r'Process running with session ID (\d+)', json.dumps(body.get('input')))
+            k, v = 'CALL', 'write_stdin ' + json.dumps(dict(json.loads(v), session_id=int(runs[-1]) if runs else 1))
         if k.startswith(('FAIL', 'CUT')):
             key = (len(body['input']), k, v)
             again = k.endswith('1') and key in failed

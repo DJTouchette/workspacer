@@ -22,7 +22,9 @@ def main():
         w = threading.Thread(target=watch); w.start()
         try: what()
         except Exception as e: print('   ', repr(e)[:100])
-        w.join(); rig.ws = None; return bool(seen)
+        w.join(); rig.ws = None
+        if seen: rig.serve.wait(30)
+        return bool(seen)
     def up(run=None):
         if rig.serve.poll() is not None: rig.start()
         if run: run()

@@ -16,16 +16,17 @@ try:
         c.execute('insert into sessions (%s) values (%s)' % (','.join(row), ','.join('?' * len(row))), list(row.values()))
     hook = lambda id, at, kind, path, **p: ev.append((id, at, kind, json.dumps(dict(p, transcript_path=path))))
     for i in range(n):
-        id, b, at = u('s%d' % i), u('b%d' % i), now - 600 - i; f = d + '/%s.jsonl'; add(id, f % (b if i < cleared else id), at); hook(id, at - 90, 'SessionStart', f % id, source='startup')
+        id, b, at = u('s%d' % i), u('b%d' % i), now - 90000 - 60 * i; f = d + '/%s.jsonl'; add(id, f % (b if i < cleared else id), at); hook(id, at - 90, 'SessionStart', f % id, source='startup')
         if i < cleared: hook(id, at - 50, 'SessionEnd', f % id, reason='clear'); hook(id, at - 50, 'SessionStart', f % b, source='clear')
         for k in range(each): hook(id, at - 40, 'PostToolUse', f % id, tool_name='Bash')
     odd = {}
     def strange(name, path, mk=True, hooks=True, **more):
+        w = now - 20000 - 60 * len(odd)
         id, b = u('odd' + name), u('oddb' + name); p = path % b; q = path % id; odd[name] = (id, p); add(id, p, **more)
-        for z in (p, q) if mk else (p,):
+        for z in () if name == 'relative' else (p, q) if mk else (p,):
             try: os.makedirs(os.path.dirname(z), exist_ok=True); t = Tree(name + z[-9:-6]); t.reply(t.user(None)); open(z, 'w').write(t.lines())
             except OSError as e: print(name, e)
-        if hooks: hook(id, now - 650, 'SessionEnd', q, reason='clear'); hook(id, now - 650, 'SessionStart', p, source='clear')
+        if hooks: hook(id, w, 'SessionEnd', q, reason='clear'); hook(id, w, 'SessionStart', p, source='clear')
     base = rig.home + '/.claude/projects'; strange('null', d + '/%s.jsonl', provider=None); strange('empty', d + '/%s.jsonl', provider=''); strange('quotes', base + '/-a "b\' c ü/%s.jsonl'); strange('nofirst', d + '/%s.jsonl', mk=False); strange('nofirst-nohooks', d + '/%s.jsonl', mk=False, hooks=False); strange('nohooks', d + '/%s.jsonl', hooks=False); strange('relative', '%s.jsonl', mk=False); strange('codex', d + '/%s.jsonl', provider='codex'); strange('badlist', d + '/%s.jsonl', earlier_transcripts='{no list')
     ev.append((odd['null'][0], now - 640, 'SessionStart', 'no json {'))
     c.executemany('insert into events (session_id, timestamp, event_type, payload_json) values (?,?,?,?)', ev); c.commit(); c.close(); print('%s: %d sessions, %d cleared, %d hooks' % (build, n, cleared, len(ev)))

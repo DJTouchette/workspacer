@@ -179,7 +179,7 @@ class Sess:
             elif not self.cur.loose: return fail(self, 'the conversation at %s' % w, 'went on in %s, should in %s; files %s' % (at[:8], (self.cur.id or 'a new one')[:8], self.disk()), 'memory')
             else: self.cur.id = at
         if not check or now['build'] != 'new': return True
-        r = self.sent(w); heard = [x for role, t in r['turns'] for x in words(role, t)]; should = before + ['ask-' + w]
+        r = self.sent(w); heard = [x for role, t in r['turns'] for x in words(role, re.sub(r'(?s)<local-command-stdout>.*?</local-command-stdout>', '', t))]; should = before + ['ask-' + w]
         good = heard[-len(should):] == should if self.cur.loose else heard == should
         return good or fail(self, 'the memory at %s' % w, 'knew %s, should %s' % (heard, should), 'memory')
 

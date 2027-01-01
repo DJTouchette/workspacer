@@ -81,3 +81,49 @@ def done(r):
     for w in ('panicked', 'could not be brought up'):
         if w in log: check('serve.log', '      ' + next(l for l in log.splitlines() if w in l)[:300])
     print('%d bad' % len(bad), flush=True)
+
+
+class Outside:
+    """Codex's own app-server beside Workspacer, as its terminal and the IDE use it: turns, going back, compacting."""
+    def __init__(self, r, thread, resume=True):
+        self.r, self.thread, self.n = r, thread, 1; self.p = subprocess.Popen([rig_module.CLIS + '/codex', 'app-server'], cwd=r.project, env=r.env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.ask('initialize', {'clientInfo': {'name': 'x', 'version': '1'}, 'capabilities': {'experimentalApi': True}}); self.p.stdin.write('{"method":"initialized"}\n'); self.p.stdin.flush()
+        if resume: m = self.ask('thread/resume', {'threadId': thread, 'approvalPolicy': 'never', 'sandbox': 'danger-full-access'}); assert 'result' in m
+
+    def until(self, ok):
+        for l in self.p.stdout:
+            m = json.loads(l)
+            if ok(m): return m
+
+    def ask(self, method, params):
+        self.n += 1; n = self.n; self.p.stdin.write(json.dumps({'id': n, 'method': method, 'params': params}) + '\n'); self.p.stdin.flush(); m = self.until(lambda m: m.get('id') == n)
+        if m is None or 'error' in m: print('  outside', method, str(m)[:300])
+        return m
+
+    def turn(self, text): self.ask('turn/start', {'threadId': self.thread, 'input': [{'type': 'text', 'text': text}]}); return self.until(lambda m: m.get('method') == 'turn/completed')
+
+    def back(self, turns=1):
+        """The last `turns` are taken back: as the versions before 0.155 do, or to before the turn."""
+        m = self.ask('thread/rollback', {'threadId': self.thread, 'numTurns': turns})
+        if 'error' in (m or {'error': 1}):
+            t = self.ask('thread/read', {'threadId': self.thread, 'includeTurns': True})['result']['thread']['turns']; m = self.ask('thread/revert', {'threadId': self.thread, 'beforeTurnId': t[-turns]['id']})
+        return m
+
+    def compact(self): self.ask('thread/compact/start', {'threadId': self.thread}); return self.until(lambda m: m.get('method') == 'turn/completed')
+
+    def close(self): time.sleep(.4); self.p.terminate(); self.p.wait()
+
+
+def thread_of(r, id):
+    """The id of the Codex thread of a session."""
+    return json.load(open(r.home + '/.workspacer/codex-threads/%s.json' % id))['thread_id']
+
+
+def lost(before, after):
+    """What is gone of `before`, or moved: '' if it is all there, in its order."""
+    it, gone = list(after), []; at = 0
+    for x in before:
+        try: at = it.index(x, at) + 1
+        except ValueError: gone.append(x)
+    twice = [x for x in set(after) if after.count(x) > max(1, before.count(x)) and x[0] != 'compaction']
+    return '\n'.join('      gone or moved: %s' % (str(x)[:200]) for x in gone) + ('\n' if gone and twice else '') + '\n'.join('      more often than before: %s' % str(x)[:200] for x in twice)

@@ -3,8 +3,9 @@
 and a resume the chat is compared, item by item (kind, id, words, results), with an import of the same rollout by
 a second engine with an empty chats.db (and the rollout as this script reads it), and with what a reader of
 /conversation/stream has put together.
-   walk.py <stream|pty> <unique|turn|same> <seed> [turns=4] [opts: noid perm fo plain calm]   one walk, from the seed
+   walk.py <stream|pty> <unique|turn|same> <seed> [turns=4] [opts: noid perm fo plain calm bg upd]   one walk, from the seed
    walk.py plan <plan.json>                                                                   one walk, as written there
+bg: many commands that go on after their call, polls and interrupts; upd: a clean restart is an update's (agents go on)
 plain: few equal texts; calm: no failures and interrupts. The plan is printed, and saved in the root as plan.json."""
 import sqlite3, sys, threading
 sys.path.insert(0, '/home/user/rev/cody')
@@ -23,8 +24,13 @@ def make(t, ids, seed, turns=4, opts=()):
     def words():
         if equal and R.random() < .7: return R.choice(SAYS)
         n[0] += 1; return ' '.join('w%d-%d' % (n[0], i) for i in range(R.choice([2, 6, 20])))
+    def ends(): return R.choice([.5, 1, 1.5, 2, 2.5, 3, 4, 6, 9, 14])
     def script():
         out = []
+        if 'bg' in opts:
+            for _ in range(R.randint(1, 4) if ids != 'same' else 0):
+                n[0] += 1; out.append(R.choice(['CALL exec_command {"cmd": "sleep %s; echo m-%d", "yield_time_ms": 250}' % (ends(), n[0] + 10)] * 4 + ['CALL exec_command {"cmd": "read x; echo m-%d-$x", "yield_time_ms": 250, "tty": true}\nPOLL {"chars": "hi\\n", "yield_time_ms": 300}' % (n[0] + 10)]))
+                if R.random() < .3: out.append('POLL {"chars": "", "yield_time_ms": %d}' % R.choice([300, 1500]))
         for _ in range(R.randint(0, 6)):
             k = R.choice(['tool'] * 4 + ['slowtool', 'pair', 'say', 'say', 'think', 'bg'] + ([] if calm else ['cut1', 'fail1']) + (['esc', 'esc'] if 'perm' in opts else []) + (['fo', 'fo'] if 'fo' in opts else []))
             if k in ('pair', 'bg') and ids == 'same': k = 'tool'     # two of one id at work at once: wrong in every version
@@ -43,12 +49,12 @@ def make(t, ids, seed, turns=4, opts=()):
             if k == 'fo': out.append('CALL view_image {"path": "/m-fo-%d.png"}' % num())
         end = R.choice(['say'] * 8 + ['none'] + ([] if calm else ['fail', 'cut']))
         if end == 'say':
-            s = R.choice([0, 0, 1, 2.5])
+            s = R.choice([0, 0, 1, 2.5] if 'bg' not in opts else [0, 1, 2.5, 4])
             if s: out.append('SLOW %s' % s)
             out.append('SAY ' + words())
         if end == 'fail': out.append('FAIL x')
         if end == 'cut': out.append('CUT one two three four five six')
-        if not any(l.split()[0].lstrip('+') in ('SAY', 'TOOL', 'CALL', 'FAIL', 'CUT') for l in out): out.append('SAY ok')
+        if not any(l.split()[0].lstrip('+') in ('SAY', 'TOOL', 'CALL', 'POLL', 'FAIL', 'CUT') for l in out): out.append('SAY ok')
         return ' ;; '.join(out) if R.random() < .5 else '\n'.join(out)
     plan = dict(transport=t, ids=ids, seed=seed, opts=list(opts), turns=[])
     for q in range(turns):
@@ -60,7 +66,7 @@ def make(t, ids, seed, turns=4, opts=()):
             ev.append([when, R.choice(['kill', 'kill', 'kill', 'kill', 'term']), round(R.choice([0, 0, .2, .5, 1, took]), 1)])
         for _ in range(R.choice([0, 0, 0, 1, 1, 2, 3])): ev.append([round(R.uniform(.3, took), 1), 'say', R.choice(['ok', 'ok', 'go on', script() if R.random() < .5 else 'ok'])])
         if not calm:
-            for _ in range(R.choice([0, 0, 0, 0, 1])): ev.append([round(R.uniform(.3, took), 1), R.choice(['int', 'int', 'xint', 'awayint'] if t == 'pty' else ['int']), None])
+            for _ in range(R.choice([0, 0, 0, 0, 1] if 'bg' not in opts else [0, 0, 1, 1])): ev.append([round(R.uniform(.3, took), 1), R.choice(['int', 'int', 'xint', 'awayint'] if t == 'pty' else ['int']), None])
             if t == 'pty' and R.random() < .15: ev.append([round(R.uniform(.3, took), 1), 'esc', None])
             if R.random() < .12: ev.append([round(R.uniform(.3, took), 1), R.choice(['agentkill', 'bothkill']), None])
         if t == 'pty':
@@ -76,7 +82,7 @@ def make(t, ids, seed, turns=4, opts=()):
 # -- the rollout, and the two engines --------------------------------------------
 class WalkRig(CodyRig):
     def __init__(self, name, ids, more=()):
-        self.more = list(more); super().__init__(name, ids)
+        self.update = 'upd' in more; self.more = [o for o in more if o == 'noid']; super().__init__(name, ids)
         f = self.home + '/.codex/config.toml'; s = open(f).read()
         open(f, 'w').write(s.replace('requires_openai_auth = false\n', 'requires_openai_auth = false\nstream_max_retries = 1\nrequest_max_retries = 1\n'))
 
@@ -84,6 +90,8 @@ class WalkRig(CodyRig):
         if not self.fake or self.fake.poll() is not None:
             self.fake = subprocess.Popen(['python3', HERE_ + '/model.py', str(self.model), self.log, self.ids] + self.more); time.sleep(.3)
         return super().start(*a, **k)
+
+    def env(self): return dict(super().env(), **({'WORKSPACER_AGENT_SHIM': 'detach'} if self.update else {}))
 
     def agents(self):
         """Its Codex processes and their shims."""
@@ -126,7 +134,7 @@ class Reader(threading.Thread):
     """What a window does: a stream of deltas, a whole read where there is a gap."""
     def __init__(self, rig, id):
         super().__init__(daemon=True); self.rig, self.id = rig, id; self.items, self.seq, self.epoch = [], 0, None
-        self.twice = {}; self.over = False; self.lock = threading.Lock(); self.resets = self.whole = 0; self.log = []
+        self.twice = {}; self.over = False; self.lock = threading.Lock(); self.resets = self.whole = 0; self.log = []; self.before = ([], {}); self.gone = {}; self.seen = []
 
     def get(self):
         s, r = self.rig.http('GET', '/sessions/%s/conversation' % self.id, timeout=10)
@@ -144,6 +152,23 @@ class Reader(threading.Thread):
             if k in seen: double.add(k)
             seen.add(k)
         for k in double: self.twice.setdefault(k, [now, now])[1] = now
+        # What a person sees jump, vanish or shrink.
+        keys, text = [], {}
+        for i in self.items:
+            k = (i['kind'], i.get('message_id') or i.get('item_id') or i.get('id') or i.get('tool_use_id') or i.get('uuid'))
+            if k[0] == 'decision' or not k[1] or k[0] in ('tool_use', 'tool_result') and self.rig.ids != 'unique': continue
+            if k not in text: keys.append(k)
+            text[k] = text.get(k, '') + str(i.get('text') or i.get('content') or '')
+        old, old_text = self.before; self.before = keys, text
+        for k in old:
+            if k not in text: self.gone.setdefault(k, now); self.seen.append('%.1f gone %s %r' % (now % 1000, k, old_text[k][:30]))
+            elif len(text[k]) < len(old_text[k]): self.seen.append('%.1f shorter %s %d to %d' % (now % 1000, k, len(old_text[k]), len(text[k])))
+        for k in keys:
+            if k in self.gone: self.seen.append('%.1f back %s after %.1f s' % (now % 1000, k, now - self.gone.pop(k)))
+        a, b = [k for k in old if k in text], [k for k in keys if k in old_text]
+        if a != b:
+            import difflib
+            self.seen.append('%.1f moved %s' % (now % 1000, [x for x in difflib.ndiff([str(k) for k in a], [str(k) for k in b]) if x[0] in '+-'][:6]))
 
     def run(self):
         while not self.over:
@@ -208,7 +233,7 @@ def file_turns(rows_):
 class Walk:
     def __init__(self, plan):
         p = self.plan = plan; self.t = p['transport']; cody_lib.bad.clear()
-        self.r = WalkRig('walk-%s-%s-%s%s' % (self.t, p['ids'], p['seed'], ''.join(p['opts'])), p['ids'], [o for o in p['opts'] if o == 'noid'])
+        self.r = WalkRig('walk-%s-%s-%s%s' % (self.t, p['ids'], p['seed'], ''.join(p['opts'])), p['ids'], p['opts'])
         self.id = self.reader = self.judge = None; self.events = []; self.joined = False; self.excused = set(); self.began = time.time(); self.sent = []; self.stopped_it = False; self.downs = []
 
     def note(self, what): self.events.append('%.1f %s' % (time.time() - self.began, what))
@@ -302,11 +327,16 @@ class Walk:
         while True:
             chat = get(); why, allowed = self.differ(chat, want)
             if not why or time.time() > end: break
-            time.sleep(.5)
+            time.sleep(.5); want = flat(self.judge.says(self.id))
         ok = check('%s %s %s' % (self.name, when, '(allowed: %s)' % '; '.join(allowed) if allowed else ''), why)
         # The import is what the file says, by this script's own reader.
         kinds = {'user_message': 'U', 'assistant_text': 'A'}
         tail = lambda l: [(k, t.strip()[-60:]) for k, t in l]
+        file_calls = [(x['payload']['call_id'], json.loads(x['payload']['arguments']).get('cmd')) for x in self.rows() if x['payload'].get('type') == 'function_call' and x['payload'].get('name') == 'exec_command']
+        import_calls = [(i, json.loads(t.split(' ', 1)[1]).get('command')) for k, i, t in want if k == 'tool_use' and t.startswith('shell ')]
+        if file_calls != import_calls: check('%s %s: the import has the calls of the file' % (self.name, when), '      file %s\n      import %s' % (file_calls, import_calls))
+        answered = [x[1] for x in want if x[0] == 'tool_result']
+        if self.r.ids == 'unique' and len(set(answered)) != len(answered): check('%s %s: a result once' % (self.name, when), '      import: twice %s' % [a for a in set(answered) if answered.count(a) > 1])
         mine = tail((k, t) for k, t in of_file(self.r, rollouts(self.r)[-1]) if k in 'UA'); theirs = tail((kinds[k], t) for k, _, t in want if k in kinds)
         same = len(mine) == len(theirs) and all(a == b or a[0] == b[0] == 'U' and a[1].endswith(b[1].strip()) for a, b in zip(mine, theirs))
         if not same: check('%s %s: the import is what the file says' % (self.name, when), diff(theirs, mine, True))
@@ -322,6 +352,8 @@ class Walk:
             for k, (a, b) in self.reader.twice.items():
                 if b - a > .5: print('note a reader saw %s twice for %.1f s' % (k, b - a))
             self.reader.twice.clear()
+            for x in self.reader.seen: print('note reader %s: %s' % (when, x))
+            self.reader.seen.clear()
         self.last = get(); return ok
 
     def show(self, got, want, a='import', b='chat'):
@@ -386,7 +418,7 @@ class Walk:
             a, b = [[x for x in l if x[1] in later and x[0] == 'user_message'] for l in (chat, want)]
             if a and sorted(a) == sorted(b):
                 allowed.append('%d steered' % len(a)); chat, want = [x for x in chat if x not in a], [x for x in want if x not in b]; pairs(chat); pairs(want)
-        return ('' if chat == want and not bad_ else '\n'.join('      ' + x for x in bad_) + raw + '\n      after what is allowed:\n' + self.show(chat, want)), allowed
+        return ('' if chat == want and not bad_ else '\n'.join('      ' + x for x in bad_) + (self.show(chat, want) or raw)), allowed
 
     def run(self):
         p, r = self.plan, self.r; self.name = ' '.join([self.t, p['ids'], str(p['seed'])] + p['opts'])
