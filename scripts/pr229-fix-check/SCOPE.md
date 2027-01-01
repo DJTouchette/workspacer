@@ -37,7 +37,7 @@ Main reads Codex's and Claude's own files again at a start, so what it shows wro
 | C3 | Claude terminal: a rewind deletes another conversation's words | 1 of 1 wrong | fixed, 5 of 5 |
 | H3 | Claude: one terminal's words in another one's chat after the update | | new there |
 | H4, H5 | A hand-begun conversation hidden and deleted; a deleted one back | | new there, goes with the hiding |
-| H6 | The terminal and an extra session point at one file: words in both, resume in the wrong place | being run | `cb1d564` too |
+| H6 | The terminal and an extra session point at one file: words in both, resume in the wrong place | words in both too (1 of 2); after the resume it shows only the first part, never a wrong order | `cb1d564` too |
 | B5 | Two Claude terminals in one folder, back to an older version and forward again: one has the other's words | not run | open, 2 of 5; `cb1d564` 5 of 6 |
 | B1 | Claude: wrong order from an import after an empty `/branch` | | new there |
 | B4 | Claude: after `/branch`, `/rewind` there and `/resume` back, a message that was not taken back is gone | has it (1 of 1), but not what was said in the branch | open, on `cb1d564` too |
@@ -45,3 +45,4 @@ Main reads Codex's and Claude's own files again at a start, so what it shows wro
 ## 3. For later: older, and nothing is lost
 
 - R1's rest, R7, R10, R11; a terminal that stays "responding" and takes no message; the known limits in REPORT.md.
+- Claude terminals cleared in the same second under main, or beside a Claude begun by hand with hooks for every Claude: one has the other's words after the update. Main has stored the wrong file for that terminal and shows the same by itself: 8 of 13 cases on main and 8 of 13 on `cb1d564`, one run each (`hidden/same_second.py`). In two cases, both with two clears in a row, only one of the two was wrong, once each way; these are being repeated.
