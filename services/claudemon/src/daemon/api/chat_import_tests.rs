@@ -205,6 +205,103 @@ async fn one_that_could_not_be_read_is_told_with_the_reason_and_tried_again_by_h
     assert_eq!(home.said("late").await, both("late"));
 }
 
+/// A Codex session's prompts are not counted, and its first is not kept.
+#[tokio::test]
+async fn codex_sessions_are_told_of_though_their_prompts_were_not_counted() {
+    use crate::session::state::{TurnEnd, TurnOutcome};
+    let home = Home::new();
+    let _codex = crate::providers::codex_rollout::HomeInUse::new(&home.dir.0);
+    let mine = uuid::Uuid::new_v4();
+    let sessions = home.dir.0.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let thread = |n: u32| format!("01a2cc97-58bf-7bd1-854f-00000000000{n}");
+    let row = |kind: &str, payload: Value| json!({ "timestamp": "2026-12-31T10:00:01.000Z", "type": kind, "payload": payload });
+    let said = json!({ "type": "item_completed", "item":
+        { "type": "UserMessage", "id": "one", "content": [{ "type": "text", "text": "one" }] } });
+    let silent = json!({ "type": "task_started", "turn_id": "one" });
+    for (n, says) in [(1, Some(said)), (2, Some(silent)), (3, None), (4, None)] {
+        let id = format!("{mine}-{n}");
+        let mut session = SessionState::new(id.clone(), Some("/work".into()));
+        session.provider = Provider::Codex;
+        session.mode = SessionMode::Stopped;
+        session.last_turn = (n == 3).then_some(TurnEnd {
+            outcome: TurnOutcome::Finished,
+            reply: None,
+            reason: None,
+            at: 1,
+        });
+        home.record(&session);
+        crate::providers::codex_rollout::record_thread(&id, &thread(n));
+        if let Some(says) = says {
+            let name = format!("rollout-2026-12-31T10-00-01-{}.jsonl", thread(n));
+            let meta = row("session_meta", json!({ "id": thread(n) }));
+            let rows = format!("{meta}\n{}\n", row("event_msg", says));
+            std::fs::write(sessions.join(name), rows).unwrap();
+        }
+    }
+    // The last one was never used: nothing is known of it, and nothing said.
+    assert_eq!(counts(&home.status().await), [0, 0, 3, 0]);
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    let status = home.import().await;
+    assert_eq!(counts(&status), [1, 1, 0, 0]);
+    let gone = status["gone_titles"][0].as_str().unwrap();
+    assert!(gone.contains(" of 20"), "{gone}");
+    assert_eq!(home.said(&format!("{mine}-1")).await, ["one"]);
+    for n in 1..5 {
+        crate::providers::codex_rollout::forget_thread(&format!("{mine}-{n}"));
+    }
+}
+
+#[tokio::test]
+async fn one_with_nothing_to_read_does_not_wait_for_ever() {
+    let home = Home::new();
+    let silent = home.transcript("-work", "silent", "");
+    std::fs::write(&silent, "{\"type\":\"system\",\"subtype\":\"x\"}\n").unwrap();
+    home.session("silent", Some(&silent), 1);
+    // Codex compressed this one, and the file is broken.
+    let _codex = crate::providers::codex_rollout::HomeInUse::new(&home.dir.0);
+    let packed = home.dir.0.join("sessions/2026/12/31");
+    std::fs::create_dir_all(&packed).unwrap();
+    let name = "rollout-2026-12-31T10-00-00-01a2cc97-58bf-7bd1-854f-653d2e1a9299.jsonl";
+    std::fs::write(packed.join(format!("{name}.zst")), "no such thing").unwrap();
+    let mut row = SessionState::new("packed".into(), Some("/work".into()));
+    row.provider = Provider::Codex;
+    row.mode = SessionMode::Stopped;
+    row.user_prompts = 1;
+    row.transcript_path = Some(packed.join(name).to_string_lossy().into_owned());
+    home.record(&row);
+    // What an engine that was killed had unpacked.
+    let unpacked = home.state.db.transcript_copies_dir().join("unpacked");
+    std::fs::create_dir_all(&unpacked).unwrap();
+
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    assert!(!unpacked.exists());
+    for _ in 0..2 {
+        let status = home.import().await;
+        assert_eq!(counts(&status), [0, 0, 0, 2], "{status}");
+        let why = |id: &str| {
+            let mut failed = status["failed"].as_array().unwrap().iter();
+            let one = failed.find(|one| one["session_id"] == id).unwrap();
+            one["why"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            why("silent"),
+            "its transcript has nothing of a conversation"
+        );
+        assert!(why("packed").starts_with("its compressed file: "));
+    }
+    // Still an empty chat, no error, for who opens it.
+    assert!(home.said("silent").await.is_empty());
+}
+
 #[tokio::test]
 async fn one_that_is_opened_does_not_wait_for_the_others() {
     let home = Home::new();
@@ -222,6 +319,30 @@ async fn one_that_is_opened_does_not_wait_for_the_others() {
     for _ in 0..2 {
         assert_eq!(home.said("now").await, all);
     }
+}
+
+/// The crash came before its own first words were on the disk.
+#[tokio::test]
+async fn a_subagents_chat_goes_with_a_session_that_has_none_of_its_own() {
+    let home = Home::new();
+    let parent = home.transcript("-work", "parent", "");
+    std::fs::write(&parent, "{\"type\":\"summary\"}\n").unwrap();
+    home.session("parent", Some(&parent), 1);
+    let children = parent.with_extension("").join("subagents");
+    std::fs::create_dir_all(&children).unwrap();
+    write(&children.join("agent-a1.jsonl"), "child", "the child");
+    let child = "/sessions/parent/subagents/a1/conversation";
+    let asked = request(home.state.clone(), get("/sessions/parent/conversation")).await;
+    assert_eq!(asked.0, StatusCode::OK);
+    let asked = request(home.state.clone(), get(child)).await;
+    assert_eq!(asked.0, StatusCode::OK);
+
+    let deleted = home
+        .ask(post_json("/sessions/parent/forget", json!({})))
+        .await;
+    assert_eq!(deleted["ok"], true);
+    let asked = request(home.state.clone(), get(child)).await;
+    assert_eq!(asked.0, StatusCode::NOT_FOUND);
 }
 
 /// The transcript is Claude's own, so it is there after a delete.

@@ -5,6 +5,9 @@ use super::*;
 use crate::runs::{RunState, WorkflowRun};
 use crate::types::Child;
 
+/// The session of the open overlay, its workflow runs, and its subagents.
+type RunsView<'a> = (&'a str, Vec<WorkflowRun>, Vec<(RunState, Child)>);
+
 impl App {
     /// Open the runs overlay on the agent in focus, and kick off the first read.
     pub(in crate::app) fn open_runs(&mut self) {
@@ -56,7 +59,7 @@ impl App {
 
     /// The session of the open overlay with its workflow runs, once they were
     /// read, and its subagents, those at work first.
-    pub fn open_runs_view(&self) -> Option<(&str, Vec<WorkflowRun>, Vec<(RunState, Child)>)> {
+    pub fn open_runs_view(&self) -> Option<RunsView<'_>> {
         let sid = self.runs_open.as_deref()?;
         let agent = self.all_agents.iter().find(|a| a.session_id == sid)?;
         let runs = match &agent.transcript_path {

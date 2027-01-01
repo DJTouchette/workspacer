@@ -6,7 +6,7 @@ use wks_native::{
     requests::SessionsRequest, sessions::requests::TriageChange, shell::navigation::SessionSection,
 };
 
-fn triage(value: serde_json::Value) -> Option<wks_native::sessions::sets::TriageSet> {
+pub(super) fn triage(value: serde_json::Value) -> Option<wks_native::sessions::sets::TriageSet> {
     Some(wks_native::wire::dto::session_sets::triage_set(&value).unwrap())
 }
 

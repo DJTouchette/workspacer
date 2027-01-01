@@ -51,11 +51,36 @@ fn as_transcript(items: Vec<ConversationItem>) -> transcript::Transcript {
             ConversationItem::UserMessage {
                 text, timestamp, ..
             } => message("user", json!({"type": "text", "text": text}), timestamp),
+            ConversationItem::SlashCommand {
+                name,
+                args,
+                timestamp,
+            } => {
+                let args = args.map(|args| format!(" {args}")).unwrap_or_default();
+                let text = format!("/{name}{args}");
+                message("user", json!({"type": "text", "text": text}), timestamp)
+            }
             ConversationItem::AssistantText {
+                text, timestamp, ..
+            }
+            | ConversationItem::AssistantQuestions {
                 text, timestamp, ..
             } => message(
                 "assistant",
                 json!({"type": "text", "text": text}),
+                timestamp,
+            ),
+            // Marked, or it would pass for the agent's last reply.
+            ConversationItem::AssistantNotice {
+                text, timestamp, ..
+            }
+            | ConversationItem::CommandOutput {
+                output: text,
+                timestamp,
+                ..
+            } => message(
+                "assistant",
+                json!({"type": "text", "text": text, "notice": true}),
                 timestamp,
             ),
             ConversationItem::Reasoning {
@@ -199,8 +224,8 @@ pub(super) async fn forget_session(
     {
         return live();
     }
-    let (live_cwd, live_transcript) = state
-        .map(|state| (state.cwd, state.transcript_path))
+    let (live_cwd, live_transcript, earlier) = state
+        .map(|state| (state.cwd, state.transcript_path, state.earlier_transcripts))
         .unwrap_or_default();
     // Its turn checkpoints, while something still says which folder they are in.
     forget_checkpoints(&store, &db, &id, live_cwd).await;
@@ -223,6 +248,7 @@ pub(super) async fn forget_session(
         let known = db.history_row(&owned)?;
         let copied = known.as_ref().and_then(|row| row.copy.as_ref());
         let stored = known.as_ref().and_then(|row| row.transcript_path.as_ref());
+        let before = known.iter().flat_map(|row| &row.earlier_transcripts);
         for path in [
             live_transcript.as_ref(),
             stored,
@@ -230,6 +256,8 @@ pub(super) async fn forget_session(
         ]
         .into_iter()
         .flatten()
+        .chain(before)
+        .chain(&earlier)
         {
             crate::session::usage::forget_usage(path).context("its usage cache")?;
         }
@@ -877,6 +905,9 @@ mod tests {
             {"kind": "tool_result", "tool_use_id": "t", "content": "text", "is_error": false},
             {"kind": "assistant_text", "text": "fixed"},
             {"kind": "compaction"},
+            {"kind": "slash_command", "name": "cost", "args": "all"},
+            {"kind": "command_output", "output": "$1"},
+            {"kind": "assistant_notice", "text": "it ended", "notice": true},
         ]);
         let items = items.as_array().unwrap().iter();
         let items = items.map(|item| serde_json::from_value(item.clone()).unwrap());
@@ -892,6 +923,9 @@ mod tests {
                 {"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/a"}}]},
                 {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"text","is_error":false}]},
                 {"role":"assistant","content":[{"type":"text","text":"fixed"}]},
+                {"role":"user","content":[{"type":"text","text":"/cost all"}]},
+                {"role":"assistant","content":[{"type":"text","text":"$1","notice":true}]},
+                {"role":"assistant","content":[{"type":"text","text":"it ended","notice":true}]},
             ])
         );
     }
@@ -929,6 +963,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: Some(path),
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -992,6 +1027,7 @@ mod tests {
                 requested_model: None,
                 requested_selection: None,
                 transcript_path: path.map(|p| p.to_string_lossy().into_owned()),
+                earlier_transcripts: Vec::new(),
                 config_root: root.map(|r| r.to_string_lossy().into_owned()),
                 provider: None,
                 transport: Some("stream".into()),
@@ -1049,6 +1085,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: Some(path),
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: None,
             transport: None,
@@ -1305,6 +1342,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),
@@ -1347,6 +1385,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: Some(profile.to_string_lossy().into_owned()),
             provider: Some("claude".into()),
             transport: Some("stream".into()),

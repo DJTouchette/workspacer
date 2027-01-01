@@ -16,10 +16,11 @@ use std::time::Duration;
 use anyhow::Context;
 use directories::BaseDirs;
 use serde_json::Value;
+use tokio::sync::oneshot;
 use workspacer_kernel::CodexAccess;
 
 use super::{apply_updates, AgentUpdate, UsageAcc};
-use crate::session::conversation::{CodexFile, Following};
+use crate::session::conversation::{CodexFile, Following, ReadsAlong};
 use crate::session::state::{PendingOwner, PendingWrite, SessionMode};
 use crate::session::{ConversationStore, SessionStore};
 
@@ -534,16 +535,17 @@ impl Folder {
         folder
     }
 
-    /// The newest rollout in `dir`, and in what is in it, with such a name.
-    fn newest(
+    /// The rollouts in `dir`, and in what is in it, with such a name.
+    fn with_name(
         known: &mut HashMap<PathBuf, Self>,
         dir: PathBuf,
         is_it: &impl Fn(&str) -> bool,
         packed: bool,
-    ) -> Option<(String, PathBuf)> {
+        found: &mut Vec<(String, PathBuf)>,
+    ) {
         let before = known.remove(&dir);
         let changed = std::fs::metadata(&dir).and_then(|meta| meta.modified());
-        let changed = changed.ok()?;
+        let Ok(changed) = changed else { return };
         let folder = before
             .filter(|folder| folder.changed == changed && !folder.unsettled)
             .unwrap_or_else(|| Self::read(&dir, changed));
@@ -552,13 +554,11 @@ impl Folder {
         } else {
             &folder.files
         };
-        let files = files.iter().filter(|(name, _)| is_it(name));
-        let mut newest = files.max().cloned();
+        found.extend(files.iter().filter(|(name, _)| is_it(name)).cloned());
         for inner in &folder.folders {
-            newest = newest.max(Self::newest(known, inner.clone(), is_it, packed));
+            Self::with_name(known, inner.clone(), is_it, packed, found);
         }
         known.insert(dir, folder);
-        newest
     }
 }
 
@@ -569,13 +569,24 @@ fn newest_rollout(is_it: impl Fn(&str) -> bool) -> Option<PathBuf> {
 }
 
 fn newest_file(is_it: &impl Fn(&str) -> bool, packed: bool) -> Option<PathBuf> {
+    let newest = files_with_name(is_it, packed).into_iter().max();
+    newest.map(|(_, path)| path)
+}
+
+/// The rollouts with such a name, in the first known home that has one.
+fn files_with_name(is_it: &impl Fn(&str) -> bool, packed: bool) -> Vec<(String, PathBuf)> {
     static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Folder>>> = LazyLock::new(Mutex::default);
     let mut known = FOLDERS.lock().unwrap_or_else(|p| p.into_inner());
-    codex_homes().into_iter().find_map(|home| {
-        let dirs = ROLLOUT_DIRS.iter().map(|dir| home.join(dir));
-        let newest = dirs.filter_map(|dir| Folder::newest(&mut known, dir, is_it, packed));
-        newest.max().map(|(_, path)| path)
-    })
+    let mut found = Vec::new();
+    for home in codex_homes() {
+        for dir in ROLLOUT_DIRS.iter().map(|dir| home.join(dir)) {
+            Folder::with_name(&mut known, dir, is_it, packed, &mut found);
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    found
 }
 
 /// Codex has an option to compress rollouts that were not used for some time,
@@ -583,36 +594,57 @@ fn newest_file(is_it: &impl Fn(&str) -> bool, packed: bool) -> Option<PathBuf> {
 /// there, such rollouts are found too, unpacked into a folder of ours.
 pub struct Unpacking(());
 
-/// How many there are, and the folder.
-static UNPACKING: Mutex<(usize, PathBuf)> = Mutex::new((0, PathBuf::new()));
+/// What could not be unpacked, with why.
+type NotUnpacked = Vec<(String, String)>;
+
+/// How many there are, the folder, and what could not be unpacked.
+static UNPACKING: Mutex<(usize, PathBuf, NotUnpacked)> =
+    Mutex::new((0, PathBuf::new(), Vec::new()));
+
+/// More than this is no conversation, and would fill the disk.
+const MAX_UNPACKED_BYTES: u64 = 2 << 30;
 
 impl Unpacking {
     pub(crate) fn into(dir: &Path) -> Self {
         let mut all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
         if all.0 == 0 {
-            // An engine that was killed left it.
-            let _ = std::fs::remove_dir_all(dir);
             all.1 = dir.to_owned();
+            all.2.clear();
         }
         all.0 += 1;
         Self(())
     }
 
-    fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {
+    /// Why the rollout of `session_id`, last known to be `recorded`, could not
+    /// be unpacked.
+    pub(crate) fn problem(&self, session_id: &str, recorded: Option<&Path>) -> Option<String> {
+        let thread = thread_for(session_id).or_else(|| thread_in(recorded?))?;
         let all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
+        let found = all.2.iter().find(|(name, _)| name.contains(&thread));
+        found.map(|(_, why)| why.clone())
+    }
+
+    fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {
+        let mut all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
         if all.0 == 0 {
             return None;
         }
         let packed = newest_file(is_it, true)?;
-        let path = all.1.join(packed.with_extension("").file_name()?);
+        let name = packed.with_extension("").file_name()?.to_owned();
+        let path = all.1.join(&name);
+        let name = name.to_string_lossy().into_owned();
+        if all.2.iter().any(|(failed, _)| *failed == name) {
+            return None;
+        }
         if path.is_file() {
             return Some(path);
         }
-        match unpack(&packed, &path) {
+        match unpack(&packed, &path, MAX_UNPACKED_BYTES) {
             Ok(()) => Some(path),
             Err(err) => {
                 tracing::warn!(?err, path = %packed.display(), "a compressed rollout could not be read");
                 let _ = std::fs::remove_file(&path);
+                all.2.push((name, format!("its compressed file: {err:#}")));
                 None
             }
         }
@@ -629,19 +661,36 @@ impl Drop for Unpacking {
     }
 }
 
-fn unpack(packed: &Path, into: &Path) -> anyhow::Result<()> {
+fn unpack(packed: &Path, into: &Path, limit: u64) -> anyhow::Result<()> {
     std::fs::create_dir_all(into.parent().context("a folder")?)?;
     let packed = std::io::BufReader::new(std::fs::File::open(packed)?);
     let mut packed = ruzstd::decoding::StreamingDecoder::new(packed)?;
-    std::io::copy(&mut packed, &mut std::fs::File::create(into)?)?;
+    let mut packed = std::io::Read::take(&mut packed, limit + 1);
+    let bytes = std::io::copy(&mut packed, &mut std::fs::File::create(into)?)?;
+    anyhow::ensure!(
+        bytes <= limit,
+        "unpacked, it is larger than {} MB",
+        limit >> 20
+    );
     Ok(())
 }
 
 /// The rollout a thread goes on in: `rollout-<time>-<thread>`, or once it went
 /// back to an earlier turn, `rollout-<time>-<thread>_<id>`.
 pub fn rollout_for_thread(thread_id: &str) -> Option<PathBuf> {
+    newest_rollout(of_thread(thread_id))
+}
+
+/// Every rollout of the thread, the oldest first, but for compressed ones.
+pub fn rollouts_of_thread(thread_id: &str) -> Vec<PathBuf> {
+    let mut all = files_with_name(&of_thread(thread_id), false);
+    all.sort();
+    all.into_iter().map(|(_, path)| path).collect()
+}
+
+fn of_thread(thread_id: &str) -> impl Fn(&str) -> bool {
     let (first, later) = (format!("-{thread_id}"), format!("-{thread_id}_"));
-    newest_rollout(|name| name.ends_with(&first) || name.contains(&later))
+    move |name| name.ends_with(&first) || name.contains(&later)
 }
 
 /// The rollout that another one names as what it builds on: by its own id, or
@@ -897,9 +946,12 @@ pub(crate) fn spawn_tailer(
     cwd: String,
     generation: u64,
     is_new: bool,
+    // Dropped once the state and the chat are as the rollout has them.
+    replayed: Option<oneshot::Sender<()>>,
 ) {
     tokio::spawn(async move {
-        follow_terminal(&store, &conv, &session_id, &cwd, generation, is_new).await;
+        let whose = (session_id.as_str(), cwd.as_str());
+        let _reading = follow_terminal(&store, &conv, whose, generation, is_new, replayed).await;
         // Nobody adds to the chat any more; what the rollout still gains is
         // added when it is read next.
         store.with_generation(&session_id, generation, || {
@@ -913,39 +965,54 @@ pub(crate) fn spawn_tailer(
     });
 }
 
+/// What it returns is to be kept until the chat is let go of.
 async fn follow_terminal(
     store: &SessionStore,
     conv: &ConversationStore,
-    session_id: &str,
-    cwd: &str,
+    (session_id, cwd): (&str, &str),
     generation: u64,
     is_new: bool,
-) {
+    mut replayed: Option<oneshot::Sender<()>>,
+) -> Option<ReadsAlong> {
     let since = std::time::SystemTime::now();
     let (id, owner, dir) = (session_id.to_owned(), conv.clone(), cwd.to_owned());
     let known = tokio::task::spawn_blocking(move || {
+        let path = if is_new {
+            leave_thread(&id);
+            None
+        } else {
+            rollout_of_terminal(&id)
+        };
+        let known = path.map(|path| (owner.reads_along(&id, &path), path));
         if !owner.is_driven(&id) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, "codex", Some(&dir), chat);
         }
-        if is_new {
-            leave_thread(&id);
-            return None;
-        }
-        rollout_of_terminal(&id)
+        known
     });
-    let path = match known.await.ok().flatten() {
-        Some(path) => Some(path),
-        None => discover_rollout(store, session_id, cwd, since).await,
+    let known = match known.await.ok().flatten() {
+        Some(known) => Some(known),
+        None => {
+            // Nothing was said yet.
+            if let Some(replayed) = replayed.take() {
+                let _ = replayed.send(());
+            }
+            discover_rollout(store, session_id, cwd, since)
+                .await
+                .map(|path| (conv.reads_along(session_id, &path), path))
+        }
     };
-    let Some(path) = path else {
+    let Some((reading, path)) = known else {
         tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
-        return;
+        return None;
     };
     tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
-    if let Err(err) = tail(store, conv, session_id, path, generation).await {
+    let along = (&reading, replayed);
+    if let Err(err) = tail(store, conv, session_id, path, generation, along).await {
         tracing::warn!(?err, session = %session_id, "following the codex rollout ended with error");
+        return None;
     }
+    Some(reading)
 }
 
 fn runs(store: &SessionStore, session_id: &str) -> bool {
@@ -979,6 +1046,7 @@ async fn tail(
     session_id: &str,
     path: PathBuf,
     generation: u64,
+    (reading, mut replayed): (&ReadsAlong, Option<oneshot::Sender<()>>),
 ) -> anyhow::Result<()> {
     let mut cur_mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
@@ -1009,6 +1077,11 @@ async fn tail(
         // The session is over, or another life of it began.
         if !apply_for_generation(store, session_id, generation, || {}) {
             return Ok(());
+        }
+        // The disk does not keep up: the rollout waits, its rows would be lost.
+        if following.as_ref().is_some_and(|now| now.behind) && !conv.has_room(session_id) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
         }
         let (owner, id) = (conv.clone(), session_id.to_owned());
         let (thread, path) = (thread.clone(), path.clone());
@@ -1045,9 +1118,15 @@ async fn tail(
             return Ok(());
         }
         let behind = now.behind;
+        if !behind {
+            reading.has_read(now.path(), now.seen);
+        }
         following = Some(now);
         if !behind {
             history.take();
+            if let Some(replayed) = replayed.take() {
+                let _ = replayed.send(());
+            }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
     }
@@ -1129,6 +1208,22 @@ pub(crate) fn forget_thread(session_id: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A few kilobytes can unpack to more than the disk has.
+    #[test]
+    fn a_rollout_that_unpacks_to_too_much_is_not_unpacked() {
+        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+        let dir = crate::session::conversation::tests::Scratch::new();
+        let (packed, into) = (dir.0.join("a.zst"), dir.0.join("unpacked/a"));
+        let text = vec![b'x'; 3 << 20];
+        let small = compress_to_vec(&text[..], CompressionLevel::Fastest);
+        std::fs::write(&packed, small).unwrap();
+        unpack(&packed, &into, 3 << 20).unwrap();
+        assert_eq!(std::fs::read(&into).unwrap(), text);
+        let why = unpack(&packed, &into, 1 << 20).unwrap_err().to_string();
+        assert_eq!(why, "unpacked, it is larger than 1 MB");
+        assert!(std::fs::metadata(&into).unwrap().len() <= (1 << 20) + 1);
+    }
 
     fn ev(payload: Value) -> Value {
         json!({ "type": "event_msg", "payload": payload })

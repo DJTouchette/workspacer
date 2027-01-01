@@ -24,7 +24,7 @@ use super::spawn::{ForkPlan, ForkedChat, SpawnManagedPayload};
 use crate::providers::codex_rollout;
 use crate::session::conversation::{claude_says_anything, codex_says_anything};
 use crate::session::state::{TurnEnd, TurnOutcome};
-use crate::session::{Provider, SessionState, SessionStore};
+use crate::session::{ConversationStore, Provider, SessionState, SessionStore};
 use crate::store::Db;
 
 /// Where the original is. The hub finds the file itself; no client names one.
@@ -66,6 +66,75 @@ pub(super) async fn copy_again_if_unwritten(
     // It still carries on that conversation, which is what this asks for.
     payload.require_resume = false;
     Ok(())
+}
+
+/// The sessions the Claude fork `id` was forked from, if nothing was said in it
+/// yet: its CLI never wrote it either.
+pub(super) async fn unwritten_fork_of(
+    store: &SessionStore,
+    db: &Db,
+    cwd: &str,
+    id: &str,
+) -> Vec<String> {
+    let (owner, fork) = (db.clone(), id.to_owned());
+    let origins = tokio::task::spawn_blocking(move || owner.launch_preambles(&fork).origins);
+    let origins = origins.await.unwrap_or_default();
+    let from = Source {
+        session: String::new(),
+        transcript: String::new(),
+    };
+    if origins.is_empty()
+        || copy_state(store, db, &Provider::Claude, cwd, &from, id).await != CopyState::Unwritten
+    {
+        return Vec::new();
+    }
+    origins
+}
+
+/// Turn the resume of such a fork back into the fork it began as, of as much
+/// of its source as its chat has.
+pub(super) async fn fork_again_if_unwritten(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    payload: &mut SpawnManagedPayload,
+    session_id: &str,
+) {
+    if payload.fork
+        || payload.outside.is_some()
+        || payload.provider != Provider::Claude
+        || payload.resume.as_deref() != Some(session_id)
+    {
+        return;
+    }
+    for origin in unwritten_fork_of(store, db, &payload.cwd, session_id).await {
+        let mut files = super::spawn::claude_transcripts(store, db, &origin).await;
+        if files.is_empty() {
+            let state = store.get(&origin);
+            let mut state = state
+                .unwrap_or_else(|| SessionState::new(origin.clone(), Some(payload.cwd.clone())));
+            state.provider = Provider::Claude;
+            files.extend(crate::session::claude_subagents::discover_parent(&state).await);
+        }
+        for file in files {
+            let (conv, id, path) = (conv.clone(), session_id.to_owned(), file.clone());
+            let found =
+                tokio::task::spawn_blocking(move || conv.last_message_in(&id, Path::new(&path)));
+            let Ok(Some(resume_at)) = found.await else {
+                continue;
+            };
+            tracing::info!(session = %session_id, source = %origin, "nothing was said in this fork yet; forking again");
+            payload.fork_plan = Some(ForkPlan {
+                resume_at: Some(resume_at),
+                thread: crate::session::state::transcript_id(&file).map(str::to_owned),
+                ..ForkPlan::default()
+            });
+            payload.resume = Some(origin);
+            payload.fork = true;
+            payload.require_resume = false;
+            return;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

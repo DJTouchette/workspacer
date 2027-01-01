@@ -12,7 +12,10 @@ use wks_native::sessions::history::{self, Entry, Group, GroupKind};
 use wks_native::workspace::projects;
 
 const CLEARED_TOOLTIP: &str = "Cleared from the sidebar · show it under its parent again";
-const RECENT_FOOTER: &str = "History keeps every session. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good. A new name shows on every client.";
+const RECENT_FOOTER: &str = "History keeps every session. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good; the agent's own copy, Claude's or Codex's for example, stays where that program keeps it. A new name shows on every client.";
+/// Said where a delete is confirmed.
+const AGENTS_COPY: &str =
+    "The agent's own copy, Claude's or Codex's for example, stays where that program keeps it.";
 /// How long typing pauses before the hub is asked to search too.
 const SEARCH_DEBOUNCE_MS: u64 = 300;
 const SEARCH_PLACEHOLDER: &str = "Search by name, project, folder, provider or model";
@@ -1132,6 +1135,13 @@ impl Workspace {
                                 )
                             }),
                     )
+                    .children(confirming.then(|| {
+                        div()
+                            .debug_selector(move || format!("recent-delete-keeps-{ix}"))
+                            .text_size(px(chrome::scale::CAPTION))
+                            .text_color(rgb(p.muted))
+                            .child(AGENTS_COPY)
+                    }))
                     .children(warning.map(|warning| {
                         div()
                             .debug_selector(move || format!("recent-delete-warning-{ix}"))

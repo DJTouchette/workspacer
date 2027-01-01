@@ -61,6 +61,20 @@ impl TailLog {
     }
 }
 
+impl TailLog {
+    /// The items from the `kept`th on are to enter again.
+    pub(super) fn uncount_from(&mut self, kept: usize) {
+        for item in &self.items[kept..] {
+            let counted = match item {
+                ConversationItem::UserMessage { .. } => &mut self.used.prompts,
+                ConversationItem::ToolUse { .. } => &mut self.used.tool_calls,
+                _ => continue,
+            };
+            *counted = counted.saturating_sub(1);
+        }
+    }
+}
+
 impl ConversationStore {
     /// Where the totals go as they grow. Set once, before any chat is opened.
     pub fn set_use_store(&self, keep: impl Fn(&str, &SessionUse) -> bool + Send + Sync + 'static) {

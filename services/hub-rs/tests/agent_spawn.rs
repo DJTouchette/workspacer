@@ -790,6 +790,7 @@ impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteEx
                 exact_model: true,
                 codex_access: Vec::new(),
                 executes: true,
+                follow_ups: false,
                 scope: "local".into(),
                 providers: vec![Provider {
                     provider: self.provider.into(),

@@ -552,6 +552,7 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),

@@ -211,10 +211,12 @@ shim's `main.rs`, `journal::plan_trim` in its library):
 
 `daemon::reattach_shims` runs at boot after `hydrate` and before history,
 persistence and readiness, and waits up to 20 s (`REATTACH_LIMIT`) for replays
-from journals. An OpenCode has none: its server must answer, and one that hangs
-or is busy (over a minute on its first use of a config folder) does not. It gets
-3 s (`ANSWER_LIMIT`, `providers::must_answer`) and then goes on behind boot; its
-row meanwhile says what the last engine knew, `responding` when it was at work.
+from journals. An OpenCode and a Codex app-server have none: the server must
+answer, and one that hangs or is busy (OpenCode over a minute on its first use of
+a config folder) does not. It gets 3 s (`ANSWER_LIMIT`, `providers::must_answer`)
+and then goes on behind boot; its row meanwhile says what the last engine knew,
+`responding` when it was at work. A Codex that has not answered its
+`thread/resume` after 2 s has its chat brought up to its rollout first.
 The order matters for two reasons:
 - Replay re-runs every frame, so nothing should be subscribed to session
   updates yet.

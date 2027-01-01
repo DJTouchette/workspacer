@@ -81,6 +81,10 @@ const MARK_SLACK_MS: i64 = 2_000;
 pub(crate) const ACTION_UNAVAILABLE: &str =
     "Action unavailable for this session or connection; nothing was sent";
 
+/// What a control asked of a chat that is not open says while another one is
+/// still unanswered.
+const ANOTHER_UNANSWERED: &str = "Another change is still being sent. Try again in a moment.";
+
 /// What a send refused here says while too many earlier ones are unanswered.
 const TOO_MANY_WAITING: &str =
     "Too many unacknowledged messages; wait for delivery before sending more";
@@ -456,7 +460,15 @@ impl ControllerLoop {
     }
 
     pub(crate) fn act(&mut self, session: SessionId, action: Action) {
-        if self.view.shell.busy {
+        let beside = self.beside_the_open_chat(&session, &action);
+        // A row does not show that one is out for its chat, so say it.
+        if action.without_opening() && self.beside_out.iter().any(|(_, id)| *id == session) {
+            self.action_number += 1;
+            let number = self.action_number;
+            self.refuse_locally(number, session, action, ANOTHER_UNANSWERED.into());
+            return;
+        }
+        if self.view.shell.busy && !beside {
             return;
         }
         // One send per session at a time: its draft stays in the composer
@@ -484,7 +496,7 @@ impl ControllerLoop {
             return;
         }
         let valid = self.view.shell.connected
-            && self.view.sessions.selected.as_ref() == Some(&session)
+            && (self.view.sessions.selected.as_ref() == Some(&session) || action.without_opening())
             && self.view.may_call(action.method())
             && self.sessions.get(&session).is_some_and(|s| {
                 // A message to a stopped session goes to the hub, which
@@ -643,9 +655,12 @@ impl ControllerLoop {
                 });
             }
             // A send holds only its own session (`sending`): it may wait as
-            // long as a launch, and the rest of the app stays usable.
+            // long as a launch, and the rest of the app stays usable. So does
+            // what a row asks of its chat, for another machine may be slow.
             if action.sent_text().is_some() {
                 self.view.sessions.sending.push((number, session.clone()));
+            } else if beside {
+                self.beside_out.push((number, session.clone()));
             } else {
                 self.view.shell.busy = true;
             }
@@ -669,13 +684,21 @@ impl ControllerLoop {
         self.dirty = true;
     }
 
+    /// Asked of a row whose chat is not the open one. The notice is the open
+    /// chat's, so what came of it is only on the receipt.
+    fn beside_the_open_chat(&self, session: &SessionId, action: &Action) -> bool {
+        action.without_opening() && self.view.sessions.selected.as_ref() != Some(session)
+    }
+
     /// An action refused here, before anything was sent: its receipt says
     /// why, and so does the notice, so a refusal is never silent (the
     /// draft of a refused send stays in the composer). A failed send's
     /// warning is cleared by the next send to the session that goes
     /// through, as a refusal from the hub is.
     fn refuse_locally(&mut self, number: u64, session: SessionId, action: Action, error: String) {
-        self.view.shell.notice = error.clone();
+        if !self.beside_the_open_chat(&session, &action) {
+            self.view.shell.notice = error.clone();
+        }
         self.send_notice = action.sent_text().is_some().then(|| session.clone());
         self.view.sessions.push_receipt(ActionReceipt {
             number,
@@ -877,27 +900,16 @@ impl ControllerLoop {
                     }
                 }
                 self.fleet_dirty = true;
-                // Pick a first session only when none is open, or
-                // the selected id never had a row here. A held one
-                // was retained above, so this never moves away from it. A
-                // chat beside the window's was opened on one session, and
-                // stays on it when it is gone.
+                // Which chat is open is the user's to say (or the window's,
+                // going back to the last one): one on screen counts as read.
+                // Only a selection that never had a row here is let go; a
+                // held one was retained above. A chat beside the window's was
+                // opened on one session, and stays on it when it is gone.
+                let selected = self.view.sessions.selected.as_ref();
                 if self.beside.is_none()
-                    && self
-                        .view
-                        .sessions
-                        .selected
-                        .as_ref()
-                        .is_none_or(|id| !self.sessions.contains_key(id))
+                    && selected.is_some_and(|id| !self.sessions.contains_key(id))
                 {
-                    // This machine's first, when it has any.
-                    let first = self
-                        .sessions
-                        .keys()
-                        .find(|id| crate::topology::federation::host_of(id.as_str()).is_none())
-                        .or_else(|| self.sessions.keys().next())
-                        .cloned();
-                    self.select(first).await;
+                    self.select(None).await;
                 }
             }
             Ok(_) => {
@@ -921,6 +933,9 @@ impl ControllerLoop {
     ) -> bool {
         if action.sent_text().is_some() {
             self.view.sessions.sending.retain(|(n, _)| *n != number);
+        } else if let Some(at) = self.beside_out.iter().position(|(n, _)| *n == number) {
+            // By its number: its chat may have been opened since.
+            self.beside_out.remove(at);
         } else {
             self.view.shell.busy = false;
         }
@@ -1143,7 +1158,9 @@ impl ControllerLoop {
         // A rename's answer is the renaming window's to say, in place of
         // its "Name saved" (see the window's rename receipts): never a
         // notice that outlives the session it was about.
-        if !quiet_send && !matches!(action, Action::Rename(_)) {
+        if self.beside_the_open_chat(&session, &action) {
+            // Its chat is not the one the notice is shown in.
+        } else if !quiet_send && !matches!(action, Action::Rename(_)) {
             self.view.shell.notice = notice;
             // A failed send's warning is cleared by the next send to the
             // same session that goes through; any other notice is not.

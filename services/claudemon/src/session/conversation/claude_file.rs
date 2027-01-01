@@ -4,8 +4,11 @@
 //! names the one it follows (`parentUuid`). Going back to an earlier message
 //! deletes nothing. The next message simply follows the row before that one,
 //! and the rows taken back stay in the file. Nothing marks them, so this
-//! finds them: two of the user's messages that follow the same reply cannot
+//! finds them: two of the user's messages that follow the same row cannot
 //! both be in the chat, unless both go on (the conversation was open twice).
+//! One that follows none begins a tree of its own and takes nothing back: in
+//! some files no row names another, and better too much is shown than too
+//! little.
 //! Everything else is in the chat in file order, also where the tree has more
 //! than one branch: calls made in parallel do that. A compaction starts a tree
 //! of its own and names the row it came after.
@@ -75,17 +78,45 @@ const NONE: u32 = u32::MAX;
 
 struct Row {
     parent: u32,
+    /// The last row that follows this one, and the one before it that follows
+    /// the same row.
+    child: u32,
+    sibling: u32,
+    /// The [`Kind::Base`] it follows, or else the first row of its tree,
+    /// whatever is between.
+    base: u32,
+    /// The user's message it follows with nothing but [`Kind::Between`] between
+    /// them, or the nearest one further up that was not taken back.
+    message: u32,
     kind: Kind,
     taken_back: bool,
     /// Where its line ends: a later line with the same uuid repeats it.
     end: u64,
 }
 
-/// A message of the user's, with what finds it in the chat.
+impl Row {
+    /// A message of the user's that follows another row.
+    fn is_answer(&self) -> bool {
+        self.kind == Kind::Said && self.base != NONE
+    }
+}
+
+/// A message of the user's.
 struct Said {
     row: u32,
-    uuid: String,
-    at: Option<String>,
+    back: TakenBack,
+}
+
+/// The user's messages that follow one row, in file order.
+#[derive(Default)]
+struct Messages {
+    there: Vec<Said>,
+    /// Each one of `there` follows the one before it.
+    in_a_row: bool,
+    /// Those the file as it was looked over takes back, with the last row of
+    /// each one's own branch: the first message after that took it back. The
+    /// one with the earliest is last.
+    gone: Vec<(u32, Said)>,
 }
 
 pub struct ClaudeFile {
@@ -94,13 +125,9 @@ pub struct ClaudeFile {
     marking: ApiErrorMarking,
     rows: Vec<Row>,
     index: HashMap<u64, u32>,
-    /// The user's messages by the row they follow.
-    said: HashMap<u32, Vec<Said>>,
-    /// Message `.0` took back `.1`, once the whole file is known.
-    went_back: Vec<(u32, u32)>,
-    /// The same, but both went on after that.
-    open_twice: Vec<(u32, u32)>,
-    looked_over: bool,
+    /// By the row they follow. There can be thousands after one: nothing here
+    /// may go through them for each.
+    said: HashMap<u32, Messages>,
     reader: RowReader,
 }
 
@@ -112,9 +139,6 @@ impl ClaudeFile {
             rows: Vec::new(),
             index: HashMap::new(),
             said: HashMap::new(),
-            went_back: Vec::new(),
-            open_twice: Vec::new(),
-            looked_over: false,
             reader: RowReader::default(),
         }
     }
@@ -124,13 +148,12 @@ impl ClaudeFile {
         (row.sidechain != Some(true) || self.child).then_some(row)
     }
 
-    /// Put the row into the tree. Its index, and the messages it takes back
-    /// if nothing follows them any more.
-    fn add(&mut self, row: &Place<'_>, end: u64) -> Option<(u32, Vec<u32>)> {
+    /// Put the row into the tree.
+    fn add(&mut self, row: &Place<'_>, end: u64) -> Option<u32> {
         let uuid = row.uuid.as_deref()?;
         let id = record_id(uuid);
         if let Some(known) = self.index.get(&id) {
-            return Some((*known, Vec::new()));
+            return Some(*known);
         }
         let ix = u32::try_from(self.rows.len())
             .ok()
@@ -151,62 +174,138 @@ impl ClaudeFile {
             None => Kind::Base,
         };
         self.index.insert(id, ix);
-        self.rows.push(Row {
-            parent: parent.unwrap_or(NONE),
+        let parent = parent.unwrap_or(NONE);
+        let mut new = Row {
+            parent,
+            child: NONE,
+            sibling: NONE,
+            base: NONE,
+            message: NONE,
             kind,
-            taken_back: parent
-                .filter(|parent| *parent != NONE)
-                .is_some_and(|parent| self.rows[parent as usize].taken_back),
+            taken_back: false,
             end,
-        });
-        let mut takes_back = Vec::new();
-        if let (Kind::Said, Some(_)) = (kind, parent) {
-            let (base, path) = self.follows(ix);
-            let there = self.said.entry(base).or_default();
-            takes_back.extend(
-                there
-                    .iter()
-                    .map(|said| said.row)
-                    .filter(|said| !path.contains(said) && !self.rows[*said as usize].taken_back),
-            );
-            there.push(Said {
+        };
+        if parent != NONE {
+            let before = self.there_from(parent);
+            let parent_row = &mut self.rows[parent as usize];
+            new.taken_back = parent_row.taken_back;
+            new.sibling = std::mem::replace(&mut parent_row.child, ix);
+            (new.base, new.message) = match parent_row {
+                Row { base: NONE, .. } => (parent, NONE),
+                Row { kind, .. } if *kind == Kind::Base => (parent, NONE),
+                Row { base, .. } => (*base, before),
+            };
+        }
+        if new.is_answer() {
+            let content = row.message.as_ref().and_then(|message| message.content);
+            let command = content.is_some_and(|content| content.get().contains("<command-name"));
+            let at = row.timestamp.as_deref().filter(|_| command);
+            self.said.entry(new.base).or_default().there.push(Said {
                 row: ix,
-                uuid: uuid.to_owned(),
-                at: row.timestamp.as_deref().map(str::to_owned),
+                back: TakenBack {
+                    uuid: uuid.to_owned(),
+                    at: at.map(str::to_owned),
+                },
             });
         }
-        Some((ix, takes_back))
+        self.rows.push(new);
+        Some(ix)
     }
 
-    /// The row the message `ix` follows, and those passed on the way there.
-    fn follows(&self, ix: u32) -> (u32, Vec<u32>) {
-        let mut path = Vec::new();
-        let mut at = self.rows[ix as usize].parent;
-        // A parent is always an earlier row, so this ends.
-        while at != NONE && self.rows[at as usize].kind != Kind::Base {
-            path.push(at);
-            at = self.rows[at as usize].parent;
+    /// The message at `row`, or the nearest one it follows, that was not taken
+    /// back.
+    fn there_from(&mut self, row: u32) -> u32 {
+        let mut at = row;
+        while at != NONE {
+            let Row { kind, message, .. } = self.rows[at as usize];
+            let gone = |rows: &[Row], at: u32| at != NONE && rows[at as usize].taken_back;
+            if kind == Kind::Said && !gone(&self.rows, at) {
+                break;
+            }
+            // So that the next one has a shorter way.
+            if gone(&self.rows, message) {
+                self.rows[at as usize].message = self.rows[message as usize].message;
+            }
+            at = message;
         }
-        (at, path)
+        at
     }
 
-    fn said_at(&self, row: u32) -> Option<TakenBack> {
-        let said = self.said.values().flatten().find(|said| said.row == row)?;
-        Some(TakenBack {
-            uuid: said.uuid.clone(),
-            at: said.at.clone(),
-        })
+    /// The last row of each one's own branch, among the first `rows`.
+    fn ends_of_branches(&self, rows: usize) -> Vec<u32> {
+        let mut last: Vec<u32> = (0..rows as u32).collect();
+        for ix in (0..rows).rev() {
+            let parent = self.rows[ix].parent;
+            if parent != NONE {
+                last[parent as usize] = last[parent as usize].max(last[ix]);
+            }
+        }
+        last
     }
 
     /// `row` was taken back, with what followed it so far.
     fn take_back(&mut self, row: u32) {
-        self.rows[row as usize].taken_back = true;
-        for ix in row as usize + 1..self.rows.len() {
-            let parent = self.rows[ix].parent;
-            if parent != NONE && self.rows[parent as usize].taken_back {
-                self.rows[ix].taken_back = true;
+        let mut branch = vec![row];
+        while let Some(at) = branch.pop() {
+            let row = &mut self.rows[at as usize];
+            // What follows it is gone too, then.
+            if std::mem::replace(&mut row.taken_back, true) {
+                continue;
+            }
+            let mut child = row.child;
+            while child != NONE {
+                branch.push(child);
+                child = self.rows[child as usize].sibling;
             }
         }
+    }
+
+    /// The messages that the one at `by`, written just now, takes back: all
+    /// that follow the same row, but those it comes after itself. Nothing can
+    /// have gone on after it.
+    fn takes_back(&mut self, by: u32) -> Vec<TakenBack> {
+        let row = &self.rows[by as usize];
+        let messages = row.is_answer().then(|| self.said.get_mut(&row.base));
+        let Some(messages) = messages.flatten() else {
+            return Vec::new();
+        };
+        let itself = messages.there.pop();
+        let mut before = self.rows[by as usize].message;
+        let (mut kept, mut back) = (Vec::new(), Vec::new());
+        while let Some(said) = messages.there.pop() {
+            let row = &self.rows[said.row as usize];
+            if said.row == before {
+                before = row.message;
+                kept.push(said);
+                if messages.in_a_row {
+                    break;
+                }
+            } else if !row.taken_back {
+                back.push(said);
+            }
+        }
+        messages.there.extend(kept.into_iter().rev().chain(itself));
+        messages.in_a_row = true;
+        let back = back.into_iter().rev();
+        back.map(|said| {
+            self.take_back(said.row);
+            said.back
+        })
+        .collect()
+    }
+
+    /// The same of one that was looked over. Each is told of once: the chat
+    /// has gone back to before it then.
+    fn took_back(&mut self, by: u32) -> Vec<TakenBack> {
+        let row = &self.rows[by as usize];
+        let messages = row.is_answer().then(|| self.said.get_mut(&row.base));
+        let Some(Messages { gone, .. }) = messages.flatten() else {
+            return Vec::new();
+        };
+        let first = gone.partition_point(|(last, _)| *last > by);
+        let mut back: Vec<Said> = gone.drain(first..).map(|(_, said)| said).collect();
+        back.sort_unstable_by_key(|said| said.row);
+        back.into_iter().map(|said| said.back).collect()
     }
 }
 
@@ -238,47 +337,45 @@ fn kind_of(row: &Place<'_>) -> Kind {
 impl FileReader for ClaudeFile {
     fn look_over(&mut self, line: &[u8], end: u64) -> Option<u64> {
         let row = self.parse(line)?;
-        let (ix, takes_back) = self.add(&row, end)?;
-        let back = takes_back.into_iter().map(|said| (ix, said));
-        self.went_back.extend(back);
+        self.add(&row, end)?;
         row.uuid.as_deref().map(record_id)
     }
 
     fn looked_over(&mut self) {
-        self.looked_over = true;
-        // The last row of each one's own branch.
-        let mut last: Vec<u32> = (0..self.rows.len() as u32).collect();
-        for ix in (0..self.rows.len()).rev() {
-            let parent = self.rows[ix].parent;
-            if parent != NONE {
-                last[parent as usize] = last[parent as usize].max(last[ix]);
-            }
+        let last = self.ends_of_branches(self.rows.len());
+        let mut back = Vec::new();
+        for messages in self.said.values_mut() {
+            let newest = messages.there.last().map_or(0, |said| said.row);
+            let there = std::mem::take(&mut messages.there).into_iter();
+            let (gone, there): (Vec<_>, Vec<_>) = there
+                .map(|said| (last[said.row as usize], said))
+                .partition(|(last, _)| *last < newest);
+            messages.there = there.into_iter().map(|(_, said)| said).collect();
+            messages.gone = gone;
+            messages
+                .gone
+                .sort_unstable_by_key(|(last, _)| std::cmp::Reverse(*last));
+            back.extend(messages.gone.iter().map(|(_, said)| said.row));
         }
-        (self.went_back, self.open_twice) = std::mem::take(&mut self.went_back)
-            .into_iter()
-            .partition(|(by, said)| last[*said as usize] < *by);
-        for (_, said) in self.went_back.clone() {
-            self.take_back(said);
-        }
+        back.into_iter().for_each(|row| self.take_back(row));
     }
 
     fn came_back(&self, from: u64) -> HashSet<u64> {
         let known = self.rows.partition_point(|row| row.end <= from);
+        let (then, now) = (
+            self.ends_of_branches(known),
+            self.ends_of_branches(self.rows.len()),
+        );
+        let said = (0..known).filter(|ix| self.rows[*ix].is_answer());
+        let newest: HashMap<u32, u32> = said.map(|ix| (self.rows[ix].base, ix as u32)).collect();
         let mut back = HashSet::new();
-        for (by, said) in &self.open_twice {
-            if *by as usize >= known {
-                continue;
-            }
-            // What `said` had come to by then.
-            let mut branch = vec![*said];
-            let rows = self.rows.iter().enumerate().take(known);
-            for (ix, row) in rows.skip(*said as usize + 1) {
-                if branch.binary_search(&row.parent).is_ok() {
-                    branch.push(ix as u32);
-                }
-            }
-            if branch.last() < Some(by) {
-                back.extend(branch.into_iter().map(|ix| self.rows[ix as usize].end));
+        let mut is_back = vec![false; known];
+        for (ix, row) in self.rows[..known].iter().enumerate() {
+            // A message that had been taken back by then, and went on since.
+            let itself = row.is_answer() && then[ix] < newest[&row.base] && now[ix] >= known as u32;
+            if itself || row.parent != NONE && is_back[row.parent as usize] {
+                is_back[ix] = true;
+                back.insert(row.end);
             }
         }
         back
@@ -288,24 +385,18 @@ impl FileReader for ClaudeFile {
         let mut record = Record::default();
         if let Some(row) = self.parse(line) {
             let known = self.rows.len();
-            if let Some((ix, takes_back)) = self.add(&row, end) {
+            if let Some(ix) = self.add(&row, end) {
                 record.id = row.uuid.as_deref().map(record_id);
-                let back: Vec<u32> = if (ix as usize) < known {
-                    let row = &self.rows[ix as usize];
-                    if row.taken_back || row.end != end {
+                let at = &self.rows[ix as usize];
+                if (ix as usize) < known {
+                    if at.taken_back || at.end != end {
                         return record;
                     }
-                    let by_this = self.went_back.iter().filter(|(by, _)| *by == ix);
-                    by_this.map(|(_, said)| *said).collect()
+                    record.took_back = self.took_back(ix);
                 } else {
-                    record.brings_back = self.rows[ix as usize].taken_back;
-                    // Written just now: nothing can have gone on after it.
-                    takes_back.iter().for_each(|said| self.take_back(*said));
-                    takes_back
-                };
-                // The first of them that is shown is where the chat is cut.
-                let back = back.into_iter().filter_map(|said| self.said_at(said));
-                record.took_back = back.collect();
+                    record.brings_back = at.taken_back;
+                    record.took_back = self.takes_back(ix);
+                }
             }
         }
         let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
@@ -423,10 +514,23 @@ mod tests {
     }
 
     #[test]
-    fn a_rewind_to_the_first_message_takes_everything_back() {
+    fn a_message_that_follows_none_takes_nothing_back() {
         let mut rows = rewound();
         rows.push(user("u5", None, "all over"));
-        assert_eq!(whole(&rows), ["all over"]);
+        let all = ["one", "first", "two again", "fourth", "all over"];
+        assert_eq!(whole(&rows), all);
+        let unlinked = ["u1", "u2", "u3"].map(|id| user(id, None, id));
+        assert_eq!(whole(&unlinked), ["u1", "u2", "u3"]);
+    }
+
+    #[test]
+    fn a_rewind_to_right_after_the_first_message_takes_back_what_followed_it() {
+        let rows = [
+            user("u1", None, "one"),
+            user("u2", Some("u1"), "two"),
+            user("u3", Some("u1"), "instead"),
+        ];
+        assert_eq!(whole(&rows), ["one", "instead"]);
     }
 
     #[test]
@@ -507,5 +611,69 @@ mod tests {
         let mut rows = rewound();
         rows.push(reply("a4", "u4", "fourth"));
         assert_eq!(whole(&rows), ["one", "first", "two again", "fourth"]);
+    }
+
+    /// Messages all sent after the same row, then as many in a row after that
+    /// one: each of the latter took back all of the former.
+    fn many(messages: usize) -> Vec<Value> {
+        let mut rows = vec![user("u", None, "one"), reply("a", "u", "first")];
+        let id = |ix: usize| format!("m{ix}");
+        rows.extend((0..messages).map(|ix| user(&id(ix), Some("a"), "back again")));
+        let before = |ix: usize| {
+            if ix > messages {
+                id(ix - 1)
+            } else {
+                "a".into()
+            }
+        };
+        let after = messages..2 * messages;
+        rows.extend(after.map(|ix| user(&id(ix), Some(&before(ix)), "and more")));
+        rows
+    }
+
+    #[test]
+    fn each_message_is_told_of_as_taken_back_only_once() {
+        for looked_over in [0, 1002, 2002] {
+            let rows = lines(&many(1000));
+            let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
+            for (line, end) in &rows[..looked_over] {
+                file.look_over(line, *end);
+            }
+            file.looked_over();
+            let back = rows.iter().map(|(line, end)| file.read(line, *end));
+            let back: Vec<String> = back
+                .flat_map(|record| record.took_back)
+                .map(|back| back.uuid)
+                .collect();
+            let all: Vec<String> = (0..1000).map(|ix| format!("m{ix}")).collect();
+            assert_eq!(back, all, "{looked_over}");
+        }
+    }
+
+    /// Nothing may be kept or gone through for each two of a file's rows: this
+    /// takes a second then, and not minutes and gigabytes.
+    #[test]
+    fn a_file_of_many_rewinds_is_read_in_little_time() {
+        let started = std::time::Instant::now();
+        let messages = 20_000;
+        let mut rows = many(messages);
+        // All of them go on once more, so the conversation was open that often.
+        let went_on = (0..messages).map(|ix| reply(&format!("r{ix}"), &format!("m{ix}"), "on"));
+        rows.extend(went_on);
+        let rows = lines(&rows);
+        for (looked_over, shown) in [(0, 3), (2 * messages + 2, 2), (rows.len(), 3)] {
+            let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
+            for (line, end) in &rows[..looked_over] {
+                file.look_over(line, *end);
+            }
+            file.looked_over();
+            let came_back = file.came_back(rows[2 * messages + 1].1).len();
+            let all = looked_over == rows.len();
+            assert_eq!(came_back, if all { messages } else { 0 });
+            let read = rows.iter().map(|(line, end)| file.read(line, *end));
+            let items: usize = read.map(|record| record.items.len()).sum();
+            assert_eq!(items / messages, shown);
+        }
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     }
 }

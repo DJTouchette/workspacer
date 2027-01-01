@@ -57,6 +57,21 @@
       "expected": "[fleet] Worker finished:\n- Worker (session:worker-1, cwd /project) — last reply: done\nInspect the child's final result and continue your own task. Use project-brief for durable project knowledge, and spawn further work with spawn-agent if useful."
     },
     {
+      "name": "worker-finished on a linked machine",
+      "kind": "worker-finished",
+      "audience": "ordinary-parent",
+      "entries": [
+        {
+          "label": "Errand",
+          "sessionId": "far-1",
+          "cwd": "/there",
+          "hub": "box",
+          "lastReply": "done"
+        }
+      ],
+      "expected": "[fleet] Worker finished:\n- Errand (on box) (session:far-1, cwd /there) — last reply: done\n\nAn entry with \"(on <name>)\" runs on that linked machine: pass hub:\"<name>\" with its sessionId to send_message, get_conversation, signal and close_session. Its summaries are on that machine, so start with get_conversation lastMessage:true.\n\nInspect the child's final result and continue your own task. Use project-brief for durable project knowledge, and spawn further work with spawn-agent if useful."
+    },
+    {
       "name": "worker-escalated for manager",
       "kind": "worker-escalated",
       "audience": "manager",

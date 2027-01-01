@@ -51,6 +51,7 @@ pub struct HistoryFacts {
     pub transport: Option<String>,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
+    pub earlier_transcripts: Vec<String>,
     pub config_root: Option<String>,
     pub requested: Option<PersistedModelSelection>,
     pub tool_calls: u64,
@@ -85,6 +86,7 @@ impl HistoryFacts {
                 .filter(|t| !t.is_empty())
                 .map(clip),
             transcript_path: state.transcript_path.clone(),
+            earlier_transcripts: state.earlier_transcripts.clone(),
             config_root: state.config_root.clone(),
             requested: state
                 .requested_selection
@@ -157,6 +159,7 @@ pub struct HistoryRow {
     pub requested_identity: Option<String>,
     pub requested_window: Option<i64>,
     pub transcript_path: Option<String>,
+    pub earlier_transcripts: Vec<String>,
     pub config_root: Option<String>,
     pub created_at: i64,
     pub last_event_at: i64,
@@ -170,9 +173,22 @@ pub struct HistoryRow {
     pub user_prompts: u64,
     pub first_prompt: Option<String>,
     pub copy: Option<CopyRecord>,
+    /// How its last turn ended is on record.
+    pub had_turn: bool,
 }
 
 impl HistoryRow {
+    /// Whether something says that it was used. Not all that were do: a Codex
+    /// session's prompts are not counted.
+    pub fn was_used(&self) -> bool {
+        let named = self.first_prompt.is_some() || self.title.is_some();
+        named
+            || self.user_prompts > 0
+            || self.tool_calls > 0
+            || self.copy.is_some()
+            || self.had_turn
+    }
+
     /// Hook-born rows predate the provider column; only Claude fires hooks.
     pub fn provider(&self) -> &str {
         self.provider.as_deref().unwrap_or("claude")
@@ -267,7 +283,8 @@ const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title
     MAX(COALESCE(s.user_prompt_count, 0),
         (SELECT COUNT(*) FROM events e
           WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
-    s.first_prompt, s.transcript_copy, s.stop_reason";
+    s.first_prompt, s.transcript_copy, s.stop_reason, s.last_turn IS NOT NULL,
+    s.earlier_transcripts";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
     let text = |i: usize| -> rusqlite::Result<Option<String>> {
@@ -312,6 +329,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         first_prompt: text(17)?,
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
+        had_turn: r.get(20)?,
+        earlier_transcripts: text(21)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -337,7 +358,8 @@ const RECORD_SET: &str = "
     stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
     last_turn = ?19,
     surfaced_at = COALESCE(?20, sessions.surfaced_at),
-    subagents = COALESCE(?21, sessions.subagents)";
+    subagents = COALESCE(?21, sessions.subagents),
+    earlier_transcripts = COALESCE(?22, sessions.earlier_transcripts)";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -707,6 +729,9 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         (!f.subagents.is_empty())
             .then(|| serde_json::to_string(&f.subagents).ok())
             .flatten(),
+        (!f.earlier_transcripts.is_empty())
+            .then(|| serde_json::to_string(&f.earlier_transcripts).ok())
+            .flatten(),
     ];
     if create {
         tx.execute_cached(
@@ -716,10 +741,10 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
                     user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
-                    surfaced_at, subagents
+                    surfaced_at, subagents, earlier_transcripts
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
-                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20, ?21)
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20, ?21, ?22)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,

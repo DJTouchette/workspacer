@@ -49,7 +49,7 @@ pub use codex_file::{
 };
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use file::{record_id, FileReader, Record, TakenBack};
-pub use follow::{Following, News};
+pub use follow::{Following, News, ReadsAlong};
 pub use import::{History, Imported};
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
 pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
@@ -463,33 +463,39 @@ impl TailLog {
 
     /// The same whatever life of the agent it is from.
     fn try_coalesce(&mut self, item: &ConversationItem) -> bool {
-        match (item, self.items.last_mut()) {
-            (
-                ConversationItem::AssistantText {
-                    text, message_id, ..
-                },
-                Some(ConversationItem::AssistantText {
-                    text: prev,
-                    message_id: prev_id,
-                    ..
-                }),
-            ) if message_id == prev_id => {
-                prev.push_str(text);
-                true
-            }
-            (
-                ConversationItem::Reasoning { item_id, text, .. },
-                Some(ConversationItem::Reasoning {
-                    item_id: prev_id,
-                    text: prev,
-                    ..
-                }),
-            ) if item_id == prev_id => {
-                prev.push_str(text);
-                true
-            }
-            _ => false,
+        let last = self.items.last_mut();
+        last.is_some_and(|last| coalesce(last, item))
+    }
+}
+
+/// Add `item` to the message or thought `last`, if it goes on there.
+fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
+    match (item, last) {
+        (
+            ConversationItem::AssistantText {
+                text, message_id, ..
+            },
+            ConversationItem::AssistantText {
+                text: prev,
+                message_id: prev_id,
+                ..
+            },
+        ) if message_id == prev_id => {
+            prev.push_str(text);
+            true
         }
+        (
+            ConversationItem::Reasoning { item_id, text, .. },
+            ConversationItem::Reasoning {
+                item_id: prev_id,
+                text: prev,
+                ..
+            },
+        ) if item_id == prev_id => {
+            prev.push_str(text);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -504,6 +510,8 @@ pub struct ConversationStore {
     /// Sessions whose transcript the tailer has not found yet, and when it may
     /// next look through every project folder (see [`tail`]).
     searches: Arc<DashMap<String, tail::Search>>,
+    /// The sessions whose chat is read from their file as they run.
+    reading: follow::AllAlong,
     /// Where the tailer is in the transcript of each terminal session.
     tails: Arc<DashMap<String, tail::Tail>>,
     /// When each session's sub-agent transcripts were last looked over for
@@ -547,6 +555,7 @@ impl ConversationStore {
             logs: Arc::new(DashMap::new()),
             tx,
             searches: Arc::new(DashMap::new()),
+            reading: Default::default(),
             tails: Arc::new(DashMap::new()),
             children_scanned: Arc::new(DashMap::new()),
             imports: Default::default(),

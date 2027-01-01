@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use workspacer_kernel::CodexAccess;
 
@@ -75,7 +75,15 @@ pub(super) struct Reattached {
     pub(super) instructions_sent: bool,
     /// The access level it was started at, which a hybrid's TUI still has.
     pub(super) started_at: CodexAccess,
+    /// It was in a turn when the last engine went.
+    pub(super) was_working: bool,
+    /// Dropped once the row and the chat say what it did meanwhile.
+    pub(super) replayed: oneshot::Sender<()>,
 }
+
+/// How long a Codex that was picked up may take to answer before the chat is
+/// brought up to its rollout without it. Shorter than the engine's start waits.
+const ANSWERS_SLOWLY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Bring the chat up to its thread's rollout. What a frame still to be read
 /// says too is then known by its id.
@@ -181,6 +189,7 @@ pub(super) async fn run_session(
     // first, so messages that come before it is there are `held_back`.
     let picked_up = reattached.is_some();
     let mut is_behind = picked_up;
+    let (mut replayed, mut was_working) = (None, false);
     let mut held_back: VecDeque<ManagedPrompt> = VecDeque::new();
     let started = match reattached {
         Some(reattached) => {
@@ -189,6 +198,13 @@ pub(super) async fn run_session(
             reattached_tui = Some(reattached.tui);
             instructions_sent = reattached.instructions_sent;
             terminal_access = reattached.started_at;
+            was_working = reattached.was_working;
+            // With no thread yet there is nothing to ask for.
+            if resume_thread.is_some() {
+                replayed = Some(reattached.replayed);
+            } else {
+                let _ = reattached.replayed.send(());
+            }
             if terminal_access != access {
                 live_access.state_it();
             }
@@ -472,7 +488,11 @@ pub(super) async fn run_session(
             }
         }
     }
-    let mut cur_mode = SessionMode::Input;
+    let mut cur_mode = if was_working {
+        SessionMode::Responding
+    } else {
+        SessionMode::Input
+    };
     let mut acc = UsageAcc::new();
     // OpenAI's wire never carries dollars; the token totals are cumulative,
     // so the status line prices them via the pricing table.
@@ -549,6 +569,9 @@ pub(super) async fn run_session(
     // A respawned driver starts with no hook of its previous life running.
     crate::providers::claude_status::reset(store, session_id);
     let mut status_open = true;
+    let slow = tokio::time::sleep(ANSWERS_SLOWLY);
+    tokio::pin!(slow);
+    let mut is_slow = false;
 
     let reason = 'driver: loop {
         let mut incoming: Option<ManagedPrompt> = None;
@@ -644,6 +667,7 @@ pub(super) async fn run_session(
                         let joined = joins_running && subscribed && !was_subscribed;
                         if joined || own && method == "thread/reverted" {
                             catch_up(conv, session_id, thread_id.as_deref()).await;
+                            input.turns.told_by_rollout = joined;
                             is_behind = false;
                         }
                         let answer = value["result"].is_object() && value["id"] == 2;
@@ -653,6 +677,7 @@ pub(super) async fn run_session(
                                 Some(at) => picked_up && !store.knows_end(session_id, at),
                                 None => true,
                             });
+                            let nothing_ran = was_working && told.is_none();
                             if let Some(turn) = told {
                                 let applied = store.with_generation(session_id, evidence.generation, || {
                                     let _past = turn.past(store, session_id);
@@ -667,6 +692,18 @@ pub(super) async fn run_session(
                                     }
                                 });
                                 if applied.is_none() { break 'driver DriverExit::Superseded; }
+                            }
+                            if nothing_ran && store.with_generation(session_id, evidence.generation, || {
+                                apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
+                            }).is_none() { break 'driver DriverExit::Superseded; }
+                        }
+                        if answer {
+                            input.turns.told_by_rollout &= input.turns.running();
+                        }
+                        // Refused, a hybrid asks again.
+                        if answer || headless && value["id"] == 2 {
+                            if let Some(replayed) = replayed.take() {
+                                let _ = replayed.send(());
                             }
                         }
                         if store.with_generation(session_id, evidence.generation, || {
@@ -685,6 +722,11 @@ pub(super) async fn run_session(
                 Some(Ok(_)) => {} // ping/pong/binary — ignore
                 Some(Err(_)) => break DriverExit::WebsocketReadFailed,
             },
+            () = &mut slow, if replayed.is_some() && !is_slow => {
+                is_slow = true;
+                catch_up(conv, session_id, thread_id.as_deref()).await;
+                input.turns.told_by_rollout = true;
+            }
             // Drive discovery + rejoin until we're subscribed to the TUI's thread:
             // ask which threads are loaded (there's only ever one on this
             // per-session app-server) and (re)send `thread/resume` for it. The

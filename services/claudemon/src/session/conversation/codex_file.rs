@@ -23,17 +23,19 @@
 //! if it went back to its start. A fork does the same.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::file::{for_each_line, record_id, FileReader, Record, TakenBack};
+use super::import::{PART_BYTES, PART_ITEMS};
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
-use crate::providers::codex_rollout::rollout_by_id;
+use crate::providers::codex_rollout::{rollout_by_id, rollouts_of_thread};
 use tools::{as_sent, shown, tool, Tools, ENDED, STARTED, TOOLS};
 
 /// The record that ends `turn`, by which the last one a driver heard and the
@@ -46,8 +48,6 @@ pub fn turn_end(turn: &str) -> String {
 struct Line<'a> {
     #[serde(rename = "type", borrow, default)]
     kind: Option<Cow<'a, str>>,
-    #[serde(borrow, default)]
-    timestamp: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     payload: Option<&'a RawValue>,
 }
@@ -152,8 +152,8 @@ struct Part {
     path: PathBuf,
     file: CodexFile,
     kept: u64,
-    /// The thread went back to before the rest.
-    went_back: bool,
+    /// How far it was read.
+    at: u64,
 }
 
 #[derive(Default)]
@@ -174,13 +174,17 @@ pub struct CodexFile {
     unnamed: usize,
     tools: Tools,
     review: Review,
-    /// Replies an event told of, whose `response_item` comes next.
-    replies: VecDeque<String>,
+    /// Replies an event told of, whose `response_item` comes next: by the
+    /// [`record_id`] of what they say, the numbers of those that say it.
+    replies: HashMap<u64, VecDeque<usize>>,
+    /// How many of them there were, and how many are over.
+    told: usize,
+    over: usize,
     sent: Vec<Sent>,
     /// The turns, and where each one's first line ends.
     turns: Vec<(String, u64)>,
     /// Turns dropped again, from the end of their first line up to that of
-    /// the record that dropped them.
+    /// the record that dropped them. A later one ends later too.
     gone: Vec<(u64, u64)>,
     /// What the lines looked over come to, by where they end.
     steps: HashMap<u64, Step>,
@@ -223,9 +227,9 @@ impl CodexFile {
                     self.sent.clear();
                     self.counted = 0;
                 }
-                self.event(&row, payload, end)
+                self.event(payload, end)
             }
-            ("response_item", "message") => self.message(&row, payload, end),
+            ("response_item", "message") => self.message(payload, end),
             ("response_item", "reasoning") => self.words(payload.id).into(),
             ("response_item", "function_call" | "custom_tool_call") => {
                 let name = payload.name.as_deref().unwrap_or_default();
@@ -251,7 +255,7 @@ impl CodexFile {
         }
     }
 
-    fn event(&mut self, row: &Line<'_>, payload: Payload<'_>, end: u64) -> Step {
+    fn event(&mut self, payload: Payload<'_>, end: u64) -> Step {
         match payload.kind.as_deref().unwrap_or_default() {
             "task_started" | "turn_started" => {
                 self.turn = payload.turn_id.unwrap_or_default().into_owned();
@@ -293,12 +297,13 @@ impl CodexFile {
                         self.review = Review::Asked;
                     }
                     self.tools.has_items = false;
-                    self.user(payload.client_id, None, row, end).into()
+                    self.user(payload.client_id, None, end).into()
                 }
             },
             "agent_message" => {
-                let text = payload.message.unwrap_or_default().into_owned();
-                self.replies.push_back(text);
+                let text = record_id(&payload.message.unwrap_or_default());
+                self.told += 1;
+                self.replies.entry(text).or_default().push_back(self.told);
                 Step::default()
             }
             "item_completed" => {
@@ -307,7 +312,7 @@ impl CodexFile {
                 match item.kind.as_deref() {
                     Some("UserMessage") => {
                         self.tools.has_items = true;
-                        self.user(item.client_id, item.id, row, end).into()
+                        self.user(item.client_id, item.id, end).into()
                     }
                     Some("AgentMessage" | "Plan") => self.words(item.id).into(),
                     Some(kind) if TOOLS.contains(&kind) => {
@@ -322,7 +327,7 @@ impl CodexFile {
 
     /// A message as the model has it: a reply an event just told of, or one in
     /// a file without events.
-    fn message(&mut self, row: &Line<'_>, payload: Payload<'_>, end: u64) -> Step {
+    fn message(&mut self, payload: Payload<'_>, end: u64) -> Step {
         let reply = match payload.role.as_deref() {
             Some("assistant") => true,
             Some("user") if !self.has_events => false,
@@ -336,11 +341,13 @@ impl CodexFile {
         }
         if self.has_events {
             let around = around_plan(&text);
-            let told = |told: &String| *told == text || Some(told) == around.as_ref();
-            let Some(at) = self.replies.iter().position(told) else {
+            let whole = self.told_of(&text);
+            let around = around.and_then(|around| self.told_of(&around));
+            let Some(at) = whole.into_iter().chain(around).min() else {
                 return Step::default();
             };
-            let whole = self.replies.drain(..=at).next_back() == Some(text);
+            self.over = at;
+            let whole = whole == Some(at);
             let (id, unnamed) = self.name(payload.id);
             return match whole {
                 true => Says::Words(id, unnamed),
@@ -353,13 +360,22 @@ impl CodexFile {
         }
         let says = match reply {
             true => self.words(payload.id),
-            false => self.user(None, None, row, end),
+            false => self.user(None, None, end),
         };
         if self.looked_over {
             return says.into();
         }
         self.untold.push((end, says));
         Step::default()
+    }
+
+    /// The number of the next reply that says `text`, if an event told of one.
+    fn told_of(&mut self, text: &str) -> Option<usize> {
+        let told = self.replies.get_mut(&record_id(text))?;
+        while told.front().is_some_and(|at| *at <= self.over) {
+            told.pop_front();
+        }
+        told.front().copied()
     }
 
     fn words(&mut self, id: Option<Cow<'_, str>>) -> Says {
@@ -380,7 +396,6 @@ impl CodexFile {
         &mut self,
         client_id: Option<Cow<'_, str>>,
         id: Option<Cow<'_, str>>,
-        row: &Line<'_>,
         end: u64,
     ) -> Says {
         if !self.says_turns {
@@ -395,7 +410,7 @@ impl CodexFile {
             from: self.turn_from,
             back: TakenBack {
                 uuid: uuid.clone(),
-                at: row.timestamp.as_deref().map(str::to_owned),
+                at: None,
             },
         });
         Says::Words(uuid, unnamed)
@@ -411,44 +426,50 @@ impl CodexFile {
             first = self.sent.drain(kept..).next();
         }
         let first = first?;
-        self.gone.retain(|(from, _)| *from < first.from);
+        let gone = self.gone.partition_point(|(from, _)| *from < first.from);
+        self.gone.truncate(gone);
         self.gone.push((first.from, end));
-        self.turns.retain(|(_, from)| *from < first.from);
+        let turns = self.turns.partition_point(|(_, from)| *from < first.from);
+        self.turns.truncate(turns);
         Some(first.back)
     }
 
-    /// The first message of the thread, if `line` begins another file of it
-    /// that builds on nothing: it went back to before all of it.
-    fn began_again(&self, line: &[u8]) -> Option<TakenBack> {
-        let path = rollout_by_id(&self.thread)?;
-        let mut its_own = false;
-        for_each_line(&path, 0, u64::MAX, |first, _| {
-            its_own = first.trim_ascii_end() == line.trim_ascii_end();
-            false
-        })
-        .ok()?;
-        if its_own {
-            return None;
+    /// What the thread left behind as it went on in this file, which begins
+    /// with `line` and builds on `parts`: of the conversation as each of its
+    /// earlier files has it, the first message that is not in this one. The
+    /// chat is as far as one of them, and the part this one builds on can be
+    /// another thread's, which this one was forked from.
+    fn left_behind(&self, line: &[u8], parts: &[Part]) -> Vec<TakenBack> {
+        let kept = parts.iter().flat_map(|part| {
+            let sent = part.file.sent.iter();
+            sent.take_while(|sent| sent.from <= part.kept)
+        });
+        let kept: HashSet<&str> = kept.map(|sent| sent.back.uuid.as_str()).collect();
+        let mut left: Vec<TakenBack> = Vec::new();
+        let mut known = Outlines::default();
+        for path in rollouts_of_thread(&self.thread) {
+            let mut is_this = false;
+            let read = for_each_line(&path, 0, u64::MAX, |first, _| {
+                is_this = first.trim_ascii_end() == line.trim_ascii_end();
+                false
+            });
+            if is_this {
+                break;
+            }
+            let Some(before) = read.ok().and_then(|_| Outline::read(&path)) else {
+                continue;
+            };
+            let first = known.first(Rc::new(before), |uuid| !kept.contains(uuid));
+            left.extend(first.filter(|first| !left.contains(first)));
         }
-        let (file, base) = look_over(&path).ok()?;
-        let parts = base.map(|base| file.parts(base)).unwrap_or_default();
-        let mut sent = parts
-            .iter()
-            .flat_map(|part| {
-                part.file
-                    .sent
-                    .iter()
-                    .take_while(|sent| sent.from <= part.kept)
-            })
-            .chain(&file.sent);
-        sent.next().map(|sent| sent.back.clone())
+        left
     }
 
     /// The rollouts this one builds on, the oldest first.
     fn parts(&self, base: Base) -> Vec<Part> {
         let mut parts: Vec<Part> = Vec::new();
-        let mut next = Some((base, self.thread.clone()));
-        while let Some((base, thread)) = next.take() {
+        let mut next = Some(base);
+        while let Some(base) = next.take() {
             let path = rollout_by_id(&base.thread_id);
             let Some(path) = path.filter(|path| parts.iter().all(|part| part.path != *path)) else {
                 tracing::warn!(rollout = %base.thread_id, "the start of a Codex conversation is not there");
@@ -461,12 +482,12 @@ impl CodexFile {
                     break;
                 }
             };
-            next = before.map(|before| (before, file.thread.clone()));
+            next = before;
             parts.push(Part {
                 path,
-                went_back: file.thread == thread,
                 file,
                 kept: base.end_byte_offset,
+                at: 0,
             });
         }
         parts.reverse();
@@ -474,24 +495,71 @@ impl CodexFile {
     }
 }
 
-impl Part {
-    /// The first message of what the thread went back to before.
-    fn back(&self) -> Option<TakenBack> {
-        let mut sent = self.file.sent.iter().filter(|_| self.went_back);
-        let first = sent.find(|sent| sent.from > self.kept);
-        first.map(|sent| sent.back.clone())
-    }
+/// What a rollout has of the user's, and builds on.
+struct Outline {
+    sent: Vec<Sent>,
+    base: Option<Base>,
+}
 
-    fn items(&mut self) -> Vec<ConversationItem> {
-        let mut items = Vec::new();
-        let read = for_each_line(&self.path, 0, self.kept, |line, end| {
-            items.extend(self.file.read(line, end).items);
-            true
-        });
-        if let Err(err) = read {
-            tracing::warn!(?err, path = %self.path.display(), "the start of a Codex conversation could not be read");
+impl Outline {
+    fn read(path: &Path) -> Option<Self> {
+        let (file, base) = look_over(path).ok()?;
+        Some(Self {
+            sent: file.sent,
+            base,
+        })
+    }
+}
+
+/// The ones read so far, by the ids they are named by.
+#[derive(Default)]
+struct Outlines(HashMap<String, Option<Rc<Outline>>>);
+
+impl Outlines {
+    /// The first message, of the conversation that ends with `last`, that
+    /// `is_it`.
+    fn first(&mut self, last: Rc<Outline>, is_it: impl Fn(&str) -> bool) -> Option<TakenBack> {
+        let (mut first, mut named) = (None, HashSet::new());
+        let (mut next, mut kept) = (Some(last), u64::MAX);
+        while let Some(part) = next.take() {
+            let mut sent = part.sent.iter().take_while(|sent| sent.from <= kept);
+            first = sent
+                .find(|sent| is_it(&sent.back.uuid))
+                .map(|sent| sent.back.clone())
+                .or(first);
+            let Some(base) = part
+                .base
+                .as_ref()
+                .filter(|base| named.insert(base.thread_id.clone()))
+            else {
+                break;
+            };
+            kept = base.end_byte_offset;
+            let known = self.0.entry(base.thread_id.clone());
+            let read = || Some(Rc::new(Outline::read(&rollout_by_id(&base.thread_id)?)?));
+            next = known.or_insert_with(read).clone();
         }
-        items
+        first
+    }
+}
+
+/// What is said in it, a part at a time.
+impl Iterator for Part {
+    type Item = Vec<ConversationItem>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (from, mut items) = (self.at, Vec::new());
+        let read = for_each_line(&self.path, from, self.kept, |line, end| {
+            items.extend(self.file.read(line, end).items);
+            items.len() < PART_ITEMS && end < from + PART_BYTES
+        });
+        match read {
+            Ok(end) => self.at = end,
+            Err(err) => {
+                tracing::warn!(?err, path = %self.path.display(), "the start of a Codex conversation could not be read");
+            }
+        }
+        (self.at > from).then_some(items)
     }
 }
 
@@ -524,18 +592,16 @@ impl FileReader for CodexFile {
             took_back: step.back.into_iter().collect(),
             ..Record::default()
         };
-        let gone = |(from, to): &(u64, u64)| (*from..*to).contains(&end);
-        let Some(says) = step.says.filter(|_| !self.gone.iter().any(gone)) else {
+        let gone = self.gone.partition_point(|(from, _)| *from <= end);
+        let gone = self.gone[..gone].last().is_some_and(|(_, to)| end < *to);
+        let Some(says) = step.says.filter(|_| !gone) else {
             return record;
         };
         if let Says::Began(base) = says {
-            let Some(base) = base else {
-                record.took_back.extend(self.began_again(line));
-                return record;
-            };
-            for mut part in self.parts(base) {
-                record.took_back.extend(part.back());
-                record.items.extend(part.items());
+            let parts = base.map(|base| self.parts(base)).unwrap_or_default();
+            record.took_back = self.left_behind(line, &parts);
+            if !parts.is_empty() {
+                record.rest = Some(Box::new(parts.into_iter().flatten()));
             }
             return record;
         }
@@ -633,8 +699,8 @@ pub fn codex_turns(path: &Path) -> std::io::Result<CodexTurns> {
     parts.push(Part {
         path: path.to_owned(),
         kept: file.seen,
+        at: 0,
         file,
-        went_back: false,
     });
     let mut found = CodexTurns::default();
     for part in parts {
@@ -757,13 +823,16 @@ fn around_plan(text: &str) -> Option<String> {
     Some(format!("{before}{after}"))
 }
 
-/// A user-role item Codex wrote itself (the folder, the date, AGENTS.md): sent
-/// to the model with the prompt, never typed by anyone.
+/// A user-role item Codex wrote itself (the folder, the date, AGENTS.md, a
+/// skill, a subagent's end): sent to the model, never typed by anyone.
 pub fn injected_context(text: &str) -> bool {
     [
         "<environment_context",
         "<user_instructions",
         "# AGENTS.md instructions for",
+        "<turn_aborted>",
+        "<skill>",
+        "<subagent_notification>",
     ]
     .iter()
     .any(|start| text.trim_start().starts_with(start))

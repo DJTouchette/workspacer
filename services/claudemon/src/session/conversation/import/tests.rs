@@ -996,6 +996,37 @@ fn an_import_in_parts_places_decisions_as_if_it_held_every_item() {
     assert_eq!(names(&conv.whole_chat("s").unwrap().unwrap().items), want);
 }
 
+/// As when it needs more memory than there is.
+#[test]
+fn a_file_that_ends_the_engine_again_and_again_is_left_out() {
+    let transcript = Transcript::conversation();
+    let path = file();
+    // An engine that is killed leaves it noted that it was reading.
+    let killed = |far: u64| {
+        let conv = engine(&path);
+        let times = conv.hold_writer().begin_reading("s", far).unwrap();
+        drop(conv);
+        times
+    };
+    killed(0);
+    assert_eq!(killed(0), 1);
+    // That one got further than those before.
+    assert_eq!(killed(10), 0);
+    assert_eq!(killed(10), 1);
+    let conv = engine(&path);
+    for _ in 0..2 {
+        let why = transcript.import_with(&conv, "s", &History::default());
+        let why = why.unwrap_err().to_string();
+        assert!(why.starts_with("Workspacer stopped 2 times"), "{why}");
+        assert!(said(&conv, "s").is_empty());
+    }
+    // By hand it is tried again, and what ends well is no longer noted.
+    conv.clear_import_notes();
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), CONVERSATION);
+    assert_eq!(conv.hold_writer().begin_reading("s", 0).unwrap(), 0);
+}
+
 /// A queued message that also has a row of its own, many parts later.
 #[test]
 fn a_repeat_far_apart_in_a_long_transcript_is_left_out() {
@@ -1014,6 +1045,34 @@ fn a_repeat_far_apart_in_a_long_transcript_is_left_out() {
         .filter(|s| s.starts_with('>'))
         .collect();
     assert_eq!(users, ["> run the tests", "> also fix the docs"]);
+}
+
+/// Codex before it wrote events.
+#[test]
+fn what_codex_told_the_model_is_not_the_users_message() {
+    let says = |text: &str| {
+        let content = json!([{"type": "input_text", "text": text}]);
+        let payload = json!({"type": "message", "role": "user", "content": content});
+        json!({"type": "response_item", "payload": payload})
+    };
+    let rows = [
+        json!({"type": "session_meta", "payload": {"id": "t", "cwd": "/w"}}),
+        says("<environment_context>\n<cwd>/w</cwd>"),
+        says("one"),
+        says("<turn_aborted>\nThe user interrupted the previous turn"),
+        says("<skill>\n<name>tidy</name>"),
+        says("<subagent_notification>\n{}"),
+        says("two"),
+    ];
+    let dir = Scratch::new();
+    let path = dir.0.join("rollout-1-t.jsonl");
+    let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    std::fs::write(&path, rows).unwrap();
+    let conv = chat();
+    let reader = || Box::new(super::super::CodexFile::new(false)) as Box<dyn FileReader>;
+    let done = conv.import_chat("s", "codex", &path, reader, &History::default());
+    done.unwrap();
+    assert_eq!(said(&conv, "s"), ["> one", "> two"]);
 }
 
 /// Codex 0.80 wrote neither ids nor turns, and a message before its event.

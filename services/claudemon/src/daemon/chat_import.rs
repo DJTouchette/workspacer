@@ -37,6 +37,12 @@ const AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 /// The least it rests between two sessions, and between two pages of History.
 const REST: Duration = Duration::from_millis(5);
 const PAGE: usize = 200;
+/// How long a reader waits for what a terminal session wrote, one that runs or
+/// one that ended: all of a long transcript may be new.
+const NEW_ROWS: Duration = Duration::from_secs(2);
+const LAST_ROWS: Duration = Duration::from_secs(5);
+/// Why a session whose file was read has no chat.
+const EMPTY: &str = "its transcript has nothing of a conversation";
 
 /// A session's files, as far as they are still there.
 struct Files {
@@ -44,9 +50,13 @@ struct Files {
     cwd: Option<String>,
     provider: Provider,
     main: Option<PathBuf>,
+    /// Those before that one, oldest first.
+    earlier: Vec<PathBuf>,
     /// Something was said in it.
     used: bool,
-    _unpacks: Option<Unpacking>,
+    unpacks: Option<Unpacking>,
+    /// Why there is no `main`, if there is one that cannot be unpacked.
+    problem: Option<String>,
 }
 
 /// Bring the chat of `id` up to its provider's file, with those of its
@@ -89,7 +99,21 @@ async fn bring_up_or_hold(
     state: Option<SessionState>,
     hold: bool,
 ) -> Result<(), String> {
-    if conv.is_driven(id) || conv.is_deleting(id) {
+    if conv.is_deleting(id) {
+        return Ok(());
+    }
+    // A terminal's chat is read from its transcript a moment after that is
+    // written. While the agent is at work there is always more to come.
+    let mode = state.as_ref().map(|state| state.mode);
+    let wait = match mode {
+        Some(SessionMode::Responding) => Duration::ZERO,
+        Some(SessionMode::Stopped) => LAST_ROWS,
+        _ => NEW_ROWS,
+    };
+    if conv.is_driven(id) && !wait.is_zero() {
+        conv.until_read(id, wait).await;
+    }
+    if conv.is_driven(id) {
         return Ok(());
     }
     // Nothing more to look up for the usual one: a file that did not grow.
@@ -116,7 +140,12 @@ async fn bring_up_or_hold(
     let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
         return Ok(());
     };
-    import(conv, db, id, files, (false, hold)).await
+    import(conv, db, id, files, (false, hold)).await?;
+    // Who reads it along may have opened it meanwhile.
+    if conv.is_driven(id) && !wait.is_zero() {
+        conv.until_read(id, wait).await;
+    }
+    Ok(())
 }
 
 async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
@@ -131,7 +160,11 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
 /// that has it all lost nothing when they were compressed.
 fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
     let is_whole = conv.has_saved(id) && !conv.is_part(id);
-    (!is_whole).then(|| db.transcript_copies_dir().join("unpacked"))
+    (!is_whole).then(|| unpacked_dir(db))
+}
+
+fn unpacked_dir(db: &Db) -> PathBuf {
+    db.transcript_copies_dir().join("unpacked")
 }
 
 /// `None` for a session whose chat is not read from a file.
@@ -145,10 +178,7 @@ async fn files_of(
     let used = state
         .as_ref()
         .is_some_and(|state| state.user_prompts > 0 || state.tool_calls > 0)
-        || row.as_ref().is_some_and(|row| {
-            let told = row.first_prompt.is_some() || row.title.is_some() || row.copy.is_some();
-            told || row.user_prompts > 0 || row.tool_calls > 0
-        });
+        || row.as_ref().is_some_and(HistoryRow::was_used);
     let mut probe = match (state, &row) {
         (Some(state), _) => state,
         (None, Some(row)) => {
@@ -157,6 +187,7 @@ async fn files_of(
             probe.provider = Provider::from(row.provider());
             probe.transport = Transport::from(row.transport());
             probe.config_root = row.config_root.clone();
+            probe.earlier_transcripts = row.earlier_transcripts.clone();
             probe.mode = SessionMode::Stopped;
             probe
         }
@@ -171,6 +202,7 @@ async fn files_of(
         row.as_ref()
             .and_then(|row| Some(row.copy.as_ref()?.original.clone())),
     ];
+    let was_at = recorded.iter().flatten().next().map(PathBuf::from);
     let mut main = None;
     for path in recorded.into_iter().flatten() {
         probe.transcript_path = Some(path);
@@ -181,12 +213,22 @@ async fn files_of(
             }
         }
     }
-    if main.is_none() {
+    let mut earlier = Vec::new();
+    for path in std::mem::take(&mut probe.earlier_transcripts) {
+        let path = PathBuf::from(path);
+        if crate::session::transcript::path_is_allowed(&path) && is_file(&path).await {
+            earlier.push(path);
+        }
+    }
+    if main.is_none() && earlier.is_empty() {
         // Not recorded, or moved: with its folder, or to another account's.
         probe.transcript_path = None;
         main = adapter.find_transcript(&probe, everywhere).await;
     }
+    let mut problem = None;
     if main.is_none() {
+        let unpacks = unpacks.as_ref();
+        problem = unpacks.and_then(|unpacks| unpacks.problem(id, was_at.as_deref()));
         let copy = row.and_then(|row| Some(PathBuf::from(row.copy?.copy)));
         main = match copy {
             Some(copy) if is_file(&copy).await => Some(copy),
@@ -197,9 +239,11 @@ async fn files_of(
         adapter,
         cwd: probe.cwd,
         provider: probe.provider,
-        main,
+        main: main.or_else(|| earlier.pop()),
+        earlier,
         used,
-        _unpacks: unpacks,
+        unpacks,
+        problem,
     })
 }
 
@@ -217,14 +261,23 @@ async fn import(
     (slowly, hold): (bool, bool),
 ) -> Result<(), String> {
     let Some(main) = files.main else {
+        if let Some(why) = files.problem {
+            note(conv, id, Some(ImportNote::Failed(why.clone()))).await;
+            return Err(why);
+        }
         if (!conv.has_saved(id) || conv.is_part(id)) && files.used {
             note(conv, id, Some(ImportNote::Gone)).await;
         }
         return Ok(());
     };
-    let children = files.adapter.child_chat_files(&main).await;
+    let mut children = files.adapter.child_chat_files(&main).await;
+    for path in &files.earlier {
+        children.extend(files.adapter.child_chat_files(path).await);
+    }
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
+    let _unpacks = files.unpacks;
+    let mut earlier = files.earlier;
     let result = tokio::task::spawn_blocking(move || {
         let history = History {
             preambles: db.launch_preambles(&key),
@@ -234,7 +287,17 @@ async fn import(
             hold,
         };
         let reader = || adapter.chat_file(false).expect("asked above");
-        let done = owner.import_chat(&key, provider.as_str(), &main, reader, &history)?;
+        let read = |path: &Path| owner.import_chat(&key, provider.as_str(), path, reader, &history);
+        // What the chat lacks of the ones before comes first.
+        if !earlier.is_empty() && !owner.is_up_to(&key, &main).unwrap_or(false) {
+            earlier.push(main.clone());
+            let from = owner.behind_from(&key, &earlier);
+            earlier.pop();
+            for path in earlier.iter().skip(from) {
+                read(path)?;
+            }
+        }
+        let done = read(&main)?;
         owner.note_read(&key, &main);
         import_children(&owner, adapter, &key, cwd, children, slowly);
         anyhow::Ok(done)
@@ -246,7 +309,8 @@ async fn import(
     match result {
         Ok(Imported::Not) => Ok(()),
         Ok(Imported::Whole) => {
-            note(conv, id, None).await;
+            let is_empty = !conv.has_saved(id) && !conv.has_conversation(id);
+            note(conv, id, is_empty.then_some(ImportNote::Empty)).await;
             Ok(())
         }
         Err(why) => {
@@ -348,6 +412,8 @@ pub(crate) async fn bring_up_child(
 
 /// Import all of History now, and again from time to time.
 pub(crate) fn spawn(store: SessionStore, conv: ConversationStore, db: Db) {
+    // An engine that was killed left what it had unpacked.
+    let _ = std::fs::remove_dir_all(unpacked_dir(&db));
     tokio::spawn(async move {
         let _ = tokio::time::timeout(START_AFTER, conv.import_asked()).await;
         loop {
@@ -435,9 +501,10 @@ const NAMED: usize = 5;
 
 /// How the import stands, over the sessions of History that have a file.
 pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &Db) -> Value {
+    let owner = conv;
     let (store, conv, db) = (store.clone(), conv.clone(), db.clone());
     let counted = tokio::task::spawn_blocking(move || {
-        let (mut saved, mut waiting) = (0, 0);
+        let (mut saved, mut waiting, mut unknown) = (0, 0, Vec::new());
         let (mut gone, mut failed) = (Vec::new(), Vec::new());
         let mut before = None;
         loop {
@@ -451,26 +518,26 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                     continue;
                 }
                 let note = conv.import_note(&row.id);
-                let has_words =
-                    row.user_prompts > 0 || row.tool_calls > 0 || row.first_prompt.is_some();
-                let title = row.title.or(row.first_prompt).unwrap_or(row.name);
+                let is_saved = conv.has_saved(&row.id);
+                let was_used = row.was_used();
+                // Only a file says so of an old session that nobody counted for.
+                let maybe = (!was_used && note.is_none()).then(|| row.clone());
+                let title = row.title.or(row.first_prompt);
+                let title = title.unwrap_or_else(|| day_of(&row.name, row.created_at));
                 match note {
-                    Some(ImportNote::Failed(why)) => failed.push(json!({
-                        "session_id": row.id,
-                        "title": title,
-                        "why": why,
-                    })),
-                    _ if conv.has_saved(&row.id) => saved += 1,
-                    Some(ImportNote::Gone) => gone.push(title),
                     // One nothing was said in has no chat to wait for.
-                    None if has_words => {
-                        waiting += u64::from(
-                            store
-                                .get(&row.id)
-                                .is_none_or(|state| state.mode == SessionMode::Stopped),
-                        );
+                    Some(ImportNote::Empty) if !was_used && !is_saved => {}
+                    Some(ImportNote::Failed(why)) => failed.push((row.id, title, why)),
+                    _ if is_saved => saved += 1,
+                    Some(ImportNote::Empty) => failed.push((row.id, title, EMPTY.to_owned())),
+                    Some(ImportNote::Gone) => gone.push(title),
+                    _ => {
+                        let state = store.get(&row.id);
+                        if state.is_none_or(|state| state.mode == SessionMode::Stopped) {
+                            waiting += u64::from(was_used);
+                            unknown.extend(maybe);
+                        }
                     }
-                    None => {}
                 }
             }
             before = next;
@@ -478,20 +545,38 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                 break;
             }
         }
-        anyhow::Ok(json!({
-            "running": conv.importing_all(),
-            "saved": saved,
-            "gone": gone.len(),
-            "gone_titles": &gone[..gone.len().min(NAMED)],
-            "waiting": waiting,
-            "failed": failed,
-            "problem": conv.chats_problem(),
-        }))
+        anyhow::Ok((saved, waiting, unknown, gone, failed))
     });
-    match counted.await {
-        Ok(Ok(status)) => status,
-        Ok(Err(err)) => json!({ "problem": format!("{err:#}") }),
-        Err(err) => json!({ "problem": err.to_string() }),
+    let (saved, mut waiting, unknown, gone, failed) = match counted.await {
+        Ok(Ok(counted)) => counted,
+        Ok(Err(err)) => return json!({ "problem": format!("{err:#}") }),
+        Err(err) => return json!({ "problem": err.to_string() }),
+    };
+    for row in unknown {
+        let id = row.id.clone();
+        let files = files_of(&id, None, Some(row), false, None).await;
+        waiting += u64::from(files.is_some_and(|files| files.main.is_some()));
+    }
+    let failed = failed
+        .into_iter()
+        .map(|(id, title, why)| json!({ "session_id": id, "title": title, "why": why }));
+    json!({
+        "running": owner.importing_all(),
+        "saved": saved,
+        "gone": gone.len(),
+        "gone_titles": &gone[..gone.len().min(NAMED)],
+        "waiting": waiting,
+        "failed": failed.collect::<Vec<_>>(),
+        "problem": owner.chats_problem(),
+    })
+}
+
+/// What a session is called that nothing else tells apart from its project's
+/// others.
+fn day_of(name: &str, unix: i64) -> String {
+    match time::OffsetDateTime::from_unix_timestamp(unix) {
+        Ok(at) if unix > 0 => format!("{name} of {}", at.date()),
+        _ => name.to_owned(),
     }
 }
 

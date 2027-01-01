@@ -1,5 +1,5 @@
 pub mod api;
-mod chat_import;
+pub(crate) mod chat_import;
 mod codex_extras_api;
 pub mod embedded;
 pub mod heartbeat;
