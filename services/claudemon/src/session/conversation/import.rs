@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use dashmap::{DashMap, Entry};
 
+use super::claude_file::still_there;
 use super::decisions::time_of;
 use super::doubles::{self, Replayed};
 use super::file::{for_each_line, record_id, FileReader, Gain, Held, Joining, Place};
@@ -47,6 +48,9 @@ pub struct History {
     /// Where the session ran.
     pub cwd: Option<String>,
     pub decisions: Vec<Decision>,
+    /// The transcripts of a Claude session, if there are several: what was
+    /// taken back in one stays as long as another has it.
+    pub files: Vec<std::path::PathBuf>,
     /// Another file of the same conversation is read after this one.
     pub more: bool,
     /// Nobody waits: rest as long as it works.
@@ -604,6 +608,12 @@ impl ConversationStore {
         if let Some(saver) = self.saver() {
             let known = saver.db.sources(session_id, agent_id).unwrap_or_default();
             held.know(known);
+            for (source, body) in saver.db.turns(session_id, agent_id).unwrap_or_default() {
+                match body.map(|body| super::stored::decode("assistant_text", &body)) {
+                    None => held.follow_message(source),
+                    Some(said) => said.iter().for_each(|item| held.follow(item)),
+                }
+            }
             let sent = saver.db.sent_messages(session_id, agent_id, looked_for);
             for body in sent.unwrap_or_default() {
                 if let Ok(item) = super::stored::decode("user_message", &body) {
@@ -619,6 +629,7 @@ impl ConversationStore {
                 .for_each(|item| held.sent(item));
             let there = log.item_ids.partition_point(|id| *id <= in_store);
             held.know(log.items[there..].iter().filter_map(source_of));
+            log.items[there..].iter().for_each(|item| held.follow(item));
             let recent = log.items.len().saturating_sub(super::file::LAST_WORDS);
             held.hear(&log.items[recent..]);
         }
@@ -645,13 +656,26 @@ impl ConversationStore {
                 .is_some_and(|(place, _)| gain.ends.is_some() && gain.ends == place.tip)
         };
         let (over, mut at) = (gains.iter().rposition(ends), None);
+        let mut amended = false;
         for (nth, gain) in gains.into_iter().enumerate() {
             if !gain.took_back.is_empty() {
                 self.add(key, std::mem::take(&mut new), history, fresh);
+                amended = true;
             }
             // One that shows nothing itself is not in the chat.
-            gain.took_back.iter().any(|back| self.go_back(key, back));
-            new.extend(gain.items);
+            if !gain.took_back.is_empty() {
+                let there = still_there(&history.files);
+                for back in &gain.took_back {
+                    self.go_back(key, back, &there);
+                }
+            }
+            for item in gain.items {
+                if !gain.in_order && self.answer(key, &item, &mut new) {
+                    amended = true;
+                } else {
+                    new.push(item);
+                }
+            }
             if over == Some(nth) {
                 self.add(key, std::mem::take(&mut new), history, fresh);
                 at = self.last_item(key);
@@ -666,6 +690,9 @@ impl ConversationStore {
             place.all_found(self.seq(key));
         }
         let known = self.saved_place(key).unwrap_or_default();
+        if amended && !all {
+            place.sent = known.sent;
+        }
         place.at = match at {
             None if place.tip == known.tip => known.at,
             at => at,
@@ -742,49 +769,6 @@ impl ConversationStore {
         if !self.is_importing(&delta.session_id) {
             let _ = self.tx.send(delta);
         }
-    }
-
-    /// The user went back to before the message `back`. Whether the chat
-    /// had it.
-    pub(super) fn go_back(&self, key: &str, back: &super::TakenBack) -> bool {
-        let is_it = |item: &ConversationItem| match item {
-            ConversationItem::UserMessage {
-                uuid, receipt_uuid, ..
-            } => uuid.as_ref().or(receipt_uuid.as_ref()) == Some(&back.uuid),
-            ConversationItem::SlashCommand { timestamp, .. } => {
-                timestamp.is_some() && *timestamp == back.at
-            }
-            _ => false,
-        };
-        let delta = {
-            let Some(mut log) = self.logs.get_mut(key) else {
-                return false;
-            };
-            let mut kept = log.items.iter().position(is_it);
-            if kept.is_none() {
-                let (session_id, agent_id) = owner(key);
-                let id = self.saver().and_then(|saver| {
-                    let source = format!("u:{}", back.uuid);
-                    let command = ("slash_command", back.at.as_deref());
-                    let found = saver.db.find(session_id, agent_id, &source, command);
-                    found.ok().flatten()
-                });
-                let first = log.item_ids.first().copied();
-                let (Some(id), Some(saved)) = (id, &mut log.saved) else {
-                    return false;
-                };
-                // One the log would have is gone from it, and soon from the store.
-                if first.map_or(saved.older.is_none(), |first| id >= first) {
-                    return false;
-                }
-                saved.cut_from(id);
-                saved.older = saved.older.filter(|older| *older < id);
-                kept = Some(0);
-            }
-            self.keep_first(key, &mut log, kept.unwrap_or(0))
-        };
-        self.broadcast(delta);
-        true
     }
 
     /// Those of the `known` decisions that the chat lacks. See

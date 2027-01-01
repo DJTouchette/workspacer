@@ -110,9 +110,9 @@ enum Entry {
 
 /// What the chat has behind its place, and how its log stood when that was
 /// looked up.
-struct Since {
-    items: Vec<ConversationItem>,
-    ids: Vec<u64>,
+pub(super) struct Since {
+    pub(super) items: Vec<ConversationItem>,
+    pub(super) ids: Vec<u64>,
     seq: u64,
     epoch: LogEpoch,
 }
@@ -226,6 +226,7 @@ impl ConversationStore {
                     gains.push(Gain {
                         items: turn.items.into_iter().map(|(item, _)| item).collect(),
                         ends: turn.over,
+                        in_order: true,
                         ..Gain::default()
                     });
                 }
@@ -276,7 +277,7 @@ impl ConversationStore {
     }
 
     /// The items of the chat `key` behind `from` (blocking).
-    fn since(&self, key: &str, from: u64) -> std::io::Result<Since> {
+    pub(super) fn since(&self, key: &str, from: u64) -> std::io::Result<Since> {
         loop {
             let (mut since, first, older) = {
                 let Some(log) = self.logs.get(key) else {
@@ -349,18 +350,28 @@ impl ConversationStore {
             }
         });
         let mut items: Vec<_> = items.collect();
-        let mut later = items.split_off(items.len().min(over.saturating_sub(same)));
+        let were = entries[same..].iter().map(|entry| match entry {
+            Entry::Held(at) => since.ids[*at],
+            Entry::New(_) => 0,
+        });
+        let mut were: Vec<_> = were.collect();
+        let ends = items.len().min(over.saturating_sub(same));
+        let (mut later, mut were_later) = (items.split_off(ends), were.split_off(ends));
         if entries[same..]
             .iter()
             .any(|entry| matches!(entry, Entry::New(_)))
         {
             let mut missing = self.missing_decisions(key, &history.decisions, false);
-            super::decisions::place(&mut items, &missing);
+            for at in super::decisions::place(&mut items, &missing) {
+                were.insert(at, 0);
+            }
             missing.retain(|decision| {
                 let is_it = |item: &ConversationItem| matches!(item, ConversationItem::Decision(held) if held.same_as(decision));
                 !items.iter().any(is_it)
             });
-            super::decisions::place(&mut later, &missing);
+            for at in super::decisions::place(&mut later, &missing) {
+                were_later.insert(at, 0);
+            }
         }
         let over = match over {
             0 => None,
@@ -368,9 +379,11 @@ impl ConversationStore {
             _ => Some(since.seq + items.len() as u64),
         };
         items.append(&mut later);
+        were.append(&mut were_later);
         Changes {
             from: since.ids.get(same).copied(),
             items,
+            were,
             as_was,
             over,
             writing,
@@ -379,13 +392,15 @@ impl ConversationStore {
 
     /// Make `changes` in the chat `key`, which then has its files up to
     /// `place`: all of it or none, and that if the log went on since.
-    fn change(&self, key: &str, since: &Since, changes: Changes, place: &Place) -> bool {
+    pub(super) fn change(&self, key: &str, since: &Since, changes: Changes, place: &Place) -> bool {
         let Changes {
             from,
             items,
+            were,
             as_was,
             ..
         } = changes;
+        let mut place = place.clone();
         let delta = {
             let Some(mut log) = self.logs.get_mut(key) else {
                 return true;
@@ -396,6 +411,16 @@ impl ConversationStore {
             let sealed = log.sealed;
             if let Some(from) = from {
                 if let Some(saved) = log.saved.as_mut() {
+                    // Up to where an earlier life got, and was looked at.
+                    let now = |id: u64| match were.iter().rposition(|was| (1..=id).contains(was)) {
+                        Some(at) => since.seq + 1 + at as u64,
+                        None => id,
+                    };
+                    saved.life_from = now(saved.life_from);
+                    if let Some(cursor) = &mut saved.cursor {
+                        cursor.from = now(cursor.from);
+                    }
+                    place.sent = place.sent.map(now);
                     saved.cut_from(from);
                     saved.older = saved.older.filter(|older| *older < from);
                 }
@@ -404,8 +429,8 @@ impl ConversationStore {
             }
             if let Some(saved) = &mut log.saved {
                 let cursor = saved.cursor.get_or_insert_default();
-                if cursor.files != *place {
-                    cursor.files = place.clone();
+                if cursor.files != place {
+                    cursor.files = place;
                     saved.cursor_saved = false;
                 }
             }
@@ -445,17 +470,19 @@ impl Since {
 }
 
 /// What to change in a chat.
-struct Changes {
+pub(super) struct Changes {
     /// From this item of it on...
-    from: Option<u64>,
+    pub(super) from: Option<u64>,
     /// ...these are there instead, or come behind all.
-    items: Vec<ConversationItem>,
+    pub(super) items: Vec<ConversationItem>,
+    /// The ids these had so far, 0 for a new one: others go on meaning them.
+    pub(super) were: Vec<u64>,
     /// Its last item is the last one still.
-    as_was: bool,
+    pub(super) as_was: bool,
     /// The last item then of the turns that are over, if it has a new one.
-    over: Option<u64>,
+    pub(super) over: Option<u64>,
     /// See [`Told::writing`].
-    writing: Option<String>,
+    pub(super) writing: Option<String>,
 }
 
 /// Where in `file` the last turn ends that `chat` has anything of. `None` where

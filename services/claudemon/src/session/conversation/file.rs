@@ -25,10 +25,12 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::codex_file::Conversation;
+use super::reactions::error_in;
 use super::stored::source_of;
 use super::{ConversationItem, ConversationStore};
 
@@ -89,6 +91,9 @@ pub struct TakenBack {
     pub uuid: String,
     /// When it was sent, if it may be a command: that has no id in the chat.
     pub at: Option<String>,
+    /// What goes with it: the [`record_id`]s of messages, and of the times of
+    /// commands. `None` for all there is after it.
+    pub with: Option<Arc<HashSet<u64>>>,
 }
 
 /// A record's id as it is stored in a chat's cursor (FNV-1a: it must not
@@ -258,12 +263,33 @@ pub(super) struct Held {
     /// Messages sent into a running turn that no file is known to have yet: a
     /// CLI may write them under a uuid of its own.
     steered: Vec<Steered>,
+    /// The errors in it, by the message they came after and what they say, and
+    /// how many there are. The provider's own id of one is not known live.
+    failed: HashMap<(u64, u64), u32>,
+    /// Its last message.
+    last: u64,
 }
 
 /// The ids of a message sent into a running turn, and of its text.
 struct Steered {
     source: u64,
     text: u64,
+    turn: u64,
+}
+
+/// What an error says, for telling whether it is this one. What the API said is
+/// not always told in the same words live.
+fn failure(text: &str) -> u64 {
+    if text.contains("API Error") {
+        return 0;
+    }
+    let said: Vec<&str> = text.split_whitespace().collect();
+    record_id(&said.join(" "))
+}
+
+/// The id of a message that turns are told apart by, from its `source`.
+fn turn(source: Option<&str>) -> u64 {
+    source.map_or(0, |id| record_id(id.strip_prefix("u:").unwrap_or(id)))
 }
 
 /// How many of a chat's last items [`Held::last_words`] are taken from.
@@ -289,6 +315,20 @@ impl Held {
         }
     }
 
+    /// Take in the next of the chat's items, for the errors in it.
+    pub(super) fn follow(&mut self, item: &ConversationItem) {
+        if matches!(item, ConversationItem::UserMessage { .. }) {
+            self.follow_message(source_of(item));
+        } else if let Some(text) = error_in(item) {
+            let failed = (self.last, failure(text));
+            *self.failed.entry(failed).or_default() += 1;
+        }
+    }
+
+    pub(super) fn follow_message(&mut self, source: Option<String>) {
+        self.last = turn(source.as_deref());
+    }
+
     /// Take in a message, if it was sent into a running turn.
     pub(super) fn sent(&mut self, item: &ConversationItem) {
         let ConversationItem::UserMessage {
@@ -303,6 +343,7 @@ impl Held {
         self.steered.push(Steered {
             source: record_id(&format!("u:{receipt}")),
             text: record_id(text.trim()),
+            turn: turn(Some(receipt)),
         });
     }
 }
@@ -446,6 +487,8 @@ enum Tip {
 pub(super) struct Joining {
     reader: Box<dyn FileReader>,
     held: Held,
+    /// The last message read, and the last command since.
+    turn: Vec<u64>,
     tip: Tip,
     /// Everything before this byte was read before.
     from: u64,
@@ -490,6 +533,8 @@ pub(super) struct Gain {
     pub(super) took_back: Vec<TakenBack>,
     /// The end of a turn it was ([`Place::at`]).
     pub(super) ends: Option<u64>,
+    /// Its items go where they come: the file's order is the chat's.
+    pub(super) in_order: bool,
 }
 
 impl Gain {
@@ -543,6 +588,7 @@ impl Joining {
         Ok(Self {
             reader,
             held,
+            turn: vec![0],
             tip,
             from,
             back,
@@ -576,9 +622,28 @@ impl Joining {
     /// The next line, ending at the byte `end`.
     pub(super) fn read(&mut self, line: &[u8], end: u64) -> Gain {
         let record = self.reader.read(line, end);
+        for item in &record.items {
+            match item {
+                ConversationItem::UserMessage { .. } => {
+                    self.turn = vec![turn(source_of(item).as_deref())];
+                }
+                // The chat may have it as a message.
+                ConversationItem::SlashCommand { .. } => {
+                    self.turn.truncate(1);
+                    self.turn.extend(record.id);
+                }
+                _ => {}
+            }
+        }
         if end <= self.from {
-            let back = self.back.contains(&end).then_some(record.items);
-            let items = back.into_iter().flatten();
+            let is_back = self.back.contains(&end);
+            if !is_back && !self.names_turns {
+                // What is in the chat for it is for no later one.
+                for text in record.items.iter().filter_map(error_in) {
+                    self.has_error(text);
+                }
+            }
+            let items = record.items.into_iter().filter(|_| is_back);
             let items: Vec<_> = items
                 .filter_map(|item| self.lacking(item, false, record.unnamed))
                 .collect();
@@ -610,6 +675,7 @@ impl Joining {
             items,
             took_back,
             ends: record.id.filter(|_| self.names_turns && !heard),
+            in_order: false,
         }
     }
 
@@ -730,7 +796,11 @@ impl Joining {
         unnamed: bool,
     ) -> Option<ConversationItem> {
         let Some(id) = source_of(&item) else {
-            return (!self.with_known).then_some(item);
+            let error = error_in(&item);
+            return match error.filter(|_| !unnamed && !self.names_turns) {
+                Some(text) => self.lacks_error(text, heard).then_some(item),
+                None => (!self.with_known).then_some(item),
+            };
         };
         let hashed = record_id(&id);
         let counted = is_counted(&item);
@@ -805,13 +875,34 @@ impl Joining {
         new.then_some(item)
     }
 
+    /// Whether the chat has one more such error in the turn that the file is at.
+    fn has_error(&mut self, text: &str) -> bool {
+        let says = failure(text);
+        let failed = &mut self.held.failed;
+        self.turn.iter().any(|turn| {
+            let times = failed.get_mut(&(*turn, says)).filter(|times| **times > 0);
+            times.map(|times| *times -= 1).is_some()
+        })
+    }
+
+    /// Whether the chat lacks an error, which the file has in the turn it is at.
+    fn lacks_error(&mut self, text: &str, heard: bool) -> bool {
+        let known = self.has_error(text);
+        // An older one that its driver did not tell has no place at the end.
+        let new = !known && (!heard || self.turn.contains(&self.held.last));
+        self.with_known = !new;
+        new
+    }
+
     /// Whether a message sent into a running turn is this one. It is told of
     /// once.
     fn steered(&mut self, is_it: impl Fn(&Steered) -> bool) -> bool {
         let Some(at) = self.held.steered.iter().position(is_it) else {
             return false;
         };
-        self.found.push(self.held.steered.remove(at).source);
+        let sent = self.held.steered.remove(at);
+        self.turn = vec![sent.turn];
+        self.found.push(sent.source);
         true
     }
 }

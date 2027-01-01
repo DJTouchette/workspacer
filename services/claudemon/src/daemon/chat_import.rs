@@ -25,7 +25,7 @@ use crate::providers::codex_rollout::Unpacking;
 use crate::session::conversation::{
     by_last_words, child_chat, ConversationStore, History, Imported, MISSING,
 };
-use crate::session::state::{Provider, Transport};
+use crate::session::state::{transcript_id, Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
 use crate::store::chats::ImportNote;
 use crate::store::history::HistoryRow;
@@ -226,11 +226,18 @@ async fn files_of(
     let adapter = adapter_for(&probe.provider, &probe.transport);
     adapter.chat_file(false)?;
     let unpacks = unpack_into.and_then(|dir| adapter.unpacks(&dir));
+    // An earlier engine may have copied another session's.
+    let copy = row.as_ref().and_then(|row| {
+        let copy = row.copy.as_ref()?;
+        let of = transcript_id(&copy.original)?;
+        let own = row.earlier_transcripts.iter().chain(&row.transcript_path);
+        let mut own = own.filter_map(|path| transcript_id(path)).chain([id]);
+        own.any(|own| own == of).then_some(copy)
+    });
     let recorded = [
         probe.transcript_path.take(),
         row.as_ref().and_then(|row| row.transcript_path.clone()),
-        row.as_ref()
-            .and_then(|row| Some(row.copy.as_ref()?.original.clone())),
+        copy.map(|copy| copy.original.clone()),
     ];
     let mut earlier = std::mem::take(&mut probe.earlier_transcripts);
     earlier.extend(row.iter().flat_map(|row| row.earlier_transcripts.clone()));
@@ -263,7 +270,7 @@ async fn files_of(
     if main.is_none() {
         let unpacks = unpacks.as_ref();
         problem = unpacks.and_then(|unpacks| unpacks.problem(id, was_at.as_deref()));
-        let copy = row.and_then(|row| Some(PathBuf::from(row.copy?.copy)));
+        let copy = copy.map(|copy| PathBuf::from(&copy.copy));
         main = match copy {
             Some(copy) if is_file(&copy).await => Some(copy),
             _ => None,
@@ -327,6 +334,7 @@ async fn import(
             slowly,
             hold,
             goes_on,
+            files: paths.clone(),
             more: true,
         };
         let reader = || adapter.chat_file(false).expect("asked above");

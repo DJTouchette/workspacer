@@ -462,6 +462,7 @@ impl CodexFile {
             back: TakenBack {
                 uuid: uuid.clone(),
                 at: None,
+                with: None,
             },
         });
         Says::Words(uuid, unnamed)

@@ -93,6 +93,16 @@ impl Transcript {
         );
     }
 
+    /// The API refused: what Claude writes then instead of a reply.
+    pub(in crate::session::conversation) fn fails(&mut self, uuid: &str, why: &str) {
+        self.row(
+            uuid,
+            json!({"type": "assistant", "isApiErrorMessage": true, "message":
+                {"id": format!("msg_{uuid}"), "role": "assistant", "model": "<synthetic>",
+                 "content": [{"type": "text", "text": why}]}}),
+        );
+    }
+
     fn calls(&mut self, id: &str) {
         let block = json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
         self.block(&format!("c-{id}"), block);
@@ -357,6 +367,200 @@ fn a_call_that_was_missed_beside_one_that_was_heard_gets_its_answer() {
     let mut has = said(&conv, "s");
     has.sort();
     assert_eq!(has, ["call t1", "call t2", "out of t1", "out of t2"]);
+}
+
+/// A driver is told of it apart from the record, and both can end in between.
+#[test]
+fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() {
+    let why = "API Error: 400 no";
+    let mut transcript = Transcript::new();
+    let mut whole = Vec::new();
+    for turn in 0..3 {
+        transcript.says(&format!("u{turn}"), "go on");
+        transcript.fails(&format!("a{turn}"), why);
+        whole.extend(["> go on".to_owned(), format!("⚠️ Error: {why}\n")]);
+    }
+    for (heard, told) in [
+        (false, ""),
+        (true, ""),
+        (true, "⚠️ Error: API Error: 400 no\n"),
+        (true, "⚠️ Error: API Error: 400 {\"message\": \"no\"}\n"),
+    ] {
+        let conv = chat();
+        open(&conv, "s");
+        let life = conv.from_source("s", "life");
+        for turn in 0..3 {
+            life.begin(Step::Said);
+            life.heard(&format!("u{turn}"));
+            let sent = ConversationItem::UserMessage {
+                text: "go on".into(),
+                uuid: Some(format!("u{turn}")),
+                receipt_uuid: None,
+                message_id: None,
+                timestamp: None,
+            };
+            life.push("s", vec![sent]);
+            let text = match turn {
+                2 => told,
+                _ => "⚠️ Error: API Error: 400 no\n",
+            };
+            if heard {
+                life.heard(&format!("a{turn}"));
+            }
+            if !text.is_empty() {
+                let text = text.into();
+                let (message_id, timestamp) = (None, None);
+                let error = ConversationItem::AssistantText {
+                    text,
+                    message_id,
+                    timestamp,
+                };
+                life.push("s", vec![error]);
+            }
+            life.end();
+        }
+        conv.end_saved("s");
+        transcript.import(&conv, "s");
+        let chat = said(&conv, "s");
+        assert_eq!(chat.len(), 6, "{heard} {told}: {chat:?}");
+        assert_eq!(chat[..5], whole[..5]);
+        assert!(told.is_empty() || chat[5] == told);
+        transcript.import(&conv, "s");
+        assert_eq!(said(&conv, "s"), chat);
+    }
+}
+
+/// Two background agents came back, and each time the API refused.
+#[test]
+fn a_second_error_in_a_turn_is_in_the_chat_wherever_the_engine_stopped() {
+    let why = "API Error: 400 no";
+    for rewound in [false, true] {
+        for reads in 0..8 {
+            let conv = chat();
+            let mut transcript = Transcript::new();
+            transcript.says("u0", "first");
+            if rewound {
+                let there = transcript.tip.clone();
+                transcript.says("u1", "no");
+                transcript.tip = there;
+            }
+            transcript.says("u2", "go on");
+            for nth in 0..3 {
+                transcript.fails(&format!("a{nth}"), why);
+                if reads & 1 << nth != 0 {
+                    transcript.import(&conv, "s");
+                }
+            }
+            transcript.import(&conv, "s");
+            let error = format!("⚠️ Error: {why}\n");
+            let whole = ["> first> go on", &error, &error, &error].concat();
+            assert_eq!(said(&conv, "s").concat(), whole, "{rewound} {reads}");
+        }
+    }
+}
+
+/// The results of calls that run side by side come as each is done.
+#[test]
+fn a_result_stands_where_it_came_whoever_reads_the_file_and_when() {
+    for reads in 0..32 {
+        let conv = chat();
+        let mut transcript = Transcript::new();
+        transcript.says("u", "both of you");
+        let steps: [&dyn Fn(&mut Transcript); 5] = [
+            &|it| it.calls("t1"),
+            &|it| it.replies("a", "between"),
+            &|it| it.calls("t2"),
+            &|it| it.answers("t2"),
+            &|it| it.answers("t1"),
+        ];
+        for (nth, step) in steps.iter().enumerate() {
+            step(&mut transcript);
+            if reads & 1 << nth != 0 {
+                transcript.import(&conv, "s");
+            }
+        }
+        transcript.says("end", "on");
+        transcript.import(&conv, "s");
+        let whole = ["> both of you", "call t1", "between", "call t2"];
+        let whole = [&whole[..], &["out of t2", "out of t1", "> on"]].concat();
+        assert_eq!(said(&conv, "s"), whole, "{reads}");
+    }
+}
+
+/// The CLI writes the results of calls that were cut off as it is resumed, and
+/// tells its driver of none.
+#[test]
+fn a_result_learned_late_goes_behind_its_call() {
+    // Answered before it was cut off, and how much was said since. A log does
+    // not hold the calls any more where that is a lot.
+    for (answered, turns) in [(&["t2"][..], 1), (&[], 3), (&["t1"], 300), (&[], 0)] {
+        let conv = chat();
+        open(&conv, "s");
+        let life = conv.from_source("s", "life");
+        let mut transcript = Transcript::new();
+        let hears = |rows: Vec<(String, ConversationItem)>| {
+            for (uuid, item) in rows {
+                life.begin(Step::Said);
+                life.heard(&uuid);
+                life.push("s", vec![item]);
+                life.end();
+            }
+        };
+        let said = |uuid: &str, text: &str| ConversationItem::UserMessage {
+            text: text.into(),
+            uuid: Some(uuid.into()),
+            receipt_uuid: None,
+            message_id: None,
+            timestamp: None,
+        };
+        let replied = |uuid: &str, text: &str| ConversationItem::AssistantText {
+            text: text.into(),
+            message_id: Some(format!("msg_{uuid}")),
+            timestamp: None,
+        };
+        let out = |id: &str| ConversationItem::ToolResult {
+            tool_use_id: id.into(),
+            content: format!("out of {id}"),
+            is_error: false,
+            timestamp: None,
+        };
+        transcript.says("u", "both of you");
+        hears(vec![("u".into(), said("u", "both of you"))]);
+        for id in ["t1", "t2"] {
+            transcript.calls(id);
+            hears(vec![(format!("c-{id}"), tool(id))]);
+        }
+        for id in answered {
+            transcript.answers(id);
+            hears(vec![(format!("r-{id}"), out(id))]);
+        }
+        for id in ["t1", "t2"].iter().filter(|id| !answered.contains(id)) {
+            transcript.answers(id);
+        }
+        for n in 0..turns {
+            let (u, a) = (format!("u{n}"), format!("a{n}"));
+            transcript.says(&u, "on");
+            transcript.replies(&a, &a);
+            hears(vec![
+                (u.clone(), said(&u, "on")),
+                (a.clone(), replied(&a, &a)),
+            ]);
+        }
+        conv.end_saved("s");
+        transcript.import(&conv, "s");
+        let whole = chat();
+        transcript.import(&whole, "s");
+        let whole = super::tests::said(&whole, "s");
+        assert_eq!(whole.len(), 5 + 2 * turns);
+        assert_eq!(
+            super::tests::said(&conv, "s"),
+            whole,
+            "{answered:?} {turns}"
+        );
+        transcript.says("end", "three");
+        transcript.import(&conv, "s");
+        assert_eq!(super::tests::said(&conv, "s").len(), whole.len() + 1);
+    }
 }
 
 #[test]

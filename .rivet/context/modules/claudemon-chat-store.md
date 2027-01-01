@@ -12,6 +12,7 @@ related_paths:
   - "services/claudemon/src/session/conversation/codex_file.rs"
   - "services/claudemon/src/session/conversation/follow.rs"
   - "services/claudemon/src/session/conversation/import.rs"
+  - "services/claudemon/src/session/conversation/amend.rs"
   - "services/claudemon/src/session/conversation/doubles.rs"
   - "services/claudemon/src/session/conversation/tail.rs"
   - "services/claudemon/src/daemon/chat_import.rs"
@@ -39,6 +40,7 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/turns.rs` | putting Codex's turns in order that a driver heard only a part of |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
 | `conversation/import.rs` | adding that to a chat nobody runs |
+| `conversation/amend.rs` | changes in the middle of a chat: a late result, a rewind |
 | `conversation/doubles.rs` | what an engine from before saved Claude and Codex chats added a second time |
 | `conversation/tail.rs`, `follow.rs` | adding it to one that runs: a Claude terminal's, and Codex's |
 | `daemon/chat_import.rs` | when: on demand, and all of History in the background |
@@ -233,10 +235,14 @@ transcript.
    the chat has: its later rows add only the rest.
 2. `Place::tip`: the last record a driver heard, or the one a fork was made at. All
    before it was heard, or is not to be shown.
-3. The ids. An item without one goes with the item before it.
+3. The ids. An item without one goes with the item before it. Only an error is known by the
+   message it came after and by being one of the API's, else by its text (`Held::failed`): a
+   driver hears of it apart from its record.
 
-What is new goes to the end. A Codex thread's own chat is not read this way, see "Turns heard
-in part" below; its subagents' are.
+What is new goes to the end, but a result that comes late in front of the next message of the
+user (`amend.rs`, which also takes back only what a rewind took back in its own file, and no
+file of the set still has). A Codex thread's own chat is not read this way, see "Turns heard in
+part" below; its subagents' are.
 
 A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
 new file (`/clear`, a resume with another id) goes on in the same chat: the hooks of a
@@ -250,11 +256,16 @@ The transcripts of a Claude session are a set: `transcript_path` is the current 
 `transcript_path` and keeps no list. Any of them may be missing, grow or come back (a
 `/resume` typed back, an earlier engine that goes on in the first file). `file::Place` keeps
 how far each was read, told apart by its content, and each is read to its end once, in the
-order of their last words (`by_last_words`). What is known of a file by its place is not
-added again, as an error has no id to be known by. The tail of a terminal looks at the others
+order of their last words (`by_last_words`). The tail of a terminal looks at the others
 whenever their length changed (`Tail::past`). `tail/walk_tests.rs` walks through all of this
 at random. Subagents' files are beside each of them (`claude_subagents::artifacts`), and the
 usage is one fold over all, as `/branch` copies messages with their ids.
+
+An earlier engine gave what a `/clear` began to the terminal of the folder that was started
+last, and made sessions of later ones. `store::mixed_up` looks at such rows at each start. One
+that is in another session's transcript, or in one that its hooks do not show to be its own, is
+taken back to the last that is known to be; any other is listed with the session's first. What
+else such a session went through is not looked for.
 
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the
@@ -435,7 +446,11 @@ What is not covered:
   a conversation that was gone back to stands in one piece.
 - Which transcripts a Claude session went through is known only for a `/clear` that an engine
   with `earlier_transcripts` heard. The files themselves do not name the one before them, so
-  an older session still has what its row names, and a resume goes on from its own id.
+  an older session has its first one and what its row names, and the chat does not say what it
+  lacks. A terminal that runs through the update in a conversation that is a session of its own
+  goes on in that session's chat until it is resumed.
+- An error that the chat lacks for an earlier turn than its last one stays out of it where the
+  driver had heard the record.
 - A message sent into a running turn less than half a second before the engine is killed can
   stand at the end of that turn, after ones sent later:
   until then only Codex has it. Calls that run side by side stand in the order they ended.

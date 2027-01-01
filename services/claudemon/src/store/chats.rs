@@ -194,6 +194,9 @@ pub struct About {
     pub first_prompt: Option<String>,
 }
 
+/// One of [`ChatDb::turns`]: a message's id, or a body.
+type Turn = (Option<String>, Option<String>);
+
 /// What [`Writer::save`] did beside writing.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Written {
@@ -446,6 +449,21 @@ impl ChatDb {
               WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id = ?3",
         )?;
         Ok(found.exists(params![session_id, agent_id, number(id)])?)
+    }
+
+    /// The chat's messages, by their ids, and the bodies of what is said there
+    /// without one, in order.
+    pub fn turns(&self, session_id: &str, agent_id: &str) -> Result<Vec<Turn>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.source, CASE WHEN i.kind = 'assistant_text' THEN i.body END
+               FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2
+                AND (i.kind = 'user_message' OR i.kind = 'assistant_text' AND i.source IS NULL)
+              ORDER BY i.id",
+        )?;
+        let turns = found.query_map([session_id, agent_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(turns.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The bodies of the user's messages that have no id of the provider's own,
