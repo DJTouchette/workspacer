@@ -43,18 +43,12 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use workspacer_kernel::{SessionId, methods};
+use workspacer_kernel::{Provider, SessionId, methods};
 
 const METHOD: &str = "lookout.resume";
 
 /// The reason shown on a lineage the resume brought back from Done or Later.
 pub const RESTORE_REASON: &str = "Picked back up at your request";
-
-/// Providers that can rejoin a recorded conversation. Claude's CLI refuses
-/// an unknown `--resume` id; for the others the engine checks its record
-/// before the launch and, for an ACP agent, ends the session rather than
-/// start fresh when the agent cannot load it (`require_resume`).
-pub const RESUMABLE: [&str; 5] = ["claude", "codex", "copilot", "antigravity", "acp"];
 
 /// Providers whose rejoin finishes after the launch returns (the agent loads
 /// its earlier session as it starts).
@@ -371,7 +365,11 @@ impl Lookout {
             .or_else(|| text_of(&row, &["provider"]).map(str::to_owned))
             .unwrap_or_default();
         let alternatives = "start a new session for the work with spawn_agent, or continue it in another Provider with respawn_with";
-        if !RESUMABLE.contains(&provider.as_str()) {
+        // Claude's CLI refuses an unknown `--resume` id; for the others the
+        // engine checks its record before the launch and, for an ACP agent,
+        // ends the session rather than start fresh when the agent cannot load
+        // it (`require_resume`).
+        if !Provider::from(provider.as_str()).resumable() {
             let named = if provider.is_empty() {
                 "its Provider is unknown".to_owned()
             } else {

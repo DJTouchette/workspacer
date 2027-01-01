@@ -481,11 +481,7 @@ pub fn resolve(
                 extras.extend(["-p".into(), profile.preset.clone()]);
             }
         }
-        if matches!(
-            provider.as_str(),
-            "claude" | "codex" | "antigravity" | "acp"
-        ) && !resume.is_empty()
-        {
+        if !resume.is_empty() {
             request["resume"] = json!(resume);
         }
         if !effort.is_empty() {

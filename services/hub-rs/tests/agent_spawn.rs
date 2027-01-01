@@ -1837,6 +1837,38 @@ async fn a_thread_the_lookout_picks_back_up_stays_the_users_under_its_parent() {
         .enrich(json!({"sessionId": id}));
     assert_eq!(row["parentSessionId"], "manager", "{row}");
 }
+/// Every Provider whose conversations can be resumed is told which one, or the
+/// engine refuses it.
+#[tokio::test]
+async fn a_rejoin_names_the_conversation_for_every_provider_that_can_resume() {
+    for provider in Provider::ALL.iter().filter(|p| p.resumable()) {
+        let fixture = Fixture::new();
+        let agent = json!({"id":"gem","name":"Gemini","command":"/opt/gemini"});
+        let config = json!({"acp":{"agents":[agent]}});
+        fixture.config.save(config, true).unwrap();
+        let mut params = json!({"cwd":fixture.project,"provider":provider,"message":"work"});
+        if *provider == Provider::Acp {
+            params["acpAgent"] = json!("gem");
+        }
+        if provider.is_claude() {
+            params["transport"] = json!("stream");
+        }
+        let coordinator = &fixture.coordinator;
+        let first = coordinator.spawn_sanitized(params).await.unwrap();
+        let id = first["sessionId"].as_str().unwrap();
+        let generation = coordinator.lifecycle.records()[id].generation.clone();
+        let stopped = coordinator.lifecycle.stopped(id, &generation).await;
+        stopped.unwrap();
+        fixture.fake.plans.lock().unwrap().clear();
+        coordinator
+            .spawn_rejoin(json!({"resumeSessionId": id, "message": "go on"}))
+            .await
+            .unwrap();
+        let plans = fixture.fake.plans.lock().unwrap();
+        assert_eq!(plans[0].request["resume"], id, "{provider}");
+        assert_eq!(plans[0].request["require_resume"], true, "{provider}");
+    }
+}
 /// A thread picked back up never comes back with more access than it was
 /// launched with: the lineage's full-access grant applies to new launches
 /// only, the launch record's access is what a resume runs with. An

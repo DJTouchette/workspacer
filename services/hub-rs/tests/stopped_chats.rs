@@ -1,6 +1,7 @@
 #![cfg(unix)]
-//! What a stopped session of a custom ACP agent said, through the real bus and
-//! the embedded engine: every read, find and handoff a running one has.
+//! What a stopped session said, through the real bus and the embedded engine:
+//! every read, find and handoff a running one has, and what it is picked up
+//! with.
 use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, time::Duration};
@@ -22,6 +23,21 @@ while IFS= read -r line; do
 done
 "#;
 
+/// Answers with the number of the turn in its conversation.
+const COPILOT: &str = r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  [ "$1" = --session-id ] && id=$2
+  shift
+done
+[ -n "$id" ] || exit 1
+mkdir -p "$COPILOT_HOME/session-state/$id"
+echo >> "$COPILOT_HOME/session-state/$id/turns"
+turn=$(grep -c '' "$COPILOT_HOME/session-state/$id/turns")
+printf '{"type":"assistant.message_start","data":{"messageId":"m%s"}}\n' "$turn"
+printf '{"type":"assistant.message","data":{"messageId":"m%s","content":"walrus number %s","outputTokens":5,"toolRequests":[]}}\n' "$turn" "$turn"
+printf '{"type":"result","sessionId":"%s","exitCode":0,"usage":{}}\n' "$id"
+"#;
+
 async fn until(phase: &str, mut condition: impl AsyncFnMut() -> bool) {
     let met = async {
         while !condition().await {
@@ -36,24 +52,20 @@ async fn until(phase: &str, mut condition: impl AsyncFnMut() -> bool) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
-    let _engine = crate::ENGINE.lock().await;
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+/// The folders of a test, its `config`, and the agent `script` at `agent`.
+fn folders(root: &std::path::Path, script: &str, config: Value) {
     for folder in ["home", "config", "project"] {
         std::fs::create_dir(root.join(folder)).unwrap();
     }
-    let project = root.join("project");
     let agent = root.join("agent");
-    std::fs::write(&agent, AGENT).unwrap();
+    std::fs::write(&agent, script).unwrap();
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
     Config::open(root.join("config/config.yaml"))
-        .save(
-            json!({"acp":{"agents":[{"id":"walrus","name":"Walrus","command":agent}]}}),
-            true,
-        )
+        .save(config, true)
         .unwrap();
+}
+
+async fn start(root: &std::path::Path) -> Backend {
     let mut options = Options::default();
     options.token = "owner".into();
     options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -81,6 +93,18 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
         health.is_ok_and(|health| health["launchReady"] == true)
     })
     .await;
+    backend
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
+    let _engine = crate::ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join("project");
+    let walrus = json!({"id":"walrus","name":"Walrus","command":root.join("agent")});
+    folders(&root, AGENT, json!({"acp":{"agents":[walrus]}}));
+    let backend = start(&root).await;
     let address = backend.handle().ready().await.unwrap().unwrap();
     let client = Client::connect_remote(&format!("ws://{address}/bus"), "owner")
         .await
@@ -131,6 +155,65 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
     let brief = call("launch.handoffBrief", named).await;
     let brief = std::fs::read_to_string(brief["path"].as_str().unwrap()).unwrap();
     assert!(brief.contains("The walrus is fixed"), "{brief}");
+
+    drop(client);
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_assistant_picks_up_a_stopped_copilot() {
+    let _engine = crate::ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let binaries = json!({"copilot":root.join("agent")});
+    folders(&root, COPILOT, json!({"agents":{"binaries":binaries}}));
+    let own = json!({"id":"own","name":"Own","configDir":root.join("home/.copilot"),"provider":"copilot"});
+    std::fs::write(
+        root.join("config/claude-profiles.json"),
+        json!({"profiles":[own]}).to_string(),
+    )
+    .unwrap();
+    let backend = start(&root).await;
+    let client = Client::connect(&backend.handle()).await.unwrap();
+    let call = async |method: &str, params: Value| client.call(method, params).await.unwrap();
+
+    let started = call(
+        "launch.spawn",
+        json!({"cwd":root.join("project"),"provider":"copilot","profileId":"own","message":"fix the walrus"}),
+    )
+    .await;
+    let id = started["sessionId"].as_str().unwrap();
+    let answers = async |text: &str| {
+        until(text, async || {
+            let chat = call("sessions.conversation", json!({"sessionId":id})).await;
+            let row = call("sessions.snapshot", json!({"sessionId":id})).await;
+            chat.to_string().contains(text) && row["mode"] == "input"
+        })
+        .await;
+    };
+    answers("walrus number 1").await;
+    call(
+        "sessions.signal",
+        json!({"sessionId":id,"signal":"SIGTERM"}),
+    )
+    .await;
+    until("it has stopped", async || {
+        let row = client
+            .call("sessions.snapshot", json!({"sessionId":id}))
+            .await;
+        row.is_ok_and(|row| row["mode"] == "stopped" || row["status"] == "ended")
+    })
+    .await;
+
+    let assistant = call("lookout.open", json!({"provider":"copilot"})).await;
+    let resumed = client
+        .call(
+            "lookout.resume",
+            json!({"callerSessionId":assistant["sessionId"],"sessionId":id,"message":"go on"}),
+        )
+        .await;
+    assert!(resumed.is_ok(), "{resumed:?}");
+    answers("walrus number 2").await;
 
     drop(client);
     backend.shutdown().await.unwrap();
