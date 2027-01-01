@@ -354,6 +354,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/chats/import", post(super::chat_import::post_start))
         .route("/chats/retention", get(super::retention::get_status))
         .route("/chats/retention", post(super::retention::post_agree))
+        .route("/chats/retention/work", get(super::retention::get_work))
         .route(
             "/chats/retention/preview",
             post(super::retention::post_preview),

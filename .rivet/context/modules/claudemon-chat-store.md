@@ -446,7 +446,9 @@ asked for goes first.
 - **`passed`** is how far deletion has got: everything last used before it may go at once. To
   agree sets it to now minus the period. What became due since waits until the clock ran evenly
   for 15 minutes, and is `held` for the user when it is more than 3 chats and more than a fifth
-  of all, or every chat there is. That is what a wrong clock looks like.
+  of all, or every chat that nobody uses. That is what a wrong clock looks like. Chats that
+  were saved only after that (`*_at`), such as imported ones, count as become due since. A
+  shorter period is refused (409) while the earlier chats are still being imported.
 - **Age** is from the latest of the chat's, its subagents' and the History row's times, and of
   its return from a backup. One unknown or future time keeps the chat.
 - **Who stays** is `Retention::is_in_use` plus what the hub says (`Host::wanted`). Opening,
@@ -454,12 +456,14 @@ asked for goes first.
   used for ten minutes. An embedded engine does nothing before its host is set.
 - **Expiry** calls `Host::delete`, the hub's delete from History, which ends in
   `forget_session`; that asks `may_go` once more. Sessions without a saved chat do not expire.
+  One that cannot be deleted or trimmed is noted and the others go on; five in a row end the pass.
 - **Trimming** rewrites bodies and leaves ids, sequence and `updated_at` alone, so a client, a
   cursor and an import all go on where they were. `trimmed.through` says how far; items after
   it are looked at the next time the chat is old. `trim::keeps` has the calls that are cards:
   a new tool whose input or result an app turns into a card has to be added there.
 - **Backups** are written as `*.partial` (the path is in `retention` too, for a kill), synced,
-  read back and compared row by row, and only then renamed. Rows are copied as they are, so
+  read back and compared row by row, and only then renamed. What is in one and not gone yet
+  (`Keeper::copies`) goes later without another; a chat that cannot be read is left out, and stays. Rows are copied as they are, so
   unknown kinds are carried. `history` in the file has what `state.db` says of each session.
 - **Import** writes a chat under an `agent_id` that starts with U+0001 until it is whole. No
   reader and no older engine finds it by its session then. A chat that is here is left as it is.

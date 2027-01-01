@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -24,8 +25,8 @@ use crate::session::conversation::retention::{
 use crate::session::conversation::ConversationStore;
 use crate::session::{SessionMode, SessionStore};
 use crate::store::chats::aging::Age;
-use crate::store::chats::backup::{is_its_fault, partial, Backup, Copied, Saved};
-use crate::store::chats::ImportNote;
+use crate::store::chats::backup::{is_its_fault, partial, untyped, Backup, Copied, Saved};
+use crate::store::chats::{is_damage, ImportNote};
 use crate::store::kept::LastUsed;
 use crate::store::Db;
 
@@ -41,6 +42,10 @@ const PAGES: i64 = 256;
 const REST: Duration = Duration::from_millis(5);
 /// How long messages may take to be on disk before a backup is made.
 const FLUSH: Duration = Duration::from_secs(10);
+/// How long what the host said of who wants which chat is good for.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+/// So many chats in a row that cannot be worked on: it is not them.
+const TOO_MANY: usize = 5;
 /// A backup that was being written when the engine was killed.
 const PARTIAL: &str = "partial";
 
@@ -58,6 +63,34 @@ impl FromRef<super::api::ApiState> for Retention {
             store: state.store.clone(),
             conv: state.conv.clone(),
             db: state.db.clone(),
+        }
+    }
+}
+
+/// What went wrong with single chats, while the others go on.
+#[derive(Default)]
+struct Trouble {
+    first: Option<anyhow::Error>,
+    in_a_row: usize,
+}
+
+impl Trouble {
+    /// What came of one chat, or `None` when that failed. An error is the end.
+    fn note<T>(&mut self, came: Result<T>) -> Result<Option<T>> {
+        match came {
+            Ok(came) => {
+                self.in_a_row = 0;
+                Ok(Some(came))
+            }
+            Err(err) => {
+                self.in_a_row += 1;
+                if self.in_a_row >= TOO_MANY {
+                    return Err(err);
+                }
+                tracing::warn!(?err, "a chat is kept although it is due");
+                self.first.get_or_insert(err);
+                Ok(None)
+            }
         }
     }
 }
@@ -199,14 +232,19 @@ impl Retention {
         .await
     }
 
+    /// The sessions that the host says are not to be touched now.
+    async fn wanted(&self) -> Result<HashSet<String>> {
+        match self.conv.keeper().host() {
+            Some(host) => {
+                (host.wanted().await).context("which chats are in use could not be found out")
+            }
+            None => Ok(HashSet::new()),
+        }
+    }
+
     /// Which of the sessions in `due` somebody uses, or may want to.
     async fn in_use(&self, look: &Look, due: [&[Due]; 2]) -> Result<HashSet<String>> {
-        let mut wanted = match self.conv.keeper().host() {
-            Some(host) => {
-                (host.wanted().await).context("which chats are in use could not be found out")?
-            }
-            None => HashSet::new(),
-        };
+        let mut wanted = self.wanted().await?;
         let asked: Vec<(String, bool)> = (due.iter().copied().flatten())
             .filter(|due| !wanted.contains(&due.session))
             .map(|due| {
@@ -284,7 +322,10 @@ impl Retention {
 
         let before = self.run(|me| me.conv.chats_size()).await?;
         let mut last = Last::default();
-        let went = self.let_go(&policy, &settings, &plan, &mut last).await;
+        let mut trouble = Trouble::default();
+        let went = self
+            .let_go(&policy, &settings, &plan, &mut last, &mut trouble)
+            .await;
         // Also what was deleted in History since.
         let freed = self.give_back(before).await;
         if last.chats > 0 || last.tool_outputs > 0 {
@@ -295,9 +336,15 @@ impl Retention {
         }
         let whole = went?;
         freed?;
+        // As of when that was found due: the clock may have jumped since.
+        let now = look.now;
+        let steady = steady && self.conv.keeper().tick(now_ms());
         if whole && steady && plan.held == Default::default() {
-            let change = move |kept: &mut Settings, now| kept.went(&policy, now);
+            let change = move |kept: &mut Settings, _| kept.went(&policy, now);
             self.run(move |me| me.conv.change_retention(change)).await?;
+        }
+        if let Some(err) = trouble.first {
+            return Err(err.context("some chats could not be worked on, which is tried again"));
         }
         Ok(whole)
     }
@@ -317,18 +364,35 @@ impl Retention {
         settings: &Settings,
         plan: &crate::session::conversation::retention::Plan,
         last: &mut Last,
+        trouble: &mut Trouble,
     ) -> Result<bool> {
-        if self.makes_way() || !self.expire(policy, settings, &plan.expire, last).await? {
+        if self.makes_way() || !(self.expire(policy, settings, &plan.expire, last, trouble)).await?
+        {
             return Ok(false);
         }
         let of = plan.trim.len();
+        let mut wanted: Option<(Instant, HashSet<String>)> = None;
         for (done, due) in plan.trim.iter().enumerate() {
             self.working("tool_output", done, of);
+            // Somebody may have pinned it, or begun to write to it.
+            if wanted
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() > ASK_AGAIN)
+            {
+                wanted = Some((Instant::now(), self.wanted().await?));
+            }
+            if (wanted.as_ref()).is_some_and(|(_, wanted)| wanted.contains(&due.session)) {
+                continue;
+            }
+            if !self.is_up_to_date(&due.session).await {
+                continue;
+            }
             let (policy, due) = (policy.clone(), due.clone());
-            let trimmed = self.run(move |me| me.trim(&policy, &due.session)).await?;
-            match trimmed {
-                Some(any) => last.tool_outputs += usize::from(any),
-                None => return Ok(false),
+            let trimmed = self.run(move |me| me.trim(&policy, &due));
+            match trouble.note(trimmed.await)? {
+                Some(Some(any)) => last.tool_outputs += usize::from(any),
+                Some(None) => return Ok(false),
+                None => {}
             }
         }
         Ok(true)
@@ -336,7 +400,8 @@ impl Retention {
 
     /// Take the tool output out of every chat of `session`. Whether there was
     /// any, or `None`: not now (blocking).
-    fn trim(&self, policy: &Policy, session: &str) -> Result<Option<bool>> {
+    fn trim(&self, policy: &Policy, due: &Due) -> Result<Option<bool>> {
+        let session = &due.session;
         let looker = self.conv.looker()?;
         let mut any = false;
         for chat in looker.untrimmed(session)? {
@@ -344,6 +409,10 @@ impl Retention {
             loop {
                 if self.makes_way() || !self.holds(policy)? {
                     return Ok(None);
+                }
+                if self.is_in_use(session) || !self.may_go(due)? {
+                    // Somebody went on with it.
+                    return Ok(Some(any));
                 }
                 let began = Instant::now();
                 let trimmed = self.conv.trim_part(&looker, &chat.key, through, PART)?;
@@ -370,46 +439,71 @@ impl Retention {
         settings: &Settings,
         all: &[Due],
         last: &mut Last,
+        trouble: &mut Trouble,
     ) -> Result<bool> {
         if all.is_empty() {
             return Ok(true);
         }
-        let mut copies = None;
         if let Some(folder) = &policy.backup_to {
-            if now_ms() - settings.backed_up_at < BACKUP_EVERY_MS {
-                return Ok(true);
-            }
-            self.working("expiry", 0, all.len());
-            let (folder, due) = (folder.clone(), all.to_vec());
-            let sessions: Vec<String> = due.into_iter().map(|due| due.session).collect();
-            let copied = self.run(move |me| me.back_up(&folder, "expired-", &sessions, "expiry"));
-            copies =
-                Some(copied.await.context(
+            let (to, due) = (folder.clone(), all.to_vec());
+            // What is in an earlier one and not gone yet need not be in another.
+            let missing = self.run(move |me| {
+                let mut copies = me.copies();
+                copies.retain(|_, (file, _)| file.parent() == Some(&to) && file.is_file());
+                let missing = (due.into_iter()).filter(|due| !copies.contains_key(&due.session));
+                Ok(missing.map(|due| due.session).collect::<Vec<_>>())
+            });
+            let missing = missing.await?;
+            if !missing.is_empty() && now_ms() - settings.backed_up_at >= BACKUP_EVERY_MS {
+                self.working("expiry", 0, all.len());
+                let folder = folder.clone();
+                let made = self.run(move |me| {
+                    let (file, copied) = me.back_up(&folder, "expired-", &missing, "expiry")?;
+                    let copied = copied.into_iter();
+                    (me.copies()).extend(copied.map(|(id, it)| (id, (file.clone(), it))));
+                    Ok(())
+                });
+                made.await.context(
                     "the chats that are due could not be backed up, so none was deleted",
-                )?);
-            let change = |kept: &mut Settings, now| kept.backed_up_at = now;
-            self.run(move |me| me.conv.change_retention(change)).await?;
+                )?;
+                let change = |kept: &mut Settings, now| kept.backed_up_at = now;
+                self.run(move |me| me.conv.change_retention(change)).await?;
+            }
         }
         for (done, due) in all.iter().enumerate() {
             self.working("expiry", done, all.len());
             if self.makes_way() {
                 return Ok(false);
             }
-            let copied = match &copies {
-                Some(copies) => match copies.get(&due.session) {
-                    Some(copied) => Some(copied.clone()),
-                    None => continue,
-                },
-                None => None,
-            };
+            let copied = (self.copies().get(&due.session)).map(|(_, copied)| copied.clone());
+            if copied.is_none() && policy.backup_to.is_some() {
+                continue;
+            }
             let began = Instant::now();
-            match self.expire_one(policy, due, copied).await? {
-                Some(gone) => last.chats += usize::from(gone),
-                None => return Ok(false),
+            match trouble.note(self.expire_one(policy, due, copied).await)? {
+                Some(Some(gone)) => last.chats += usize::from(gone),
+                Some(None) => return Ok(false),
+                None => {}
             }
             tokio::time::sleep(began.elapsed().clamp(REST, Duration::from_secs(1))).await;
         }
         Ok(true)
+    }
+
+    fn may_go(&self, due: &Due) -> Result<bool> {
+        may_go(&self.store, &self.conv, &self.db, &due.session, due.used_at)
+    }
+
+    /// Whether the chat of `id` has all that its agent said, also when somebody
+    /// went on with it outside of Workspacer.
+    async fn is_up_to_date(&self, id: &str) -> bool {
+        let brought = super::chat_import::bring_up(&self.store, &self.conv, &self.db, id);
+        brought.await.is_ok()
+    }
+
+    fn copies(&self) -> MutexGuard<'_, HashMap<String, (PathBuf, Copied)>> {
+        let copies = &self.conv.keeper().copies;
+        copies.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Delete one session as from History. Whether it is gone, or `None` when
@@ -421,11 +515,7 @@ impl Retention {
         copied: Option<Copied>,
     ) -> Result<Option<bool>> {
         let id = &due.session;
-        // Somebody may have gone on with it outside of Workspacer.
-        if super::chat_import::bring_up(&self.store, &self.conv, &self.db, id)
-            .await
-            .is_err()
-        {
+        if !self.is_up_to_date(id).await {
             return Ok(Some(false));
         }
         let (policy, due_) = (policy.clone(), due.clone());
@@ -435,12 +525,17 @@ impl Retention {
             }
             let id = &due_.session;
             let as_copied = match copied {
-                Some(copied) => me.conv.is_as_copied(&me.conv.looker()?, id, &copied)?,
+                Some(copied) => {
+                    let facts = me.db.facts_to_keep(id)?;
+                    (me.conv).is_as_copied(&me.conv.looker()?, id, facts.as_deref(), &copied)?
+                }
                 None => true,
             };
-            let goes = as_copied
-                && !me.is_in_use(id)
-                && may_go(&me.store, &me.conv, &me.db, id, due_.used_at)?;
+            if !as_copied {
+                // It goes into the next backup.
+                me.copies().remove(id);
+            }
+            let goes = as_copied && !me.is_in_use(id) && me.may_go(&due_)?;
             Ok(Some(goes))
         });
         match goes.await? {
@@ -454,6 +549,7 @@ impl Retention {
             None => self.forget(id).await?,
         };
         if gone {
+            self.copies().remove(id);
             tracing::info!(session = %id, "a chat that was kept long enough is deleted");
         }
         Ok(Some(gone))
@@ -487,15 +583,15 @@ impl Retention {
         .await
     }
 
-    /// Write `sessions` to a backup in `folder` and check it. What went in, by
-    /// session (blocking).
+    /// Write `sessions` to a backup in `folder` and check it. The file, and what
+    /// went in, by session (blocking).
     fn back_up(
         &self,
         folder: &Path,
         kind: &str,
         sessions: &[String],
         what: &'static str,
-    ) -> Result<HashMap<String, Copied>> {
+    ) -> Result<(PathBuf, HashMap<String, Copied>)> {
         let to = folder.join(name_of_backup(kind));
         let mut told = LastBackup {
             at: now_ms(),
@@ -504,13 +600,15 @@ impl Retention {
         };
         let made = self.write_backup(folder, &to, sessions, what);
         match &made {
-            Ok((copies, bytes)) => (told.chats, told.bytes) = (copies.len(), *bytes),
+            Ok((copies, failed, bytes)) => {
+                (told.chats, told.failed, told.bytes) = (copies.len(), *failed, *bytes);
+            }
             Err(err) => told.problem = Some(format!("{err:#}")),
         }
         told.at = now_ms();
         self.conv.keeper().told().last_backup = Some(told);
         self.conv.keep_told();
-        Ok(made?.0)
+        Ok((to, made?.0))
     }
 
     fn write_backup(
@@ -519,31 +617,47 @@ impl Retention {
         to: &Path,
         sessions: &[String],
         what: &'static str,
-    ) -> Result<(HashMap<String, Copied>, u64)> {
+    ) -> Result<(HashMap<String, Copied>, usize, u64)> {
         is_folder(folder)?;
+        // Of one that could not be removed when it failed.
+        self.drop_partial()?;
         let looker = self.conv.looker()?;
         let note = partial(to).display().to_string();
         self.conv.set_retention_setting(PARTIAL, Some(&note))?;
         let made = || -> Result<_> {
             let mut backup = Backup::begin(to)?;
-            let mut copies = HashMap::new();
+            let (mut copies, mut failed) = (HashMap::new(), 0);
             for (done, session) in sessions.iter().enumerate() {
                 self.working(what, done, sessions.len());
                 let began = Instant::now();
                 let facts = self.db.facts_to_keep(session)?;
-                if let Some(copied) = backup.add(&looker, session, facts.as_deref())? {
-                    copies.insert(session.clone(), copied);
+                match backup.add(&looker, session, facts.as_deref()) {
+                    Ok(Some(copied)) => {
+                        copies.insert(session.clone(), copied);
+                    }
+                    Ok(None) => {}
+                    // Only what reading it says is that: see `Backup`. It is not
+                    // in `copies`, so it is not deleted either.
+                    Err(err) if is_damage(&err) => {
+                        self.conv.note_chats_damage(&err);
+                        failed += 1;
+                    }
+                    Err(err) => return Err(err),
                 }
                 rest(&self.conv, began)?;
             }
+            ensure!(failed == 0 || !copies.is_empty(), "no chat could be read");
             let bytes = backup.finish(&mut || {
                 ensure!(!self.conv.stops(), "Workspacer is closing");
                 Ok(())
             })?;
-            Ok((copies, bytes))
+            Ok((copies, failed, bytes))
         };
         let made = made();
-        self.conv.set_retention_setting(PARTIAL, None)?;
+        let partial = Path::new(&note);
+        if made.is_ok() || (folder.is_dir() && partial.symlink_metadata().is_err()) {
+            self.conv.set_retention_setting(PARTIAL, None)?;
+        }
         made
     }
 
@@ -553,6 +667,10 @@ impl Retention {
             return Ok(());
         };
         let path = PathBuf::from(path);
+        if !path.parent().is_some_and(Path::is_dir) {
+            // A disk that is not plugged in now.
+            return Ok(());
+        }
         let is_ours = path.extension().is_some_and(|end| end == "partial");
         if is_ours && crate::store::history::remove_if_there(&path)? {
             tracing::info!("an unfinished backup of chats was removed");
@@ -576,7 +694,7 @@ impl Retention {
         let mut found = LastImport::default();
         let back = Saved::open(path)?;
         self.drop_unfinished()?;
-        let sessions = back.sessions()?;
+        let sessions = back.sessions().map_err(untyped)?;
         let mut why = None;
         for (done, session) in sessions.iter().enumerate() {
             self.working("import", done, sessions.len());
@@ -597,7 +715,15 @@ impl Retention {
         if found.problem.is_none() {
             found.problem = why;
         }
-        self.drop_unfinished()?;
+        // The next start, or the next import, does either as well.
+        for (what, done) in [
+            ("left over", self.drop_unfinished()),
+            ("not listed", self.conv.list_all()),
+        ] {
+            if let Err(err) = done {
+                tracing::warn!(?err, what, "an import of a backup did not end well");
+            }
+        }
         Ok(found)
     }
 
@@ -750,14 +876,17 @@ fn is_folder(folder: &Path) -> Result<()> {
 
 fn name_of_backup(kind: &str) -> String {
     let now = OffsetDateTime::now_utc();
+    // Other computers may write to the same folder, in the same second.
+    let own = uuid::Uuid::new_v4().simple().to_string();
     format!(
-        "workspacer-chats-{kind}{:04}-{:02}-{:02}-{:02}{:02}{:02}.db",
+        "workspacer-chats-{kind}{:04}-{:02}-{:02}-{:02}{:02}{:02}-{}.db",
         now.year(),
         u8::from(now.month()),
         now.day(),
         now.hour(),
         now.minute(),
-        now.second()
+        now.second(),
+        &own[..8]
     )
 }
 
@@ -771,8 +900,8 @@ pub(crate) fn spawn(me: Retention) {
             if !me.conv.saves_chats() {
                 return Ok(());
             }
-            me.drop_partial()?;
-            me.drop_unfinished()
+            let (partial, rest) = (me.drop_partial(), me.drop_unfinished());
+            partial.and(rest)
         });
         if let Err(err) = begun.await {
             tracing::warn!(?err, "what a killed engine left of a backup stays");
@@ -830,6 +959,27 @@ pub(super) async fn get_status(State(me): State<Retention>) -> Response {
     Json(me.status().await).into_response()
 }
 
+/// `GET /chats/retention/work`: what goes on now, without a look at the chats.
+pub(super) async fn get_work(State(me): State<Retention>) -> Response {
+    let work = me.conv.keeper().told().work.clone();
+    Json(json!({ "work": work })).into_response()
+}
+
+/// Why nobody can agree to `policy` now: it is shorter than what holds, and how
+/// much that deletes is not known before the earlier chats are all imported.
+async fn is_too_early(me: &Retention, policy: &Policy) -> Result<bool> {
+    if me.conv.keeper().is_brought_up() && !me.conv.importing_all() {
+        return Ok(false);
+    }
+    let agreed = me.run(|me| me.conv.agreed()).await?;
+    Ok(policy.is_shorter(&agreed))
+}
+
+fn too_early() -> Response {
+    let why = "Earlier chats are still being imported. Try again when that is done.";
+    (StatusCode::CONFLICT, why).into_response()
+}
+
 /// `POST /chats/retention/preview {keep_days, tool_output_days, backup_to}`: how
 /// much would go by that now.
 pub(super) async fn post_preview(
@@ -838,6 +988,11 @@ pub(super) async fn post_preview(
 ) -> Response {
     if let Err(err) = policy.check() {
         return wrong(err);
+    }
+    match is_too_early(&me, &policy).await {
+        Ok(false) => {}
+        Ok(true) => return too_early(),
+        Err(err) => return refused(err),
     }
     match me.preview(&policy).await {
         Ok(counts) => Json(counts).into_response(),
@@ -852,6 +1007,11 @@ pub(super) async fn post_agree(
 ) -> Response {
     if let Err(err) = policy.check() {
         return wrong(err);
+    }
+    match is_too_early(&me, &policy).await {
+        Ok(false) => {}
+        Ok(true) => return too_early(),
+        Err(err) => return refused(err),
     }
     if let Err(err) = me.run(move |me| me.conv.agree(policy)).await {
         return refused(err);

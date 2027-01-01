@@ -57,6 +57,9 @@ const WRITE_NOW_ITEMS: usize = 1000;
 pub(super) const MAX_UNSAVED_ITEMS: usize = 4 * MAX_CONVERSATION_ITEMS;
 /// The first pause before a delete that is not finished is tried again; it
 /// doubles up to [`RETRY_AT_MOST`].
+/// How much of a deleted chat is taken out at a time, and the rest after it.
+const DELETE_BYTES: usize = 8 << 20;
+const DELETE_REST: Duration = Duration::from_millis(10);
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
 /// How often a [`ConversationStore::flush_chats`] asks again while a record
 /// is being taken in.
@@ -384,6 +387,16 @@ impl Saver {
         if !self.db.is_hidden(session) {
             // It was replaced by a new one, or somebody was faster.
             return Ok(());
+        }
+        // Nobody finds it any more, so a long one can go little by little, and
+        // messages are saved in between.
+        while writer.delete_part(session, DELETE_BYTES)? {
+            drop(writer);
+            std::thread::sleep(DELETE_REST);
+            writer = self.db.writer();
+            if !self.db.is_hidden(session) {
+                return Ok(());
+            }
         }
         writer.delete(session)?;
         let emptied = writer.empty_log();

@@ -47,6 +47,11 @@
     },
     {
       "method": "GET",
+      "pattern": "/chats/retention/work",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
       "pattern": "/conversation/stream",
       "server": "claudemon-api"
     },

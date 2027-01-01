@@ -189,12 +189,16 @@ pub(super) async fn forget_session(
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
     // For its age: unless somebody began to use it.
-    if let Some(used_at) = conv.keeper().expiring(&id) {
+    let in_use = async || {
+        let used_at = conv.keeper().expiring(&id)?;
         let (store, conv, db, id) = (store.clone(), conv.clone(), db.clone(), id.clone());
         let may_go = move || crate::daemon::retention::may_go(&store, &conv, &db, &id, used_at);
-        if !matches!(tokio::task::spawn_blocking(may_go).await, Ok(Ok(true))) {
-            return (StatusCode::CONFLICT, "the chat is in use").into_response();
-        }
+        let may_go = tokio::task::spawn_blocking(may_go).await;
+        let refused = (StatusCode::CONFLICT, "the chat is in use");
+        (!matches!(may_go, Ok(Ok(true)))).then(|| refused.into_response())
+    };
+    if let Some(refused) = in_use().await {
+        return refused;
     }
     let live = || {
         let why = "session is live; stop it before deleting it from history";
@@ -212,6 +216,10 @@ pub(super) async fn forget_session(
         .unwrap_or_default();
     // Its turn checkpoints, while something still says which folder they are in.
     forget_checkpoints(&store, &db, &id, live_cwd).await;
+    // That may have taken a while.
+    if let Some(refused) = in_use().await {
+        return refused;
+    }
     let resident = match store.forget_stopped(&id) {
         crate::session::store::Forget::Removed => true,
         crate::session::store::Forget::NotResident => false,
