@@ -445,8 +445,6 @@ pub(super) async fn tail_one(
     let anothers = state.as_ref().filter(|state| !state.may_be_anothers);
     let anothers = anothers.and_then(|state| state.anothers_transcript.clone());
     let anothers = anothers.map(PathBuf::from);
-    // What is said there from now on is read once the session shows up in it.
-    let waits = state.as_ref().is_some_and(|state| state.may_be_anothers);
     // Claude writes it with the first thing that is said there.
     let len = tokio::fs::metadata(path).await.map(|file| file.len());
     // Those it is past: read to their end, or not to be read.
@@ -454,10 +452,6 @@ pub(super) async fn tail_one(
     let mut at_end = None;
     let before = conv.tails.remove(session_id);
     if let Some((_, mut tail)) = before.filter(|(_, tail)| Some(&tail.path) != anothers.as_ref()) {
-        if waits && tail.path == file && !tail.behind {
-            conv.tails.insert(session_id.to_owned(), tail);
-            return Ok(false);
-        }
         if !tail.reading.is_of(file) {
             tail.reading = conv.reads_along(session_id, file);
         }
