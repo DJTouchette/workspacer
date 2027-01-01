@@ -122,6 +122,8 @@ struct Place {
     muted: bool,
     /// When it says the record being taken in happened.
     at: Option<String>,
+    /// The conversation it heard last, which is a file of its own.
+    conversation: Option<String>,
 }
 
 impl Source {
@@ -162,6 +164,7 @@ impl ConversationStore {
             step: None,
             muted: false,
             at: None,
+            conversation: None,
         };
         let mut had_messages = false;
         if let Some(mut log) = self.logs.get_mut(session_id) {
@@ -233,6 +236,7 @@ impl ConversationStore {
             step: None,
             muted: true,
             at: None,
+            conversation: None,
         };
         Self {
             source: Some(Arc::new(Source {
@@ -285,6 +289,18 @@ impl ConversationStore {
     pub fn happened_at(&self, at: Option<String>) {
         if let Some(source) = &self.source {
             source.place().at = at;
+        }
+    }
+
+    /// The record being taken in is of this conversation of the agent's, each
+    /// of which has a file of its own.
+    pub fn is_in(&self, conversation: &str) {
+        if let Some(source) = &self.source {
+            let mut place = source.place();
+            if !place.muted && place.conversation.as_deref() != Some(conversation) {
+                place.conversation = Some(conversation.to_owned());
+                place.now.files.leaves_file();
+            }
         }
     }
 

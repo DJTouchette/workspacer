@@ -352,7 +352,10 @@ fn what_an_import_adds_is_found_and_what_it_takes_back_is_not() {
         assert_eq!(finds(&conv, "walnut").len(), 2);
         index_all(&conv);
     }
-    assert!(!on_disk(&path, b"hazelnut"));
+    // The index may be read at the moment: what the log holds goes then.
+    eventually("what was taken back is gone", || {
+        !on_disk(&path, b"hazelnut")
+    });
 }
 
 /// More items than one part of an import has.

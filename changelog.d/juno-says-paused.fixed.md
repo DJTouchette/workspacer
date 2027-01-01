@@ -1,0 +1,1 @@
+- Juno's row says "Paused" while her session is, as after a restart of the app.

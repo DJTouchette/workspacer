@@ -144,6 +144,9 @@ pub enum Command {
         action: Action,
     },
     Refresh,
+    /// Keep linked machines' rows in this file, and list what it has of
+    /// those that are away (see [`crate::sessions::linked_rows`]).
+    KeepLinked(std::path::PathBuf),
     /// Widen the selected conversation's window by one page of older items.
     LoadOlder,
     /// Widen it until it holds the item at `place`, however far back (see
@@ -306,6 +309,11 @@ pub(crate) struct ControllerLoop {
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
     pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
+    /// Their rows kept on this device, where the window asked for that.
+    pub(crate) linked_rows: Option<crate::sessions::linked_rows::LinkedRows>,
+    /// Linked machines whose roster was read since the start: their rows held
+    /// now are all there is, even when that is none.
+    pub(crate) linked_heard: std::collections::BTreeSet<String>,
     /// Counts what events said of the links, so a `federation.peers` answer
     /// can tell that it is older than some of it.
     pub(crate) peers_news: u64,
@@ -516,6 +524,8 @@ impl ControllerLoop {
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeMap::new(),
+            linked_rows: None,
+            linked_heard: Default::default(),
             peers_news: 0,
             resumes: Vec::new(),
             conversation_pending: false,
@@ -737,6 +747,7 @@ impl ControllerLoop {
                 self.tell_beside(Some(detach));
             }
             Command::RefreshUsage => self.fetch_usage(true),
+            Command::KeepLinked(path) => self.keep_linked(path),
             Command::WatchHosts(watch) => {
                 if watch != self.hosts_watch {
                     self.hosts_watch = watch;
@@ -1018,6 +1029,7 @@ impl ControllerLoop {
             return;
         }
         self.copy_window_reads();
+        self.save_linked();
         if self.last_fleet.elapsed() >= Duration::from_secs(30) {
             self.fetch_fleet();
         }
@@ -1318,6 +1330,19 @@ impl ControllerLoop {
             }
             FollowUp::PeersChanged => self.fetch_peers(),
             FollowUp::MovesChanged => self.read_moves(),
+            FollowUp::LookoutClosed => {
+                // A read of the roster keeps the open chat whatever it says,
+                // and this one takes no message any more.
+                let open = self.view.sessions.selected.as_ref();
+                let gone = open.and_then(|id| self.sessions.get(id)).is_some_and(|s| {
+                    let here = crate::topology::federation::host_of(s.id.as_str()).is_none();
+                    s.lookout && here && !s.stopped()
+                });
+                if gone {
+                    self.select(None).await;
+                }
+                self.fetch_fleet_fresh();
+            }
             FollowUp::TriageStale => self.request(SessionsRequest::Triage),
             FollowUp::AskLinked(request) => self.request(request),
             FollowUp::Forgotten(id) => {
@@ -1982,6 +2007,8 @@ impl ControllerLoop {
     }
 }
 
+#[cfg(test)]
+mod linked_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

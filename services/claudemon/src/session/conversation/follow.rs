@@ -11,6 +11,7 @@ use dashmap::DashMap;
 use super::file::{for_each_line, FileReader, Gain, Joining, Place};
 use super::import::{History, PART_ITEMS, WRITE_WAIT};
 use super::tail::MAX_TAIL_READ_BYTES;
+use super::turns::Settled;
 use super::ConversationStore;
 
 #[cfg(test)]
@@ -85,9 +86,9 @@ impl Following {
         let joining = &mut self.joining;
         let mut items = 0;
         while joining.has_more() && items < PART_ITEMS {
-            let gain = joining.more();
-            items += gain.items.len();
-            gains.push(gain);
+            let more = joining.more()?;
+            items += more.iter().map(|gain| gain.items.len()).sum::<usize>();
+            gains.extend(more);
         }
         if !joining.has_more() {
             self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
@@ -172,13 +173,17 @@ impl ConversationStore {
 
     /// Add what the chat of `session_id` lacks of its file.
     pub fn take_news(&self, session_id: &str, following: &Following, news: News) {
-        let history = History {
+        let history = self.known_history(session_id);
+        let place = Some((news.place, false));
+        self.take_in(session_id, news.gains, place, &history, following.fresh);
+    }
+
+    fn known_history(&self, session_id: &str) -> History {
+        History {
             preambles: self.launch_preambles(session_id).unwrap_or_default(),
             decisions: self.known_decisions(session_id),
             ..History::default()
-        };
-        let place = Some((news.place, false));
-        self.take_in(session_id, news.gains, place, &history, following.fresh);
+        }
     }
 
     /// Bring the chat of a session its driver runs up to the file at `path`
@@ -189,6 +194,10 @@ impl ConversationStore {
         path: &Path,
         reader: Box<dyn FileReader>,
     ) -> std::io::Result<()> {
+        let history = self.known_history(session_id);
+        if self.settle_turns(session_id, path, &*reader, &history)? == Settled::Whole {
+            return Ok(());
+        }
         let mut following = self.follow(session_id, path, reader)?;
         while following.behind {
             if !self.has_room(session_id) {

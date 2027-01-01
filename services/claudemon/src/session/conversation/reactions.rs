@@ -128,7 +128,7 @@ fn opening(text: &str) -> String {
 
 /// Whether `text` was said by the driver, not the agent: an error it put in
 /// the conversation. Nothing to react to.
-fn is_error(text: &str) -> bool {
+pub(super) fn is_error(text: &str) -> bool {
     text.starts_with("⚠️ Error")
 }
 

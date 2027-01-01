@@ -5,3 +5,5 @@
 - After `/clear` in a Claude session, a resume and a fork go on from where you
   were, not from before the `/clear`, stopping the session no longer adds old
   errors to its chat again, and its cost counts what came before and after.
+- A message sent right behind a `/clear` to a Claude terminal that is at work is
+  no longer dropped.

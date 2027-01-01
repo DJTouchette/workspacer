@@ -1,0 +1,1 @@
+- A row's tooltip no longer opens on top of the right-click menu.

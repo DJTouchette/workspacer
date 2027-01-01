@@ -230,6 +230,18 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// That file, with the others this session went through, the one it is in
+    /// last. Any of them may be gone.
+    fn transcripts<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<PathBuf>> {
+        Box::pin(async move {
+            let earlier = state.earlier_transcripts.iter().map(PathBuf::from);
+            let allowed = |path: &PathBuf| crate::session::transcript::path_is_allowed(path);
+            let mut files: Vec<PathBuf> = earlier.filter(allowed).collect();
+            files.extend(self.source_transcript(state).await);
+            files
+        })
+    }
+
     /// How the provider's file of a conversation is read into its saved chat
     /// ([`FileReader`]); `child`: a subagent's file. With this a session that
     /// nobody runs has its chat brought up to that file, or our copy of it,
@@ -264,10 +276,11 @@ pub trait ProviderAdapter: Send + Sync {
     /// [`Self::child_chat_files`] of a session as its row has it.
     fn children_of<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         Box::pin(async move {
-            match self.source_transcript(state).await {
-                Some(main) => self.child_chat_files(&main).await,
-                None => Vec::new(),
+            let mut children = Vec::new();
+            for main in self.transcripts(state).await {
+                children.extend(self.child_chat_files(&main).await);
             }
+            children
         })
     }
 }

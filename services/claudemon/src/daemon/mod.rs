@@ -574,7 +574,16 @@ async fn reattach_shims(
     let (found, over): (Vec<_>, Vec<_>) = found.into_iter().partition(|shim| {
         !shim.dead || crate::providers::leaves_words(&shim.record.provider, &shim.record.transport)
     });
-    over.iter().for_each(crate::agent_shim::Found::discard);
+    for shim in over {
+        let session_id = &shim.record.session_id;
+        let goes_on = |other: &crate::agent_shim::Found| other.record.session_id == *session_id;
+        if shim.record.provider == "claude" && !found.iter().any(goes_on) {
+            if let Ok((_, records)) = crate::agent_shim::attach(&shim).await {
+                crate::providers::claude_stream::observe_conversations(store, session_id, records);
+            }
+        }
+        shim.discard();
+    }
     let dormant = crate::agent_shim::discover_dormant(settings);
     if found.is_empty() && dormant.is_empty() {
         return;

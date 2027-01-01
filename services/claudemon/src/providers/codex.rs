@@ -31,6 +31,8 @@
 mod adapter;
 mod client;
 mod extras;
+#[cfg(test)]
+mod joining_tests;
 mod messages;
 mod models;
 mod persistent;

@@ -423,7 +423,7 @@
         "project": "The Shop",
         "status": "Paused",
         "title": "Paused",
-        "tone": "accent",
+        "tone": "muted",
         "working": false
       },
       "pin": {
@@ -571,7 +571,7 @@
         "project": "The Shop",
         "status": "Paused",
         "title": "Resuming",
-        "tone": "accent",
+        "tone": "muted",
         "working": false
       },
       "shell": {
