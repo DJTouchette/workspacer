@@ -22,6 +22,11 @@ use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
 /// the same. The engine's search index is made of this: a change here needs a
 /// new `FORMAT` there (`store/chats/index.rs`).
 pub fn fold(text: &str) -> String {
+    fold_with(text, fold_ascii)
+}
+
+/// [`fold`] with another way for the parts that are plain ASCII.
+fn fold_with(text: &str, fold_ascii: impl Fn(&str, &mut String)) -> String {
     let mut folded = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
@@ -271,12 +276,17 @@ impl Words {
 
     /// The same of a text before [`fold`], which it mostly does without.
     pub fn all_in_text(&self, text: &str) -> bool {
-        let has_space = |word: &str| word.contains(' ');
-        // White space only matters to words that have some themselves.
-        if text.is_ascii() && !self.iter().any(has_space) {
-            return self.all_in(&text.to_ascii_lowercase());
-        }
-        self.all_in(&fold(text))
+        // White space as it is: looking for more than one is what takes long.
+        let folded = fold_with(text, |plain, folded| {
+            let from = folded.len();
+            folded.push_str(plain);
+            folded[from..].make_ascii_lowercase();
+        });
+        let has = |part: &str| find(&folded, part, 0).is_some();
+        !self.is_empty()
+            && self.iter().flat_map(|word| word.split(' ')).all(has)
+            // It only matters to words that have some themselves.
+            && (!self.iter().any(|word| word.contains(' ')) || self.all_in(&fold(text)))
     }
 
     /// How well `folded`, which has every word, matches: more for words that
@@ -517,7 +527,8 @@ mod tests {
     #[test]
     fn a_text_is_looked_through_the_same_with_and_without_folding_it() {
         let parts = [
-            "A", "b", "1", "2", " ", "\n\t", "\0", "\u{1c}", "-", "é", "ß",
+            "A", "b", "1", "2", " ", "\n\t", "\0", "\u{1c}", "-", "é", "ß", "\u{2013}", "\u{200b}",
+            "\u{a0}", "\u{301}", "\u{ff12}", "搜",
         ];
         let words = [
             "a",
@@ -530,11 +541,14 @@ mod tests {
             "b 2",
             "é",
             "2a",
+            "a搜",
+            "\" b\"",
+            "ss",
         ];
         let words = words.map(Words::new);
         let mut n = 7u64;
         let (mut yes, mut no) = (0, 0);
-        for _ in 0..20_000 {
+        for _ in 0..50_000 {
             let mut text = String::new();
             for _ in 0..8 {
                 n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
