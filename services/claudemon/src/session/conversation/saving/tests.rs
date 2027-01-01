@@ -451,13 +451,13 @@ fn a_chat_that_cannot_be_saved_is_held_only_so_far_and_says_what_is_gone() {
         let items = (0..count).map(|n| tool(&n.to_string()));
         conv.push("s", items.collect());
     };
-    push(MAX_UNSAVED_ITEMS);
+    push(4 * MAX_CONVERSATION_ITEMS);
     assert!(!conv.history_truncated("s"));
     push(10);
     assert!(conv.history_truncated("s"));
     let chat = chat(&conv, "s").unwrap();
     assert!(chat.truncated);
-    assert_eq!(chat.items.len(), MAX_UNSAVED_ITEMS);
+    assert_eq!(chat.items.len(), 4 * MAX_CONVERSATION_ITEMS);
     let window = conv.snapshot_window("s", None, None, None).unwrap();
     assert_eq!(window.first_seq, 11);
 }

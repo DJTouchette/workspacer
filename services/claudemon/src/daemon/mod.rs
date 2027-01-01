@@ -223,6 +223,12 @@ async fn run_controlled(
     // (a driver removes its own on exit).
     tokio::task::spawn_blocking(crate::providers::codex_terminal_logs::sweep_stale);
 
+    if let Err(err) = db.settle_transcripts() {
+        tracing::warn!(
+            ?err,
+            "looking where an earlier engine left its sessions failed"
+        );
+    }
     match db.load_recent_sessions(SESSION_HYDRATE_LIMIT) {
         Ok(sessions) if !sessions.is_empty() => {
             let count = sessions.len();

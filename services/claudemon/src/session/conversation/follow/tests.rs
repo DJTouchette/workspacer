@@ -72,7 +72,7 @@ fn a_rollout_read_as_it_grows_is_the_chat_it_is_when_read_at_once() {
         for step in [1, 2, 7] {
             let conv = chat();
             let mut rollout = Growing::new(&whole, step);
-            let mut following = conv.follow("s", &rollout.path(), reader()).unwrap();
+            let mut following = conv.follow("s", &rollout.path(), reader).unwrap();
             loop {
                 let news = following.read(|_, _| ()).unwrap();
                 conv.take_news("s", &following, news);
@@ -96,12 +96,12 @@ fn a_thread_that_goes_on_in_another_file_goes_on_in_the_chat() {
     conv.catch_up(
         "s",
         &newest.with_file_name(format!("{first}.jsonl")),
-        reader(),
+        &*reader(),
     )
     .unwrap();
     assert!(said(&conv).contains(&"> three".to_owned()));
     for _ in 0..2 {
-        conv.catch_up("s", &newest, reader()).unwrap();
+        conv.catch_up("s", &newest, &*reader()).unwrap();
         assert_eq!(said(&conv), shown(&items(&newest, false)));
     }
 }
@@ -131,7 +131,7 @@ fn a_branch_that_goes_on_after_it_was_taken_back_is_there_at_the_next_reading() 
         || -> Box<dyn FileReader> { Box::new(ClaudeFile::new(false, ApiErrorMarking::Tailer)) };
     let conv = chat();
     std::fs::write(&path, &rows[0]).unwrap();
-    let mut following = conv.follow("s", &path, reader()).unwrap();
+    let mut following = conv.follow("s", &path, reader).unwrap();
     for written in 1..=rows.len() {
         std::fs::write(&path, rows[..written].concat()).unwrap();
         let news = following.read(|_, _| ()).unwrap();
@@ -139,7 +139,9 @@ fn a_branch_that_goes_on_after_it_was_taken_back_is_there_at_the_next_reading() 
     }
     assert_eq!(said(&conv), ["> u1", "a1", "> u3", "a3", "> u4", "a4"]);
     for _ in 0..2 {
-        conv.catch_up("s", &path, reader()).unwrap();
+        let mut following = conv.follow("s", &path, reader).unwrap();
+        let news = following.read(|_, _| ()).unwrap();
+        conv.take_news("s", &following, news);
         let all = said(&conv);
         assert_eq!(all[6..], ["> u2", "a2"], "{all:?}");
     }
@@ -206,7 +208,7 @@ fn what_a_driver_heard_is_not_added_again_and_the_rest_is() {
             let conv = chat();
             hears(&conv, &path, turns);
             for _ in 0..2 {
-                conv.catch_up("s", &path, reader()).unwrap();
+                conv.catch_up("s", &path, &*reader()).unwrap();
                 // The rest of a reply that was cut short is a piece of its own.
                 assert_eq!(said(&conv).concat(), whole, "{version}, {turns}");
             }
@@ -221,21 +223,17 @@ fn going_back_twice_goes_back_once_though_the_store_is_behind() {
     let newest = rollout_for_thread(NEW).unwrap();
     let name = newest.file_name().unwrap().to_str().unwrap();
     let first = newest.with_file_name(format!("{}.jsonl", name.split_once('_').unwrap().0));
-    let back = records(&newest, false)
-        .into_iter()
-        .find_map(|record| record.took_back.into_iter().next())
-        .unwrap();
     let path = file();
     let conv = engine(&path);
     open(&conv, "s");
-    conv.catch_up("s", &first, reader()).unwrap();
+    conv.catch_up("s", &first, &*reader()).unwrap();
     assert!(conv.flush_chats(LONG));
     let busy = rusqlite::Connection::open(&path).unwrap();
     busy.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert!(conv.truncate_before_user("s", &back.uuid));
+    assert!(conv.truncate_before_user("s", "our-three"));
     let kept = said(&conv);
     assert!(!kept.is_empty());
-    conv.catch_up("s", &newest, reader()).unwrap();
+    conv.catch_up("s", &newest, &*reader()).unwrap();
     assert_eq!(said(&conv)[..kept.len()], kept);
     busy.execute_batch("COMMIT").unwrap();
     assert_eq!(said(&conv), shown(&items(&newest, false)));
@@ -395,7 +393,7 @@ fn turns_and_after(turns: usize) -> Vec<String> {
 #[test]
 fn a_thread_that_builds_on_more_than_a_log_holds_has_all_of_it() {
     let thread = Thread::new();
-    let turns = super::super::saving::MAX_UNSAVED_ITEMS + 500;
+    let turns = 4 * super::super::MAX_CONVERSATION_ITEMS + 500;
     let newest = went_back_after(&thread, turns);
     let conv = chat();
     assert!(catches_up(&conv, &newest) == turns_and_after(turns));
@@ -404,6 +402,27 @@ fn a_thread_that_builds_on_more_than_a_log_holds_has_all_of_it() {
     let done = conv.import_chat("s", "codex", &newest, reader, &History::default());
     done.unwrap();
     assert!(said(&conv) == turns_and_after(turns));
+}
+
+/// As `chats.db` cannot be opened.
+#[test]
+fn a_long_chat_that_is_saved_nowhere_ends_in_what_was_said_last() {
+    let thread = Thread::new();
+    let most = super::super::MAX_CONVERSATION_ITEMS;
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    for turn in 0..most + 500 {
+        rows += &Thread::says(2, &format!("turn {turn}"));
+    }
+    let conv = ConversationStore::new();
+    open(&conv, "s");
+    for last in ["one", "two"] {
+        rows += &Thread::says(3, last);
+        let path = thread.write(1, false, &rows);
+        conv.catch_up("s", &path, &*reader()).unwrap();
+        let (_, items) = conv.snapshot("s").unwrap();
+        assert_eq!(items.len(), most);
+        assert_eq!(shown(&items[most - 1..]), [format!("> {last}")]);
+    }
 }
 
 #[test]
@@ -424,12 +443,17 @@ fn a_chat_whose_reading_was_cut_off_is_not_taken_for_whole() {
             let chats = file();
             let conv = engine(&chats);
             open(&conv, "s");
-            let mut following = conv.follow("s", path, reader()).unwrap();
-            for _ in 0..reads {
-                let news = following.read(|_, _| ()).unwrap();
-                conv.take_news("s", &following, news);
-            }
-            assert!(following.behind);
+            let mut left = reads;
+            let rests = || {
+                left -= 1;
+                match left {
+                    0 => Err(std::io::Error::other("the engine ends")),
+                    _ => Ok(()),
+                }
+            };
+            let history = History::default();
+            let settled = conv.settle("s", path, &*reader(), &history, rests);
+            assert!(settled.is_err());
             assert!(conv.flush_chats(LONG));
             drop(conv);
             let conv = engine(&chats);
@@ -443,7 +467,7 @@ fn a_chat_whose_reading_was_cut_off_is_not_taken_for_whole() {
 }
 
 fn catches_up(conv: &ConversationStore, path: &Path) -> Vec<String> {
-    conv.catch_up("s", path, reader()).unwrap();
+    conv.catch_up("s", path, &*reader()).unwrap();
     said(conv)
 }
 
@@ -637,12 +661,10 @@ fn a_turn_whose_end_is_not_in_the_rollout_was_heard_all_the_same() {
     let rows = with_calls(&["untold"], Some("half a reply"));
     let (begins, _) = rows.trim_end().rsplit_once('\n').unwrap();
     let rollout = thread.write(1, false, &format!("{begins}\n"));
-    assert_eq!(catches_up(&conv, &rollout), ["> one", "half a reply"]);
+    assert_eq!(catches_up(&conv, &rollout), ONE_CALL);
     // It goes on with the next one.
     let more = format!("{begins}\n{}", Thread::says(2, "two"));
     thread.write(1, false, &more);
-    assert_eq!(
-        catches_up(&conv, &rollout),
-        ["> one", "half a reply", "> two"]
-    );
+    let all = [&ONE_CALL[..], &["> two"]].concat();
+    assert_eq!(catches_up(&conv, &rollout), all);
 }

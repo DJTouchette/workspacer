@@ -15,8 +15,9 @@ pub(super) struct Had {
     from: u64,
     /// Every entry since by its number, with the most of it that was there.
     entries: BTreeMap<u64, Value>,
-    /// Those that are there no more, and did not come again yet.
-    gone: Vec<Value>,
+    /// Those that are there no more, and did not come again yet, and whether
+    /// there is one now that says the same.
+    gone: Vec<(Value, bool)>,
 }
 
 /// What of an entry the follower has had.
@@ -47,7 +48,8 @@ impl Had {
             if id < first || now.get(&id).is_some_and(is_it) {
                 self.entries.insert(id, entry);
             } else {
-                self.gone.push(entry);
+                let is_again = now.values().any(|now| says_the_same(&entry, now));
+                self.gone.push((entry, is_again));
             }
         }
     }
@@ -61,11 +63,13 @@ impl Had {
             return Before::All;
         }
         let known = self.entries.remove(&id).or_else(|| {
-            let of = |is_it: fn(&Value, &Value) -> bool| {
-                self.gone.iter().position(|gone| is_it(gone, entry))
-            };
-            let at = of(says_the_same).or_else(|| of(is_same_call))?;
-            Some(self.gone.remove(at))
+            let mut gone = self.gone.iter();
+            let at = gone.position(|(gone, _)| says_the_same(gone, entry));
+            // A call may be told in other words than the file has. But some
+            // models use an id again.
+            let is_call = |(gone, is_again): &(Value, bool)| !is_again && is_same_call(gone, entry);
+            let at = at.or_else(|| self.gone.iter().position(is_call))?;
+            Some(self.gone.remove(at).0)
         });
         let before = match known.as_ref().map(|known| (words(known), words(entry))) {
             None => Before::Nothing,

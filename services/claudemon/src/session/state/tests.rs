@@ -240,8 +240,7 @@ fn is_archived_only_for_stopped_and_stale_sessions() {
     assert!(!state.is_archived(base + ARCHIVE_AFTER_SECONDS + 1));
 }
 
-/// Oldest first, from the session's own on, and each once. Where it began in
-/// another, what it went through is not known.
+/// Oldest first and each once, also where the first one known is not its own.
 #[test]
 fn a_session_keeps_the_transcripts_it_left_behind() {
     let mut state = SessionState::new("s1".into(), None);
@@ -258,7 +257,7 @@ fn a_session_keeps_the_transcripts_it_left_behind() {
     for to in ["a", "b"] {
         state.goes_on_in(&format!("/p/{to}.jsonl"));
     }
-    assert!(state.earlier_transcripts.is_empty());
+    assert_eq!(state.earlier_transcripts, ["/p/a.jsonl"]);
 }
 
 #[test]

@@ -601,6 +601,8 @@ async fn read_on(
     let batch = batch?;
 
     let state = store.get(session_id);
+    let files = state.iter().flat_map(|state| state.transcripts());
+    let files = files.map(PathBuf::from).collect();
     // Resumed without its terminal meanwhile: the driver read the transcript.
     if tail.marking == ApiErrorMarking::Tailer
         && (state.as_ref()).is_some_and(|state| state.transport == Transport::Stream)
@@ -620,6 +622,7 @@ async fn read_on(
     let history = History {
         preambles: conv.launch_preambles(session_id).unwrap_or_default(),
         decisions: conv.known_decisions(session_id),
+        files,
         ..History::default()
     };
     let seen = if tail.behind { 0 } else { tail.seen };

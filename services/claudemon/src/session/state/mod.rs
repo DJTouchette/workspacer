@@ -196,8 +196,7 @@ pub struct SessionState {
     #[serde(default)]
     pub transcript_path: Option<String>,
     /// The session's other transcripts, each once, in the order Claude left
-    /// them: after a `/clear` it goes on in another. Kept from the session's
-    /// own on, or not at all.
+    /// them: after a `/clear` it goes on in another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_transcripts: Vec<String>,
     /// The Claude config root this session was SPAWNED with — the value of
@@ -879,12 +878,9 @@ impl SessionState {
         let Some(before) = before.filter(|before| transcript_id(before) != now) else {
             return;
         };
-        let begins = transcript_id(&before) == Some(&self.session_id);
-        if begins || !self.earlier_transcripts.is_empty() {
-            self.earlier_transcripts.push(before);
-            let all = std::mem::take(&mut self.earlier_transcripts);
-            self.earlier_transcripts = all_but(all, Some(path));
-        }
+        self.earlier_transcripts.push(before);
+        let all = std::mem::take(&mut self.earlier_transcripts);
+        self.earlier_transcripts = all_but(all, Some(path));
     }
 
     /// All of its transcripts, as far as they are known, the one it is in last.

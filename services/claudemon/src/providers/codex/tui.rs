@@ -345,7 +345,9 @@ pub(super) fn handle_message_inner(
     let mut updates = translate(method, &params);
     // What a subagent says is for its own chat, and its turns are not ours.
     let theirs = params.get("threadId").and_then(Value::as_str);
-    if theirs.is_some_and(|theirs| thread_id.as_deref().is_some_and(|ours| ours != theirs)) {
+    let is_ours =
+        theirs.is_none_or(|theirs| thread_id.as_deref().is_none_or(|ours| ours == theirs));
+    if !is_ours {
         updates.retain(|update| {
             matches!(
                 update,
@@ -359,15 +361,16 @@ pub(super) fn handle_message_inner(
     {
         crate::providers::say(conv, session_id, ELSEWHERE.into());
     }
-    let told = input.turns.told_by_rollout;
-    updates.retain(|update| match update {
-        _ if !told => true,
-        AgentUpdate::ToolUse { id, .. } => !conv.has_call(session_id, id, false),
-        AgentUpdate::ToolResult { tool_use_id, .. } => {
-            !conv.has_call(session_id, tool_use_id, true)
-        }
-        _ => true,
-    });
+    let mut told = Vec::new();
+    if is_ours {
+        let settling = &mut input.settling;
+        told = settling.known(method, &params, &mut updates);
+        told.extend(settling.slip_in(conv, session_id, (method, &params), &mut updates));
+    }
+    if !told.is_empty() {
+        let silent = conv.silent(session_id);
+        apply_updates(store, &silent, session_id, told, cur_mode, acc);
+    }
     // Approval cards must NOT flow through `apply_updates`: the store's pending
     // is a single slot, so a second request would overwrite the displayed card
     // while the decision channel answers FIFO — the user could approve a command

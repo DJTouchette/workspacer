@@ -1443,7 +1443,6 @@ impl<P: Preset> Driver<P> {
                             trigger: Some("manual".into()),
                             pre_tokens,
                             post_tokens: self.ts.last_context_tokens,
-                            legacy: false,
                         });
                     }
                     let reason = result["stopReason"].as_str();

@@ -388,8 +388,10 @@ impl SessionStore {
 
     /// Rebuild a reattached terminal agent's live state (mode, open picker,
     /// background subagents) from the hooks it fired under a previous engine,
-    /// oldest first. Its counters already came back with the row, so they are
-    /// kept as they are. The agent is running, so it never reads as stopped.
+    /// oldest first. Its counters and its transcripts already came back with
+    /// the row, so they are kept as they are: an earlier engine recorded hooks
+    /// of another Claude in the folder as its. The agent is running, so it
+    /// never reads as stopped.
     pub fn restore_hook_state(&self, session_id: &str, events: &[HookEvent]) {
         if events.is_empty() {
             return;
@@ -399,8 +401,14 @@ impl SessionStore {
                 return;
             };
             let (tool_calls, user_prompts) = (entry.tool_calls, entry.user_prompts);
+            let now = entry.transcript_path.clone();
+            let earlier = entry.earlier_transcripts.clone();
             for event in events {
                 entry.apply(event);
+            }
+            if now.is_some() {
+                entry.transcript_path = now;
+                entry.earlier_transcripts = earlier;
             }
             entry.tool_calls = tool_calls;
             entry.user_prompts = user_prompts;

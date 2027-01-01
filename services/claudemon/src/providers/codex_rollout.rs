@@ -978,7 +978,7 @@ async fn tail(
                 .unwrap_or(path);
             let mut following = match following.filter(|following| following.path() == path) {
                 Some(following) => following,
-                None => owner.follow(&id, &path, Box::new(CodexFile::new(false)))?,
+                None => owner.follow(&id, &path, || Box::new(CodexFile::new(false)))?,
             };
             let mut rows = Vec::new();
             let news = following.read(|line, held| {
