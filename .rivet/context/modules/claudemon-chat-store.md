@@ -212,8 +212,9 @@ parent, so their drivers push it under the child's key (`child_chat`): `open_chi
   background a child goes on after the parent's first answer, in the same turn.
 - **OpenCode** (1.19.6): a subagent is a session with a `parentID`, and `/event` tells of every
   session on the server. `opencode/children.rs` keeps the family and one `Taken` per child.
-  After a join it asks for `/session/:id/children` and the messages of those that work, or
-  that nobody listened to. The row is the child's session; the `task` call names it in
+  After a join a task of its own asks for `/session/:id/children` and the messages of each
+  (`catch_up`): a saved chat may end in the middle, so none is skipped. The driver does not wait; what
+  such a child says meanwhile is held until its list is in. The row is the child's session; the `task` call names it in
   `state.metadata.sessionId` only once it runs, and only then there is a row.
 - **ACP** has no such thing: a subagent is a tool call like any other. `opencode acp` 1.19.6
   names the child only in the `rawOutput` of the finished call and never tells its steps. Nothing

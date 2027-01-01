@@ -94,7 +94,9 @@ pub(super) async fn copy_state(
     let known = store.get(id);
     let answered = known.as_ref().is_some_and(|state| {
         let finished = |turn: &TurnEnd| turn.outcome == TurnOutcome::Finished;
-        state.tool_calls > 0 || state.last_turn.as_ref().is_some_and(finished)
+        // Those of any other agent's copy include the original's.
+        let called = *provider == Provider::Claude && state.tool_calls > 0;
+        called || state.last_turn.as_ref().is_some_and(finished)
     });
     let written = if *provider == Provider::Claude {
         let mut state =

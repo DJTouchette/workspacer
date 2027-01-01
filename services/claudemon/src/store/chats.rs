@@ -263,7 +263,7 @@ impl ChatDb {
         }
         refuse_a_log_without_its_database(path)?;
         only_the_owner_reads(path)?;
-        let write = connect(path)?;
+        let mut write = connect(path)?;
         if pragma(&write, "page_count")? == 0 {
             write.pragma_update(None, "auto_vacuum", 2)?;
         }
@@ -278,7 +278,7 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
-        add_columns(&write)?;
+        add_columns(&mut write)?;
         let heads = heads(&write)?;
         Ok(Self {
             read: Mutex::new(connect(path)?),
@@ -531,9 +531,9 @@ impl ChatDb {
         let found = lock(&self.read)
             .prepare_cached(
                 "SELECT provider, cwd, created_at, updated_at,
-                        MAX(COALESCE(prompts, 0), (SELECT COUNT(*) FROM items
+                        COALESCE(prompts, (SELECT COUNT(*) FROM items
                           WHERE chat = c.rowid AND kind = 'user_message')),
-                        MAX(COALESCE(tool_calls, 0), (SELECT COUNT(*) FROM items
+                        COALESCE(tool_calls, (SELECT COUNT(*) FROM items
                           WHERE chat = c.rowid AND kind = 'tool_use')),
                         (SELECT body FROM items
                           WHERE chat = c.rowid AND kind = 'user_message' ORDER BY id LIMIT 1)
@@ -553,15 +553,6 @@ impl ChatDb {
             })
             .optional()?;
         Ok(found)
-    }
-
-    /// The provider the chat of `session_id` is of.
-    pub fn provider(&self, session_id: &str) -> Result<Option<String>> {
-        let found = lock(&self.read)
-            .prepare_cached("SELECT provider FROM chats WHERE session_id = ?1 AND agent_id = ''")?
-            .query_row([session_id], |r| r.get(0))
-            .optional()?;
-        Ok(found.flatten())
     }
 
     /// The one connection that writes. Held from before the caller gathers
@@ -865,16 +856,26 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn add_columns(conn: &Connection) -> Result<()> {
-    let mut there = conn.prepare("SELECT name FROM pragma_table_info('chats')")?;
-    let there = there.query_map([], |r| r.get::<_, String>(0))?;
-    let there = there.collect::<rusqlite::Result<Vec<_>>>()?;
-    for column in ADDED_COLUMNS {
-        let name = column.split(' ').next().unwrap_or_default();
-        if !there.iter().any(|held| held == name) {
-            conn.execute_batch(&format!("ALTER TABLE chats ADD COLUMN {column}"))?;
-        }
+fn add_columns(conn: &mut Connection) -> Result<()> {
+    fn missing(conn: &Connection) -> Result<Vec<&'static str>> {
+        let mut there = conn.prepare("SELECT name FROM pragma_table_info('chats')")?;
+        let there = there.query_map([], |r| r.get::<_, String>(0))?;
+        let there = there.collect::<rusqlite::Result<Vec<_>>>()?;
+        let name = |column: &str| column.split(' ').next().map(str::to_owned);
+        let missing = ADDED_COLUMNS.into_iter();
+        Ok(missing
+            .filter(|column| !there.iter().any(|held| Some(held) == name(column).as_ref()))
+            .collect())
     }
+    if missing(conn)?.is_empty() {
+        return Ok(());
+    }
+    // Another engine may be at it too.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for column in missing(&tx)? {
+        tx.execute_batch(&format!("ALTER TABLE chats ADD COLUMN {column}"))?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

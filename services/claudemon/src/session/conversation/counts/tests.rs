@@ -65,6 +65,22 @@ fn a_subagents_words_are_not_its_sessions() {
     assert!(told.lock().unwrap().is_empty());
     conv.push("s", vec![user("mine")]);
     assert_eq!(last(&told), ((1, 0), Some("mine".into())));
+
+    // Nor once they are written, which tells it again.
+    let conv = engine(&file());
+    let told = listening(&conv);
+    open(&conv, "s");
+    conv.push("s", vec![user("mine")]);
+    let key = child_chat("s", "a");
+    conv.open_log(&key, "opencode", None, None, false);
+    conv.push(&key, vec![user("task"), tool("c1"), tool("c2")]);
+    assert!(conv.flush_chats(LONG));
+    let told = told.lock().unwrap();
+    assert!(
+        told.iter()
+            .all(|(id, numbers, _)| id == "s" && *numbers == (1, 0)),
+        "{told:?}"
+    );
 }
 
 #[test]

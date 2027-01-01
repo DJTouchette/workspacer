@@ -566,7 +566,7 @@ impl ConversationStore {
         history.preambles.strip_items(owner(key).0, &mut items);
         self.weave_decisions(key, &mut items, &history.decisions, fresh);
         reactions::name_replayed(&mut items);
-        let delta = {
+        let (delta, used) = {
             let mut log = self
                 .logs
                 .entry(key.to_string())
@@ -586,15 +586,17 @@ impl ConversationStore {
             log.extend_bounded(rest.iter().cloned(), first_of + skipped);
             log.sealed = true;
             self.save_soon(key, &mut log, Some(&items));
-            ConversationDelta {
+            let delta = ConversationDelta {
                 session_id: key.to_string(),
                 seq: log.seq,
                 epoch: log.epoch.0,
                 reset,
                 items,
                 reactions: None,
-            }
+            };
+            (delta, log.used.clone())
         };
+        self.tell_use(key, &used);
         self.broadcast(delta);
     }
 

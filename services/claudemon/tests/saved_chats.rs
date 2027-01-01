@@ -954,6 +954,29 @@ async fn an_opencode_subagents_chat_is_saved_once_through_kills_and_a_resume() {
     a_subagent_is_saved(("opencode", None)).await;
 }
 
+/// Nobody listens to its end, and the server that does know it goes as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_completes_the_chat_of_an_opencode_subagent_that_was_cut_off() {
+    let Some((shim, tmp)) = agents() else { return };
+    let (home, agent) = (tmp.path(), ("opencode", None));
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "delegate 1").await;
+    has_subagents(&engine, &[work_of_subagent(1)[..3].to_vec()]).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    engine.kill();
+    std::fs::remove_file(home.join("hold")).unwrap();
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    all_die(home);
+    let engine = Engine::start(home, &shim).await;
+    has_subagents(&engine, &[work_of_subagent(1)[..3].to_vec()]).await;
+    engine.launch(agent, home, true, "please 2").await;
+    has_subagents(&engine, &[work_of_subagent(1)]).await;
+    shows(&engine, &format!("t2-b{HALF}")).await;
+    engine.stop().await;
+    has_subagents(&engine, &[work_of_subagent(1)]).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copilot_subagents_chat_is_saved_once_through_kills_and_a_resume() {
     a_subagent_is_saved(("copilot", None)).await;

@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{child_chat, ConversationItem};
 use crate::session::state::SubagentStatus;
 
 fn created(id: &str, parent: Option<&str>) -> Value {
@@ -106,4 +106,58 @@ async fn a_permission_is_asked_whoever_needs_it() {
         let asked = |row: &&AgentUpdate| matches!(row, AgentUpdate::PermissionPending { .. });
         assert_eq!(rows.iter().filter(asked).count(), 1, "{id}: {rows:?}");
     }
+}
+
+/// What a subagent says while it is asked for is neither lost nor doubled,
+/// and the driver does not wait.
+#[tokio::test]
+async fn what_is_said_during_the_catching_up_comes_after_what_was_missed() {
+    let conv = ConversationStore::new();
+    let mut children = Children::new("s1", "ses_me");
+    let (tell, found) = mpsc::channel(1);
+    children.earlier = Some(Earlier {
+        found,
+        known: HashSet::new(),
+        waiting: Vec::new(),
+    });
+    let held = |role: &str, id: &str, text: &str| {
+        let part = message("ses_a", role, id, text)[1]["properties"]["part"].take();
+        json!({ "info": { "id": id, "sessionID": "ses_a", "role": role }, "parts": [part] })
+    };
+    let [_, seen] = message("ses_a", "assistant", "msg_2", "seen");
+    let more = message("ses_a", "assistant", "msg_3", "more");
+    for event in [&seen].into_iter().chain(&more) {
+        children.event(&conv, event, "ses_a").await;
+    }
+    assert!(texts(&conv, "ses_a").is_empty());
+    // One that began since needs no asking.
+    children
+        .event(&conv, &created("ses_b", Some("ses_me")), "ses_b")
+        .await;
+    for event in message("ses_b", "assistant", "msg_9", "new") {
+        children.event(&conv, &event, "ses_b").await;
+    }
+    assert_eq!(texts(&conv, "ses_b"), ["agent: new"]);
+
+    let messages = vec![
+        held("user", "msg_1", "look"),
+        held("assistant", "msg_2", "seen"),
+    ];
+    let id = "ses_a".to_owned();
+    let all = Found {
+        id,
+        messages,
+        busy: false,
+    };
+    tell.send(all).await.unwrap();
+    drop(tell);
+    for _ in 0..2 {
+        let found = children.found().await;
+        children.take_in(&conv, found).await;
+    }
+    assert!(children.earlier.is_none());
+    assert_eq!(
+        texts(&conv, "ses_a"),
+        ["user: look", "agent: seen", "agent: more"]
+    );
 }

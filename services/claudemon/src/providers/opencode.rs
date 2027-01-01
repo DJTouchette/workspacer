@@ -1407,8 +1407,7 @@ async fn run_session(
     }
     let mut children = Children::new(session_id, &oc_id);
     if !is_new {
-        let rows = children.catch_up(conv, (&client, &base), running).await;
-        apply_updates(store, conv, session_id, rows, &mut cur_mode, &mut acc);
+        children.catch_up(&client, &base);
     }
 
     loop {
@@ -1555,6 +1554,10 @@ async fn run_session(
                 }
                 None => break,
             },
+            found = children.found() => {
+                let rows = children.take_in(conv, found).await;
+                apply_updates(store, conv, session_id, rows, &mut cur_mode, &mut acc);
+            }
             () = child.exited() => {
                 tracing::info!(session = %session_id, "opencode serve exited");
                 break;

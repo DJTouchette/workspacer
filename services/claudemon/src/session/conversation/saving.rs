@@ -697,17 +697,9 @@ impl Saver {
         Ok(Some((head, part)))
     }
 
-    /// What the saved chat of `session_id` says it was used for, unless its
-    /// driver counts that.
+    /// What the saved chat of `session_id` says it was used for (blocking).
     fn used(&self, session_id: &str) -> Option<SessionUse> {
-        let read = || -> anyhow::Result<_> {
-            let provider = self.db.provider(session_id)?;
-            if provider.is_none_or(|provider| provider == "claude") {
-                return Ok(None);
-            }
-            self.db.about(session_id)
-        };
-        let about = read().inspect_err(
+        let about = self.db.about(session_id).inspect_err(
             |err| tracing::error!(session = %session_id, ?err, "a saved chat could not be counted"),
         );
         Some(counts::of_chat(&about.ok()??))
@@ -717,11 +709,12 @@ impl Saver {
     /// with none to its row in History.
     fn tell_use(&self, key: &str, used: &SessionUse) {
         let (session_id, child) = owner(key);
-        let here = self
-            .use_store
-            .get()
-            .is_none_or(|keep| keep(session_id, used));
-        if child.is_empty() && !here {
+        // A subagent's are not its session's.
+        if !child.is_empty() {
+            return;
+        }
+        let here = (self.use_store.get()).is_none_or(|keep| keep(session_id, used));
+        if !here {
             if let Err(err) = self.state.raise_use(session_id, used) {
                 tracing::warn!(session = %session_id, ?err, "a session's prompts were not noted");
             }
@@ -1074,7 +1067,7 @@ impl ConversationStore {
             // the store may not have yet; any other is not this chat's.
             let held = (log.saved.as_ref()).is_some_and(|saved| saved.given_up.is_none());
             if !held {
-                *log = self.log_to_append_to(session_id);
+                *log = Self::log_after(saver.head(session_id));
             }
             log.opened = true;
             log.sealed = true;
@@ -1191,16 +1184,23 @@ impl ConversationStore {
     /// down after its session ended goes on with the saved chat; only the store
     /// has the rest, and the log goes again once this is written.
     pub(super) fn log_to_append_to(&self, session_id: &str) -> TailLog {
-        let saved = self.saver().and_then(|saver| {
-            let used = saver.used(session_id).unwrap_or_default();
-            Some((saver.head(session_id)?, used))
-        });
-        let Some((head, used)) = saved else {
+        let Some(saver) = self.saver() else {
+            return TailLog::default();
+        };
+        let mut log = Self::log_after(saver.head(session_id));
+        if log.opened {
+            log.used = saver.used(session_id).unwrap_or_default();
+        }
+        log
+    }
+
+    /// An empty log that goes on after the saved chat `head`.
+    fn log_after(head: Option<Head>) -> TailLog {
+        let Some(head) = head else {
             return TailLog::default();
         };
         TailLog {
             seq: head.seq,
-            used,
             opened: true,
             sealed: true,
             saved: Some(Saved {
@@ -1248,7 +1248,7 @@ impl ConversationStore {
         let mut deletion = Deletion {
             conv: self.clone(),
             session: session_id.to_owned(),
-            log: None,
+            logs: Vec::new(),
             done: false,
             open: false,
         };
@@ -1258,17 +1258,24 @@ impl ConversationStore {
             return deletion;
         };
         // Its subagents' chats, which an import may be adding to.
-        let before = self.logs.len();
-        self.logs
-            .retain(|key, _| key == session_id || owner(key).0 != session_id);
-        let had_children = self.logs.len() < before;
+        let children: Vec<String> = (self.logs.iter())
+            .filter(|log| log.key() != session_id && owner(log.key()).0 == session_id)
+            .map(|log| log.key().clone())
+            .collect();
+        let had_children = !children.is_empty();
+        let children = children.iter().filter_map(|key| self.logs.remove(key));
+        // One that is being imported is read again.
+        deletion.logs.extend(children.filter(|(_, log)| {
+            let saved = log.saved.as_ref();
+            saved.is_some_and(|saved| !saved.importing)
+        }));
         if !had_children && saver.head(session_id).is_none() && !self.is_saved(session_id) {
             return deletion;
         }
         deletion.open = true;
         self.deleted.insert(session_id.to_owned(), ());
         let saved = |_: &String, log: &TailLog| log.saved.is_some();
-        deletion.log = self.logs.remove_if(session_id, saved).map(|(_, log)| log);
+        deletion.logs.extend(self.logs.remove_if(session_id, saved));
         saver.db.hide(session_id, false);
         deletion
     }
@@ -1544,8 +1551,8 @@ impl ConversationStore {
 pub struct Deletion {
     conv: ConversationStore,
     session: String,
-    /// Its log, with what may not be on disk yet.
-    log: Option<TailLog>,
+    /// Its log and its subagents', with what may not be on disk yet.
+    logs: Vec<(String, TailLog)>,
     done: bool,
     /// To be called off when dropped.
     open: bool,
@@ -1621,20 +1628,21 @@ impl Drop for Deletion {
             }
             return;
         }
-        let Some(mut log) = self.log.take() else {
-            return;
-        };
-        let seq = log.seq;
-        let Some(saved) = &mut log.saved else { return };
-        saved.ended = true;
-        saved.mid_record = false;
-        saved.queued = false;
-        if seq == 0 || !saved.unwritten(seq) {
-            return;
-        }
-        if let dashmap::Entry::Vacant(place) = self.conv.logs.entry(self.session.clone()) {
-            saver.queue(&self.session, saved, true);
-            place.insert(log);
+        for (key, mut log) in self.logs.drain(..) {
+            let seq = log.seq;
+            let Some(saved) = &mut log.saved else {
+                continue;
+            };
+            saved.ended = true;
+            saved.mid_record = false;
+            saved.queued = false;
+            if seq == 0 || !saved.unwritten(seq) {
+                continue;
+            }
+            if let dashmap::Entry::Vacant(place) = self.conv.logs.entry(key) {
+                saver.queue(place.key(), saved, true);
+                place.insert(log);
+            }
         }
     }
 }
