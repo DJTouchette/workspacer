@@ -104,24 +104,36 @@ fn cap(text: &str, max: usize) -> String {
         .collect()
 }
 /// A final message within `max`: its beginning and its end, where a structured
-/// result or an escalation stands.
+/// result or an escalation stands. A code block the cut goes through is closed
+/// before it and opened again after it, so every later fence keeps its side.
 fn cap_message(text: &str, max: usize) -> String {
     const CUT: &str = "\n\n[… the middle of this message was left out …]\n\n";
+    const FENCE: &str = "```";
     if text.encode_utf16().count() <= max {
         return text.into();
     }
-    let half = (max - CUT.encode_utf16().count()) / 2;
+    let half = (max - CUT.encode_utf16().count()) / 2 - (FENCE.len() + 1);
+    let head = cap(text, half);
+    let head = head.trim_end_matches('`');
     let mut count = 0;
-    let tail: Vec<char> = text
+    let tail: usize = text
         .chars()
         .rev()
         .take_while(|c| {
             count += c.len_utf16();
             count <= half
         })
-        .collect();
-    let tail: String = tail.into_iter().rev().collect();
-    format!("{}{CUT}{tail}", cap(text, half))
+        .map(char::len_utf8)
+        .sum();
+    let tail = text[text.len() - tail..].trim_start_matches('`');
+    let inside = |before: &str| before.matches(FENCE).count() % 2 == 1;
+    let close = if inside(head) { "\n```" } else { "" };
+    let open = if inside(&text[..text.len() - tail.len()]) {
+        "```\n"
+    } else {
+        ""
+    };
+    format!("{head}{close}{CUT}{open}{tail}")
 }
 fn line(value: &Value) -> Option<String> {
     let raw = value.as_str()?;

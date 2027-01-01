@@ -134,6 +134,10 @@ const RETURN_AGAIN_MS: i64 = 30_000;
 /// A dispatched worker that has rested longer is no news: it was dispatched
 /// before this hub reported any.
 const RETURN_STALE_MS: i64 = 24 * 60 * 60 * 1000;
+fn long_at_rest(row: &Value, now: i64) -> bool {
+    let at = row["lastActivity"].as_i64().unwrap_or(0);
+    idle(row) && at > 0 && now.saturating_sub(at) >= RETURN_STALE_MS
+}
 fn schedule(
     state: &mut State,
     kind: &str,
@@ -404,7 +408,8 @@ impl Wakes {
         let Some(receiver) = self.remote.get().filter(|_| self.awaited(id)) else {
             return;
         };
-        let Some(row) = self.child(id) else {
+        let now = chrono::Utc::now().timestamp_millis();
+        let Some(row) = self.child(id).filter(|row| !long_at_rest(row, now)) else {
             return;
         };
         let reply = tokio::time::timeout(Duration::from_secs(3), self.final_turn(id))
@@ -412,11 +417,26 @@ impl Wakes {
             .map(|(_, reply)| reply)
             .unwrap_or_default();
         let mut entry = json!({"label":label(&row),"sessionId":id,"cwd":row["cwd"]});
-        match switched {
-            Some(to) => {
-                entry["ended"] = format!("{}session:{to}", child_finishes::SWITCHED).into();
-            }
+        let ended = switched
+            .map(|to| format!("{}session:{to}", child_finishes::SWITCHED))
+            .or_else(|| over(&row).then(|| self.ending(&row)).flatten())
+            .or_else(|| {
+                let state = self.state.lock().unwrap();
+                state.owed.get(id).and_then(|owed| owed.ended.clone())
+            });
+        match ended {
+            Some(how) => entry["ended"] = how.into(),
             None => entry["stopped"] = (!idle(&row) || over(&row)).into(),
+        }
+        let mut kind = crate::services::topology::remote_dispatch::Kind::WorkerFinished;
+        if let Some(escalation) = worker_results::read_escalation(&reply) {
+            if let Some(json) = escalation.json {
+                entry["escalation"] = json.into();
+                kind = crate::services::topology::remote_dispatch::Kind::WorkerEscalated;
+            }
+            if let Some(error) = escalation.error {
+                entry["escalationError"] = error.into();
+            }
         }
         if let Some(reason) = failure_reason(&row, &reply) {
             entry["failed"] = reason.into();
@@ -428,7 +448,6 @@ impl Wakes {
             }
             entry["lastReply"] = excerpt.into();
         }
-        let kind = crate::services::topology::remote_dispatch::Kind::WorkerFinished;
         if let Err(error) = receiver.report(id.into(), kind, entry).await {
             eprintln!("the end of dispatched worker {id} was not reported: {error:#}");
         }
@@ -679,12 +698,7 @@ impl Wakes {
         // because its CLI is not signed in: nobody on its own hub sees that.
         let finished = mode == "idle"
             && (worked || (previous.as_deref().is_some_and(blocked) && ended(row)))
-            || remote
-                && over(row)
-                && self.awaited(id)
-                && row["lastActivity"]
-                    .as_i64()
-                    .is_none_or(|at| at <= 0 || now.saturating_sub(at) < RETURN_STALE_MS);
+            || remote && over(row) && self.awaited(id) && !long_at_rest(row, now);
         if working(mode) || blocked(mode) || worked {
             self.owe(&mut state, row, now);
         }
@@ -1658,6 +1672,30 @@ mod remote_tests {
             match switched {
                 None => assert_eq!(entry["stopped"], true),
                 Some(_) => assert!(entry["ended"].as_str().unwrap().ends_with("session:other")),
+            }
+        }
+    }
+    /// Its user stopped it, then closed it: that is what its hub hears. One
+    /// long at rest is no news on its way out either.
+    #[tokio::test]
+    async fn a_stopped_worker_that_is_closed_is_said_to_be_stopped() {
+        for (age, reports) in [(1_000, 1), (RETURN_STALE_MS + 1_000, 0)] {
+            let (service, returns, rows, _) = fixture();
+            let row = rows.lock().unwrap()["worker"].clone();
+            service.prime(&[row]);
+            service.stopping("worker", true);
+            {
+                let mut rows = rows.lock().unwrap();
+                let worker = rows.get_mut("worker").unwrap();
+                worker["ambientState"] = json!("idle");
+                worker["status"] = json!("ended");
+                worker["lastActivity"] = json!(chrono::Utc::now().timestamp_millis() - age);
+            }
+            service.report_leaving("worker", None).await;
+            let entries = returns.entries.lock().unwrap();
+            assert_eq!(entries.len(), reports);
+            for (_, entry) in entries.iter() {
+                assert_eq!(entry["ended"], child_finishes::STOPPED_BY_USER);
             }
         }
     }

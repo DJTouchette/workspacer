@@ -1175,17 +1175,34 @@ fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_au
     update.entry["ended"] = "interrupted when the app closed".into();
     let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
     assert!(result.get("resultError").is_none());
-    // One at the end of a very long message comes over the link whole.
-    let long = format!(
-        "{}\n```wks-result\n{{\"ok\":true}}\n```",
-        "é ".repeat(20_000)
-    );
-    update.entry = sanitize_entry(&json!({"label":"worker","fullReply":long}), "remote-worker");
-    let reply = update.entry["fullReply"].as_str().unwrap();
-    assert!(reply.encode_utf16().count() <= 24_000 && reply.contains("left out"));
-    assert_eq!(sanitize_entry(&update.entry, "remote-worker"), update.entry);
-    let result = super::paired::result_entry(&record, &update, &workflow).unwrap();
-    assert!(result["result"].is_string());
+    // One at the end of a very long message comes over the link whole,
+    // however the cut meets the code blocks before it.
+    let words = |count| "é ".repeat(count);
+    let result = "```wks-result\n{\"ok\":true}\n```";
+    for before in [
+        words(20_000),
+        format!(
+            "{}```json\n{}```\n{}",
+            words(100),
+            words(9_000),
+            words(9_000)
+        ),
+        format!(
+            "{}```diff\n{}```\n{}",
+            words(9_000),
+            words(9_000),
+            words(100)
+        ),
+        format!("```\n{}```\n", words(20_000)),
+    ] {
+        let long = json!({"label":"worker","fullReply":format!("{before}\n{result}")});
+        update.entry = sanitize_entry(&long, "remote-worker");
+        let reply = update.entry["fullReply"].as_str().unwrap();
+        assert!(reply.encode_utf16().count() <= 24_000 && reply.contains("left out"));
+        assert_eq!(sanitize_entry(&update.entry, "remote-worker"), update.entry);
+        let read = super::paired::result_entry(&record, &update, &workflow).unwrap();
+        assert!(read["result"].is_string(), "{read}");
+    }
 }
 #[tokio::test]
 async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields() {
