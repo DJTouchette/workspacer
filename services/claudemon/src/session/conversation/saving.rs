@@ -898,6 +898,7 @@ impl ConversationStore {
     /// which reads a record that was only half taken in again.
     pub fn close_chats(&self, agents_stay: bool, timeout: Duration) {
         let Some(saver) = self.saver() else { return };
+        self.imports_stop();
         if !agents_stay {
             for mut log in self.logs.iter_mut() {
                 if let Some(saved) = &mut log.saved {

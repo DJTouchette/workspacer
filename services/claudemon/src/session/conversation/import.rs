@@ -37,6 +37,9 @@ pub(super) const PART_BYTES: u64 = 4 * 1024 * 1024;
 const LATEST: usize = 20;
 /// How long one part may take to get to disk.
 pub(super) const WRITE_WAIT: Duration = Duration::from_secs(60);
+/// A file that was the end of this many engines in a row is not read again by
+/// itself.
+const LEFT_OUT_AFTER: u32 = 2;
 
 pub(super) type Holds = Arc<DashMap<String, Arc<Mutex<()>>>>;
 
@@ -84,6 +87,18 @@ impl All {
         for (session, note) in notes {
             self.notes.insert(session, note);
         }
+    }
+}
+
+/// For as long as the file of a chat is being read.
+struct BeingRead<'a> {
+    conv: &'a ConversationStore,
+    key: &'a str,
+}
+
+impl Drop for BeingRead<'_> {
+    fn drop(&mut self) {
+        self.conv.end_reading(Some(self.key));
     }
 }
 
@@ -152,6 +167,7 @@ impl ConversationStore {
         for session in sessions {
             self.note_import(&session, None);
         }
+        self.end_reading(None);
     }
 
     pub fn importing_all(&self) -> bool {
@@ -305,6 +321,7 @@ impl ConversationStore {
         if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) && !history.hold {
             bail!(self.not_written());
         }
+        let _reading = self.begin_reading(key)?;
         let there = doubles::in_file(&self.replayed(key, usize::MAX), path, reader())?;
         self.drop_replayed(key, |one| there.contains(&one.id))?;
         let step = self.all_imports.step();
@@ -330,6 +347,42 @@ impl ConversationStore {
             bail!(self.not_written());
         }
         Ok(result)
+    }
+
+    /// The file of `key` is going to be read, unless that stopped the engine
+    /// again and again (out of memory, say).
+    fn begin_reading<'a>(&'a self, key: &'a str) -> Result<BeingRead<'a>> {
+        let being_read = BeingRead { conv: self, key };
+        let Some(saver) = self.saver() else {
+            return Ok(being_read);
+        };
+        let place = self.saved_place(key).and_then(|place| place.file);
+        let far = place.map_or(0, |file| file.end) + saver.head(key).map_or(0, |head| head.seq);
+        match saver.db.writer().begin_reading(key, far) {
+            Ok(times) if times >= LEFT_OUT_AFTER => {
+                // So that it stays noted.
+                std::mem::forget(being_read);
+                bail!("Workspacer stopped {LEFT_OUT_AFTER} times while it read this; `workspacer import-chats` tries it again");
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(session = %owner(key).0, ?err, "that a chat is being imported was not noted");
+            }
+        }
+        Ok(being_read)
+    }
+
+    fn end_reading(&self, key: Option<&str>) {
+        let ended = self.saver().map(|saver| saver.db.writer().end_reading(key));
+        if let Some(Err(err)) = ended {
+            tracing::warn!(?err, "that a chat was imported was not noted");
+        }
+    }
+
+    /// The engine ends in order: no import that is going on was the end of it.
+    pub(super) fn imports_stop(&self) {
+        let keys: Vec<String> = self.imports.iter().map(|one| one.key().clone()).collect();
+        keys.iter().for_each(|key| self.end_reading(Some(key)));
     }
 
     pub(super) fn not_written(&self) -> String {

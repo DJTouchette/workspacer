@@ -74,6 +74,13 @@ CREATE TABLE IF NOT EXISTS imports (
     state      TEXT NOT NULL,
     why        TEXT,
     at         INTEGER NOT NULL
+);
+-- Imports that an engine did not come back from: how often in a row, without
+-- getting further than `far`.
+CREATE TABLE IF NOT EXISTS reading (
+    chat  TEXT PRIMARY KEY,
+    times INTEGER NOT NULL,
+    far   INTEGER NOT NULL
 );";
 
 /// An item stored without an id of the provider's.
@@ -742,6 +749,32 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The import of the chat `key` begins, which got as `far` as this before.
+    /// How many engines it was the end of: none that got further, or that ended
+    /// in order ([`Self::end_reading`]).
+    pub fn begin_reading(&mut self, key: &str, far: u64) -> Result<u32> {
+        let before = self
+            .conn
+            .prepare_cached("SELECT times FROM reading WHERE chat = ?1 AND far >= ?2")?
+            .query_row(params![key, number(far)], |r| r.get::<_, u32>(0))
+            .optional()?
+            .unwrap_or(0);
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO reading (chat, times, far) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![key, before + 1, number(far)])?;
+        Ok(before)
+    }
+
+    /// That import is over, or its engine stops in order; `None` for all.
+    pub fn end_reading(&mut self, key: Option<&str>) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM reading WHERE ?1 IS NULL OR chat = ?1")?
+            .execute([key])?;
+        Ok(())
+    }
+
     /// Delete the chat of `session` and its subagents'. Its text is out of the
     /// file once [`Self::empty_log`] worked as well.
     pub fn delete(&mut self, session: &str) -> Result<()> {
@@ -750,6 +783,15 @@ impl Writer<'_> {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let gone = delete_rows(&tx, session)?;
         note_import(&tx, session, None)?;
+        // Those of its subagents are found by how they begin.
+        tx.execute(
+            "DELETE FROM reading WHERE chat = ?1 OR (chat > ?2 AND chat < ?3)",
+            [
+                session,
+                &child_chat(session, ""),
+                &format!("{session}\u{1}"),
+            ],
+        )?;
         tx.commit()?;
         if gone {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
