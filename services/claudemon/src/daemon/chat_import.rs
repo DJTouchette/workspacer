@@ -1,7 +1,8 @@
 //! Bringing saved chats up to their providers' files, for sessions nobody runs:
-//! at once for one somebody opens, searches, forks or resumes
-//! ([`bring_up`]), and for all of History in the background after each start
-//! ([`spawn`]), newest first, one at a time.
+//! at once for one somebody opens, forks or resumes ([`bring_up_whole`]), for
+//! those used last when somebody searches ([`is_ready_to_search`]), and for all
+//! of History in the background after each start ([`spawn`]), newest first, one
+//! at a time.
 //!
 //! What a session's chat is read from is its adapter's to say
 //! ([`ProviderAdapter::chat_file`]); how, is in
@@ -9,7 +10,7 @@
 //! so none is read before Workspacer continues it.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     extract::State,
@@ -37,6 +38,12 @@ const AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 /// The least it rests between two sessions, and between two pages of History.
 const REST: Duration = Duration::from_millis(5);
 const PAGE: usize = 200;
+/// This many of the sessions used last are brought up for a search...
+const SEARCHED_NOW: usize = 300;
+/// ...unless they were that lately...
+const LOOKED_LATELY: Duration = Duration::from_secs(5);
+/// ...and it goes on without them after this long.
+const SEARCH_WAIT: Duration = Duration::from_millis(500);
 
 /// A session's files, as far as they are still there.
 struct Files {
@@ -50,19 +57,10 @@ struct Files {
 }
 
 /// Bring the chat of `id` up to its provider's file, with those of its
-/// subagents, unless somebody runs it. Cheap when nothing is new. An error is
-/// for people, and says why what the file has is not all in the chat.
-pub(crate) async fn bring_up(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-) -> Result<(), String> {
-    bring_up_as(conv, db, id, store.get(id)).await
-}
-
-/// [`bring_up`] for a session as `state` has it, which may be in no store yet.
-pub(crate) async fn bring_up_as(
+/// subagents, unless somebody runs it. `state`: the session as it is known, if
+/// it is. Cheap when nothing is new. An error is for people, and says why what
+/// the file has is not all in the chat.
+async fn bring_up(
     conv: &ConversationStore,
     db: &Db,
     id: &str,
@@ -71,7 +69,7 @@ pub(crate) async fn bring_up_as(
     bring_up_or_hold(conv, db, id, state, false).await
 }
 
-/// [`bring_up_as`] for somebody who needs all of the chat now, to show it or
+/// [`bring_up`] for somebody who needs all of the chat now, to show it or
 /// to go on with it: what cannot be saved at the moment is held in memory.
 pub(crate) async fn bring_up_whole(
     conv: &ConversationStore,
@@ -113,7 +111,7 @@ async fn bring_up_or_hold(
     let row = history_row(db, id).await;
     // A look through every project folder is for the one chance to get it.
     let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
-    let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
+    let Some(files) = files_of(state, row, everywhere, unpack_into(conv, db, id)).await else {
         return Ok(());
     };
     import(conv, db, id, files, (false, hold)).await
@@ -136,7 +134,6 @@ fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
 
 /// `None` for a session whose chat is not read from a file.
 async fn files_of(
-    id: &str,
     state: Option<SessionState>,
     row: Option<HistoryRow>,
     everywhere: bool,
@@ -151,15 +148,7 @@ async fn files_of(
         });
     let mut probe = match (state, &row) {
         (Some(state), _) => state,
-        (None, Some(row)) => {
-            let cwd = (!row.cwd.is_empty()).then(|| row.cwd.clone());
-            let mut probe = SessionState::new(id.to_owned(), cwd);
-            probe.provider = Provider::from(row.provider());
-            probe.transport = Transport::from(row.transport());
-            probe.config_root = row.config_root.clone();
-            probe.mode = SessionMode::Stopped;
-            probe
-        }
+        (None, Some(row)) => state_of(row),
         (None, None) => return None,
     };
     let adapter = adapter_for(&probe.provider, &probe.transport);
@@ -201,6 +190,18 @@ async fn files_of(
         used,
         _unpacks: unpacks,
     })
+}
+
+/// The stopped session that `row` of History is about.
+fn state_of(row: &HistoryRow) -> SessionState {
+    let cwd = (!row.cwd.is_empty()).then(|| row.cwd.clone());
+    let mut state = SessionState::new(row.id.clone(), cwd);
+    state.provider = Provider::from(row.provider());
+    state.transport = Transport::from(row.transport());
+    state.config_root = row.config_root.clone();
+    state.transcript_path = row.transcript_path.clone();
+    state.mode = SessionMode::Stopped;
+    state
 }
 
 async fn is_file(path: &Path) -> bool {
@@ -365,7 +366,7 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
     if !conv.saves_chats() {
         return;
     }
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let (mut before, mut looked_at) = (None, 0);
     loop {
         let (db_, at) = (db.clone(), before.take());
@@ -384,7 +385,7 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             if conv.is_driven(&id) || adapter.chat_file(false).is_none() {
                 // Its subagents' files are nobody else's to read.
                 if let Some(state) = state {
-                    bring_up_children(conv, &state).await;
+                    bring_up_children(conv, &state, true).await;
                 }
                 continue;
             }
@@ -393,14 +394,8 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             }
             let note = conv.import_note(&id);
             let everywhere = !conv.has_saved(&id) && note.is_none();
-            if let Some(files) = files_of(
-                &id,
-                state,
-                Some(row),
-                everywhere,
-                unpack_into(conv, db, &id),
-            )
-            .await
+            if let Some(files) =
+                files_of(state, Some(row), everywhere, unpack_into(conv, db, &id)).await
             {
                 looked_at += 1;
                 let _ = import(conv, db, &id, files, (true, false)).await;
@@ -419,14 +414,72 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
     );
 }
 
-async fn bring_up_children(conv: &ConversationStore, state: &SessionState) {
+/// Whether the saved chats have everything that is to be searched, as far as
+/// that can be told at once. The chats used last are brought up to their files
+/// first; an import of all goes on behind a search.
+pub(crate) async fn is_ready_to_search(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+) -> bool {
+    if !conv.saves_chats() {
+        return true;
+    }
+    let (store_, conv_, db_) = (store.clone(), conv.clone(), db.clone());
+    // Goes on when nobody waits for it any more.
+    let latest = tokio::spawn(async move {
+        let looked = conv_.looked_for_search();
+        let mut looked = looked.lock().await;
+        if looked.is_some_and(|at| at.elapsed() < LOOKED_LATELY) {
+            return;
+        }
+        bring_up_latest(&store_, &conv_, &db_).await;
+        *looked = Some(Instant::now());
+    });
+    let is_latest = tokio::time::timeout(SEARCH_WAIT, latest).await.is_ok();
+    let all = conv.all_imported().is_some() && !conv.importing_all();
+    is_latest && (all || status(store, conv, db).await["waiting"] == 0)
+}
+
+/// Bring the chats used last up to their files. One that has none yet is left
+/// to the import of all.
+async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db) {
+    let db_ = db.clone();
+    let latest = tokio::task::spawn_blocking(move || {
+        let (mut latest, mut before) = (Vec::new(), None);
+        while latest.len() < SEARCHED_NOW {
+            let (rows, next) = db_.history_rows(before.as_deref(), PAGE)?;
+            latest.extend(rows);
+            before = next;
+            if before.is_none() {
+                break;
+            }
+        }
+        anyhow::Ok(latest)
+    });
+    let Ok(Ok(latest)) = latest.await else { return };
+    // What was said in a subagent's chat before is there since an import of all.
+    let lately = time::OffsetDateTime::now_utc() - 2 * AGAIN_AFTER;
+    for row in latest.iter().take(SEARCHED_NOW) {
+        let state = store.get(&row.id).unwrap_or_else(|| state_of(row));
+        if row.last_event_at >= lately.unix_timestamp() {
+            bring_up_children(conv, &state, false).await;
+        }
+        let has_file = session_adapter(&state).chat_file(false).is_some();
+        if has_file && conv.has_saved(&row.id) {
+            let _ = bring_up(conv, db, &row.id, Some(state)).await;
+        }
+    }
+}
+
+async fn bring_up_children(conv: &ConversationStore, state: &SessionState, slowly: bool) {
     let adapter = session_adapter(state);
     if adapter.chat_file(true).is_none() || conv.is_deleting(&state.session_id) {
         return;
     }
     let children = adapter.children_of(state).await;
     let (conv, id, cwd) = (conv.clone(), state.session_id.clone(), state.cwd.clone());
-    let import = move || import_children(&conv, adapter, &id, cwd, children, true);
+    let import = move || import_children(&conv, adapter, &id, cwd, children, slowly);
     let _ = tokio::task::spawn_blocking(import).await;
 }
 

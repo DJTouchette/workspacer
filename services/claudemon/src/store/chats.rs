@@ -206,6 +206,9 @@ pub struct ChatDb {
     /// Deleted chats that are still in the file: no reader finds them.
     /// `true`: the one who deletes it left that to [`Self::due`]'s reader.
     hidden: DashMap<String, bool>,
+    /// Chats that were given what was said earlier, and when that was (Unix ms):
+    /// their `updated_at` does not tell. Of this run of the engine.
+    brought_up: DashMap<i64, i64>,
     /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
     has_index: AtomicBool,
@@ -280,6 +283,7 @@ impl ChatDb {
             heads,
             left_alone: DashMap::new(),
             hidden: DashMap::new(),
+            brought_up: DashMap::new(),
             has_index: AtomicBool::new(index.is_ok()),
             // A crash may have come between a delete and its end.
             log_holds_deleted: AtomicBool::new(true),
@@ -573,6 +577,7 @@ impl Writer<'_> {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut written = Written::default();
         let mut heads = Vec::with_capacity(batches.len());
+        let mut brought_up = Vec::new();
         let mut taken_back = false;
         for batch in batches {
             let (key, session) = (batch.key(), &batch.session_id);
@@ -618,6 +623,9 @@ impl Writer<'_> {
                     ],
                     |r| r.get(0),
                 )?;
+            if there.is_some() && batch.said_at.is_some() {
+                brought_up.push(chat);
+            }
             if let Some(cut) = batch.cut {
                 taken_back |= tx
                     .prepare_cached("DELETE FROM items WHERE chat = ?1 AND id >= ?2")?
@@ -645,6 +653,10 @@ impl Writer<'_> {
             heads.push((key, head_of(&tx, session, &batch.agent_id)?));
         }
         tx.commit()?;
+        let now = now_ms();
+        for chat in brought_up {
+            self.db.brought_up.insert(chat, now);
+        }
         for (key, head) in heads {
             self.know(&key, head);
         }

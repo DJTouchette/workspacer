@@ -58,17 +58,15 @@ pub(super) async fn get_search(
             Err(()) => return (StatusCode::BAD_REQUEST, "invalid cursor").into_response(),
         },
     };
-    if conv.all_imported().is_some_and(|ago| ago > IMPORTED_LATELY) {
+    let imported = conv.all_imported();
+    if !conv.importing_all() && imported.is_none_or(|ago| ago > IMPORTED_LATELY) {
         conv.ask_for_import();
     }
     let limit = p.limit.unwrap_or(DEFAULT_RESULTS).clamp(1, MAX_RESULTS);
     // Somebody who types on asks again, and nobody waits for the first answer.
     let stop = Stop::default();
     let _stop = stop.on_drop();
-    // At a start nothing is looked through yet, which matters if a chat waits.
-    let importing = conv.saves_chats()
-        && conv.all_imported().is_none()
-        && crate::daemon::chat_import::status(&store, &conv, &db).await["waiting"] != 0;
+    let importing = !crate::daemon::chat_import::is_ready_to_search(&store, &conv, &db).await;
     let unavailable = conv.chats_unavailable().map(str::to_owned);
     let found = tokio::task::spawn_blocking(move || {
         let found = conv.search(&words, from, limit, &stop)?;

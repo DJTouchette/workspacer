@@ -934,8 +934,15 @@ fn a_chat_of_a_provider_a_later_version_saves_is_left_as_it_is() {
     assert!(!conv.has_saved("another agent"));
     assert!(conv.load_chat("another agent").is_none());
     assert!(chat(&conv, "another agent").is_none());
+    let found = |words: &str| {
+        let words = workspacer_kernel::search_text::Words::new(words);
+        let found = conv.search(&words, None, 30, &Default::default()).unwrap();
+        found.hits.len()
+    };
+    assert_eq!((found("agent secret"), found("copilot secret")), (0, 2));
     assert!(state(&path).history_row("another agent").unwrap().is_none());
     conv.push("another agent", vec![user("heard here")]);
+    assert_eq!(found("heard here"), 1);
     conv.push("copilot", vec![user("goes on")]);
     assert!(!conv.is_saved("another agent"));
     assert_eq!(all(&conv, "another agent"), ["user: heard here"]);

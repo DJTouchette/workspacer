@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde_json::json;
 
+use super::super::import::tests::Transcript;
 use super::super::saving::tests::{engine, file, open, says, tool, user, LONG};
 use super::super::saving::Deleted;
 use super::super::{child_chat, ConversationStore};
@@ -312,6 +313,111 @@ fn a_fork_and_a_subagents_chat_are_found_as_their_own() {
     assert_eq!(finds(&conv, "common"), ["the common beginning"]);
 }
 
+fn named(uuid: &str, text: &str) -> ConversationItem {
+    ConversationItem::UserMessage {
+        text: text.into(),
+        uuid: Some(uuid.into()),
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: None,
+    }
+}
+
+/// An import adds, takes back and leaves out like anybody who writes, though it
+/// dates a chat to when something was said in it.
+#[test]
+fn what_an_import_adds_is_found_and_what_it_takes_back_is_not() {
+    let path = file();
+    let conv = engine(&path);
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "the walnut");
+    transcript.replies("a1", "a walnut it is");
+    let there = transcript.tip.clone();
+    transcript.says("u2", "the hazelnut");
+    for n in 0..PARTS_OF_AN_IMPORT {
+        transcript.replies(&format!("h{n}"), &format!("hazelnut number {n}"));
+    }
+    transcript.import(&conv, "s");
+    assert_eq!(finds(&conv, "walnut"), ["a walnut it is", "the walnut"]);
+    assert_eq!(finds(&conv, "hazelnut").len(), PER_CHAT);
+    index_all(&conv);
+    assert_eq!(finds(&conv, "\"hazelnut number 1201\"").len(), 1);
+    // The user went back, outside of Workspacer.
+    transcript.tip = there;
+    transcript.says("u3", "the almond");
+    transcript.import(&conv, "s");
+    for when in ["before", "after"] {
+        assert!(finds(&conv, "hazelnut").is_empty(), "{when} it is indexed");
+        assert_eq!(finds(&conv, "almond"), ["the almond"]);
+        assert_eq!(finds(&conv, "walnut").len(), 2);
+        index_all(&conv);
+    }
+    assert!(!on_disk(&path, b"hazelnut"));
+}
+
+/// More items than one part of an import has.
+const PARTS_OF_AN_IMPORT: usize = 1300;
+
+#[test]
+fn a_fork_up_to_a_message_has_only_what_is_before_it() {
+    let conv = engine(&file());
+    Transcript::conversation().import(&conv, "s");
+    index_all(&conv);
+    conv.copy_chat("s", "fork", Some("u2"), None).unwrap();
+    for when in ["before", "after"] {
+        assert_eq!(look(&conv, "first").hits.len(), 2, "{when} it is indexed");
+        let of = look(&conv, "second").hits;
+        assert_eq!(of.len(), 1, "{when} it is indexed");
+        assert_eq!(of[0].session_id, "s");
+        index_all(&conv);
+    }
+}
+
+/// As with what an older engine had added a second time.
+#[test]
+fn an_item_that_is_taken_out_or_gets_its_id_is_found_as_before_or_not_at_all() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    for n in 0..4 {
+        conv.push("s", vec![user(&format!("walnut {n}"))]);
+    }
+    index_all(&conv);
+    let ids = [(3, "u:three".to_owned())];
+    conv.hold_writer().name("s", &[2, 4], &ids).unwrap();
+    for when in ["before", "after"] {
+        let found = finds(&conv, "walnut");
+        assert_eq!(found, ["walnut 0", "walnut 2"], "{when} it is indexed");
+        index_all(&conv);
+    }
+    let before = count(&path, "search_index");
+    let ids = [(3, "u:four".to_owned())];
+    conv.hold_writer().name("s", &[], &ids).unwrap();
+    assert_eq!(
+        count(&path, "search_index"),
+        before,
+        "its words are as before"
+    );
+    assert_eq!(finds(&conv, "walnut"), ["walnut 0", "walnut 2"]);
+}
+
+/// The writer may be at something else, or the disk refuse.
+#[test]
+fn what_was_taken_back_is_not_found_while_it_is_still_in_the_file() {
+    let conv = engine(&file());
+    open(&conv, "s");
+    conv.push("s", vec![named("u1", "the walnut"), says("yes")]);
+    conv.push("s", vec![named("u2", "the hazelnut")]);
+    index_all(&conv);
+    let writer = conv.hold_writer();
+    conv.truncate_before_user("s", "u2");
+    conv.push("s", vec![named("u3", "the almond")]);
+    for (word, found) in [("walnut", 1), ("hazelnut", 0), ("almond", 1)] {
+        assert_eq!(look(&conv, word).hits.len(), found, "{word}");
+    }
+    drop(writer);
+}
+
 fn on_disk(path: &Path, text: &[u8]) -> bool {
     ["", "-wal"].iter().any(|end| {
         let mut name = path.as_os_str().to_owned();
@@ -449,6 +555,44 @@ fn chats_that_change_between_the_pages_hide_no_match_and_repeat_none_of_others()
     );
     let others = seen.iter().filter(|id| !used[..1].contains(id));
     assert_eq!(others.count(), 299, "none of them twice");
+}
+
+/// What an import adds was said before the search began, and puts the chat
+/// between ones that were gone through already.
+#[test]
+fn a_chat_that_an_import_adds_to_between_the_pages_is_not_left_out() {
+    let path = file();
+    let conv = engine(&path);
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "needle in the old one");
+    transcript.import(&conv, "old");
+    for n in 0..300 {
+        let id = format!("s{n}");
+        open(&conv, &id);
+        conv.push(&id, vec![user(&format!("needle in {id}"))]);
+    }
+    index_all(&conv);
+    let words = Words::new("needle");
+    let first = conv.search(&words, None, 250, &Stop::default()).unwrap();
+    assert!(first.hits.iter().all(|hit| hit.session_id != "old"));
+    transcript.says("u2", "it went on");
+    transcript.import(&conv, "old");
+    let last = "(SELECT MAX(updated_at) FROM chats)";
+    sql(
+        &path,
+        &format!("UPDATE chats SET updated_at = {last} WHERE session_id = 'old'"),
+    );
+    let (mut from, mut old) = (first.next, 0);
+    while let Some(place) = from {
+        let found = (conv.search(&words, Some(place), 250, &Stop::default())).unwrap();
+        old += found
+            .hits
+            .iter()
+            .filter(|hit| hit.session_id == "old")
+            .count();
+        from = found.next;
+    }
+    assert_eq!(old, 1);
 }
 
 #[test]

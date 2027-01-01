@@ -61,6 +61,8 @@ pub(super) struct All {
     /// When it last came to its end.
     ended: Mutex<Option<Instant>>,
     asked: tokio::sync::Notify,
+    /// When the chats used last were brought up for a search; held meanwhile.
+    looked: Arc<tokio::sync::Mutex<Option<Instant>>>,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
     /// Sessions deleted since the engine started and not used again: their
@@ -180,6 +182,10 @@ impl ConversationStore {
         self.all_imports.asked.notify_one();
     }
 
+    pub fn looked_for_search(&self) -> Arc<tokio::sync::Mutex<Option<Instant>>> {
+        self.all_imports.looked.clone()
+    }
+
     /// Until somebody asks for an import of all.
     pub async fn import_asked(&self) {
         self.all_imports.asked.notified().await;
@@ -275,6 +281,7 @@ impl ConversationStore {
             .collect();
         tracing::info!(session = %key, out = out.len(), kept = kept.len(), "an older engine had added to a chat again what it has");
         saver.db.writer().name(key, &out, &kept)?;
+        saver.index.written();
         Ok(out.len())
     }
 

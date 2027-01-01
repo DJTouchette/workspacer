@@ -241,6 +241,42 @@ async fn one_that_is_opened_does_not_wait_for_the_others() {
     }
 }
 
+/// Words that nobody read yet are in the files of sessions that go on outside
+/// of Workspacer, and of subagents.
+#[tokio::test]
+async fn a_search_finds_what_was_said_in_the_files_since_they_were_read() {
+    let home = Home::new();
+    let found = async |words: &str| {
+        let reply = home.ask(get(&format!("/search?q={words}"))).await;
+        assert_eq!(reply["incomplete"], Value::Null, "{words}: {reply}");
+        let hits = reply["results"].as_array().unwrap().iter();
+        hits.map(|hit| (hit["session_id"].clone(), hit["agent_id"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let transcript = home.transcript("-work", "outside", "before");
+    home.session("outside", Some(&transcript), 1);
+    assert_eq!(home.said("outside").await, both("before"));
+    write(&transcript, "outside", "before");
+    let more = json!({"type":"user","uuid":"more","parentUuid":"outside-a","timestamp":"2026-10-07T11:00:00Z",
+        "message":{"role":"user","content":"a walnut from a terminal"}});
+    let before = std::fs::read_to_string(&transcript).unwrap();
+    std::fs::write(&transcript, format!("{before}{more}\n")).unwrap();
+    // This one runs.
+    let parent = home.transcript("-work", "parent", "the parent");
+    let mut state = SessionState::new("parent".into(), Some("/work".into()));
+    state.transcript_path = Some(parent.to_string_lossy().into_owned());
+    home.record(&state);
+    (home.state.conv).open_chat("parent", "claude", Some("/work"), None);
+    let children = parent.with_extension("").join("subagents");
+    std::fs::create_dir_all(&children).unwrap();
+    write(&children.join("agent-a1.jsonl"), "child", "a walnut below");
+
+    let of = |session: &str, agent: Value| (json!(session), agent);
+    let (child, outside) = (of("parent", json!("a1")), of("outside", Value::Null));
+    assert_eq!(found("walnut%20below").await, [child.clone(), child]);
+    assert_eq!(found("walnut%20terminal").await, [outside]);
+}
+
 /// The transcript is Claude's own, so it is there after a delete.
 #[tokio::test]
 async fn a_session_whose_delete_a_crash_cut_off_does_not_come_back_from_its_transcript() {

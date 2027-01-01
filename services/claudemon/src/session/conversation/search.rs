@@ -27,7 +27,7 @@ use super::decisions;
 use super::saving::Saver;
 use super::{stored, ConversationItem, ConversationStore, TailLog};
 use crate::store::chats::index::{is_index_damage, Pieces, Reader, SaidItem, Searched, Snapshot};
-use crate::store::chats::{is_damage, owner, Writer};
+use crate::store::chats::{is_damage, owner, ChatDb, Writer};
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -385,7 +385,7 @@ fn look_in(
 /// memory.
 fn search(
     snapshot: &Snapshot<'_>,
-    is_hidden: impl Fn(&str) -> bool,
+    db: &ChatDb,
     words: &Words,
     from: Option<Place>,
     unwritten: Vec<Hit>,
@@ -416,7 +416,7 @@ fn search(
             "" => chat.session_id.clone(),
             agent => super::child_chat(&chat.session_id, agent),
         };
-        if is_hidden(&key) {
+        if db.is_hidden_chat(&key) {
             return Ok(());
         }
         let mut best = Best::default();
@@ -450,17 +450,25 @@ fn search(
         found.hits.append(&mut best.hits());
         Ok(())
     };
+    // An import moves a chat up too, to a time before that.
+    let brought_up = db.brought_up_since(from.began);
+    let mut left = brought_up.len();
     snapshot.chats(START, |chat| {
-        if chat.updated_at > from.began {
+        let was_brought_up = brought_up.contains(&chat.chat);
+        left -= usize::from(was_brought_up);
+        let is_later = chat.updated_at > from.began;
+        if is_later || was_brought_up {
             used_since.push(chat);
-            return Ok(true);
         }
-        Ok(false)
+        Ok(is_later || left > 0)
     })?;
     snapshot.chats(from.after.min((from.began, i64::MAX)), |chat| {
         let at = (chat.updated_at, chat.chat);
         if end.is_some_and(|end| at < end) {
             return Ok(false);
+        }
+        if brought_up.contains(&chat.chat) {
+            return Ok(true);
         }
         look(chat, &mut found)?;
         if end.is_none() && found.hits.len() >= GATHERED.max(limit) {
@@ -509,10 +517,18 @@ impl ConversationStore {
             });
         };
         let mut found = saver.search(words, from, unwritten, limit, stop)?;
-        // Deleted while this was looking.
-        found
-            .hits
-            .retain(|hit| !saver.db.is_hidden(&hit.session_id));
+        // Deleted while this was looking, or taken back and not yet in the file.
+        found.hits.retain(|hit| {
+            let key = match &hit.agent_id {
+                None => hit.session_id.clone(),
+                Some(agent) => super::child_chat(&hit.session_id, agent),
+            };
+            let is_taken_back = self.logs.get(&key).is_some_and(|log| {
+                let cut = log.saved.as_ref().and_then(|saved| saved.cut);
+                cut.is_some_and(|cut| hit.item >= cut && !log.item_ids.contains(&hit.item))
+            });
+            !is_taken_back && !saver.db.is_hidden(&hit.session_id)
+        });
         Ok(found)
     }
 
@@ -586,10 +602,9 @@ impl Saver {
             .reader
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let is_hidden = |key: &str| self.db.is_hidden_chat(key);
         let look = |reader: &mut Reader| {
             let unwritten = unwritten.clone();
-            reader.at_once(|chats| search(chats, is_hidden, words, from, unwritten, limit, stop))
+            reader.at_once(|chats| search(chats, &self.db, words, from, unwritten, limit, stop))
         };
         let made = self.index.made.load(Ordering::Relaxed);
         let found = if self.db.has_index() {

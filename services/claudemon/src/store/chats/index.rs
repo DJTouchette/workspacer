@@ -30,7 +30,7 @@
 //! under another name ([`OLD`]) and a new one made beside it; until that is
 //! whole, the chats are read instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -728,9 +728,17 @@ impl ChatDb {
         self.has_index.load(Ordering::Relaxed)
     }
 
-    /// Whether the chat `key` is deleted as far as readers can see.
+    /// Whether no reader finds the chat `key`.
     pub fn is_hidden_chat(&self, key: &str) -> bool {
-        self.is_hidden(owner(key).0)
+        let session = owner(key).0;
+        self.is_hidden(session) || self.is_left_alone(session)
+    }
+
+    /// The chats that were given something said earlier at or after `since`
+    /// (Unix ms).
+    pub fn brought_up_since(&self, since: i64) -> HashSet<i64> {
+        let chats = self.brought_up.iter().filter(|at| *at.value() >= since);
+        chats.map(|at| *at.key()).collect()
     }
 }
 
