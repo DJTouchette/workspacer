@@ -23,8 +23,9 @@
 //! if it went back to its start. A fork does the same.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -34,7 +35,7 @@ use super::file::{for_each_line, record_id, FileReader, Record, TakenBack};
 use super::import::{PART_BYTES, PART_ITEMS};
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
-use crate::providers::codex_rollout::rollout_by_id;
+use crate::providers::codex_rollout::{rollout_by_id, rollouts_of_thread};
 use tools::{as_sent, shown, tool, Tools, ENDED, STARTED, TOOLS};
 
 /// The record that ends `turn`, by which the last one a driver heard and the
@@ -153,8 +154,6 @@ struct Part {
     kept: u64,
     /// How far it was read.
     at: u64,
-    /// The thread went back to before the rest.
-    went_back: bool,
 }
 
 #[derive(Default)]
@@ -435,38 +434,42 @@ impl CodexFile {
         Some(first.back)
     }
 
-    /// The first message of the thread, if `line` begins another file of it
-    /// that builds on nothing: it went back to before all of it.
-    fn began_again(&self, line: &[u8]) -> Option<TakenBack> {
-        let path = rollout_by_id(&self.thread)?;
-        let mut its_own = false;
-        for_each_line(&path, 0, u64::MAX, |first, _| {
-            its_own = first.trim_ascii_end() == line.trim_ascii_end();
-            false
-        })
-        .ok()?;
-        if its_own {
-            return None;
+    /// What the thread left behind as it went on in this file, which begins
+    /// with `line` and builds on `parts`: of the conversation as each of its
+    /// earlier files has it, the first message that is not in this one. The
+    /// chat is as far as one of them, and the part this one builds on can be
+    /// another thread's, which this one was forked from.
+    fn left_behind(&self, line: &[u8], parts: &[Part]) -> Vec<TakenBack> {
+        let kept = parts.iter().flat_map(|part| {
+            let sent = part.file.sent.iter();
+            sent.take_while(|sent| sent.from <= part.kept)
+        });
+        let kept: HashSet<&str> = kept.map(|sent| sent.back.uuid.as_str()).collect();
+        let mut left: Vec<TakenBack> = Vec::new();
+        let mut known = Outlines::default();
+        for path in rollouts_of_thread(&self.thread) {
+            let mut is_this = false;
+            let read = for_each_line(&path, 0, u64::MAX, |first, _| {
+                is_this = first.trim_ascii_end() == line.trim_ascii_end();
+                false
+            });
+            if is_this {
+                break;
+            }
+            let Some(before) = read.ok().and_then(|_| Outline::read(&path)) else {
+                continue;
+            };
+            let first = known.first(Rc::new(before), |uuid| !kept.contains(uuid));
+            left.extend(first.filter(|first| !left.contains(first)));
         }
-        let (file, base) = look_over(&path).ok()?;
-        let parts = base.map(|base| file.parts(base)).unwrap_or_default();
-        let mut sent = parts
-            .iter()
-            .flat_map(|part| {
-                part.file
-                    .sent
-                    .iter()
-                    .take_while(|sent| sent.from <= part.kept)
-            })
-            .chain(&file.sent);
-        sent.next().map(|sent| sent.back.clone())
+        left
     }
 
     /// The rollouts this one builds on, the oldest first.
     fn parts(&self, base: Base) -> Vec<Part> {
         let mut parts: Vec<Part> = Vec::new();
-        let mut next = Some((base, self.thread.clone()));
-        while let Some((base, thread)) = next.take() {
+        let mut next = Some(base);
+        while let Some(base) = next.take() {
             let path = rollout_by_id(&base.thread_id);
             let Some(path) = path.filter(|path| parts.iter().all(|part| part.path != *path)) else {
                 tracing::warn!(rollout = %base.thread_id, "the start of a Codex conversation is not there");
@@ -479,10 +482,9 @@ impl CodexFile {
                     break;
                 }
             };
-            next = before.map(|before| (before, file.thread.clone()));
+            next = before;
             parts.push(Part {
                 path,
-                went_back: file.thread == thread,
                 file,
                 kept: base.end_byte_offset,
                 at: 0,
@@ -493,14 +495,52 @@ impl CodexFile {
     }
 }
 
-impl Part {
-    /// The first message of what the thread went back to before.
-    fn back(&self) -> Option<TakenBack> {
-        let mut sent = self.file.sent.iter().filter(|_| self.went_back);
-        let first = sent.find(|sent| sent.from > self.kept);
-        first.map(|sent| sent.back.clone())
-    }
+/// What a rollout has of the user's, and builds on.
+struct Outline {
+    sent: Vec<Sent>,
+    base: Option<Base>,
+}
 
+impl Outline {
+    fn read(path: &Path) -> Option<Self> {
+        let (file, base) = look_over(path).ok()?;
+        Some(Self {
+            sent: file.sent,
+            base,
+        })
+    }
+}
+
+/// The ones read so far, by the ids they are named by.
+#[derive(Default)]
+struct Outlines(HashMap<String, Option<Rc<Outline>>>);
+
+impl Outlines {
+    /// The first message, of the conversation that ends with `last`, that
+    /// `is_it`.
+    fn first(&mut self, last: Rc<Outline>, is_it: impl Fn(&str) -> bool) -> Option<TakenBack> {
+        let (mut first, mut named) = (None, HashSet::new());
+        let (mut next, mut kept) = (Some(last), u64::MAX);
+        while let Some(part) = next.take() {
+            let mut sent = part.sent.iter().take_while(|sent| sent.from <= kept);
+            first = sent
+                .find(|sent| is_it(&sent.back.uuid))
+                .map(|sent| sent.back.clone())
+                .or(first);
+            let Some(base) = part
+                .base
+                .as_ref()
+                .filter(|base| named.insert(base.thread_id.clone()))
+            else {
+                break;
+            };
+            kept = base.end_byte_offset;
+            let known = self.0.entry(base.thread_id.clone());
+            let read = || Some(Rc::new(Outline::read(&rollout_by_id(&base.thread_id)?)?));
+            next = known.or_insert_with(read).clone();
+        }
+        first
+    }
 }
 
 /// What is said in it, a part at a time.
@@ -558,13 +598,11 @@ impl FileReader for CodexFile {
             return record;
         };
         if let Says::Began(base) = says {
-            let Some(base) = base else {
-                record.took_back.extend(self.began_again(line));
-                return record;
-            };
-            let parts = self.parts(base);
-            record.took_back.extend(parts.iter().filter_map(Part::back));
-            record.rest = Some(Box::new(parts.into_iter().flatten()));
+            let parts = base.map(|base| self.parts(base)).unwrap_or_default();
+            record.took_back = self.left_behind(line, &parts);
+            if !parts.is_empty() {
+                record.rest = Some(Box::new(parts.into_iter().flatten()));
+            }
             return record;
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
@@ -663,7 +701,6 @@ pub fn codex_turns(path: &Path) -> std::io::Result<CodexTurns> {
         kept: file.seen,
         at: 0,
         file,
-        went_back: false,
     });
     let mut found = CodexTurns::default();
     for part in parts {

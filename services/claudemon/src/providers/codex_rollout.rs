@@ -534,16 +534,17 @@ impl Folder {
         folder
     }
 
-    /// The newest rollout in `dir`, and in what is in it, with such a name.
-    fn newest(
+    /// The rollouts in `dir`, and in what is in it, with such a name.
+    fn with_name(
         known: &mut HashMap<PathBuf, Self>,
         dir: PathBuf,
         is_it: &impl Fn(&str) -> bool,
         packed: bool,
-    ) -> Option<(String, PathBuf)> {
+        found: &mut Vec<(String, PathBuf)>,
+    ) {
         let before = known.remove(&dir);
         let changed = std::fs::metadata(&dir).and_then(|meta| meta.modified());
-        let changed = changed.ok()?;
+        let Ok(changed) = changed else { return };
         let folder = before
             .filter(|folder| folder.changed == changed && !folder.unsettled)
             .unwrap_or_else(|| Self::read(&dir, changed));
@@ -552,13 +553,11 @@ impl Folder {
         } else {
             &folder.files
         };
-        let files = files.iter().filter(|(name, _)| is_it(name));
-        let mut newest = files.max().cloned();
+        found.extend(files.iter().filter(|(name, _)| is_it(name)).cloned());
         for inner in &folder.folders {
-            newest = newest.max(Self::newest(known, inner.clone(), is_it, packed));
+            Self::with_name(known, inner.clone(), is_it, packed, found);
         }
         known.insert(dir, folder);
-        newest
     }
 }
 
@@ -569,13 +568,24 @@ fn newest_rollout(is_it: impl Fn(&str) -> bool) -> Option<PathBuf> {
 }
 
 fn newest_file(is_it: &impl Fn(&str) -> bool, packed: bool) -> Option<PathBuf> {
+    let newest = files_with_name(is_it, packed).into_iter().max();
+    newest.map(|(_, path)| path)
+}
+
+/// The rollouts with such a name, in the first known home that has one.
+fn files_with_name(is_it: &impl Fn(&str) -> bool, packed: bool) -> Vec<(String, PathBuf)> {
     static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Folder>>> = LazyLock::new(Mutex::default);
     let mut known = FOLDERS.lock().unwrap_or_else(|p| p.into_inner());
-    codex_homes().into_iter().find_map(|home| {
-        let dirs = ROLLOUT_DIRS.iter().map(|dir| home.join(dir));
-        let newest = dirs.filter_map(|dir| Folder::newest(&mut known, dir, is_it, packed));
-        newest.max().map(|(_, path)| path)
-    })
+    let mut found = Vec::new();
+    for home in codex_homes() {
+        for dir in ROLLOUT_DIRS.iter().map(|dir| home.join(dir)) {
+            Folder::with_name(&mut known, dir, is_it, packed, &mut found);
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    found
 }
 
 /// Codex has an option to compress rollouts that were not used for some time,
@@ -640,8 +650,19 @@ fn unpack(packed: &Path, into: &Path) -> anyhow::Result<()> {
 /// The rollout a thread goes on in: `rollout-<time>-<thread>`, or once it went
 /// back to an earlier turn, `rollout-<time>-<thread>_<id>`.
 pub fn rollout_for_thread(thread_id: &str) -> Option<PathBuf> {
+    newest_rollout(of_thread(thread_id))
+}
+
+/// Every rollout of the thread, the oldest first, but for compressed ones.
+pub fn rollouts_of_thread(thread_id: &str) -> Vec<PathBuf> {
+    let mut all = files_with_name(&of_thread(thread_id), false);
+    all.sort();
+    all.into_iter().map(|(_, path)| path).collect()
+}
+
+fn of_thread(thread_id: &str) -> impl Fn(&str) -> bool {
     let (first, later) = (format!("-{thread_id}"), format!("-{thread_id}_"));
-    newest_rollout(|name| name.ends_with(&first) || name.contains(&later))
+    move |name| name.ends_with(&first) || name.contains(&later)
 }
 
 /// The rollout that another one names as what it builds on: by its own id, or
