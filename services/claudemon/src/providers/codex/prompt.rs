@@ -200,7 +200,11 @@ pub(super) async fn run_session(
             terminal_access = reattached.started_at;
             was_working = reattached.was_working;
             // With no thread yet there is nothing to ask for.
-            replayed = resume_thread.is_some().then_some(reattached.replayed);
+            if resume_thread.is_some() {
+                replayed = Some(reattached.replayed);
+            } else {
+                let _ = reattached.replayed.send(());
+            }
             if terminal_access != access {
                 live_access.state_it();
             }
@@ -698,7 +702,9 @@ pub(super) async fn run_session(
                         }
                         // Refused, a hybrid asks again.
                         if answer || headless && value["id"] == 2 {
-                            drop(replayed.take());
+                            if let Some(replayed) = replayed.take() {
+                                let _ = replayed.send(());
+                            }
                         }
                         if store.with_generation(session_id, evidence.generation, || {
                             aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed);

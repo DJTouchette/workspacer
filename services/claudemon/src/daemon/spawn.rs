@@ -717,6 +717,8 @@ pub fn reattach_native_pty(
                 false,
                 Some(replayed),
             );
+        } else {
+            let _ = replayed.send(());
         }
     });
     done
