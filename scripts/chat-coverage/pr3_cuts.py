@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Forks and undos on top of each other, in their new, copied and imported
-parts, over restarts.   pr3_cuts.py claude|codex [fork|undo|outside|clear|stopped]"""
+parts, over restarts.   pr3_cuts.py claude|codex [fork|undo|outside|clear|stopped] [pty]"""
 import sys
 from handoff_rig import *
 
-provider = sys.argv[1]; parts = sys.argv[2:] or ['fork', 'undo', 'stopped', 'outside', 'clear']
-c = None
+provider = sys.argv[1]; parts = [a for a in sys.argv[2:] if a != 'pty'] or ['fork', 'undo', 'stopped', 'outside', 'clear']
+MORE = {'transport': 'pty'} if 'pty' in sys.argv else {}
 
 
 def ask(n): return 'ask-%d-mango\nTOOL echo tool-%d-ran\nSAY said-%d-kiwi' % (n, n, n)
@@ -52,7 +52,7 @@ def undo(id, n):
 
 
 def four(k=4):
-    id = rig.launch(provider, ask(1)); rig.has(id, 'said-1-kiwi'); rig.settled(id)
+    id = rig.launch(provider, ask(1), **MORE); rig.has(id, 'said-1-kiwi'); rig.settled(id)
     for n in range(2, k + 1): turn(id, n)
     return id
 
@@ -142,7 +142,7 @@ def clear():
 
 
 for part in parts:
-    rig = Rig('pr3-cuts-%s-%s' % (provider, part)); rig.who = provider; rig.cuts = {}
+    rig = Rig('pr3-cuts-%s-%s%s' % (provider, part, '-pty' * bool(MORE))); rig.who = provider; rig.cuts = {}
     try: rig.start(); {'fork': forks, 'undo': undos, 'stopped': stopped, 'outside': outside, 'clear': clear}[part]()
     except Exception as e: rig.check('the script', lambda: (False, traceback.format_exc()[-700:]))
     finally: rig.close()

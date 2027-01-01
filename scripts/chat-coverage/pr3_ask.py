@@ -44,7 +44,8 @@ def looks(phase, id, ns, gone=(), source=None):
         return bool(r.get('summary')) and (not p or 'answer-%d-kiwi' % ns[-1] in p[-1]), 'cached %s; %s' % (r.get('cached'), new_requests(p[-1]) if p else 'no prompt')
     check(phase, 'catch-up', caught)
     last = 'answer-%d-kiwi' % ns[-1]
-    check(phase, 'last message', lambda: (last in rig.mcp_call('get_conversation', {'sessionId': id, 'lastMessage': True})[1], ''))
+    # What was typed last in the terminal is no turn of ours.
+    if phase != 'outside, unsaid': check(phase, 'last message', lambda: (last in rig.mcp_call('get_conversation', {'sessionId': id, 'lastMessage': True})[1], ''))
     check(phase, 'search and find', lambda: (id in json.dumps(rig.bus('sessions.search', {'query': last})) and last in json.dumps(rig.bus('sessions.find', {'sessionId': id, 'query': last}).get('matches', rig.bus('sessions.find', {'sessionId': id, 'query': last}))), ''))
 
 
@@ -85,7 +86,7 @@ def outside():
     else: o.terminal('codex', '--yolo', ask(1), until='ran-1001')
     old = rig.bus('sessions.outside', {})['conversations']; old = next(c for c in old if 'question-1' in json.dumps(c))
     id = rig.bus('launch.continueOutside', {'provider': provider, 'id': old['id'], 'skipPermissions': True})['sessionId']; rig.settled(id); time.sleep(1.5)
-    looks('outside', id, [1]); check('outside', 'turn 3', lambda: (turn(id, 3), '')); looks('outside', id, [1, 3])
+    looks('outside, unsaid', id, [1]); check('outside', 'turn 3', lambda: (turn(id, 3), '')); looks('outside', id, [1, 3])
     rig.kill(); rig.start(); rig.settled(id); rig.settled(reader); time.sleep(1); looks('outside up', id, [1, 3])
     rig.end(id); rig.kill(); lose(); rig.start(); time.sleep(1); rig.settled(reader); looks('outside up, gone', id, [1, 3])
 

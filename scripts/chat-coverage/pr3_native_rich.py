@@ -7,13 +7,13 @@ imported yet.   pr3_native_rich.py <claude|codex>"""
 import difflib
 from pr3_apps_same import *
 
-H = 2300
+W, H = 2350, 2300  # wider than tall, else the sidebar folds up
 WORDS = ['question-%d-mango' % n for n in (1, 2, 3, 4, 5, 6, 7, 9)] + ['answer-%d-kiwi' % n for n in (1, 2, 3, 4, 5, 9)] + ['changed-file']
 pages = {}
 
 
 def window():
-    app = Native(rig, 1250, H); app.SIDE, app.CHAT, app.ALL = (0, 0, 325, H), (325, 20, 925, H - 20), (0, 0, 1250, H)
+    app = Native(rig, W, H); app.SIDE, app.CHAT, app.ALL = (0, 0, 325, H), (325, 20, W - 325, H - 20), (0, 0, W, H)
     return app
 
 
@@ -28,9 +28,9 @@ def see(app, phase, id):
     for l in difflib.unified_diff(pages[first], pages[phase], lineterm='', n=0):
         if l[:1] in '+-' and l[1:].strip() and l[:3] not in ('+++', '---'): print('      ', l[:150])
     card = [(x, y) for t, x, y in app.lines(None, app.CHAT) if re.search(r'look-around|inner-question', t) and not re.search(r'CALL|prompt|message|TOOL', t)]
-    for dx in (60, 860):
+    for dx in (15, 300):
         for x, y in card[:2]:
-            app.click(1190 if dx == 860 else x + 20, y); time.sleep(1.5); s = app.text(name(phase, '-sub'), app.CHAT)
+            app.click(x + dx, y); time.sleep(1.5); s = app.text(name(phase, '-sub'), app.CHAT)
             if '77-date' in s.replace(' ', '') or 'pear' in s and WORDS[0] not in s: break
         else: continue
         break

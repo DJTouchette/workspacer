@@ -147,6 +147,11 @@ def revert(b):
     rig.restart(); rig.settled(id); time.sleep(17); c('killed+up', 'left open: 1 2 4', lambda: chat(n.tx())); m, t = fresh(b, id, 'answer-4-kiwi'); c('killed+up', 'loaded anew: 1 2 4', lambda: chat(t)); m.close()
 
 
+def every_tool(n, times):
+    """A click draws its block anew, so one row of each block at a time."""
+    for _ in range(times + 3): n.expand()
+
+
 def far(b):
     turns, tools = 9, 40
     text = lambda n: 'question-%d-mango\n%s\nSAY answer-%d-kiwi' % (n, '\n'.join('TOOL echo $((%d*1000+%d))-lime' % (n, i) for i in range(tools)), n)
@@ -157,9 +162,9 @@ def far(b):
     print('     steps to turn 5:', n.node(up, word='question-5-mango')); rig.restart(); rig.settled(id); time.sleep(5)
     print('     steps to turn 1:', n.node(up, word='question-1-mango')); n.shot(provider + '-far')
     c('killed+up', 'left open: scrolled on up, every message once', lambda: whole(n.tx(), turns))
-    n.expand(); time.sleep(1); limes = ['%d-lime' % (i * 1000 + k) for i in range(1, turns + 1) for k in range(tools)]; t = n.tx(); bad = [l for l in limes if t.count(l) != 1]
+    every_tool(n, tools); limes = ['%d-lime' % (i * 1000 + k) for i in range(1, turns + 1) for k in range(tools)]; t = n.tx(); bad = [l for l in limes if t.count(l) != 1]
     c('killed+up', 'left open: every output once', lambda: (not bad, '%d off: %s' % (len(bad), bad[:8])))
-    rig.end(id); rig.kill(); lose_files(); rig.start(); m = Next(b, 'm'); m.chat(id); m.shows('answer-9-kiwi', 20, '[data-tx]'); m.node(up, word='question-1-mango'); m.expand(); time.sleep(1); t = m.tx(); bad = [l for l in limes if t.count(l) != 1]
+    rig.end(id); rig.kill(); lose_files(); rig.start(); m = Next(b, 'm'); m.chat(id); m.shows('answer-9-kiwi', 20, '[data-tx]'); m.node(up, word='question-1-mango'); every_tool(m, tools); t = m.tx(); bad = [l for l in limes if t.count(l) != 1]
     c('files gone', 'loaded anew: every message and output once', lambda: (whole(t, turns)[0] and not bad, (whole(t, turns), len(bad), bad[:8])))
 
 
