@@ -39,9 +39,8 @@
 //! is parsed strictly ([`parse_capture`]): it can only become notes and a
 //! recap, bounded.
 //!
-//! Persisted as `lookout-memory.json`: `{version, recaps: [{text, at,
-//! sessionId}], said: [{text, at, sessionId}], heard: [{sessionId,
-//! digests}], cursor: {sessionId, recapSeq?, exchanges}}`.
+//! Kept in the hub's `memory.db`; what an earlier hub kept in [`MEMORY_FILE`]
+//! is taken over.
 use super::{
     Lookout, SUMMARY_INPUT, defang,
     events::clip,
@@ -51,11 +50,17 @@ use super::{
     picture::CATCH_UP_WAIT,
     reading::{self, Exchange},
 };
-use crate::services::sessions::live_controls::summary::redact;
+use crate::services::{
+    platform::blocking,
+    sessions::live_controls::summary::redact,
+    workspace::memory_db::{MemoryDb, files},
+};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 
+/// The file hubs before `memory.db` kept this in.
 pub const MEMORY_FILE: &str = "lookout-memory.json";
 /// Recaps kept, newest first.
 pub const RECAPS_KEPT: usize = 4;
@@ -157,7 +162,7 @@ pub fn said_hash(text: &str) -> String {
         .collect()
 }
 
-/// The memory store (`lookout-memory.json`).
+/// What is remembered beside the notes, as it is in the database.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     /// Newest first, at most [`RECAPS_KEPT`].
@@ -167,9 +172,185 @@ pub struct Memory {
     /// Oldest conversation first, at most [`HEARD_SESSIONS`].
     pub heard: Vec<Heard>,
     pub cursor: Cursor,
+    /// What the database holds is in here.
+    loaded: bool,
+}
+
+/// [`MEMORY_FILE`] as it is taken in. Nothing in it is ever forgotten, only
+/// pushed out by what is newer.
+const JSON: files::Reader = files::Reader {
+    look: |value| match value.is_object() {
+        true => files::Look::Good,
+        false => files::Look::Damaged("it is no memory".into()),
+    },
+    ids: |value| {
+        let heard = value["heard"].as_array().into_iter().flatten();
+        heard
+            .filter_map(|heard| heard["sessionId"].as_str().map(str::to_owned))
+            .collect()
+    },
+    merge: |conn, value, seen| {
+        let kept = stored(conn)?;
+        let mut file = Memory::load(value);
+        // A conversation this hub saw there and no longer has was pushed out.
+        file.heard.retain(|heard| {
+            !seen.ever.contains(&heard.session_id)
+                || (kept.heard.iter()).any(|known| known.session_id == heard.session_id)
+        });
+        store(conn, &kept.and(file))?;
+        Ok(0)
+    },
+    settle: |_, _, _| Ok(false),
+};
+
+fn stored(conn: &Connection) -> anyhow::Result<Memory> {
+    let mut recaps =
+        conn.prepare_cached("SELECT text, at, session_id FROM lookout_recaps ORDER BY n")?;
+    let recaps = recaps.query_map([], |r| {
+        Ok(Recap {
+            text: r.get(0)?,
+            at: r.get(1)?,
+            session_id: r.get(2)?,
+        })
+    })?;
+    let mut said =
+        conn.prepare_cached("SELECT text, at, session_id FROM lookout_said ORDER BY n")?;
+    let said = said.query_map([], |r| {
+        Ok(Said {
+            text: r.get(0)?,
+            at: r.get(1)?,
+            session_id: r.get(2)?,
+        })
+    })?;
+    let mut heard =
+        conn.prepare_cached("SELECT session_id, digests FROM lookout_heard ORDER BY n")?;
+    let heard = heard.query_map([], |r| {
+        Ok(Heard {
+            session_id: r.get(0)?,
+            digests: serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default(),
+        })
+    })?;
+    let cursor: Option<String> = conn
+        .prepare_cached("SELECT cursor FROM lookout_cursor")?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    Ok(Memory {
+        recaps: recaps.collect::<rusqlite::Result<_>>()?,
+        said: said.collect::<rusqlite::Result<_>>()?,
+        heard: heard.collect::<rusqlite::Result<_>>()?,
+        cursor: cursor
+            .and_then(|cursor| serde_json::from_str(&cursor).ok())
+            .unwrap_or_default(),
+        loaded: true,
+    })
+}
+
+/// Make the database say what `memory` says. All of it is small; what is the
+/// same is not written again.
+fn store(conn: &Connection, memory: &Memory) -> anyhow::Result<()> {
+    let before = stored(conn)?;
+    if before.recaps != memory.recaps {
+        conn.execute("DELETE FROM lookout_recaps", [])?;
+        for recap in &memory.recaps {
+            conn.execute(
+                "INSERT INTO lookout_recaps (text, at, session_id) VALUES (?1, ?2, ?3)",
+                params![recap.text, recap.at, recap.session_id],
+            )?;
+        }
+    }
+    if before.said != memory.said {
+        conn.execute("DELETE FROM lookout_said", [])?;
+        for said in &memory.said {
+            conn.execute(
+                "INSERT INTO lookout_said (text, at, session_id) VALUES (?1, ?2, ?3)",
+                params![said.text, said.at, said.session_id],
+            )?;
+        }
+    }
+    if before.heard != memory.heard {
+        conn.execute("DELETE FROM lookout_heard", [])?;
+        for heard in &memory.heard {
+            conn.execute(
+                "INSERT INTO lookout_heard (session_id, digests) VALUES (?1, ?2)",
+                params![heard.session_id, serde_json::to_string(&heard.digests)?],
+            )?;
+        }
+    }
+    if before.cursor != memory.cursor {
+        conn.execute(
+            "INSERT INTO lookout_cursor (only, cursor) VALUES (1, ?1)
+             ON CONFLICT (only) DO UPDATE SET cursor = ?1",
+            [serde_json::to_string(&memory.cursor)?],
+        )?;
+    }
+    Ok(())
 }
 
 impl Memory {
+    /// What `db` remembers, and what an earlier hub did.
+    pub fn open(db: &MemoryDb) -> Self {
+        db.take_in(files::Source::new(MEMORY_FILE, JSON));
+        let mut memory = Self::default();
+        if let Err(error) = memory.catch_up(db) {
+            tracing::warn!(%error, "lookout: the recaps and recent requests cannot be read");
+        }
+        memory
+    }
+
+    /// A database that could not be read at the start has more to say than what
+    /// came since.
+    fn catch_up(&mut self, db: &MemoryDb) -> anyhow::Result<()> {
+        if !self.loaded {
+            *self = db.read(stored)?.and(std::mem::take(self));
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, db: &MemoryDb) -> anyhow::Result<()> {
+        self.catch_up(db)?;
+        db.write(|conn| store(conn, self))
+    }
+
+    /// This and what was remembered apart from it, `later`: each thing once,
+    /// within the same bounds.
+    fn and(mut self, later: Self) -> Self {
+        for recap in later.recaps {
+            if !self.recaps.contains(&recap) {
+                self.recaps.push(recap);
+            }
+        }
+        self.recaps.sort_by_key(|recap| std::cmp::Reverse(recap.at));
+        self.recaps.truncate(RECAPS_KEPT);
+        for said in later.said {
+            if !self.said.contains(&said) {
+                self.said.push(said);
+            }
+        }
+        self.said.sort_by_key(|said| said.at);
+        let excess = self.said.len().saturating_sub(SAID_KEPT);
+        self.said.drain(..excess);
+        for heard in later.heard {
+            let known = (self.heard.iter_mut()).find(|known| known.session_id == heard.session_id);
+            let Some(known) = known else {
+                self.heard.push(heard);
+                continue;
+            };
+            let have: BTreeSet<String> = known.digests.iter().cloned().collect();
+            let new = heard.digests.into_iter().filter(|d| !have.contains(d));
+            known.digests.extend(new);
+            let excess = known.digests.len().saturating_sub(HEARD_PER_SESSION);
+            known.digests.drain(..excess);
+        }
+        let excess = self.heard.len().saturating_sub(HEARD_SESSIONS);
+        self.heard.drain(..excess);
+        let (mine, other) = (&self.cursor, later.cursor);
+        let further = mine.session_id == other.session_id && mine.recap_seq > other.recap_seq;
+        if !other.session_id.is_empty() && !further {
+            self.cursor = other;
+        }
+        self
+    }
+
     pub fn load(value: &Value) -> Self {
         let list = |key: &str| value[key].as_array().cloned().unwrap_or_default();
         let mut recaps: Vec<Recap> = list("recaps")
@@ -212,9 +393,11 @@ impl Memory {
             said,
             heard,
             cursor: serde_json::from_value(value["cursor"].clone()).unwrap_or_default(),
+            loaded: false,
         }
     }
 
+    #[cfg(test)]
     pub fn to_value(&self) -> Value {
         json!({
             "version": 1,
@@ -594,12 +777,12 @@ fn note_line(note: &Note, with_kind: bool) -> String {
 /// What a fresh conversation's opening, and the briefing, carry.
 #[derive(Default)]
 pub struct Opening<'a> {
-    pub style: Vec<&'a Note>,
-    pub open: Vec<&'a Note>,
+    pub style: Vec<Note>,
+    pub open: Vec<Note>,
     pub recap: Option<&'a Recap>,
     /// With summaries off: the user's recent requests and the other notes.
     pub requests: Vec<String>,
-    pub others: Vec<&'a Note>,
+    pub others: Vec<Note>,
 }
 
 impl Opening<'_> {
@@ -645,16 +828,27 @@ impl Opening<'_> {
 }
 
 impl Lookout {
-    pub(crate) fn save_memory(&self, memory: &Memory) {
-        if let Some(dir) = &self.dir
-            && let Err(error) = crate::services::platform::atomic_json(
-                &dir.join(MEMORY_FILE),
-                &memory.to_value(),
-                true,
-            )
-        {
-            eprintln!("lookout: could not save {MEMORY_FILE}: {error}");
+    pub(crate) fn save_memory(&self, memory: &mut Memory) {
+        if let Err(error) = blocking(|| memory.save(&self.memory_db)) {
+            tracing::warn!(%error, "lookout: the recaps and recent requests are not saved");
         }
+    }
+
+    /// The kept recaps that hold any word of `topic`, newest first, for the
+    /// Lookout's own recall: with summaries off it is shown none.
+    pub(crate) fn recaps_about(&self, topic: Option<&str>) -> Vec<Value> {
+        let words = super::notes::words(topic.unwrap_or(""));
+        if words.is_empty() || !self.summaries_on() {
+            return Vec::new();
+        }
+        let memory = self.memory.lock().unwrap();
+        let found = memory.recaps.iter().filter(|recap| {
+            let text = recap.text.to_lowercase();
+            words.iter().any(|word| text.contains(word))
+        });
+        found
+            .map(|recap| json!({"text": recap.text, "at": recap.at}))
+            .collect()
     }
 
     /// The memory a fresh conversation (or a briefing) shows: the user's
@@ -670,7 +864,8 @@ impl Lookout {
         opening.render()
     }
 
-    /// `lookout.briefing`'s `memory`: `{style, open, recap?, recentRequests?}`.
+    /// `lookout.briefing`'s `memory`: `{style, open, recap?, recentRequests?,
+    /// problem?}`. `problem`: why some of it cannot be read or saved.
     pub(crate) fn memory_briefing(&self) -> Value {
         let summaries = self.summaries_on();
         let current = self.session_id().unwrap_or_default();
@@ -682,6 +877,9 @@ impl Lookout {
             "style": opening.style,
             "open": opening.open,
         });
+        if let Some(problem) = notes.problem() {
+            out["problem"] = problem.into();
+        }
         if let Some(recap) = opening.recap {
             out["recap"] = json!({"text": recap.text, "at": recap.at});
         }
@@ -699,7 +897,7 @@ impl Lookout {
         let mut memory = self.memory.lock().unwrap();
         memory.heard(session, text, now_ms());
         memory.heard_from_user(session, text);
-        self.save_memory(&memory);
+        self.save_memory(&mut memory);
     }
 
     /// The user's message to `session` was delivered: one more exchange
@@ -708,7 +906,7 @@ impl Lookout {
         let mut memory = self.memory.lock().unwrap();
         let cursor = memory.cursor_of(session);
         cursor.exchanges = cursor.exchanges.saturating_add(1);
-        self.save_memory(&memory);
+        self.save_memory(&mut memory);
     }
 
     /// A new Lookout conversation, `session`, starts: its recap and capture
@@ -716,7 +914,7 @@ impl Lookout {
     pub(crate) fn new_conversation(&self, session: &str) {
         let mut memory = self.memory.lock().unwrap();
         memory.cursor_of(session);
-        self.save_memory(&memory);
+        self.save_memory(&mut memory);
     }
 
     /// The Lookout `session` finished a turn: write the running recap when
@@ -796,7 +994,7 @@ impl Lookout {
             if let Some(cursor) = memory.cursor_if(session) {
                 cursor.recap_seq = Some(seq);
                 cursor.exchanges = 0;
-                self.save_memory(&memory);
+                self.save_memory(&mut memory);
             }
             return;
         }
@@ -828,7 +1026,7 @@ impl Lookout {
         cursor.recap_seq = Some(seq);
         cursor.exchanges = 0;
         memory.set_recap(session, &text, now_ms());
-        self.save_memory(&memory);
+        self.save_memory(&mut memory);
     }
 
     /// The reset's short read of the conversation `session` it replaced:
@@ -900,7 +1098,6 @@ impl Lookout {
             .keys_of(&CAPTURE_KINDS)
             .into_iter()
             .take(CAPTURE_KEYS)
-            .map(str::to_owned)
             .collect::<Vec<_>>();
         let previous = self.memory.lock().unwrap().recap().map(|r| r.text.clone());
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
@@ -927,7 +1124,7 @@ impl Lookout {
         if let Some(recap) = &capture.recap {
             let mut memory = self.memory.lock().unwrap();
             memory.set_recap(session, recap, now_ms());
-            self.save_memory(&memory);
+            self.save_memory(&mut memory);
         }
         if capture.notes.is_empty() {
             return;
@@ -937,14 +1134,9 @@ impl Lookout {
             provider: "hub".to_owned(),
             model: None,
         };
-        let mut notes = self.notes.lock().unwrap();
-        let before = notes.to_value();
-        let saved = notes.capture(&capture.notes, &by, now_ms());
-        if !saved.is_empty()
-            && let Err(error) = self.save_notes(&notes)
-        {
-            eprintln!("lookout: could not save the notes captured at a reset: {error}");
-            *notes = super::notes::Notes::load(&before);
+        let notes = self.notes.lock().unwrap();
+        if let Err(error) = blocking(|| notes.capture(&capture.notes, &by, now_ms())) {
+            tracing::warn!(%error, "lookout: the notes captured at a reset are not saved");
         }
     }
 }
@@ -1019,22 +1211,21 @@ pub fn grounded(text: &str, said: &[&str]) -> bool {
 
 /// [`Opening`] over the notes and memory now.
 fn opening_of<'a>(
-    notes: &'a super::notes::Notes,
+    notes: &super::notes::Notes,
     memory: &'a Memory,
     summaries: bool,
     current: &str,
 ) -> Opening<'a> {
-    let style: Vec<&Note> = notes
-        .of_kind("preference")
-        .into_iter()
-        .take(STYLE_NOTES)
-        .collect();
-    let open: Vec<&Note> = notes
-        .live()
-        .into_iter()
-        .filter(|n| n.kind == "promise" || n.kind == "watch")
-        .take(OPEN_NOTES)
-        .collect();
+    let (mut style, mut open, mut others) = (Vec::new(), Vec::new(), Vec::new());
+    for note in blocking(|| notes.live()) {
+        match note.kind.as_str() {
+            "preference" => style.push(note),
+            "promise" | "watch" => open.push(note),
+            _ => others.push(note),
+        }
+    }
+    style.truncate(STYLE_NOTES);
+    open.truncate(OPEN_NOTES);
     if summaries {
         return Opening {
             style,
@@ -1043,11 +1234,6 @@ fn opening_of<'a>(
             ..Opening::default()
         };
     }
-    let others: Vec<&Note> = notes
-        .live()
-        .into_iter()
-        .filter(|n| !matches!(n.kind.as_str(), "preference" | "promise" | "watch"))
-        .collect();
     Opening {
         style,
         open,
@@ -1290,5 +1476,47 @@ mod tests {
         // Round trip.
         assert_eq!(Memory::load(&memory.to_value()), memory);
         assert_eq!(Memory::load(&json!({"recaps": "x"})), Memory::default());
+    }
+
+    #[test]
+    fn what_an_earlier_hub_remembered_is_taken_over_and_never_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MEMORY_FILE);
+        let mut old = Memory::default();
+        old.set_recap("l1", "The old recap.", 1);
+        old.heard("l1", "An old request.", 1);
+        old.heard_from_user("l1", "An old request.");
+        old.cursor_of("l1").exchanges = 3;
+        std::fs::write(&path, old.to_value().to_string()).unwrap();
+        let open = || {
+            let db = MemoryDb::at(dir.path());
+            (Memory::open(&db), db)
+        };
+        let (mut memory, db) = open();
+        memory.loaded = false;
+        assert_eq!(memory, old);
+        memory.loaded = true;
+        memory.set_recap("l2", "The new recap.", 5);
+        memory.heard("l2", "A new request.", 5);
+        memory.cursor_of("l2").recap_seq = Some(4);
+        memory.save(&db).unwrap();
+        drop((memory, db));
+        assert_eq!(open().0.cursor.recap_seq, Some(4));
+        // The earlier hub ran once more, on what it had.
+        old.heard("l1", "Asked of the old hub.", 7);
+        old.cursor_of("l3");
+        std::fs::write(&path, old.to_value().to_string()).unwrap();
+        for _ in 0..2 {
+            let (memory, _db) = open();
+            let recaps: Vec<&str> = memory.recaps.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(recaps, ["The new recap.", "The old recap."]);
+            let said: Vec<&str> = memory.said.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(
+                said,
+                ["An old request.", "A new request.", "Asked of the old hub."]
+            );
+            assert_eq!(memory.heard_in("l1").len(), 1);
+            assert_eq!(memory.cursor.session_id, "l3");
+        }
     }
 }

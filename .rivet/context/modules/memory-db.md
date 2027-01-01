@@ -1,0 +1,106 @@
+---
+title: Saved notes (memory.db)
+tags: [memory, notes, sqlite, search, lookout, juno, migration]
+related_paths:
+  - "services/hub-rs/src/services/workspace/memory_db.rs"
+  - "services/hub-rs/src/services/workspace/memory_db/files.rs"
+  - "services/hub-rs/src/services/workspace/memory.rs"
+  - "services/hub-rs/src/services/fleet/lookout/notes.rs"
+  - "services/hub-rs/src/services/fleet/lookout/memory.rs"
+owner: Damien Touchette
+last_reviewed: 2027-01-01
+---
+
+# Saved notes
+
+`memory.db` in the hub's data folder holds what Workspacer remembers: the
+[shared notes](project-memory.md), the Lookout's notes, its recaps, the user's
+recent requests to it. It is apart from `chats.db`, so deleting or expiring chats
+never touches it. The hub is the only writer, over one connection
+(`MemoryDb::at` gives everybody in the process the same one).
+
+| File | Knows |
+|---|---|
+| `workspace/memory_db.rs` | the file: version, damage, schema, search indexes |
+| `workspace/memory_db/files.rs` | the JSON files of earlier hubs |
+| `workspace/memory.rs` | shared notes: who may do what |
+| `lookout/notes.rs`, `lookout/memory.rs` | the Lookout's notes; recaps, requests, cursor |
+
+## Who sees what
+
+Shared notes and the Lookout's have tables and indexes of their own. An agent's
+query names its project in the same statement (`APPLIES`), so the limit of 12 and
+the count of `more` are over its notes only. The Lookout does not read shared
+notes, nor an agent the Lookout's. Recaps are in `lookout_recall` only, and only
+with summaries on, never in what a Peer hears (`lookout.ask`).
+
+## Search
+
+Trigram indexes (FTS5) over lowercase text, because the search always found parts
+of words (`base` in `databaseURL`). They answer with candidates; the code then
+looks for the words itself. A word under three characters, or a query of more
+than 64 words, reads the notes in scope instead. Recaps are four rows and have no
+index.
+
+## Gone is gone
+
+- `secure_delete`, for the tables and (an option of its own) for FTS5. It is not
+  enough: a row that SQLite moved to another page leaves a copy, which a later
+  delete does not find (1 in 200 in the test). So a delete of a shared note also
+  rewrites the file (`VACUUM`). `copies_left` remembers that it is due, over a
+  crash and a full disk.
+- No write-ahead log: `journal_mode = DELETE`, so nothing keeps the old page
+  once a change is made. `synchronous = EXTRA`: an answered change is on disk.
+- The index keeps no positions.
+- The JSON files: see below. What earlier hubs moved aside as damaged
+  (`project-memory.json.unreadable-…`) is blanked, and a `.tmp…` file of a write
+  they never finished is removed, before the delete counts.
+
+A Lookout note that is forgotten keeps its text as a tombstone, and leaves the
+index. Forgetting a note that replaced another brings the earlier one back.
+
+## The JSON files
+
+`project-memory.json`, `lookout-notes.json` and `lookout-memory.json` stay where
+they are, as the backup. Each is taken in by one transaction that also stores the
+file's digest and the ids in it, so a start that was cut off starts over.
+
+**Going back to an earlier version.** It finds its files as they were at the
+update, less the notes forgotten since, and works on with them. It does not see
+what was saved since. Of notes the newer version replaced, a shared one is gone
+there, and a Lookout one is still shown.
+
+**And forth again.** A file with another digest was written by that earlier hub.
+What it added is taken in; what it forgot goes here too, which the ids seen
+before tell. If the file was missing for a start, the ids it lacks later are not
+taken for forgotten.
+
+- Easy to get wrong: an id this hub saw in a file and no longer has was deleted
+  here. It is never taken in again, also not from an old copy of the file.
+- A damaged file is left as it is, its notes are not there, and
+  `memory.list` and `lookout_briefing` say so (`problem`). Repaired, it is taken
+  in at the next start.
+- One that cannot be read, or has an unknown version, puts its notes out of
+  reach: calls fail rather than answer with too little, and agents launch with
+  their Provider's own memory. It is tried again every ten seconds.
+
+## When the database does not work
+
+- Written by a later version (`user_version`) or damaged: left as it is, and every
+  call says why. To start again from the JSON files, move `memory.db` away.
+- Only a search index is damaged: it is made again from the notes.
+- Cannot be opened now (a full disk, permissions): tried again every ten seconds.
+  What the Lookout remembers meanwhile is added once it opens.
+- A write that fails changes nothing, and the caller is told.
+
+Nothing makes copies of `memory.db` by itself.
+
+## Verification
+
+```bash
+cd services/hub-rs && cargo test --lib -- memory lookout
+cargo test --test all -- memory
+```
+
+`tests/memory_db.rs` runs the real hub: `kill -9` while it takes the files in and
+while agents write, a full disk, and thousands of notes.
