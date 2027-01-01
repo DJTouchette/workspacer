@@ -534,12 +534,15 @@ pub(crate) async fn settle(store: &SessionStore, conv: &ConversationStore, sessi
     let used = state.as_ref().map_or(0, |state| state.user_prompts);
     let is_begun = |id: &str| receipt(state.as_ref(), id).is_some_and(|r| r.state != "queued");
     let (mut missed, mut doubted) = (Vec::new(), Vec::new());
-    for (message, found) in messages.iter().zip(found) {
+    // A command is on no record, but what it was given behind one is.
+    let last = messages.iter().rposition(|m| recorded.contains(&m.id));
+    for (ix, (message, found)) in messages.iter().zip(found).enumerate() {
         // The prompt hook may have been the last that it said.
         let prompted = (since.get(&message.id)).is_some_and(|(_, prompts)| used > *prompts);
         let list = match message.step {
             Step::Waiting => &mut missed,
             Step::Handed if recorded.contains(&message.id) => continue,
+            Step::Handed if message.text.starts_with('/') && Some(ix) < last => continue,
             Step::Handed if is_queued(state.as_ref(), &message.id) => &mut missed,
             Step::Handed if is_begun(&message.id) => continue,
             // Codex tells when it reads a message.

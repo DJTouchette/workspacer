@@ -149,7 +149,10 @@ impl Engine {
     async fn until(&self, what: &str, done: impl AsyncFn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(40);
         while !done(self).await {
-            assert!(Instant::now() < deadline, "never happened: {what}");
+            if Instant::now() >= deadline {
+                let row = self.get(&format!("/sessions/{SESSION}")).await;
+                panic!("never happened: {what}; {row}");
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -1636,6 +1639,26 @@ async fn a_message_sent_behind_a_clear_reaches_a_terminal_at_work() {
     engine.kill();
 }
 
+/// The `/clear` was not typed yet when the engine was killed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_behind_a_clear_reaches_a_terminal_after_a_kill() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "please 1").await;
+    shows(&engine, "t1-a1 ").await;
+    sends(&engine, "/clear").await;
+    sends(&engine, "ask 2").await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "said 2 after").await;
+    let chat = engine.chat().await;
+    let asked = chat.iter().filter(|item| item.1 == "ask 2");
+    assert_eq!(asked.count(), 1, "{:?}", brief(&chat));
+    assert!(!chat.iter().any(|item| item.1.contains("the last message")));
+    engine.kill();
+}
+
 /// Its import was the end of engines. A resume tries it once more, as its old
 /// words would come behind the new ones later; if that is no good either, the
 /// chat says so.
@@ -1653,6 +1676,8 @@ async fn a_resumed_session_has_what_an_import_left_out_or_says_that_it_is_missin
         engine.launch(agent, home, false, "ask 1").await;
         shows(&engine, "said 1").await;
         turn_is_over(&engine).await;
+        // It is known by then that the agent has the message.
+        tokio::time::sleep(Duration::from_millis(700)).await;
         engine.kill();
         all_die(home);
         let chats = rusqlite::Connection::open(home.join("data/chats.db")).unwrap();
