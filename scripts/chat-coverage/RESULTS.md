@@ -870,7 +870,7 @@ Paths: engine rows are under `services/claudemon/src`, hub and CLI rows under `s
 
 `claude/backup-pr3` at `49af306f` (#226, #227, #228 and main), 2027-01-01. "Old" is `7a3d614f`, main with #225 and without PR 3. Real debug builds of `workspacer serve`, `wks-shim`, `wks-tui` and `wks-native`; Claude Code 2.1.358, Codex 0.180.0, Copilot 1.0.129, OpenCode 1.19.6 and Pi 1.12.0 from npm in an empty home folder, against the fake model. No account, and never the signed-in `claude`. No app code was changed.
 
-**In short:** the saved chat is the source for every reader and every provider: none was missed for the text of a main chat. Three defects should be fixed before merging. P1 is a page that stays wrong; P2 and P3 put wrong things into the saved chat for good.
+**In short:** the saved chat is the source for every reader and every provider: none was missed for the text of a main chat. Three defects should be fixed before merging (P1 is fixed in `e1d7b2c`, which came during the check). P1 is a page that stays wrong; P2 and P3 put wrong things into the saved chat for good.
 
 ## The author's claims
 
@@ -946,13 +946,26 @@ Note: in pr3_native_rich.py claude, five checks failed at the time of writing. T
 - The phone page with a picture uploaded from it. An import that fails as "could not be read" on that page.
 - Updates with a turn in progress or with subagents. Chats of more than 5,000 items on this build in the engine.
 - Notices (N3) in Claude and Codex chats. Boards and push. The idle stop on an unused fork.
-- P14 and P15 were read from the code, not run.
+- P15, and P14 but for slash commands, were read from the code, not run.
 - Left to the other reviewers: lost or doubled messages, delete, rollback, speed. Seen in passing: a kill within about 0.3 s of a launch loses the first message, in old too (Codex).
 - The native panel with background output was seen over the hub only. The terminal app's jump to a search hit in an imported chat. `claudemon watch` (read only). macOS and Windows.
 
 ## Findings, ranked
 
 "New" fails here and not in old. Scripts are in this folder.
+
+### Since then: the branch moved to `e1d7b2c`
+
+`claude/backup-pr3` got 13 commits while this ran. All above is about `49af306f`; of the newer commit only this was run again (its own hub and engine, real Claude Code and Codex):
+
+| | At `e1d7b2c` |
+|---|---|
+| P1 | Fixed: store.js compares the epoch. revert 0 of 5 checks fail, misses 0 of 12 kills |
+| P2 | Still there, in stream; the picture and the escalation (`pr3_split_reply.py stream`) |
+| P3 | Still there (`pr3_error_again.py claude clear stop`, `pr3_clear_twice.py claude`) |
+| P7 | Still there (`pr3_unsaid_fork.py claude`, 5 of 8) |
+
+**Also to look at in `e1d7b2c`** (read, not run): `until_read` in session/conversation/follow.rs:145 has `read().filter(|_| false)`, so it always returns at once and the wait before a terminal's chat is read (daemon/chat_import.rs:112, 144) never happens. Only the last commit, "Backup of uncommitted work", has it; it looks like a change made to see a test fail and left in.
 
 ### Must fix before merging
 
