@@ -36,6 +36,9 @@ use workspacer_kernel::{CodexAccess, SessionMode, methods};
 
 /// The longest brief that is carried, in bytes.
 pub const BRIEF_MAX: usize = 256 * 1024;
+/// The most of the conversation that is carried along with a brief that names
+/// a file with it.
+const CONVERSATION_MAX: usize = 96 * 1024;
 /// How long the project's setup commands may each run.
 const SETUP: Duration = Duration::from_secs(300);
 
@@ -48,6 +51,15 @@ pub enum Activity {
     Working,
     Approval,
     Question,
+}
+
+/// What the new agent reads first.
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Notes {
+    pub text: String,
+    /// Why the session's hub wrote them itself, when another was asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<String>,
 }
 
 /// Who writes what the new agent reads first.
@@ -115,7 +127,7 @@ pub enum Started {
 pub trait Host: Send + Sync + 'static {
     /// The session, or why it cannot be moved.
     fn session(&self, id: &str) -> Result<Session>;
-    fn brief<'a>(&'a self, id: &'a str, kind: Brief) -> Operation<'a, String>;
+    fn brief<'a>(&'a self, id: &'a str, kind: Brief) -> Operation<'a, Notes>;
     /// This hub's projects and the agents it can run.
     fn capabilities(&self) -> Operation<'_, Capabilities>;
     fn projects(&self) -> Operation<'_, Vec<Directory>>;
@@ -317,7 +329,7 @@ impl Host for Native {
         })
     }
 
-    fn brief<'a>(&'a self, id: &'a str, kind: Brief) -> Operation<'a, String> {
+    fn brief<'a>(&'a self, id: &'a str, kind: Brief) -> Operation<'a, Notes> {
         Box::pin(async move {
             let client = Client::connect_service(&self.hub).await?;
             let stopped = (self.lookup)(id).is_none_or(|row| SessionRow::new(&row).ended());
@@ -326,7 +338,7 @@ impl Host for Native {
                 Brief::Agent | Brief::Digest => methods::LAUNCH_HANDOFF_BRIEF,
                 Brief::Summary => methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
             };
-            let mut why = String::new();
+            let mut why: Option<String> = None;
             for method in [first, methods::LAUNCH_HANDOFF_BRIEF] {
                 let budget =
                     crate::protocol::provider_timeout(method, crate::protocol::CALL_BUDGET);
@@ -336,11 +348,11 @@ impl Host for Native {
                 let path = match answer {
                     Ok(answer) if answer["ok"] == true => PathBuf::from(text(&answer, "path")),
                     Ok(answer) => {
-                        why = text(&answer, "error").to_owned();
+                        why = Some(text(&answer, "error").to_owned());
                         continue;
                     }
                     Err(error) => {
-                        why = error.to_string();
+                        why = Some(error.to_string());
                         continue;
                     }
                 };
@@ -354,11 +366,17 @@ impl Host for Native {
                     }
                 }
                 match read_brief(&path) {
-                    Ok(brief) if !brief.trim().is_empty() => return Ok(brief),
-                    Ok(_) => why = "it is empty".into(),
-                    Err(error) => why = error.to_string(),
+                    Ok(brief) if !brief.trim().is_empty() => {
+                        return Ok(Notes {
+                            text: with_conversation(brief, &path),
+                            instead: why.filter(|_| method != first),
+                        });
+                    }
+                    Ok(_) => why = Some("it is empty".into()),
+                    Err(error) => why = Some(error.to_string()),
                 }
             }
+            let why = why.unwrap_or_default();
             bail!("The summary for the new agent could not be written: {why}")
         })
     }
@@ -490,6 +508,32 @@ impl Host for Native {
     }
 }
 
+/// `brief`, written at `path`, with the conversation at its end instead of the
+/// name of the file beside it that has it, which stays on this machine.
+fn with_conversation(brief: String, path: &Path) -> String {
+    const NAMED: &str = "- Full conversation: `";
+    let line = brief.lines().find(|line| line.starts_with(NAMED));
+    let file = line.and_then(|line| line[NAMED.len()..].split('`').next());
+    let beside = |file: &&str| Path::new(file).parent() == path.parent();
+    let (Some(line), Some(file)) = (line, file.filter(beside)) else {
+        return brief;
+    };
+    let Ok(said) = std::fs::read_to_string(file) else {
+        return brief.replacen(line, "- Full conversation: not on this machine.", 1);
+    };
+    let room = CONVERSATION_MAX.min(BRIEF_MAX.saturating_sub(brief.len() + 1024));
+    let from = said.ceil_char_boundary(said.len().saturating_sub(room));
+    let cut = if from > 0 {
+        " Its beginning is left out."
+    } else {
+        ""
+    };
+    let here = format!(
+        "- Full conversation: at the end of this brief, every message uncut.{cut} The brief shortens them."
+    );
+    format!("{}\n{}", brief.replacen(line, &here, 1), &said[from..])
+}
+
 fn read_brief(path: &Path) -> Result<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -502,6 +546,33 @@ fn read_brief(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brief_carries_the_conversation_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("said.md");
+        let path = dir.path().join("brief.md");
+        let with_conversation = |brief: String| with_conversation(brief, &path);
+        let brief = |rest: &str| {
+            let file = file.display();
+            format!("# Brief\n- Full conversation: `{file}` — uncut.\n{rest}")
+        };
+        std::fs::write(&file, "the whole request").unwrap();
+        let text = with_conversation(brief("Go on.\n"));
+        assert!(text.ends_with("Go on.\n\nthe whole request"), "{text}");
+        assert!(!text.contains("said.md"), "{text}");
+
+        // As much as fits, of the end.
+        std::fs::write(&file, format!("first {} last", "é".repeat(BRIEF_MAX))).unwrap();
+        let text = with_conversation(brief(""));
+        assert!(text.ends_with(" last") && text.len() <= BRIEF_MAX);
+        assert!(text.contains("Its beginning is left out"));
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(!with_conversation(brief("")).contains("said.md"));
+        let elsewhere = "- Full conversation: `/etc/hostname`";
+        assert_eq!(with_conversation(elsewhere.into()), elsewhere);
+    }
 
     #[test]
     fn only_modes_on_the_list_are_carried() {

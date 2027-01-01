@@ -7,7 +7,7 @@
 use super::{
     super::remote_dispatch::{Directory, Journal, Provider, now},
     MAX_BYTES, MoveError, NotSent,
-    host::{BRIEF_MAX, Brief, Launch},
+    host::{BRIEF_MAX, Brief, Launch, Notes},
     journal::{expired, lock},
     parts::{
         Answer, Begun, Discarded, Landed, Parts, Seen, Who, plain, plain_launch, stays_behind,
@@ -275,7 +275,9 @@ fn received(method: &str, mut answer: Value) -> Value {
             let text = answer["text"].as_str().unwrap_or("");
             let mut text = text.replace(|c: char| c.is_control() && c != '\n' && c != '\t', " ");
             text.truncate(text.floor_char_boundary(BRIEF_MAX));
-            answer = json!({"text": text});
+            let mut instead = answer["instead"].take();
+            clean_all(&mut instead);
+            answer = json!({"text": text, "instead": instead});
         }
         _ => clean_all(&mut answer),
     }
@@ -1027,10 +1029,16 @@ impl Driver {
             // Once something was packed, the source has to know this move.
             "digest": row.digest,
         });
-        let brief: Written = self
+        let notes: Notes = self
             .ask(&row.from, methods::MOVES_BRIEF, params, Some(cancel), STEP)
             .await?;
-        Ok(brief.text)
+        if let Some(why) = notes.instead {
+            let note = format!(
+                "The summary you chose could not be written, so the new agent got one that Workspacer put together: {why}"
+            );
+            self.change(&row.move_id, |row| row.notes.push(note))?;
+        }
+        Ok(notes.text)
     }
 
     async fn offset(
@@ -1280,10 +1288,6 @@ struct Chunk {
 #[derive(Deserialize)]
 struct Offset {
     offset: u64,
-}
-#[derive(Deserialize)]
-struct Written {
-    text: String,
 }
 #[derive(Deserialize)]
 struct Release {
