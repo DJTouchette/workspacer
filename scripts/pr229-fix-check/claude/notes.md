@@ -85,3 +85,9 @@ Only (1) regressions against c27 and (2) history lost or given to the wrong sess
 - `amend_fuzz.py`, seeds 800-839, 900-929 and 1000-1029, `--no twice`: 98 of 100 held. 806 and 903: results that stand in a /branch stay although that branch was rewound (later).
 - Later, c27 too: a /compact that fails with an API error leaves a terminal at "responding", and messages wait.
 - 3 rounds of `repro.txt` and `more.txt` without the lines that need an older engine: 109 of 117 without a FAIL, the other 8 are known lines.
+
+## p9 (05f6bf0), without mixed_up.rs
+
+- Nothing that is worse than main. Walks 5000-5079 with c27 or d86: 78 of 80 held; 5100-5119 with none: 20 of 20; 5200-5239 in terminals and mixed: 38 of 40. 5008, 5225: the words went to the extra session the old version had made, which shows them. 5032: a message behind a /clear that never reached the agent, on c27 too. 5215: a turn behind a /clear in the app on d86 is in no chat, on c27 too.
+- `walk3.py` now looks at the end for every word in some chat of the list, also of sessions put aside (NOWHERE, TWICE).
+- `app_cleared.py`: cleared on an older version, in the app and in terminals. `clear_after_update.py`: /clear again in such a terminal. Both fail or show less on c27 too: compare, do not count.

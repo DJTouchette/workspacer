@@ -37,3 +37,7 @@ fuzz-2|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/amend_fuzz.p
 e3-row-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/errors_row.py stream 400,400,400 kill,kill,kill say,fail,end,resume
 e3-row-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/errors_row.py pty 400,403,400 - compact,say,branch,say
 q1-rewinds|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/many_rewinds.py 200 20
+p9-clearafter-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/clear_after_update.py c27
+p9-clearafter-d86-rest|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/clear_after_update.py d86 rest
+p9-cleared-two-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/app_cleared.py c27 two pty
+p9-cleared-two-pty-forget|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/app_cleared.py c27 two pty kill forget
