@@ -406,7 +406,7 @@ async fn acknowledged_tracking_can_recover_without_launching_another_process() {
 #[tokio::test]
 async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_omitted() {
     let fixture = Fixture::new();
-    let first=fixture.coordinator.spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","label":"Keep me","parentSessionId":"manager","jobId":"job-7","resultSchema":{"type":"object"}})).await.unwrap();
+    let first=fixture.coordinator.spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","label":"Keep me","parentSessionId":"manager","jobId":"job-7","message":"count them","resultSchema":{"type":"object"}})).await.unwrap();
     let id = first["sessionId"].as_str().unwrap();
     // Clients see which job launched a session on its row.
     let row = fixture
@@ -426,7 +426,7 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
         .unwrap();
     fixture
         .coordinator
-        .spawn_sanitized(json!({"resumeSessionId":id}))
+        .spawn_sanitized(json!({"resumeSessionId":id,"message":"and now?"}))
         .await
         .unwrap();
     let plans = fixture.fake.plans.lock().unwrap();
@@ -435,6 +435,8 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
     assert_eq!(plan.metadata["label"], "Keep me");
     assert_eq!(plan.metadata["parentSessionId"], "manager");
     assert_eq!(plan.metadata["jobId"], "job-7");
+    // Who wrote the first message of its chat, not the one it is resumed with.
+    assert_eq!(plan.metadata["taskedBy"], "manager");
     assert!(
         plan.request["instructions"]
             .as_str()

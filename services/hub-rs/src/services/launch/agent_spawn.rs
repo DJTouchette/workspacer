@@ -1052,7 +1052,6 @@ impl SpawnCoordinator {
                     "parentSessionId",
                     previous.metadata["parentSessionId"].clone(),
                 ),
-                ("taskedBy", previous.metadata["taskedBy"].clone()),
                 ("manager", previous.metadata["isWakeTarget"].clone()),
                 ("resultSchema", previous.metadata["resultSchema"].clone()),
             ] {
@@ -1456,6 +1455,11 @@ impl SpawnCoordinator {
             // Nothing ran between the two when no worktree was made and no
             // integration was awaited, so unchanged params resolve the same.
             let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign,assistant,implied_profile)?};plan.request["cwd"]=json!(execution);
+            if let Some(previous) = &previous
+                && previous.metadata["taskedBy"].is_string()
+            {
+                plan.metadata["taskedBy"] = previous.metadata["taskedBy"].clone();
+            }
             // Asked again of the folder it really runs in.
             let runs_in=PathBuf::from(&execution);
             if foreign||review_worktree(&runs_in){

@@ -47,8 +47,9 @@ pub fn is_user_request(text: &str) -> bool {
 }
 
 /// How the line ends that is the last one of a message from the Hub: of its
-/// fleet messages (`services/hub-rs/assets/fleet-messages.json`)...
-const FLEET_ENDS: [&str; 11] = [
+/// fleet messages (`services/hub-rs/assets/fleet-messages.json`, and earlier
+/// versions of it)...
+const FLEET_ENDS: [&str; 12] = [
     "a one-line acknowledgement is enough.",
     "until the task actually completes.",
     "and report the outcome with session:<id> references. Then STOP again.",
@@ -60,6 +61,7 @@ const FLEET_ENDS: [&str; 11] = [
     "and spawn-agent for any follow-up.",
     "surface the exact decision you need. Then continue your own work.",
     "There is nothing to do about this message.",
+    "surface the exact decision needed, then stop without polling.",
 ];
 /// ...and of what it tells about a link (`link-update-messages.json`).
 const LINK_ENDS: [&str; 13] = [
