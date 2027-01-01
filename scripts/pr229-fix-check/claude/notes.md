@@ -65,3 +65,10 @@ Allowed: a message right before a kill that never reached the model; words aroun
 `amend_fuzz.py <seed> [trees]`: made-up transcripts, read in pieces and at once. `--no late,twice,errs,silent` leaves out what is known above.
 
 Seen on c27 and d86, not for a later version to mend: with two terminals in one folder, a /clear in one can give its new file to the other, and two that were both cleared there cannot be told apart. The walk puts such sessions aside (`..` lines).
+
+## Scope since 2027-01-01, after p4
+
+Only (1) regressions against c27 and (2) history lost or given to the wrong session count. So `walk3.py` allows again that what was said around a /clear on an older version is missing (saved words have to stay), and an import into an empty chats.db may have the conversations in another order (`..` line, later). `known.txt` has what is left for later; nothing of groups 1 and 2 is in it.
+
+- Group 1 and 2: `error_twice.py`, `branch_rewind.py`, `two_terminals.py c27|d86 first` (a coin toss: run it a few times). Group 1, order only: `text_behind.py pty`.
+- Walks on p4, seeds 2000-2061 and 2100-2133: 86 of 96 held. B1: 2047, 2056, 2128. B2: 2032, 2104, 2116. Two terminals mixed up under c27 or d86: 2005, 2023, 2053. The script's own: 2013.

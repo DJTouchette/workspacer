@@ -38,6 +38,7 @@ Main reads Codex's and Claude's own files again at a start, so what it shows wro
 | H3 | Claude: one terminal's words in another one's chat after the update | | new there |
 | H4, H5 | A hand-begun conversation hidden and deleted; a deleted one back | | new there, goes with the hiding |
 | H6 | The terminal and an extra session point at one file: words in both, resume in the wrong place | being run | `cb1d564` too |
+| B5 | Two Claude terminals in one folder, back to an older version and forward again: one has the other's words | not run | open, 2 of 5; `cb1d564` 5 of 6 |
 | B1 | Claude: wrong order from an import after an empty `/branch` | | new there |
 | B4 | Claude: after `/branch`, `/rewind` there and `/resume` back, a message that was not taken back is gone | has it (1 of 1), but not what was said in the branch | open, on `cb1d564` too |
 

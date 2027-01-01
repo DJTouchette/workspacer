@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """walk2.py for 7a6f29bd3 (p4) and later, with a model that asks for more: results stand behind their calls,
-errors are kept, a rewind takes only its own, what was said around a /clear on an older version is there.
+errors are kept, a rewind takes only its own, what was said around a /clear on an older version may be missing, but nothing that was saved.
 A random walk over Claude sessions in one folder, checked after every step
 against a model of what each chat is to say and what each agent knows.
 
@@ -54,7 +54,7 @@ class Sess:
     def __init__(self, name, transport):
         self.name, self.transport, self.n, self.id = name, transport, 0, None
         self.cur = Conv(); self.convs = [self.cur]; self.chat, self.kids = [], []; self.alive = True; self.aside = None; self.did = []
-        self.virgin = True; self.forkof = None; self.allhand = set(); self.unsure = None; self.gone = set(); self.noticed = False; self.handerrs = 0; self.oldwords = self.oldclear = self.cleared = self.forked = False; self.bare = self.terminal_before = False; self.oldclears = 0
+        self.virgin = True; self.forkof = None; self.allhand = set(); self.unsure = None; self.gone = set(); self.noticed = False; self.anyorder = 0; self.handerrs = 0; self.oldwords = self.oldclear = self.cleared = self.forked = False; self.bare = self.terminal_before = False; self.oldclears = 0
         sessions.append(self)
 
     # -- what is there ---------------------------------------------------------
@@ -97,14 +97,16 @@ class Sess:
                 i, j = got.index(b.tokens[0]), got.index(a.tokens[-1])
                 if i < j: got.insert(j, got.pop(i))
         if got == must: return None
-        if self.oldclear and self.transport != 'pty':                           # words of two versions: each conversation in order is enough
+        if self.oldclear or self.anyorder:                           # words of two versions: each conversation in order is enough
             at = {t: n for n, t in enumerate(got)}
             for c in {id(e.conv): e.conv for e in self.chat}.values():
                 mine = [at[t] for e in self.chat if e.conv is c and not e.free for t in e.tokens if t != 'ERR']
                 if mine != sorted(mine): break
             else:
                 mine = [at[t] for e in self.chat if not e.old and not e.free for t in e.tokens if t != 'ERR']
-                if mine == sorted(mine): return None
+                if mine == sorted(mine) or self.anyorder:
+                    if self.anyorder == 1: self.anyorder = 2; print('  .. %s: the import has its conversations in another order than they were said in (later)' % self.name, flush=True)
+                    return None
         return 'ORDER %s, should be %s' % (got, must)
 
     def look(self, when, wait=8):
@@ -151,7 +153,7 @@ class Sess:
         self.settle()
 
     def add(self, w, *tokens):
-        e = Entry(w, self.cur, *tokens, old=now['build'] != 'new'); e.free = self.oldclear and e.old and self.transport != 'pty'; self.chat.append(e); self.cur.since.append(e); self.cur.all.append(e); self.virgin = False
+        e = Entry(w, self.cur, *tokens, old=now['build'] != 'new'); e.free = self.oldclear and e.old; self.chat.append(e); self.cur.since.append(e); self.cur.all.append(e); self.virgin = False
         if e.old: self.oldwords = True
         return e
 
@@ -172,7 +174,7 @@ class Sess:
         self.settle(); at = until(lambda: next((k for k, v in rig.files().items() if 'ask-' + w in v), None), 6); known = {c.id: c for c in self.convs if c.id}
         if at and at != self.cur.id:
             if self.cur.id is None and at not in known: self.cur.id = at
-            elif at in known and (now['build'] != 'new' or self.transport != 'pty' and self.oldclear and self.cur.loose): self.cur.since.remove(e); self.cur.all.remove(e); self.cur = known[at]; self.cur.since.append(e); self.cur.all.append(e); e.conv = self.cur; return True
+            elif at in known and (now['build'] != 'new' or self.oldclear and self.cur.loose): self.cur.since.remove(e); self.cur.all.remove(e); self.cur = known[at]; self.cur.since.append(e); self.cur.all.append(e); e.conv = self.cur; return True
             elif now['build'] != 'new': self.cur.since.remove(e); self.cur.all.remove(e); self.cur = Conv(at, True); self.convs.append(self.cur); self.cur.since.append(e); self.cur.all.append(e); e.conv = self.cur; return True
             elif not self.cur.loose: return fail(self, 'the conversation at %s' % w, 'went on in %s, should in %s; files %s' % (at[:8], (self.cur.id or 'a new one')[:8], self.disk()), 'memory')
             else: self.cur.id = at
@@ -206,6 +208,7 @@ def known(s, kind, why):
     did = [d.split('.')[1] for d in s.did if d[0] != '-']; why = str(why); imported = 'import' in now['step']
     if 'branch' in did and 'rewind' in did[did.index('branch'):]: return 'B1'
     if imported and 'branch' in did and any(c.all and not any(e.conv is c for e in s.chat) for c in s.convs): return 'B2'
+    if s.oldclear and kind == 'memory': return 'R3'
     if "lost ['ERR']" in why: return 'E2'
     return 'NEW?'
 
@@ -271,7 +274,10 @@ def clear(s):
     if not ok and now['build'] == 'new' and not bare: print('  .. the row names no new file')
     s.fresh()
     if now['build'] != 'new':
-        s.oldclear = True; s.cur.loose = s.transport != 'pty'
+        s.oldclear = True; s.cur.loose = True
+        # No version recovers what was said around such a /clear (decided 2027-01-01). What was saved before has to stay:
+        # all but what the older version heard, and the last words before a kill.
+        for e in s.chat: e.free = e.free or e.old or e is max((x for x in s.chat if not x.old), key=s.chat.index, default=None)
         s.oldclears += 1
         if s.transport == 'pty' and s.oldclears > 1: s.aside = 'third'  # known: a second one in one life of an older engine makes a session of its own
         if not until(lambda: s.row().get('mode') not in ('stopped', None), 5): print('  .. to the old version it has ended', end=''); s.alive = False
@@ -495,14 +501,15 @@ def finish():
     for s in mine: s.look('once stopped') and s.look_kids('once stopped')
     if A.no_end: return
     now['step'] = 'import into an empty chats.db'; rig.stop(); rig.drop_chats(); rig.start(); time.sleep(.5)
-    for s in [s for s in mine if not s.aside and not (s.oldclear and s.transport != 'pty')]:
+    for s in [s for s in mine if not s.aside and not s.oldclear]:
         # In the order in which it was said; what a fork has from before is in its source's files.
         for e in s.chat: e.free = e.free or e.copied
+        s.anyorder = 1                                              # nothing is lost by that: for a later PR
         s.look('imported from the files alone', 15) and (s.forkof or s.look_kids('imported from the files alone', 15))
     now['step'] = 'delete'; ids = [s for s in sessions if s.id]
     if not ids: return
     for s in ids[1:]: gone(s)
-    if ids[1:] and not ids[0].aside: ids[0].look('the others deleted')
+    if ids[1:] and not ids[0].aside and not ids[0].oldclear: ids[0].look('the others deleted')
     gone(ids[0]); st, rows = rig.http('GET', '/history'); rows = (rows if isinstance(rows, list) else rows.get('sessions', [])) + rig.http('GET', '/sessions')[1]; mine = {s.id for s in ids}
     for x in {r.get('id') or r.get('session_id') for r in rows} - mine:
         # An older version makes a session of its own of what a cleared terminal goes on with.

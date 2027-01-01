@@ -20,3 +20,17 @@ steps-r3|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/walk3.py 0
 e1-errorkill-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py stream 8
 e1-errorkill-stream-alive|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py stream 8 alive
 e1-errorkill-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_kill.py pty 8
+e2-errortwice|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/error_twice.py
+b1-branchrewind|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/branch_rewind.py
+b2-clearbranch|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/clear_branch.py
+late-textbehind-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/text_behind.py pty
+late-textbehind-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/text_behind.py stream
+moved-stream|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/moved.py stream
+moved-pty|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/moved.py pty
+x1-twoterms-c27-first|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/two_terminals.py c27 first
+x1-twoterms-d86-first|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/two_terminals.py d86 first
+x1-twoterms-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/two_terminals.py c27
+x1-twoterms-c27-both|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/two_terminals.py c27 both
+x1-twoterms-d86-unsaid|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/two_terminals.py d86 unsaid
+fuzz-1|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/amend_fuzz.py $((RANDOM)) 30 --no late,twice
+fuzz-2|python3 /home/user/workspacer/scripts/pr229-fix-check/claude/amend_fuzz.py $((RANDOM)) 30 --no late,twice,errs,silent,copied
