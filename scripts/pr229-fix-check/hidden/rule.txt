@@ -107,3 +107,7 @@ r-first-other-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/r
 r-first-later-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check first-later c27
 r-live-move-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check live-move c27
 r-live-move-alone-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check live-move-alone c27
+r-live-open-bfirst-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check live-open-bfirst c27
+r-live-open-bsent-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check live-open-bsent c27
+r-live-open-bback-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check live-open-bback c27
+r-live-open-abfirst-c27|python3 /home/user/workspacer/scripts/pr229-fix-check/hidden/rule.py check live-open-abfirst c27

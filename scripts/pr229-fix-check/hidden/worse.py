@@ -5,12 +5,17 @@ At each stage, session by session: a word of its own missing that c27 shows,
 another's word that c27 does not show there, a word twice in one chat, a wrong
 order, not listed where c27 lists it. At the resume: its Claude knows another's
 words where c27's does not, or what it knows is older than what c27's knows.
+A word of its own that a session showed under this build and lost later must be in
+another listed session, else FAIL.
 Words that stand in two sessions are a written limit and only told. So are, after
 the resume, another's words where nothing says that they are another's: no other
 session's row or hooks name the transcript, and none has its id."""
 import fnmatch, glob, json, os, sqlite3, sys, tarfile, tempfile
 STORE = os.environ.get('H_STORE', '/home/user/rev/logs/hidden/rule')
 LIMITS = {'live-backtwo': 'a downgrade with two terminals is a written limit'}
+
+# Live flows have no stored state: who keeps words there that nothing tells of. In both, B ended before the update.
+UNTOLD_LIVE = {'live-move': 'B', 'live-fork': 'BF'}
 
 
 def among(w, also): return any(fnmatch.fnmatch(w, a) for a in also)
@@ -30,8 +35,16 @@ def untold(base):
 
 def one(base, build):
     """Prints a line for each fault; True if there is none."""
-    name = os.path.basename(base); new, old = (json.load(open('%s.%s.json' % (base, b))) for b in (build, 'c27')); bad, told = [], []; free = untold(base)
+    name = os.path.basename(base); new, old = (json.load(open('%s.%s.json' % (base, b))) for b in (build, 'c27')); bad, told = [], []; free = untold(base) | set(UNTOLD_LIVE.get(name.rsplit('-', 1)[0], ''))
+    had_, gone = {}, set()
     for stage, all in new['stages'].items():
+        # What a session had of its own in this build, and has no more: in another listed session, or nowhere.
+        every = set(new.get('everywhere', {}).get(stage, []))
+        for s, n in all.items():
+            if stage == 'older': continue
+            mine_ = {w for w in n['chat'] if w in n['said']}; went = sorted(had_.get(s, set()) - mine_ - gone); gone |= set(went); had_[s] = had_.get(s, set()) | mine_
+            if every and [w for w in went if w not in every]: bad.append('%s %s: its own %s went, and is in no session' % (stage, s, [w for w in went if w not in every]))
+            elif went: told.append("%s %s: its own %s went from its chat; %s" % (stage, s, went, 'another listed session has it' if every else 'not looked for elsewhere'))
         was = old['stages'].get(stage)
         if was is None: bad.append('%s: the control has no such stage' % stage); continue
         where = {}
@@ -42,7 +55,7 @@ def one(base, build):
             for w in set(got): where.setdefault(w, []).append(s)
             lacks = [w for w in had if w in own and w not in got]; more = [w for w in dict.fromkeys(got) if w not in own and not among(w, n['also']) and w not in had]; twice = sorted({w for w in got if got.count(w) > 1 and had.count(w) < got.count(w)})
             if lacks: bad.append('%s %s: lacks %s, which c27 shows' % (stage, s, lacks))
-            if more and s in free and stage in ('resumed', 'again', 'deleted'): told.append("%s %s: keeps another's %s, and nothing says whose they are (written limit)" % (stage, s, more))
+            if more and s in free and (stage in ('resumed', 'again', 'deleted') or name.startswith('live-')): told.append("%s %s: keeps another's %s, and nothing says whose they are (written limit)" % (stage, s, more))
             elif more: bad.append("%s %s: has another's %s, which c27 does not show there" % (stage, s, more))
             if twice: bad.append('%s %s: twice %s' % (stage, s, twice))
             if list(dict.fromkeys(w for w in got if w in own)) != mine: bad.append('%s %s: order %s' % (stage, s, [w for w in got if w in own]))
@@ -70,4 +83,4 @@ def one(base, build):
 
 
 if __name__ == '__main__':
-    build = sys.argv[1]; bases = [STORE + '/' + n for n in sys.argv[2:]] or sorted(p[:-len('.%s.json' % build)] for p in glob.glob('%s/*.%s.json' % (STORE, build))); good = [one(b, build) for b in bases]; print('%d flows, %d worse than c27' % (len(good), good.count(False)))
+    build = sys.argv[1]; bases = [STORE + '/' + n for n in sys.argv[2:]] or sorted(p[:-len('.%s.json' % build)] for p in glob.glob('%s/*.%s.json' % (STORE, build))); bases = [b for b in bases if os.path.exists(b + '.c27.json') or print('no control', b)]; good = [one(b, build) for b in bases]; print('%d flows, %d worse than c27' % (len(good), good.count(False)))
