@@ -122,6 +122,11 @@ fn redraw(visual: &mut VisualTestContext) {
     });
 }
 
+fn wait(visual: &mut VisualTestContext) {
+    visual.executor().advance_clock(Duration::from_secs(3));
+    visual.run_until_parked();
+}
+
 fn press(visual: &mut VisualTestContext, selector: &'static str) {
     redraw(visual);
     click(visual, selector);
@@ -356,13 +361,125 @@ fn the_hub_is_asked_again_while_it_works_and_settings_is_shown(cx: &mut TestAppC
     let mut now = status(30, 90, "");
     now["going"] = json!(true);
     let (workspace, mut visual, mut commands) = opened(cx, now);
-    let wait = |visual: &mut VisualTestContext| {
-        visual.executor().advance_clock(Duration::from_secs(4));
-        visual.run_until_parked();
-    };
     wait(&mut visual);
     assert_eq!(asked(&mut commands), [Ask::Read]);
     request_state(&workspace, &mut visual, read(), 2, status(30, 90, ""));
+    wait(&mut visual);
+    assert!(asked(&mut commands).is_empty());
+}
+
+#[gpui::test]
+fn a_failed_confirmation_stays_told_when_read_again(cx: &mut TestAppContext) {
+    let mut now = status(30, 90, "");
+    now["held"] = json!({"chats": 300, "toolOutputs": 0});
+    let (workspace, mut visual, mut commands) = opened(cx, now.clone());
+    press(&mut visual, "saved-chats-review");
+    let same = wish(30, 90, "");
+    counted(&workspace, &mut visual, 2, same.clone(), 300, 0);
+    press(&mut visual, "saved-chats-agree");
+    let set = asked(&mut commands).remove(0);
+    refuse(&workspace, &mut visual, set, 3, "The config is busy.");
+    assert_eq!(asked(&mut commands), [Ask::Read]);
+    request_state(&workspace, &mut visual, read(), 4, now);
+    assert!(shown(&mut visual, "saved-chats-error"));
+}
+
+#[gpui::test]
+fn with_nothing_to_go_and_more_kept_nothing_is_asked(cx: &mut TestAppContext) {
+    let mut now = status(30, 90, "");
+    now["held"] = json!({"chats": 300, "toolOutputs": 0});
+    let (workspace, mut visual, mut commands) = opened(cx, now);
+    press(&mut visual, "keep-chats-days-0");
+    let more = wish(0, 90, "");
+    assert_eq!(sent(&mut commands), (Vec::new(), vec![more.clone()]));
+    counted(&workspace, &mut visual, 2, more.clone(), 0, 0);
+    let shown_none = Due::default();
+    let set = Ask::Set {
+        wish: more,
+        shown: shown_none,
+    };
+    assert_eq!(asked(&mut commands), [set]);
+    assert!(!shown(&mut visual, "saved-chats-question"));
+}
+
+#[gpui::test]
+fn a_backup_first_without_its_folder_is_told_unsaved(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands) = opened(cx, status(30, 90, ""));
+    press(&mut visual, "chat-expiry-choice-1");
+    assert!(shown(&mut visual, "chat-expiry-unsaved"));
+    press(&mut visual, "keep-chats-days-5");
+    // Another connection starts over.
+    change_view(&workspace, &mut visual, |view| view.shell.connection += 1);
+    request_state(&workspace, &mut visual, read(), 2, status(30, 90, ""));
+    assert!(shown(&mut visual, "setting-chat-expiry"));
+    assert!(!shown(&mut visual, "chat-expiry-path"));
+    assert!(!shown(&mut visual, "keep-chats-typed"));
+}
+
+fn change_view(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    change: impl FnOnce(&mut View),
+) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            change(&mut view);
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_config_change_during_a_reading_is_read_after_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands) = opened(cx, status(30, 90, ""));
+    change_view(&workspace, &mut visual, |view| {
+        view.shell.chat_retention.number = 2;
+        view.shell.chat_retention.loading = true;
+    });
+    change_view(&workspace, &mut visual, |view| {
+        view.shell.config_changes += 1
+    });
+    assert!(asked(&mut commands).is_empty());
+    request_state(&workspace, &mut visual, read(), 2, status(30, 90, ""));
+    assert_eq!(asked(&mut commands), [Ask::Read]);
+    request_state(&workspace, &mut visual, read(), 3, status(60, 90, ""));
+    assert!(asked(&mut commands).is_empty());
+}
+
+#[gpui::test]
+fn a_first_reading_that_failed_is_told_and_tried_again(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands) = unanswered(cx);
+    assert_eq!(asked(&mut commands), [Ask::Read]);
+    refuse(&workspace, &mut visual, Ask::Read, 1, "timed out");
+    assert!(shown(&mut visual, "saved-chats-unread"));
+    assert!(!shown(&mut visual, "setting-keep-chats"));
+    wait(&mut visual);
+    assert_eq!(asked(&mut commands), [Ask::Read]);
+    request_state(&workspace, &mut visual, read(), 2, status(30, 90, ""));
+    assert!(shown(&mut visual, "setting-keep-chats"));
+    assert!(!shown(&mut visual, "saved-chats-unread"));
+}
+
+#[gpui::test]
+fn after_a_change_it_is_read_a_few_times_more(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands) = opened(cx, status(30, 90, "/b"));
+    press(&mut visual, "back-up-chats-go");
+    let ask = asked(&mut commands).remove(0);
+    let done = ShellRequest::ChatRetention(ask).into();
+    request_state(&workspace, &mut visual, done, 2, status(30, 90, "/b"));
+    for number in 3..6 {
+        wait(&mut visual);
+        assert_eq!(asked(&mut commands), [Ask::Read], "{number}");
+        request_state(
+            &workspace,
+            &mut visual,
+            read(),
+            number,
+            status(30, 90, "/b"),
+        );
+    }
     wait(&mut visual);
     assert!(asked(&mut commands).is_empty());
 }

@@ -12,6 +12,9 @@ use wks_native::topology::hosts::unsupported;
 
 /// Between two looks while the hub works.
 const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+/// Looks after a change the hub took, whether or not it says it works: a
+/// short job may be over already, or not begun.
+const LOOKS: u8 = 3;
 
 /// A row of the group, and where a question or an error is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +48,12 @@ pub(in crate::ui) struct SavedChats {
     /// Whose change went out last, and why one failed.
     changed: Option<Row>,
     error: Option<(Row, String)>,
+    /// Why the last reading failed.
+    read_error: Option<String>,
+    /// Something changed while a reading was under way: read once more.
+    again: bool,
+    /// Looks still to come after a change.
+    looks: u8,
     /// The periods the hub refused last.
     refused: Option<Wish>,
     /// Looks again while the hub works and Settings is shown.
@@ -94,6 +103,9 @@ impl SavedChats {
             question: None,
             changed: None,
             error: None,
+            read_error: None,
+            again: false,
+            looks: 0,
             refused: None,
             watch: None,
             days,
@@ -119,56 +131,99 @@ fn days_label(days: u32) -> String {
     }
 }
 
-/// The question over `wish` in the user's words: what it is about, and what
-/// would go now.
-fn question_text(row: Row, wish: &Wish, found: &Preview) -> (String, String) {
-    let heading = match row {
-        Row::Keep => format!("Delete chats not used for {}?", days_label(wish.keep_days)),
-        Row::ToolOutput => format!(
-            "Remove tool output after {}?",
-            days_label(wish.tool_output_days)
-        ),
-        Row::Expiry => "Delete expired chats without a backup?".into(),
-        _ => format!(
-            "Keep chats: {}. Keep tool output: {}. {}",
-            days_label(wish.keep_days).to_lowercase(),
-            days_label(wish.tool_output_days).to_lowercase(),
-            if wish.backup_folder.is_empty() {
-                "No backup first."
-            } else {
-                "Expired chats are backed up first."
-            }
-        ),
-    };
+/// The question over `wish`, picked at `row` in place of `known`, in the
+/// user's words: what it is about, and what would go now.
+fn question_text(row: Row, wish: &Wish, known: &Retention, found: &Preview) -> (String, String) {
     let Due {
         chats,
         tool_outputs,
     } = found.due;
-    let mut what = Vec::new();
-    if chats > 0 {
-        what.push(format!(
-            "{chats} of {} would be {}deleted now.",
+    let shorter = |now: u32, before: u32| now != 0 && (before == 0 || now < before);
+    let bare = wish.backup_folder.is_empty();
+    let backup = if bare {
+        "No backup first."
+    } else {
+        "Expired chats are backed up first."
+    };
+    let (keep, output) = (
+        days_label(wish.keep_days),
+        days_label(wish.tool_output_days),
+    );
+    let heading = match row {
+        Row::Keep if wish.keep_days == 0 => "Keep chats forever?".into(),
+        Row::Keep if chats > 0 || shorter(wish.keep_days, known.wish.keep_days) => {
+            format!("Delete chats not used for {keep}?")
+        }
+        Row::Keep => format!("Keep chats for {keep}?"),
+        Row::ToolOutput if wish.tool_output_days == 0 => "Keep tool output forever?".into(),
+        Row::ToolOutput
+            if tool_outputs > 0 || shorter(wish.tool_output_days, known.wish.tool_output_days) =>
+        {
+            format!("Remove tool output after {output}?")
+        }
+        Row::ToolOutput => format!("Keep tool output for {output}?"),
+        Row::Expiry if bare => "Delete expired chats without a backup?".into(),
+        Row::Expiry => "Back up chats before they are deleted?".into(),
+        _ => format!(
+            "Keep chats: {}. Keep tool output: {}. {backup}",
+            keep.to_lowercase(),
+            output.to_lowercase(),
+        ),
+    };
+    let chats_go = (chats > 0).then(|| {
+        format!(
+            "{chats} of {} would be {} now{}.",
             counted(found.saved, "chat", "chats"),
-            if wish.backup_folder.is_empty() {
-                ""
+            if bare {
+                "deleted"
             } else {
-                "backed up and "
-            }
-        ));
-    }
-    if tool_outputs > 0 {
-        what.push(format!(
-            "The tool output of {} would be removed now.",
-            counted(
-                tool_outputs,
-                if chats > 0 { "other chat" } else { "chat" },
-                if chats > 0 { "other chats" } else { "chats" }
-            )
-        ));
-    }
-    if what.is_empty() {
+                "backed up and deleted"
+            },
+            if bare { ", without a backup" } else { "" }
+        )
+    });
+    let output_goes = (tool_outputs > 0).then(|| {
+        let (one, many) = if chats > 0 {
+            ("other chat", "other chats")
+        } else {
+            ("chat", "chats")
+        };
+        let of = counted(tool_outputs, one, many);
+        format!("The tool output of {of} would be removed now.")
+    });
+    // What the picked value itself does, then what its confirmation lets go
+    // besides.
+    let (own, besides) = match row {
+        Row::Keep => (vec![chats_go], vec![output_goes]),
+        Row::ToolOutput => (vec![output_goes], vec![chats_go]),
+        Row::Expiry => (Vec::new(), vec![chats_go, output_goes]),
+        _ => (vec![chats_go, output_goes], Vec::new()),
+    };
+    let mut what: Vec<String> = own.into_iter().flatten().collect();
+    let besides: Vec<String> = besides.into_iter().flatten().collect();
+    if what.is_empty() && besides.is_empty() {
         what.push("Nothing is that old yet, so nothing goes now.".into());
-    } else if tool_outputs > 0 || wish.backup_folder.is_empty() {
+        if bare && wish.keep_days != 0 && matches!(row, Row::Keep | Row::Status) {
+            what.push("Chats that expire later are deleted without a backup.".into());
+        }
+    }
+    let mut also = besides;
+    if known.unconfirmed && row != Row::Status {
+        // The whole of it is agreed to, not only what was picked.
+        if row != Row::Keep {
+            also.push(format!("Keep chats: {}.", keep.to_lowercase()));
+        }
+        if row != Row::ToolOutput {
+            also.push(format!("Keep tool output: {}.", output.to_lowercase()));
+        }
+        if row != Row::Expiry && wish.keep_days != 0 {
+            also.push(backup.into());
+        }
+    }
+    if !also.is_empty() {
+        what.push(format!("This also confirms: {}", also.join(" ")));
+    }
+    if tool_outputs > 0 || (chats > 0 && bare) {
         what.push("This cannot be undone.".into());
     }
     (heading, what.join(" "))
@@ -176,24 +231,28 @@ fn question_text(row: Row, wish: &Wish, found: &Preview) -> (String, String) {
 
 /// What the button that goes ahead says.
 fn go_ahead_label(row: Row, wish: &Wish, due: Due) -> String {
-    if due.chats > 0 {
-        return format!("Delete {}", counted(due.chats, "chat", "chats"));
-    }
-    if due.tool_outputs > 0 {
-        return "Remove tool output".into();
-    }
+    let picked = |days| match days {
+        0 => "Keep forever".into(),
+        days => format!("Use {}", days_label(days)),
+    };
     match row {
-        Row::Keep => format!("Use {}", days_label(wish.keep_days)),
-        Row::ToolOutput => format!("Use {}", days_label(wish.tool_output_days)),
-        Row::Expiry => "Delete without a backup".into(),
+        _ if due.chats > 0 => format!("Delete {}", counted(due.chats, "chat", "chats")),
+        Row::Keep => picked(wish.keep_days),
+        Row::ToolOutput | Row::Status if due.tool_outputs > 0 => "Remove tool output".into(),
+        Row::ToolOutput => picked(wish.tool_output_days),
+        Row::Expiry if wish.backup_folder.is_empty() => "Delete without a backup".into(),
+        Row::Expiry => "Back up first".into(),
         _ => "Confirm".into(),
     }
 }
 
 impl Workspace {
-    /// The hub has said how long it keeps chats, and this connection may ask.
-    pub(in crate::ui) fn saved_chats_offered(&self) -> bool {
-        self.extras.saved_chats.known.is_some() && self.view.may_call(methods::CHATS_RETENTION)
+    /// The rows to show: all once the hub has said how long it keeps chats,
+    /// only how it stands when it could not say, none with a hub from before.
+    pub(in crate::ui) fn saved_chats_shows(&self, row: Row) -> bool {
+        let chats = &self.extras.saved_chats;
+        self.view.may_call(methods::CHATS_RETENTION)
+            && (chats.known.is_some() || row == Row::Status && chats.read_error.is_some())
     }
 
     fn saved_chats_changing(&self) -> bool {
@@ -223,6 +282,7 @@ impl Workspace {
         if self.demo {
             return;
         }
+        self.extras.saved_chats.again = self.view.shell.chat_retention.is_loading();
         self.read_saved_chats(cx);
         self.extras.saved_chats.watch = Some(cx.spawn(async move |this, cx| {
             loop {
@@ -232,7 +292,10 @@ impl Workspace {
                         this.drop_saved_chats_question();
                         return false;
                     }
-                    if (this.extras.saved_chats.known.as_ref()).is_some_and(|known| known.going) {
+                    let chats = &mut this.extras.saved_chats;
+                    let going = chats.known.as_ref().is_some_and(|known| known.going);
+                    if going || chats.looks > 0 || chats.read_error.is_some() {
+                        chats.looks = chats.looks.saturating_sub(1);
                         this.read_saved_chats(cx);
                     }
                     true
@@ -277,6 +340,18 @@ impl Workspace {
             chats.known = None;
             chats.question = None;
             chats.error = None;
+            chats.read_error = None;
+            chats.refused = None;
+            chats.looks = 0;
+            chats.typing = [false; 2];
+            chats.backup_first = false;
+            // The folder of the hub before is not this one's.
+            let before = chats.folder_applied.take().unwrap_or_default();
+            for field in [&chats.folder, &chats.backup_to] {
+                if *field == chats.folder || field.read(cx).value().as_ref() == before.as_str() {
+                    field.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+            }
             read = true;
         }
         if next.shell.config_changes != chats.config_changes {
@@ -291,9 +366,11 @@ impl Workspace {
             chats.receipt = state.number;
             let change = matches!(state.request, ShellRequest::ChatRetention(a) if a.is_change());
             if let Some(now) = slot.ready_shared() {
+                chats.read_error = None;
                 // A failed change stays told when the settings are read again.
-                if change || matches!(chats.error, Some((Row::Status, _))) {
+                if change {
                     chats.error = None;
+                    chats.looks = LOOKS;
                 }
                 if (chats.question.as_ref()).is_some_and(|q| q.over != now.wish) {
                     chats.question = None;
@@ -313,10 +390,24 @@ impl Workspace {
                     read = true;
                 } else if unsupported(&why) {
                     chats.known = None;
-                } else if chats.known.is_some() {
-                    chats.error = Some((Row::Status, why));
+                    chats.read_error = None;
+                } else {
+                    chats.read_error = Some(why);
                 }
             }
+        }
+        let chats = &mut self.extras.saved_chats;
+        // What a reading under way finds may be from before the change.
+        if slot.is_loading() {
+            chats.again |= read;
+        } else {
+            read |= std::mem::take(&mut chats.again);
+        }
+        let preview = &next.shell.chat_retention_preview;
+        if (chats.question.as_ref()).is_some_and(|q| preview.number > q.after)
+            && !preview.is_loading()
+        {
+            cx.defer_in(window, |this, _, cx| this.skip_idle_question(cx));
         }
         if read
             && self.screen == Screen::Settings
@@ -414,6 +505,23 @@ impl Workspace {
                 .failure()
                 .unwrap_or("The hub's answer could not be read.")
                 .to_owned()),
+        }
+    }
+
+    /// The counts are there, nothing goes and nothing is kept for less: there
+    /// is nothing to ask.
+    fn skip_idle_question(&mut self, cx: &mut Context<Self>) {
+        let chats = &self.extras.saved_chats;
+        let (Some(question), Some(known)) = (&chats.question, &chats.known) else {
+            return;
+        };
+        // While unconfirmed the config is not what was agreed to, so less may
+        // be kept than that.
+        if !known.unconfirmed
+            && !question.wish.keeps_less_than(&question.over)
+            && matches!(self.question_answer(question), Ok(Some(found)) if found.due == Due::default())
+        {
+            self.agree_to_retention(cx);
         }
     }
 
@@ -537,8 +645,18 @@ impl Workspace {
     /// The control of `row`, with its question, its error and its progress.
     pub(in crate::ui) fn render_saved_chats(&self, row: Row, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
+        let read_error = { self.extras.saved_chats.read_error.as_ref() }
+            .filter(|_| row == Row::Status)
+            .map(|why| {
+                chrome::notice_line(
+                    format!("Couldn't read how chats are kept: {why}"),
+                    chrome::Tone::Error,
+                    p,
+                )
+                .debug_selector(|| "saved-chats-unread".into())
+            });
         let Some(known) = self.extras.saved_chats.known.clone() else {
-            return div();
+            return div().children(read_error);
         };
         let control = match row {
             Row::Status => self.render_saved_chats_status(&known, cx),
@@ -582,12 +700,13 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
+            .children(read_error)
             .children(error)
             .children(changing)
             .children(
                 { chats.question.as_ref() }
                     .filter(|question| question.row == row)
-                    .map(|question| self.render_retention_question(question, cx)),
+                    .map(|question| self.render_retention_question(question, &known, cx)),
             )
     }
 
@@ -615,12 +734,12 @@ impl Workspace {
                 what.push("Many chats".into());
             }
             format!(
-                "Due all at once: {}. They may have been imported only now, or the clock of the hub's computer is wrong. None of these is removed until you say so.",
+                "Due all at once: {}. They may have been imported just now, or the clock of the hub's computer may be wrong. None of these is removed until you say so.",
                 what.join(" and ")
             )
         });
         let unconfirmed = known.unconfirmed.then(|| {
-            "The hub's config file asks for something else than was agreed to here. What was agreed to holds until you confirm the change."
+            "The hub's config file asks for something other than what was agreed to here. The agreement holds until you confirm the change."
                 .to_owned()
         });
         let label = match &known.held {
@@ -745,7 +864,8 @@ impl Workspace {
     fn render_chat_expiry(&self, known: &Retention, cx: &mut Context<Self>) -> Div {
         let chats = &self.extras.saved_chats;
         let writable = self.saved_chats_writable(methods::CHATS_SET_RETENTION);
-        let backup = chats.backup_first || !known.wish.backup_folder.is_empty();
+        let unsaved = chats.backup_first && known.wish.backup_folder.is_empty();
+        let backup = unsaved || !known.wish.backup_folder.is_empty();
         let options = vec![
             (false, "Delete it".to_owned()),
             (true, "Back it up first".to_owned()),
@@ -783,6 +903,17 @@ impl Workspace {
                     |this, cx| this.save_backup_folder(cx),
                     cx,
                 ))
+            })
+            .when(unsaved, |d| {
+                let text = if known.wish.keep_days == 0 {
+                    "Not saved yet: chats would be deleted without a backup."
+                } else {
+                    "Not saved yet: chats are deleted without a backup."
+                };
+                d.child(
+                    chrome::notice_line(text, chrome::Tone::Warning, self.palette())
+                        .debug_selector(|| "chat-expiry-unsaved".into()),
+                )
             })
     }
 
@@ -852,7 +983,12 @@ impl Workspace {
         )
     }
 
-    fn render_retention_question(&self, question: &Question, cx: &mut Context<Self>) -> Div {
+    fn render_retention_question(
+        &self,
+        question: &Question,
+        known: &Retention,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette();
         let answer = self.question_answer(question);
         let cancel = self
@@ -877,7 +1013,7 @@ impl Workspace {
                 None,
             ),
             Ok(Some(found)) => {
-                let (heading, text) = question_text(question.row, &question.wish, found);
+                let (heading, text) = question_text(question.row, &question.wish, known, found);
                 let label = go_ahead_label(question.row, &question.wish, found.due);
                 let enabled = self.saved_chats_writable(methods::CHATS_SET_RETENTION);
                 (
@@ -968,38 +1104,93 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_question_says_how_much_goes_and_whether_it_comes_back() {
-        let mut wish = Wish {
-            keep_days: 30,
+    fn wish(keep_days: u32, tool_output_days: u32, folder: &str) -> Wish {
+        Wish {
+            keep_days,
+            tool_output_days,
+            backup_folder: folder.into(),
+        }
+    }
+
+    /// The question at `row` over a hub that asked for `before`.
+    fn asked(row: Row, wish: &Wish, before: Wish, found: &Preview) -> (String, String) {
+        let known = Retention {
+            wish: before,
             ..Default::default()
         };
-        let (heading, text) = question_text(Row::Keep, &wish, &found(12, 0));
-        assert_eq!(heading, "Delete chats not used for 30 days?");
+        question_text(row, wish, &known, found)
+    }
+
+    #[test]
+    fn a_question_says_how_much_goes_and_whether_it_comes_back() {
+        let less = wish(30, 90, "");
+        let text = |wish: &Wish, found| asked(Row::Keep, wish, Wish::default(), &found);
         assert_eq!(
-            text,
-            "12 of 340 chats would be deleted now. This cannot be undone."
+            text(&less, found(12, 0)),
+            (
+                "Delete chats not used for 30 days?".into(),
+                "12 of 340 chats would be deleted now, without a backup. This cannot be undone."
+                    .into()
+            )
         );
-        let both = question_text(Row::Keep, &wish, &found(1, 1)).1;
-        assert!(both.contains("The tool output of 1 other chat would be removed now."));
-        let none = question_text(Row::Keep, &wish, &found(0, 0)).1;
-        assert_eq!(none, "Nothing is that old yet, so nothing goes now.");
-        wish.backup_folder = "/b".into();
-        let kept = question_text(Row::Keep, &wish, &found(12, 0)).1;
-        assert_eq!(kept, "12 of 340 chats would be backed up and deleted now.");
+        assert_eq!(
+            text(&less, found(0, 0)).1,
+            "Nothing is that old yet, so nothing goes now. Chats that expire later are deleted \
+             without a backup."
+        );
+        let kept = wish(30, 90, "/b");
+        assert_eq!(
+            text(&kept, found(12, 0)).1,
+            "12 of 340 chats would be backed up and deleted now."
+        );
         // The backup is of the chats, not of what other chats lose.
-        assert!(
-            question_text(Row::Keep, &wish, &found(12, 3))
-                .1
-                .ends_with("This cannot be undone.")
-        );
         assert_eq!(
-            go_ahead_label(Row::Keep, &wish, found(1, 9).due),
-            "Delete 1 chat"
+            text(&kept, found(12, 1)).1,
+            "12 of 340 chats would be backed up and deleted now. This also confirms: The tool \
+             output of 1 other chat would be removed now. This cannot be undone."
         );
+    }
+
+    #[test]
+    fn a_question_fits_what_was_picked() {
+        let held = found(0, 28);
+        let longer = wish(365, 90, "");
+        let (heading, text) = asked(Row::Keep, &longer, wish(30, 90, ""), &held);
+        assert_eq!(heading, "Keep chats for 365 days?");
+        assert!(text.starts_with("This also confirms: The tool output of 28 chats"));
+        assert_eq!(go_ahead_label(Row::Keep, &longer, held.due), "Use 365 days");
+
+        let forever = wish(0, 90, "");
+        let (heading, _) = asked(Row::Keep, &forever, wish(30, 90, ""), &held);
+        assert_eq!(heading, "Keep chats forever?");
         assert_eq!(
-            go_ahead_label(Row::ToolOutput, &wish, found(0, 0).due),
-            "Use 90 days"
+            go_ahead_label(Row::Keep, &forever, held.due),
+            "Keep forever"
         );
+
+        let output = wish(30, 0, "");
+        let (heading, text) = asked(Row::ToolOutput, &output, wish(30, 90, ""), &found(12, 0));
+        assert_eq!(heading, "Keep tool output forever?");
+        assert!(text.starts_with("This also confirms: 12 of 340 chats would be deleted now"));
+        let due = found(12, 0).due;
+        assert_eq!(
+            go_ahead_label(Row::ToolOutput, &output, due),
+            "Delete 12 chats"
+        );
+
+        let backup = wish(30, 90, "/b");
+        let (heading, _) = asked(Row::Expiry, &backup, wish(30, 90, ""), &held);
+        assert_eq!(heading, "Back up chats before they are deleted?");
+    }
+
+    #[test]
+    fn while_unconfirmed_the_rest_is_agreed_to_by_name() {
+        let known = Retention {
+            wish: wish(30, 30, ""),
+            unconfirmed: true,
+            ..Default::default()
+        };
+        let text = question_text(Row::Keep, &wish(0, 30, ""), &known, &found(0, 0)).1;
+        assert!(text.ends_with("This also confirms: Keep tool output: 30 days."));
     }
 }
