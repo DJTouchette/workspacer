@@ -136,17 +136,20 @@ def main():
     p.add_argument('out')
     p.add_argument('--chats', type=int, default=2000)
     p.add_argument('--mb', type=int, default=1000)
+    p.add_argument('--long', default='', help='chats of this many items, as 20000,60000, before the others')
     p.add_argument('--seed', type=int, default=1)
     a = p.parse_args()
     out = os.path.abspath(a.out)
     rng = random.Random(a.seed)
     text = Text(rng)
     state = sqlite3.connect(out + '/data/state.db')
+    state.execute('PRAGMA secure_delete=ON')  # as the engine does: no copies of moved rows
     now = int(time.time() * 1000)
     said = total = items = 0
     if a.kind == 'saved':
         db = sqlite3.connect(out + '/data/chats.db')
         db.execute('PRAGMA synchronous=OFF')
+        db.execute('PRAGMA secure_delete=ON')
     names, weights = zip(*(PROVIDERS if a.kind == 'saved' else PROVIDERS[:2]))
     for n, budget in enumerate(sizes(rng, a.chats, a.mb * 1e6)):
         sid = str(uuid.UUID(int=rng.getrandbits(128), version=4))
@@ -156,7 +159,15 @@ def main():
         updated = now - 3_600_000 - int(DAY * 365 * rng.random() ** 2)
         if n < 2:
             updated = now - 3_600_000
-        chat = list(steps(text, rng, budget, n))
+        longs = [int(x) for x in a.long.split(',') if x]
+        if n < len(longs):
+            updated, provider = now - 3_600_000, 'copilot'  # its stand-in can go on with any chat
+            chat = []
+            while len(chat) < longs[n]:
+                chat += list(steps(text, rng, 3e6, n if not chat else 900_000 + len(chat)))
+            chat = chat[:longs[n]]
+        else:
+            chat = list(steps(text, rng, budget, n))
         created = updated - 1000 * len(chat)
         prompts = [b['text'] for k, b, _ in chat if k == 'user_message']
         path = None

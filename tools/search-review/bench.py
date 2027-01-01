@@ -6,6 +6,8 @@
   init                  start on HOME until it is ready, stop
   index                 start, sample until everything is in the index
   search [--n 20]       time searches, one at a time and four at once
+  first [--cold]        the first search after a start (--cold: nothing in the page cache; root)
+  long                  the longest chat: open, search, and five messages 13 s apart
   load [--agents 8] [--seconds 60] [--no-search]
                         time searches, pages and opens while agents write, and
                         what each item costs the engine (WKS_SHIM: path to wks-shim)
@@ -148,10 +150,14 @@ def main():
     p.add_argument('--n', type=int, default=20)
     p.add_argument('--agents', type=int, default=8)
     p.add_argument('--seconds', type=int, default=60)
+    p.add_argument('--cold', action='store_true')
     p.add_argument('--no-search', action='store_true')
     p.add_argument('--timeout', type=int, default=3600)
     a = p.parse_args()
     before = sizes(a.home) if os.path.exists(a.home + '/data') else {}
+    if a.cold:
+        os.sync()
+        open('/proc/sys/vm/drop_caches', 'w').write('3')
     e = Engine(a.bin, a.home)
     say = lambda **kw: print(json.dumps(kw, ensure_ascii=False), flush=True)
     say(ready_s=round(e.ready, 2), problem=e.problem, mem=e.mem(), before=before)
@@ -179,7 +185,7 @@ def do_index(e, a, say):
             s = index_state(a.home)
             if n % 200 == 0:
                 say(at=round(time.time() - started, 1), **s, mem=e.mem(), cpu=e.cpu())
-            if s.get('behind') == 0 or 'error' in s:
+            if s.get('behind') == 0 or ('error' in s and time.time() - started > 30):
                 break
         time.sleep(.05)
     say(indexed_s=round(time.time() - e.started, 1), cpu_s=e.cpu(), peak_anon_mb=peak, mem=e.mem(), written_mb=round(e.written() / 1e6), state=index_state(a.home), **{k: spread(v) for k, v in lat.items()})
@@ -194,6 +200,49 @@ def do_search(e, a, say):
         for q, r in timings(e, a.n, threads).items():
             say(threads=threads, q=q, **r)
     say(mem=e.mem())
+
+
+def do_first(e, a, say):
+    got = [e.search(q) for q in ('needle7', 'session store', 'zzqxv', 'needle7')]
+    say(first_ms=round(got[0][0]), then_ms=[round(g[0]) for g in got[1:]], status=got[0][1], hits=len(got[0][2].get('results', [])), incomplete=got[0][2].get('incomplete'))
+
+
+def do_long(e, a, say):
+    c = db(a.home)
+    chat, sid, n = c.execute("SELECT c.rowid, c.session_id, COUNT(*) FROM chats c JOIN items i ON i.chat=c.rowid WHERE c.agent_id='' GROUP BY 1 ORDER BY 3 DESC LIMIT 1").fetchone()
+    last = lambda: c.execute('SELECT MAX(id) FROM items WHERE chat=?', (chat,)).fetchone()[0]
+    def get(path, n=15):
+        ms = []
+        for _ in range(n):
+            t = time.time()
+            status = e.raw(path)[0]
+            ms.append((time.time() - t) * 1000)
+        return dict(spread(ms), first=round(ms[0], 1), status=status)
+    say(items=n, newest=get('/sessions/%s/conversation?limit=200' % sid), old_page=get('/sessions/%s/conversation?limit=200&before=3000' % sid), find=get('/sessions/%s/find?q=needle' % sid, 5), search=get('/search?q=session'), mem=e.mem())
+    t = time.time()
+    status, reply = spawn(e, 'copilot', sid, 'goes on', True)
+    say(resumed_ms=round((time.time() - t) * 1000), status=status, reply=reply if status >= 300 else None)
+    idle = lambda: e.get('/sessions/' + sid)[1].get('mode') == 'input'
+    for turn in range(6):
+        t = time.time()
+        while not idle() and time.time() - t < 20:
+            time.sleep(.02)
+        time.sleep(13)
+        cpu, io, at = e.cpu(), e.written(), last()
+        t = time.time()
+        status = e.get('/sessions/%s/message' % sid, {'text': 'longturn%d please' % turn})[0]
+        sent, seen = (time.time() - t) * 1000, None
+        while time.time() - t < 20:
+            if last() > at:
+                seen = (time.time() - t) * 1000
+                break
+            time.sleep(.005)
+        hits = e.search('longturn%d' % turn)
+        time.sleep(.5)
+        while not idle() and time.time() - t < 20:
+            time.sleep(.02)
+        time.sleep(13)
+        say(turn=turn, status=status, send_ms=round(sent, 1), on_disk_ms=round(seen or -1), search_ms=round(hits[0]), hits=len(hits[2].get('results', [])), items=last() - at, cpu_ms=round((e.cpu() - cpu) * 1000), written_kb=round((e.written() - io) / 1000), mem=e.mem()['Anonymous'])
 
 
 def spawn(e, provider, sid, text, resume=False):

@@ -76,7 +76,8 @@ def kill(a, home):
 def talk(e, provider, sid, mark, resume=False):
     say(started=provider, reply=spawn(e, provider, sid, mark, resume)[0])
     t = time.time()
-    while time.time() - t < 30 and e.get('/sessions/' + sid)[1].get('mode') != 'input':
+    items = lambda: len([i for i in (e.get('/sessions/%s/conversation?limit=20' % sid)[1] or {}).get('items', []) if i['kind'] == 'assistant_text'])
+    while time.time() - t < 30 and (items() < 2 or e.get('/sessions/' + sid)[1].get('mode') != 'input'):
         time.sleep(.1)
 
 
@@ -135,6 +136,10 @@ def full(a, home):
 
 
 def locked(a, home):
+    if a.opened_before:
+        e = Engine(a.bins[0], home)
+        wait_indexed(e, home, 20)
+        e.stop()
     hold = sqlite3.connect(home + '/data/chats.db', isolation_level=None, timeout=30)
     before = digest(home)
     for when in ('before start', 'while it runs'):
@@ -150,7 +155,7 @@ def locked(a, home):
         talk(e, 'claude', sid, 'saidwhilelocked')
         say(health=e.raw('/health')[1].get('x-workspacer-chats'), search=[found(e, 'saidwhilelocked'), found(e, 'needle3')], state=index_state(home))
         hold.execute('ROLLBACK')
-        say(freed=wait_indexed(e, home, 120), health=e.raw('/health')[1].get('x-workspacer-chats'), search=found(e, 'saidwhilelocked'), kept=same(before, digest(home)), log=logged(home))
+        say(freed=wait_indexed(e, home, 45), health=e.raw('/health')[1].get('x-workspacer-chats'), search=found(e, 'saidwhilelocked'), kept=same(before, digest(home)), log=logged(home))
         e.stop()
 
 
@@ -192,6 +197,7 @@ def main():
     p.add_argument('args', nargs='+')
     p.add_argument('--times', type=int, default=5)
     p.add_argument('--within', type=float, default=5, help='seconds a run of `kill` has at most')
+    p.add_argument('--opened-before', action='store_true', help='`locked`: this version had the files before')
     p.add_argument('--room', type=int, default=2, help='MB free for `full`')
     a = p.parse_args()
     *a.bins, home = a.args
@@ -204,4 +210,5 @@ def main():
         shutil.rmtree(copy)
 
 
-main()
+if __name__ == "__main__":
+    main()
