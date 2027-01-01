@@ -214,9 +214,9 @@ pub(crate) fn never_got(label: &str, unread: usize) -> Option<String> {
 
 /// The messages that a driver whose session was ended had not come to. None is
 /// taken in after them, which nobody would read.
-pub(crate) fn left_in(
-    messages: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn left_in<T>(
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
+) -> impl Iterator<Item = T> + '_ {
     messages.close();
     std::iter::from_fn(|| messages.try_recv().ok())
 }

@@ -92,6 +92,10 @@ while IFS= read -r line; do
         *DIE*)
           echo "boom: the agent fell over" >&2
           exit 3 ;;
+        *LINGER*)
+          exec >&-
+          sleep 1
+          exit 3 ;;
         *FLOOD*)
           # A 9 MiB line with no JSON-RPC meaning, then an ordinary reply.
           head -c 9437184 /dev/zero | tr '\0' 'x'
@@ -897,6 +901,23 @@ async fn an_agent_exiting_mid_turn_shows_an_error() {
         fx.pane()
     );
     assert!(settles(|| !fx.store.is_managed(&fx.sid)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_is_sent_as_it_dies_is_told() {
+    let fx = start("acp-lingers", &[], |_| {});
+    fx.send("LINGER now").await;
+    let mut taken = 0;
+    while fx.store.is_managed(&fx.sid) {
+        let text = format!("word {taken};");
+        let sent = fx.store.submit_message_with(&fx.sid, text, Delivery::Steer);
+        taken += usize::from(matches!(sent, MessageOutcome::Sent));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let pane = fx.pane();
+    let lost = (0..taken).filter(|n| !pane.contains(&format!("word {n};")));
+    assert_eq!(lost.count(), 0, "of {taken}: {pane}");
+    assert_eq!(pane.contains("stopped before it got"), taken > 0, "{pane}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
