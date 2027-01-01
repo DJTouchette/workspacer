@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use dashmap::{DashMap, Entry};
 
-use super::claude_file::still_there;
+use super::claude_file::StillThere;
 use super::decisions::time_of;
 use super::doubles::{self, Replayed};
 use super::file::{for_each_line, record_id, FileReader, Gain, Held, Joining, Place};
@@ -48,9 +48,8 @@ pub struct History {
     /// Where the session ran.
     pub cwd: Option<String>,
     pub decisions: Vec<Decision>,
-    /// The transcripts of a Claude session, if there are several: what was
-    /// taken back in one stays as long as another has it.
-    pub files: Vec<std::path::PathBuf>,
+    /// What was taken back in one transcript stays as long as another has it.
+    pub there: StillThere,
     /// Another file of the same conversation is read after this one.
     pub more: bool,
     /// Nobody waits: rest as long as it works.
@@ -664,9 +663,8 @@ impl ConversationStore {
             }
             // One that shows nothing itself is not in the chat.
             if !gain.took_back.is_empty() {
-                let there = still_there(&history.files);
                 for back in &gain.took_back {
-                    self.go_back(key, back, &there);
+                    self.go_back(key, back, history.there.ids());
                 }
             }
             for item in gain.items {

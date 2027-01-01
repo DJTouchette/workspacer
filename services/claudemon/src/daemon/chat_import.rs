@@ -23,7 +23,7 @@ use crate::daemon::spawn::ForkedChat;
 use crate::providers::adapter::{adapter_for, managed_adapter, session_adapter, ProviderAdapter};
 use crate::providers::codex_rollout::Unpacking;
 use crate::session::conversation::{
-    by_last_words, child_chat, ConversationStore, History, Imported, MISSING,
+    by_last_words, child_chat, ConversationStore, History, Imported, StillThere, MISSING,
 };
 use crate::session::state::{transcript_id, Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
@@ -334,7 +334,7 @@ async fn import(
             slowly,
             hold,
             goes_on,
-            files: paths.clone(),
+            there: StillThere::of(paths.clone()),
             more: true,
         };
         let reader = || adapter.chat_file(false).expect("asked above");

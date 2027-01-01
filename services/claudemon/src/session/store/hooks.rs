@@ -136,7 +136,7 @@ impl SessionStore {
             return Some(one.session_id.clone());
         }
         let source = event.payload.get("source").and_then(Value::as_str);
-        if event.event != "SessionStart" || !matches!(source, Some("clear" | "resume")) {
+        if event.event != "SessionStart" || source == Some("startup") {
             return None;
         }
         let cwd = event.cwd.as_ref()?;

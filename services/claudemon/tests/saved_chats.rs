@@ -1837,15 +1837,20 @@ fn by_an_older_engine(home: &Path, row: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_terminal_cleared_under_an_older_engine_goes_on_where_it_was() {
-    for runs_on in [false, true] {
+async fn a_terminal_goes_on_where_it_was_under_an_older_engine() {
+    for (runs_on, command) in [
+        (false, "/clear"),
+        (true, "/clear"),
+        (false, "/branch"),
+        (true, "/branch"),
+    ] {
         let Some((shim, tmp)) = agents() else { return };
         let home = tmp.path();
         let engine = Engine::start(home, &shim).await;
         engine.launch(TERMINAL, home, false, "ask 1").await;
         let mut wanted = vec!["ask 1", "said 1"];
         has_asked(&engine, &wanted).await;
-        moves_on(&engine, "/clear").await;
+        moves_on(&engine, command).await;
         sends(&engine, "ask 2").await;
         wanted.extend(["ask 2", "said 2"]);
         has_asked(&engine, &wanted).await;
@@ -1860,7 +1865,7 @@ async fn a_terminal_cleared_under_an_older_engine_goes_on_where_it_was() {
         let engine = Engine::start(home, &shim).await;
         has_asked(&engine, &wanted).await;
         if runs_on {
-            moves_on(&engine, "/clear").await;
+            moves_on(&engine, command).await;
             sends(&engine, "ask 4").await;
             wanted.extend(["ask 4", "said 4"]);
             has_asked(&engine, &wanted).await;
@@ -1868,9 +1873,11 @@ async fn a_terminal_cleared_under_an_older_engine_goes_on_where_it_was() {
         }
         engine.launch(TERMINAL, home, true, "ask 5").await;
         wanted.extend(["ask 5", "said 5"]);
-        let knows = match runs_on {
-            true => "said 5 after 4",
-            false => "said 5 after 2",
+        let knows = match (runs_on, command) {
+            (true, "/clear") => "said 5 after 4",
+            (false, "/clear") => "said 5 after 2",
+            (true, _) => "said 5 after 1 2 4",
+            (false, _) => "said 5 after 1 2",
         };
         shows(&engine, knows).await;
         has_asked(&engine, &wanted).await;

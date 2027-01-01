@@ -1064,6 +1064,10 @@ impl SessionStore {
         }
     }
 
+    pub(crate) fn turn_fault(&self, session_id: &str) -> Option<String> {
+        self.states.get(session_id)?.turn.fault.clone()
+    }
+
     /// The tool call the running turn was refused and has not got past, or
     /// `None` once it has.
     pub(crate) fn note_turn_blocked(&self, session_id: &str, blocked: Option<String>) {
