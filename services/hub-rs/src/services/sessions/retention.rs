@@ -59,7 +59,17 @@ async fn request(
         path: path.into(),
         payload,
     });
-    asked.await
+    asked.await.map_err(|error| reason(&error))
+}
+
+/// The engine words its refusals for the user; the status before them is for
+/// a log.
+fn reason(error: &anyhow::Error) -> anyhow::Error {
+    let said = format!("{error:#}");
+    let worded = said
+        .strip_prefix("daemon returned ")
+        .and_then(|said| said.split_once(": "));
+    anyhow::anyhow!("{}", worded.map_or(said.as_str(), |(_, worded)| worded))
 }
 
 fn read(config: &Config) -> Result<Keeping, String> {

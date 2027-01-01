@@ -320,6 +320,17 @@ async fn what_could_not_be_saved_is_not_agreed_to() {
 }
 
 #[test]
+fn a_refusal_of_the_engine_is_told_in_its_words() {
+    let told = |said: &'static str| reason(&anyhow::anyhow!(said)).to_string();
+    let why = "Earlier chats are still being imported: try again.";
+    assert_eq!(
+        told("daemon returned 409 Conflict: Earlier chats are still being imported: try again."),
+        why
+    );
+    assert_eq!(told("the engine stopped"), "the engine stopped");
+}
+
+#[test]
 fn only_the_owner_in_person_may() {
     let owner = || Caller {
         call_id: 1,

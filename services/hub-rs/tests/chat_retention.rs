@@ -150,7 +150,18 @@ async fn an_old_chat_goes_to_a_backup_and_comes_back() {
     let wish = json!({"keepDays":30,"toolOutputDays":0,"backupFolder":backups});
     let pinned = json!({"sessionId":pinned_one});
     call("sessionTriage.pin", pinned).await.unwrap();
-    let due = async || call("chats.retentionPreview", wish.clone()).await.unwrap();
+    let due = async || call("chats.retentionPreview", wish.clone()).await;
+    // Nothing is counted while earlier chats are looked for.
+    until("it can be counted", async || match due().await {
+        Ok(_) => true,
+        Err(error) => {
+            let error = error.to_string();
+            assert!(error.starts_with("Earlier chats are still"), "{error}");
+            false
+        }
+    })
+    .await;
+    let due = async || due().await.unwrap();
     until("the one that is pinned stays", async || {
         due().await["chats"] == 1
     })

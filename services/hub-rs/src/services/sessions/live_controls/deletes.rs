@@ -308,11 +308,11 @@ impl Controls {
                 Ok(Done::Runs(why)) => Some(why.to_owned()),
                 Err(error) => Some(format!("{error:#}")),
             };
-            if let Some(error) = error {
-                if said.get(&id) != Some(&error) {
-                    eprintln!("deleting session {id} is not finished: {error}");
-                    said.insert(id, error);
-                }
+            if let Some(error) = error
+                && said.get(&id) != Some(&error)
+            {
+                eprintln!("deleting session {id} is not finished: {error}");
+                said.insert(id, error);
             }
         }
     }
