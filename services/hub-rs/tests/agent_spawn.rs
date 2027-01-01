@@ -18,6 +18,7 @@ use workspacer_hub::services::{
     shell::config::Config,
     workspace::worktrees::Worktrees,
 };
+use workspacer_kernel::Provider;
 /// Which inventory read to hold (1-based), the signal that it was reached,
 /// and the permit that lets it answer.
 type HeldRead = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
