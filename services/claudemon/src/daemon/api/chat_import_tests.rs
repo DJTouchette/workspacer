@@ -366,10 +366,35 @@ async fn a_fork_whose_beginning_cannot_be_unpacked_is_tried_until_it_can() {
         let why = status["failed"][0]["why"].as_str().unwrap();
         let begins = "the conversation it was forked from: its compressed file: ";
         assert!(why.contains(begins), "{why}");
+        // What it said itself is there all the same.
+        assert_eq!(home.said("fork").await, ["two"]);
     }
+    // It goes on without the rest, and says so.
+    let (conv, db) = (&home.state.conv, &home.state.db);
+    let state = Some(session.clone());
+    crate::daemon::chat_import::bring_up_to_go_on(conv, db, ("fork", "codex"), state).await;
+    std::fs::write(&path, format!("{meta}\n{}{}", says("two"), says("three"))).unwrap();
+    let said = home.said("fork").await;
+    assert!(said[1].starts_with("Some of what was said"), "{said:?}");
+    assert_eq!([&said[0], &said[2]], ["two", "three"]);
+    assert_eq!(counts(&home.look_through().await), [0, 0, 0, 1]);
+
     std::fs::write(&packed, whole).unwrap();
     assert_eq!(counts(&home.look_through().await), [1, 0, 0, 0]);
-    assert_eq!(home.said("fork").await, ["one", "two"]);
+    assert_eq!(home.said("fork").await, ["one", "two", "three"]);
+
+    // It goes on while its own is away, which may have more when it is back.
+    std::fs::remove_file(&path).unwrap();
+    assert!(!conv.may_lack("fork"));
+    let state = Some(session.clone());
+    crate::daemon::chat_import::bring_up_to_go_on(conv, db, ("fork", "codex"), state).await;
+    assert!(conv.flush_chats(std::time::Duration::from_secs(60)));
+    assert!(conv.may_lack("fork"));
+    assert_eq!(home.said("fork").await, ["one", "two", "three"]);
+    let rows = [says("two"), says("three"), says("four")].concat();
+    std::fs::write(&path, format!("{meta}\n{rows}")).unwrap();
+    assert_eq!(home.said("fork").await, ["one", "two", "three", "four"]);
+    assert!(!conv.may_lack("fork"));
 }
 
 /// As one that ended the engine twice is.

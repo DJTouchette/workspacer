@@ -449,7 +449,7 @@ impl FileReader for ClaudeFile {
 #[derive(Clone, Default)]
 pub struct StillThere {
     files: Vec<std::path::PathBuf>,
-    ids: Arc<OnceLock<HashSet<u64>>>,
+    ids: Arc<OnceLock<Option<HashSet<u64>>>>,
 }
 
 impl StillThere {
@@ -463,30 +463,39 @@ impl StillThere {
     }
 
     /// The [`TakenBack::with`] ids of it, without what was taken back. Read
-    /// once (blocking).
-    pub(super) fn ids(&self) -> &HashSet<u64> {
-        self.ids.get_or_init(|| match &self.files[..] {
-            [] | [_] => HashSet::new(),
-            files => still_there(files),
-        })
+    /// once (blocking). `None` if one cannot be read: then nothing is taken out
+    /// of the chat, as it may be in there.
+    pub(super) fn ids(&self) -> Option<&HashSet<u64>> {
+        let ids = self.ids.get_or_init(|| match &self.files[..] {
+            [] | [_] => Some(HashSet::new()),
+            files => still_there(files)
+                .map_err(|err| tracing::warn!(?files, ?err, "what was taken back stays in a chat, as it may still be in a file that cannot be read"))
+                .ok(),
+        });
+        ids.as_ref()
     }
 }
 
-/// The [`TakenBack::with`] ids of what is said in `files` (blocking).
-pub(super) fn still_there(files: &[std::path::PathBuf]) -> HashSet<u64> {
+/// The [`TakenBack::with`] ids of what is said in `files` (blocking). An error
+/// is one that cannot be read.
+pub(super) fn still_there(files: &[std::path::PathBuf]) -> std::io::Result<HashSet<u64>> {
     let mut there = HashSet::new();
     for path in files {
         let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
-        // One that is not there any more has nothing.
-        let _ = super::file::for_each_line(path, 0, u64::MAX, |line, end| {
+        let read = super::file::for_each_line(path, 0, u64::MAX, |line, end| {
             file.look_over(line, end);
             true
         });
+        match read {
+            // One that is not there any more has nothing.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read?,
+        };
         file.looked_over();
         let rows = file.rows.iter().filter(|row| !row.taken_back);
         there.extend(rows.flat_map(|row| [Some(row.id), row.command]).flatten());
     }
-    there
+    Ok(there)
 }
 
 /// `files` of one session, the one in which something was said last at the end

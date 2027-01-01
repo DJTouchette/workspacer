@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 
 use super::file::{for_each_line, FileReader, Gain, Joining, Place};
-use super::import::{History, PART_ITEMS, WRITE_WAIT};
+use super::import::{History, WRITE_WAIT};
 use super::tail::MAX_TAIL_READ_BYTES;
 use super::turns::Settled;
 use super::ConversationStore;
@@ -22,6 +22,8 @@ pub struct Following {
     path: PathBuf,
     offset: u64,
     joining: Joining,
+    /// The chat had this much of it when this began, if it was settled.
+    had: Option<u64>,
     /// The chat began with this file.
     fresh: bool,
     /// There is more to read.
@@ -84,24 +86,17 @@ impl Following {
         let until = self.offset + MAX_TAIL_READ_BYTES;
         let mut gains = Vec::new();
         let joining = &mut self.joining;
-        let mut items = 0;
-        while joining.has_more() && items < PART_ITEMS {
-            let more = joining.more()?;
-            items += more.iter().map(|gain| gain.items.len()).sum::<usize>();
-            gains.extend(more);
-        }
-        if !joining.has_more() {
-            self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
-                let held = joining.held_line(end);
-                let gain = joining.read(line, end);
-                if !gain.is_nothing() {
-                    gains.push(gain);
-                }
-                each(line, held);
-                end < until && !joining.has_more()
-            })?;
-        }
-        self.behind = joining.has_more() || self.offset < len && self.offset >= until;
+        let had = self.had;
+        self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
+            let held = had.map_or_else(|| joining.held_line(end), |had| end <= had);
+            let gain = joining.read(line, end);
+            if !gain.is_nothing() {
+                gains.push(gain);
+            }
+            each(line, held);
+            end < until
+        })?;
+        self.behind = self.offset < len && self.offset >= until;
         self.seen = len;
         let place = joining.place(&self.path, if self.behind { 0 } else { len })?;
         Ok(News { gains, place })
@@ -115,14 +110,23 @@ impl ConversationStore {
         &self,
         session_id: &str,
         path: &Path,
-        reader: Box<dyn FileReader>,
+        reader: impl Fn() -> Box<dyn FileReader>,
     ) -> std::io::Result<Following> {
+        let fresh = self.seq(session_id) == 0;
+        let settled = self.catch_up(session_id, path, &*reader())?;
+        if let Some(problem) = settled
+            .as_ref()
+            .and_then(|settled| settled.problem.as_ref())
+        {
+            tracing::warn!(session = %session_id, %problem, "a chat lacks some of what was said before");
+        }
         let place = self.saved_place(session_id).unwrap_or_default();
         Ok(Following {
             path: path.to_owned(),
             offset: 0,
-            joining: Joining::begin(path, reader, &place, self.held(session_id))?,
-            fresh: self.seq(session_id) == 0,
+            joining: Joining::begin(path, reader(), &place, self.held(session_id))?,
+            had: settled.map(|settled| settled.had),
+            fresh,
             behind: true,
             seen: 0,
         })
@@ -186,29 +190,30 @@ impl ConversationStore {
         }
     }
 
-    /// Bring the chat of a session its driver runs up to the file at `path`
-    /// (blocking): its agent said something while nobody listened.
+    /// Bring the chat of a session its driver runs in order with the file at
+    /// `path` (blocking): its agent said something while nobody listened.
+    /// `None` for a file that is only followed.
     pub fn catch_up(
         &self,
         session_id: &str,
         path: &Path,
-        reader: Box<dyn FileReader>,
-    ) -> std::io::Result<()> {
+        reader: &dyn FileReader,
+    ) -> std::io::Result<Option<Settled>> {
+        if self.saver().is_none() {
+            // Nobody opened it then.
+            let log = self.logs.entry(session_id.to_owned());
+            log.or_insert_with(|| self.log_to_append_to(session_id));
+        }
         let history = self.known_history(session_id);
-        if self.settle_turns(session_id, path, &*reader, &history)? == Settled::Whole {
-            return Ok(());
-        }
-        let mut following = self.follow(session_id, path, reader)?;
-        while following.behind {
-            if !self.has_room(session_id) {
-                self.flush_chats(WRITE_WAIT);
-                if !self.has_room(session_id) {
-                    return Err(std::io::Error::other(self.not_written()));
-                }
+        self.settle(session_id, path, reader, &history, || {
+            if self.has_room(session_id) {
+                return Ok(());
             }
-            let news = following.read(|_, _| ())?;
-            self.take_news(session_id, &following, news);
-        }
-        Ok(())
+            self.flush_chats(WRITE_WAIT);
+            match self.has_room(session_id) {
+                true => Ok(()),
+                false => Err(std::io::Error::other(self.not_written())),
+            }
+        })
     }
 }

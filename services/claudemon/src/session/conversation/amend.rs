@@ -69,6 +69,7 @@ impl ConversationStore {
                 were: [0].iter().chain(&since.ids[at..]).copied().collect(),
                 as_was: true,
                 over: None,
+                writing: None,
             };
             let place = self.saved_place(key).unwrap_or_default();
             if self.change(key, &since, changes, &place) {
@@ -143,6 +144,7 @@ impl ConversationStore {
                 were: kept.iter().map(|at| since.ids[*at]).collect(),
                 as_was: kept.last() == Some(&(since.ids.len() - 1)),
                 over: None,
+                writing: None,
             };
             let place = self.saved_place(key).unwrap_or_default();
             if self.change(key, &since, changes, &place) {
@@ -154,8 +156,8 @@ impl ConversationStore {
     /// The transcript at `path` is another session's: what the chat has of it
     /// goes, but not what is in one of `its` own too (blocking).
     pub(crate) fn leave(&self, key: &str, path: &Path, its: &[PathBuf]) -> std::io::Result<()> {
-        let there = still_there(its);
-        let with = Arc::new(still_there(&[path.to_owned()]));
+        let there = still_there(its)?;
+        let with = Arc::new(still_there(&[path.to_owned()])?);
         let mut said = Vec::new();
         for_each_line(path, 0, u64::MAX, |line, _| {
             let row: Value = serde_json::from_slice(line).unwrap_or_default();

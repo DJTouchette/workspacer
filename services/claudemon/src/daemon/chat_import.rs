@@ -20,10 +20,10 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::daemon::spawn::ForkedChat;
-use crate::providers::adapter::{adapter_for, session_adapter, ProviderAdapter};
+use crate::providers::adapter::{adapter_for, managed_adapter, session_adapter, ProviderAdapter};
 use crate::providers::codex_rollout::Unpacking;
 use crate::session::conversation::{
-    by_last_words, child_chat, ConversationStore, History, Imported, StillThere,
+    by_last_words, child_chat, ConversationStore, History, Imported, StillThere, MISSING,
 };
 use crate::session::state::{transcript_id, Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
@@ -79,7 +79,8 @@ pub(crate) async fn bring_up_as(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
-    bring_up_or_hold(conv, db, id, state, (false, false)).await
+    let found = bring_up_or_hold(conv, db, id, state, (false, false));
+    found.await.map(|_| ())
 }
 
 /// [`bring_up_as`] for somebody who needs all of the chat now, to show it or
@@ -90,7 +91,8 @@ pub(crate) async fn bring_up_whole(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
-    bring_up_or_hold(conv, db, id, state, (true, false)).await
+    let found = bring_up_or_hold(conv, db, id, state, (true, false));
+    found.await.map(|_| ())
 }
 
 /// [`bring_up_whole`] for a session that is being resumed. What of its chat
@@ -102,31 +104,46 @@ pub(crate) async fn bring_up_to_go_on(
     (id, provider): (&str, &str),
     state: Option<SessionState>,
 ) {
-    if let Err(why) = bring_up_or_hold(conv, db, id, state, (true, true)).await {
-        tracing::warn!(session = %id, %why, "a session goes on without all of its history");
-        let missing = format!("Some of what was said before is missing here: {why}");
+    let missing = match bring_up_or_hold(conv, db, id, state, (true, true)).await {
+        Ok(true) => return,
+        // Should its file come back, it may have more than the chat.
+        Ok(false) => None,
+        Err(why) => {
+            tracing::warn!(session = %id, %why, "a session goes on without all of its history");
+            Some(format!("{MISSING}{why}"))
+        }
+    };
+    if missing.is_some() || conv.has_saved(id) {
         let (conv, id, provider) = (conv.clone(), id.to_owned(), provider.to_owned());
         let said = tokio::task::spawn_blocking(move || {
             // Nobody runs it yet, and what is said in a chat that is not open
             // is not saved.
             let chat = conv.load_chat(&id);
             conv.open_chat(&id, &provider, None, chat);
-            crate::providers::say(&conv, &id, missing);
+            if let Some(missing) = missing {
+                crate::providers::say(&conv, &id, missing);
+            }
+            let adapter = managed_adapter(&Provider::from(provider.as_str()));
+            let file = adapter.and_then(|adapter| adapter.chat_file(false));
+            if file.is_some_and(|file| file.names_turns()) {
+                conv.lacks_some(&id);
+            }
             conv.forget(&id);
         });
         let _ = said.await;
     }
 }
 
+/// Whether its files were found, or somebody has them open.
 async fn bring_up_or_hold(
     conv: &ConversationStore,
     db: &Db,
     id: &str,
     state: Option<SessionState>,
     (hold, goes_on): (bool, bool),
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if conv.is_deleting(id) {
-        return Ok(());
+        return Ok(true);
     }
     // A terminal's chat is read from its transcript a moment after that is
     // written. While the agent is at work there is always more to come.
@@ -140,7 +157,7 @@ async fn bring_up_or_hold(
         conv.until_read(id, wait).await;
     }
     if conv.is_driven(id) {
-        return Ok(());
+        return Ok(true);
     }
     // Nothing more to look up for the usual one: a file that did not grow.
     let paths = match state.as_ref().filter(|_| conv.has_saved(id)) {
@@ -157,21 +174,22 @@ async fn bring_up_or_hold(
             current
         });
         if current.await.unwrap_or(false) {
-            return Ok(());
+            return Ok(true);
         }
     }
     let row = history_row(db, id).await;
     // A look through every project folder is for the one chance to get it.
     let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
     let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
-        return Ok(());
+        return Ok(false);
     };
+    let is_found = !files.all.is_empty();
     import(conv, db, id, files, (false, hold, goes_on)).await?;
     // Who reads it along may have opened it meanwhile.
     if conv.is_driven(id) && !wait.is_zero() {
         conv.until_read(id, wait).await;
     }
-    Ok(())
+    Ok(is_found)
 }
 
 async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
@@ -185,7 +203,7 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
 /// Where compressed files of `id` are unpacked, if its chat needs them: one
 /// that has it all lost nothing when they were compressed.
 fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
-    let is_whole = conv.has_saved(id) && !conv.is_part(id);
+    let is_whole = conv.has_saved(id) && !conv.is_part(id) && !conv.may_lack(id);
     (!is_whole).then(|| unpacked_dir(db))
 }
 
