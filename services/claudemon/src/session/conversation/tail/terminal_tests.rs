@@ -77,7 +77,7 @@ async fn a_chat_whose_engine_was_killed_while_it_read_is_not_taken_for_whole() {
 #[tokio::test]
 async fn who_reads_a_terminals_chat_gets_what_was_just_written() {
     let dir = super::super::tests::Scratch::new();
-    let db = crate::store::Db::open(&dir.0.join("state.db")).unwrap();
+    let db = crate::store::Db::open(dir.0.join("state.db")).unwrap();
     let engine = terminal(&file());
     let (store, conv) = engine.clone();
     let mut transcript = Transcript::conversation();

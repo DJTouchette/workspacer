@@ -65,8 +65,13 @@ fn as_transcript(items: Vec<ConversationItem>) -> transcript::Transcript {
             }
             | ConversationItem::AssistantQuestions {
                 text, timestamp, ..
-            }
-            | ConversationItem::AssistantNotice {
+            } => message(
+                "assistant",
+                json!({"type": "text", "text": text}),
+                timestamp,
+            ),
+            // Marked, or it would pass for the agent's last reply.
+            ConversationItem::AssistantNotice {
                 text, timestamp, ..
             }
             | ConversationItem::CommandOutput {
@@ -75,7 +80,7 @@ fn as_transcript(items: Vec<ConversationItem>) -> transcript::Transcript {
                 ..
             } => message(
                 "assistant",
-                json!({"type": "text", "text": text}),
+                json!({"type": "text", "text": text, "notice": true}),
                 timestamp,
             ),
             ConversationItem::Reasoning {
@@ -919,8 +924,8 @@ mod tests {
                 {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"text","is_error":false}]},
                 {"role":"assistant","content":[{"type":"text","text":"fixed"}]},
                 {"role":"user","content":[{"type":"text","text":"/cost all"}]},
-                {"role":"assistant","content":[{"type":"text","text":"$1"}]},
-                {"role":"assistant","content":[{"type":"text","text":"it ended"}]},
+                {"role":"assistant","content":[{"type":"text","text":"$1","notice":true}]},
+                {"role":"assistant","content":[{"type":"text","text":"it ended","notice":true}]},
             ])
         );
     }
