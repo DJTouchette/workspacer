@@ -838,6 +838,9 @@ impl<'a> Script<'a> {
 
     /// Workspacer forks the thread as it is, or `before` a message.
     pub(super) fn forks(&mut self, before: Option<(usize, usize, String)>) {
+        if self.forks == 0 {
+            return;
+        }
         self.forks -= 1;
         // One can only go to before a message that is there.
         let late = before.is_none() && self.random.percent(40);

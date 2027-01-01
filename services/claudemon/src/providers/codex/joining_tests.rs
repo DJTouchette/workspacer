@@ -837,7 +837,13 @@ impl<'a> Session<'a> {
             let rest = self.want.iter().enumerate().skip(next);
             let mut rest = rest.filter(|(_, want)| !(want.steered && heard(want)));
             let found = rest.find(|(_, want)| is_it(&want.item, item) || !may_lack(want));
-            if let Some((at, want)) = found.filter(|(_, want)| is_it(&want.item, item)) {
+            let found = found.filter(|(_, want)| is_it(&want.item, item));
+            let late = self.want.iter().enumerate();
+            let mut late = late.filter(|(_, want)| want.steered && heard(want));
+            let late = late.find(|(at, want)| is_it(&want.item, item) && !steered.contains(at));
+            // Of two that say the same the one of the earlier turn.
+            let is_earlier = |want: &Want| late.is_some_and(|(_, late)| late.turn < want.turn);
+            if let Some((at, want)) = found.filter(|(_, want)| !is_earlier(want)) {
                 for (extra, item) in extras.drain(..) {
                     let extra: &Extra = extra;
                     let late = extra.at.is_some_and(|(from, _)| at < from);
@@ -848,9 +854,6 @@ impl<'a> Session<'a> {
                 next = at + 1;
                 continue;
             }
-            let late = self.want.iter().enumerate();
-            let mut late = late.filter(|(_, want)| want.steered && heard(want));
-            let late = late.find(|(at, want)| is_it(&want.item, item) && !steered.contains(at));
             if let Some((at, _)) = late {
                 steered.push(at);
                 continue;
