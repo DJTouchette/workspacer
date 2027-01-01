@@ -56,60 +56,75 @@ impl Delivery for NativeDelivery {
         update: &'a Update,
     ) -> Operation<'a, ()> {
         Box::pin(async move {
-            let _admission = self
-                .replacements
-                .as_ref()
-                .map(|state| state.admit(&[recipient]))
-                .transpose()?;
-            // Revalidate after journaling the delivery intent and before the engine
-            // mutation. A concurrent replacement must not reroute this send.
-            anyhow::ensure!(
-                self.recipient(recipient).await?.as_deref() == Some(recipient),
-                "remote wake owner changed before delivery; outcome retained"
-            );
-            let entry = match &self.workflow {
-                Some(workflow) => super::paired::result_entry(record, update, workflow)?,
-                None => update.entry.clone(),
-            };
-            let signature = record.local_session_id.as_ref().map(|session| {
-                (
-                    session.clone(),
-                    format!("paired:{}:{}", record.dispatch_id, update.seq),
-                )
-            });
-            if let (Some(state), Some((session, signature))) = (&self.replacements, &signature)
-                && state.signature(session).as_deref() == Some(signature)
-            {
-                return Ok(());
-            }
-            let kind = serde_json::to_value(update.kind)?;
-            let mut text = crate::services::fleet::fleet_messages::build(
-                kind.as_str().unwrap(),
-                &[entry],
-                (self.lookup)(recipient).is_none_or(|row| row["isWakeTarget"] != true),
-            )?;
-            if let (Some(workflow), Some(session)) = (&self.workflow, &record.local_session_id) {
-                let history = workflow.tasks.snapshot()?;
-                if let Some(task) = history.tasks.iter().find(|task| {
-                    task["attempts"].as_array().is_some_and(|attempts| {
-                        attempts
-                            .iter()
-                            .any(|attempt| attempt["sessionId"] == *session)
-                    })
-                }) {
-                    text.push_str("\n\n");
-                    text.push_str(&crate::services::fleet::workflow_runtime::instructions(
-                        task,
-                        &history.tasks,
-                    ));
+            // Only a send whose answer was lost may have arrived.
+            self.tell(recipient, record, update).await.map_err(|error| {
+                if crate::services::fleet::delivery::refused(&error) {
+                    super::NotDelivered(format!("{error:#}")).into()
+                } else {
+                    error
                 }
-            }
-            (self.send)(recipient.into(), text).await?;
-            if let (Some(state), Some((session, signature))) = (&self.replacements, &signature) {
-                state.record_signature(session, signature)?;
-            }
-            Ok(())
+            })
         })
+    }
+}
+impl NativeDelivery {
+    async fn tell(&self, recipient: &str, record: &OriginRecord, update: &Update) -> Result<()> {
+        let _admission = self
+            .replacements
+            .as_ref()
+            .map(|state| state.admit(&[recipient]))
+            .transpose()?;
+        // Revalidate after journaling the delivery intent and before the engine
+        // mutation. A concurrent replacement must not reroute this send.
+        anyhow::ensure!(
+            self.recipient(recipient).await?.as_deref() == Some(recipient),
+            "remote wake owner changed before delivery; outcome retained"
+        );
+        let entry = match &self.workflow {
+            Some(workflow) => super::paired::result_entry(record, update, workflow)?,
+            None => update.entry.clone(),
+        };
+        let signature = record.local_session_id.as_ref().map(|session| {
+            (
+                session.clone(),
+                format!("paired:{}:{}", record.dispatch_id, update.seq),
+            )
+        });
+        if let (Some(state), Some((session, signature))) = (&self.replacements, &signature)
+            && state.signature(session).as_deref() == Some(signature)
+        {
+            return Ok(());
+        }
+        let kind = serde_json::to_value(update.kind)?;
+        let mut text = crate::services::fleet::fleet_messages::build(
+            kind.as_str().unwrap(),
+            &[entry],
+            (self.lookup)(recipient).is_none_or(|row| row["isWakeTarget"] != true),
+        )?;
+        if let (Some(workflow), Some(session)) = (&self.workflow, &record.local_session_id) {
+            let history = workflow.tasks.snapshot()?;
+            if let Some(task) = history.tasks.iter().find(|task| {
+                task["attempts"].as_array().is_some_and(|attempts| {
+                    attempts
+                        .iter()
+                        .any(|attempt| attempt["sessionId"] == *session)
+                })
+            }) {
+                text.push_str("\n\n");
+                text.push_str(&crate::services::fleet::workflow_runtime::instructions(
+                    task,
+                    &history.tasks,
+                ));
+            }
+        }
+        (self.send)(recipient.into(), text).await?;
+        if let (Some(state), Some((session, signature))) = (&self.replacements, &signature) {
+            // It arrived: failing to note that must not repeat it.
+            if let Err(error) = state.record_signature(session, signature) {
+                eprintln!("a delivered remote wake could not be recorded: {error}");
+            }
+        }
+        Ok(())
     }
 }
 pub(crate) struct Observer {

@@ -209,6 +209,15 @@ pub(crate) trait WakeObserver: Send + Sync {
     fn worked(&self, id: &str);
     fn observe(&self, row: &Value, now_ms: i64);
     fn forget(&self, id: &str);
+    /// Before `forget`: `id` is closed, or goes on as `switched`. A hub that
+    /// dispatched it here is told so.
+    fn report_leaving<'a>(
+        &'a self,
+        _id: &'a str,
+        _switched: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     /// `id` is about to be stopped, by the user or (`false`) by an agent.
     fn stopping(&self, _id: &str, _by_user: bool) {}
     /// `from` is over because its work goes on as the session of `row`.

@@ -1,5 +1,5 @@
 use super::{
-    Capabilities, Journal, OriginRecord, PROTOCOL, Update, dispatch_id, now, sanitize_entry,
+    Capabilities, Journal, Kind, OriginRecord, PROTOCOL, Update, dispatch_id, now, sanitize_entry,
     valid_id,
 };
 use crate::{Caller, Handle, protocol::Event, services::launch::agent_lifecycle::Operation};
@@ -23,7 +23,9 @@ pub trait Delivery: Send + Sync + 'static {
     /// Resolve only a live local parent, including authenticated succession.
     fn recipient<'a>(&'a self, owner: &'a str) -> Operation<'a, Option<String>>;
     /// Ok means the owner engine acknowledged this exact wake, not merely that
-    /// bytes were written to a transport. Any error retains uncertain delivery.
+    /// bytes were written to a transport. [`NotDelivered`] means it certainly
+    /// did not arrive, and it is tried again; any other error retains uncertain
+    /// delivery.
     fn deliver<'a>(
         &'a self,
         recipient: &'a str,
@@ -35,6 +37,15 @@ pub trait Delivery: Send + Sync + 'static {
         Box::pin(async { Ok(false) })
     }
 }
+/// The owner did not take a wake: nothing arrived.
+#[derive(Debug)]
+pub struct NotDelivered(pub String);
+impl std::fmt::Display for NotDelivered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the wake was not taken: {}", self.0)
+    }
+}
+impl std::error::Error for NotDelivered {}
 pub(crate) trait Booking: Send + Sync {
     fn local_session_id(&self) -> &str;
     /// Runs after remote cwd preparation, before the one and only engine call.
@@ -49,6 +60,18 @@ pub struct Origin {
     hub: Handle,
     deliveries: tokio::sync::Mutex<()>,
     observing: tokio::sync::watch::Sender<bool>,
+    /// The wake of each dispatch that was refused: its seq, how often, and when
+    /// to try it again.
+    pub(super) refused: std::sync::Mutex<std::collections::BTreeMap<String, (u64, u32, i64)>>,
+}
+/// Its outcome is known here, whether or not its owner took it yet.
+fn resolved(row: &OriginRecord) -> bool {
+    row.state == "done"
+        || row.state == "failed"
+        || row
+            .last_update
+            .as_ref()
+            .is_some_and(|update| update.terminal)
 }
 impl Origin {
     pub fn open(
@@ -117,6 +140,7 @@ impl Origin {
             hub,
             deliveries: tokio::sync::Mutex::new(()),
             observing: tokio::sync::watch::channel(true).0,
+            refused: Default::default(),
         }))
     }
     pub(crate) fn migrate_paired_peer(&self, peer: &str) -> Result<()> {
@@ -230,6 +254,14 @@ impl Origin {
             .filter(|p| !p.is_empty())
             .unwrap_or("claude")
             .to_owned();
+        if let Some(why) = crate::services::launch::spawn_plan::unsupported(&provider) {
+            bail!(why)
+        }
+        if provider == "acp" {
+            bail!(
+                "a custom (ACP) agent starts only on the hub whose config lists it, not on a linked machine"
+            )
+        }
         let caps: Capabilities = serde_json::from_value(
             self.link
                 .call(peer, methods::FLEET_DISPATCH_CAPABILITIES, Value::Null)
@@ -244,12 +276,12 @@ impl Origin {
         if !caps.cwds.iter().any(|directory| directory.path == cwd) {
             bail!("choose an actual remote cwd advertised by the peer")
         }
-        if !caps
-            .providers
-            .iter()
-            .any(|p| p.provider == provider && p.found && p.authenticated == Some(true))
-        {
-            bail!("selected provider is not authenticated on the remote host")
+        match caps.providers.iter().find(|p| p.provider == provider) {
+            Some(there) if there.takes_work() => {}
+            Some(there) if there.found => {
+                bail!("{provider} is not signed in on {peer}. Sign in there first.")
+            }
+            _ => bail!("{provider} is not installed on {peer}. Install it there first."),
         }
         if let Some(schema) = params
             .get("resultSchema")
@@ -281,16 +313,18 @@ impl Origin {
                 .get("resultSchema")
                 .filter(|schema| !schema.is_null())
                 .cloned(),
+            settled: false,
         };
         self.journal.change(|rows| {
-            if rows.values().filter(|row| row.state == "open").count() >= 256 {
+            if rows.values().filter(|row| !resolved(row)).count() >= 256 {
                 bail!("unresolved remote dispatch limit reached; no worker started")
             };
             while rows.len() >= 256 {
                 let Some(oldest) = rows
                     .values()
-                    .filter(|row| row.state == "done" || row.state == "failed")
-                    .min_by_key(|row| row.opened_at)
+                    .filter(|row| resolved(row))
+                    // One its owner has yet to take goes last.
+                    .min_by_key(|row| (row.state == "open", row.opened_at))
                     .map(|row| row.dispatch_id.clone())
                 else {
                     break;
@@ -307,6 +341,8 @@ impl Origin {
                 serde_json::to_value(&record)?,
             ))
             .await?;
+        // Until the peer is asked to spawn, no worker can have started.
+        let mut asked = false;
         let result=async{
             let stamp=json!({"protocol":PROTOCOL,"dispatchId":id});
             let requested_worktree=params["worktree"]==true;
@@ -319,6 +355,7 @@ impl Origin {
             for key in ["message","label","model","modelIdentity","contextWindow","effort","role","exactModel","toolScope"]{if let Some(value)=params.get(key){wire[key]=value.clone();}}
             let booked=if let Some(booking)=&booking { let booked=booking.prepare(&record,&prepared).await?;wire["message"]=booked["renderedMessage"].clone();Some(booked) }else{None};
             if let Some(schema)=&record.result_schema {let contract=crate::services::fleet::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}
+            asked=true;
             let response=self.link.call(peer,methods::LAUNCH_SPAWN,wire.clone()).await?;
             let receipt=crate::services::launch::receipt::SpawnReceipt::read(&response);
             let session=receipt.session().ok_or_else(||anyhow!("remote admission uncertain; do not repeat spawn"))?;
@@ -330,8 +367,12 @@ impl Origin {
             Ok(response)
         }.await;
         if let Err(error) = &result {
-            self.uncertain(&id, &error.to_string())?;
-            let _=self.hub.publish_wait(Event::new("agent.dispatch.failed","federation",json!({"dispatchId":id,"peer":peer,"error":error.to_string(),"outcomeUnknown":true}))).await;
+            if asked {
+                self.uncertain(&id, &error.to_string())?;
+            } else {
+                self.not_started(&id, &error.to_string())?;
+            }
+            let _=self.hub.publish_wait(Event::new("agent.dispatch.failed","federation",json!({"dispatchId":id,"peer":peer,"error":error.to_string(),"outcomeUnknown":asked}))).await;
         }
         result
     }
@@ -362,6 +403,18 @@ impl Origin {
             {
                 record.note = Some(format!(
                     "Admission unknown; do not repeat spawn. {}",
+                    note.chars().take(500).collect::<String>()
+                ));
+            }
+            Ok(())
+        })
+    }
+    fn not_started(&self, id: &str, note: &str) -> Result<()> {
+        self.journal.change(|rows| {
+            if let Some(record) = rows.get_mut(id) {
+                record.state = "failed".into();
+                record.note = Some(format!(
+                    "No worker was started. {}",
                     note.chars().take(500).collect::<String>()
                 ));
             }
@@ -425,22 +478,35 @@ impl Origin {
             }
         }
         update.entry = sanitize_entry(&update.entry, &update.session_id);
-        self.journal.change(|rows| {
-            let record = rows.get_mut(&update.dispatch_id).unwrap();
-            if record.session_id.is_none() {
-                record.session_id = Some(update.session_id.clone());
-            }
-            if record
-                .last_update
-                .as_ref()
-                .is_none_or(|prior| prior.seq < update.seq)
-            {
-                record.last_update = Some(update.clone());
-            }
-            Ok(())
-        })?;
+        let known = record
+            .last_update
+            .as_ref()
+            .is_some_and(|prior| prior.seq >= update.seq);
+        // The peer repeats it every few seconds while nobody takes it.
+        if !known || record.session_id.is_none() {
+            self.journal.change(|rows| {
+                let record = rows.get_mut(&update.dispatch_id).unwrap();
+                if record.session_id.is_none() {
+                    record.session_id = Some(update.session_id.clone());
+                }
+                if !known {
+                    record.last_update = Some(update.clone());
+                }
+                Ok(())
+            })?;
+        }
         // A prior interrupted send remains unknown even if the peer replays it.
-        if record.delivering_seq.is_some() {
+        // What the peer said since is a message of its own.
+        if record.delivering_seq.is_some_and(|seq| update.seq <= seq) {
+            return Ok(false);
+        }
+        let refusals = {
+            let refused = self.refused.lock().unwrap();
+            let refused = refused.get(&update.dispatch_id).copied();
+            // News does not wait out an earlier wake's refusals.
+            refused.filter(|(seq, ..)| *seq == update.seq)
+        };
+        if refusals.is_some_and(|(.., again)| now() < again) {
             return Ok(false);
         }
         let Some(recipient) = self.delivery.recipient(&record.owner_session_id).await? else {
@@ -454,19 +520,49 @@ impl Origin {
             );
             Ok(())
         })?;
-        self.delivery.deliver(&recipient, &record, &update).await?;
+        if let Err(error) = self.delivery.deliver(&recipient, &record, &update).await {
+            if error.downcast_ref::<NotDelivered>().is_some() {
+                let count = refusals.map_or(1, |(_, count, _)| count + 1);
+                let wait = crate::services::fleet::delivery::retry_after(count).unwrap_or(300_000);
+                self.refused.lock().unwrap().insert(
+                    update.dispatch_id.clone(),
+                    (update.seq, count, now() + wait),
+                );
+                self.journal.change(|rows| {
+                    let record = rows.get_mut(&update.dispatch_id).unwrap();
+                    record.delivering_seq = None;
+                    record.note = Some("Its owner did not take the wake yet".into());
+                    Ok(())
+                })?;
+            }
+            return Err(error);
+        }
+        self.refused.lock().unwrap().remove(&update.dispatch_id);
         self.acknowledge(&update)?;
         if update.terminal {
-            let _ = self
-                .link
-                .call(
-                    peer,
-                    methods::AGENTS_DISPATCH_REPLAY,
-                    json!({"dispatchId":update.dispatch_id,"ackedSeq":update.seq}),
-                )
-                .await;
+            self.settle(peer, &update.dispatch_id, update.seq).await?;
         }
         Ok(true)
+    }
+    /// Tell the peer that its final report arrived, until it has heard so.
+    async fn settle(&self, peer: &str, id: &str, seq: u64) -> Result<()> {
+        let acknowledged = self
+            .link
+            .call(
+                peer,
+                methods::AGENTS_DISPATCH_REPLAY,
+                json!({"dispatchId":id,"ackedSeq":seq}),
+            )
+            .await;
+        if acknowledged.is_ok() {
+            self.journal.change(|rows| {
+                if let Some(record) = rows.get_mut(id) {
+                    record.settled = true;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
     fn acknowledge(&self, update: &Update) -> Result<()> {
         self.journal.change(|rows| {
@@ -493,14 +589,10 @@ impl Origin {
             .filter(|record| record.peer == peer)
         {
             if record.state == "done" {
-                let _ = self
-                    .link
-                    .call(
-                        peer,
-                        methods::AGENTS_DISPATCH_REPLAY,
-                        json!({"dispatchId":record.dispatch_id,"ackedSeq":record.acked_seq}),
-                    )
-                    .await;
+                if !record.settled {
+                    self.settle(peer, &record.dispatch_id, record.acked_seq)
+                        .await?;
+                }
                 continue;
             }
             if record.state != "open" {
@@ -513,13 +605,24 @@ impl Origin {
                 self.acknowledge(update)?;
                 continue;
             }
-            if record.delivering_seq.is_none()
-                && let Some(update) = record.last_update.clone()
+            // Whether it still waits is the peer's to say, below.
+            let waits = |update: &Update| update.kind == Kind::Blocked;
+            if let Some(update) = record.last_update.clone()
+                && !waits(&update)
+                && record.delivering_seq.is_none_or(|seq| seq < update.seq)
             {
                 let _serial = self.deliveries.lock().await;
-                let _ = self.accept_and_deliver(peer, update).await?;
+                if let Err(error) = self.accept_and_deliver(peer, update).await {
+                    // The other records are not held up by this one's owner.
+                    eprintln!("remote dispatch receipt retained: {error}");
+                }
             }
             match self.link.call(peer,methods::AGENTS_DISPATCH_REPLAY,json!({"dispatchId":record.dispatch_id})).await{
+                Ok(reply) if reply["state"]=="running"=>if let Some(update)=record.last_update.as_ref().filter(|update|waits(update)&&update.seq>record.acked_seq){
+                    // Answered meanwhile: its owner need not hear of it any more.
+                    let _serial=self.deliveries.lock().await;
+                    if self.journal.get(&record.dispatch_id).is_some_and(|row|row.last_update.as_ref()==Some(update)){self.acknowledge(update)?;}
+                },
                 Ok(reply) if reply["state"]=="unknown"=>self.journal.change(|rows|{if let Some(current)=rows.get_mut(&record.dispatch_id)&& current.state=="open"{current.note=Some(if current.last_update.as_ref().is_some_and(|update|update.terminal){"Remote journal lost; terminal outcome retained locally, wake delivery unconfirmed. Do not repeat spawn or wake."}else{"Remote journal lost; worker outcome unknown. Do not repeat spawn."}.into());}Ok(())})?,_=>{}
             }
         }

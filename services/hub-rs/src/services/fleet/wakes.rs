@@ -104,6 +104,10 @@ struct State {
     /// Sessions closed for good in this run.
     closed: BTreeSet<String>,
     primed_at: i64,
+    /// Dispatched workers that were idle when this run started, without a
+    /// record of how their turn ended: how each one's chat last looked, and
+    /// since when.
+    unsure: BTreeMap<String, (u64, i64)>,
     /// The app is closing: what it stops now has not ended.
     closing: bool,
 }
@@ -116,8 +120,11 @@ struct Held {
     still: Option<i64>,
 }
 pub struct Wakes {
-    remote:
-        Option<Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>>,
+    /// The way back to the hub that dispatched a worker here
+    /// ([`Self::attach_returns`]).
+    remote: std::sync::OnceLock<
+        Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>,
+    >,
     lookup: OwnerLookup,
     list: Inventory,
     capture: Capture,
@@ -141,6 +148,22 @@ const HELD_MS: i64 = 5 * 60_000;
 /// A child seen again this soon after a start was never interrupted: its
 /// process outlived the hub.
 const PICKED_UP_MS: i64 = 20_000;
+/// How long to wait before a report to the dispatching hub that could not be
+/// written down is tried again.
+const RETURN_AGAIN_MS: i64 = 30_000;
+/// A dispatched worker that has rested longer is no news: it was dispatched
+/// before this hub reported any.
+const RETURN_STALE_MS: i64 = 24 * 60 * 60 * 1000;
+/// A dispatched worker that was idle when this hub started, with no record of
+/// how its turn ended, may still be at it (see `State::unsure`). It is done
+/// when its chat stays as it is for this long: one that ends in its own words,
+/// and one that does not, which may wait for a tool.
+const SAID_MS: i64 = 20_000;
+const UNSAID_MS: i64 = 10 * 60_000;
+fn long_at_rest(row: &Value, now: i64) -> bool {
+    let at = row["lastActivity"].as_i64().unwrap_or(0);
+    idle(row) && at > 0 && now.saturating_sub(at) >= RETURN_STALE_MS
+}
 fn schedule(
     state: &mut State,
     kind: &str,
@@ -192,7 +215,7 @@ impl Wakes {
     ) -> Arc<Self> {
         let (stop, _) = tokio::sync::watch::channel(false);
         Arc::new(Self {
-            remote: None,
+            remote: std::sync::OnceLock::new(),
             lookup,
             list,
             capture,
@@ -205,6 +228,15 @@ impl Wakes {
             stop,
             ledger: Ledger::default(),
         })
+    }
+    /// Report the workers another hub dispatched here through `returns`: their
+    /// parent is on that hub, and their rows here name none. Before the first
+    /// [`Self::prime`].
+    pub(crate) fn attach_returns(
+        &self,
+        returns: Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>,
+    ) {
+        let _ = self.remote.set(returns);
     }
     /// Keep what parents are owed in `path`, starting from what an earlier run
     /// left there. Before the first [`Self::prime`].
@@ -249,12 +281,39 @@ impl Wakes {
         self.final_turn(id).await.1
     }
     async fn final_turn(&self, id: &str) -> (Option<String>, String) {
-        final_turn(
-            tokio::time::timeout(Duration::from_secs(10), (self.capture)(id.into()))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|result| result),
-        )
+        final_turn(self.chat(id).await)
+    }
+    async fn chat(&self, id: &str) -> Result<Value> {
+        tokio::time::timeout(Duration::from_secs(10), (self.capture)(id.into()))
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result)
+    }
+    /// Whether `row`, idle when this hub started, may still be at its turn.
+    fn may_be_at_work(&self, row: &Value, chat: &Result<Value>) -> bool {
+        use std::hash::{Hash, Hasher};
+        let id = text(row, "sessionId");
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut state = self.state.lock().unwrap();
+        let Some((before, since)) = state.unsure.get(id).copied() else {
+            return false;
+        };
+        let items = chat.as_ref().ok().and_then(|chat| chat["items"].as_array());
+        let mut look = std::hash::DefaultHasher::new();
+        items.map(|items| json!(items).to_string()).hash(&mut look);
+        let look = look.finish();
+        let said = items
+            .and_then(|items| items.last())
+            .is_some_and(|item| item["kind"] == "assistant_text");
+        let wait = if said { SAID_MS } else { UNSAID_MS };
+        if row["lastTurn"].is_object() || look == before && now.saturating_sub(since) >= wait {
+            state.unsure.remove(id);
+            return false;
+        }
+        if look != before {
+            state.unsure.insert(id.into(), (look, now));
+        }
+        true
     }
     /// The row of `id`, or what is left of a child an earlier run knew.
     fn child(&self, id: &str) -> Option<Value> {
@@ -379,6 +438,7 @@ impl Wakes {
             .filter(|(id, owed)| {
                 (owed.finished || owed.interrupted)
                     && !noted.contains(id)
+                    && !self.is_remote(id)
                     && self.target(&owed.parent, id).is_ok_and(|to| to == parent)
             })
             .map(|(id, owed)| {
@@ -388,6 +448,22 @@ impl Wakes {
             .collect();
         for id in due {
             schedule(state, "worker-finished", parent, &id, 0, now, wait);
+        }
+    }
+    /// Report every dispatched worker whose end its own hub is still owed,
+    /// `wait` ms from now. That hub keeps the report until its parent takes it.
+    fn schedule_returns(&self, state: &mut State, now: i64, wait: i64) {
+        state
+            .owed
+            .retain(|id, _| !self.is_remote(id) || self.awaited(id));
+        let due: Vec<_> = state
+            .owed
+            .iter()
+            .filter(|(id, owed)| (owed.finished || owed.interrupted) && self.is_remote(id))
+            .map(|(id, owed)| (id.clone(), owed.parent.clone()))
+            .collect();
+        for (id, parent) in due {
+            schedule_for(state, "worker-finished", &parent, &id, 0, now, wait, true);
         }
     }
     /// How the children of `id` stand, when the closing app cut some of their
@@ -401,7 +477,8 @@ impl Wakes {
         let mut cut = Vec::new();
         let mut lines = Vec::new();
         for (child, owed) in &state.owed {
-            if self.target(&owed.parent, child).ok().as_deref() != Some(id) {
+            if self.is_remote(child) || self.target(&owed.parent, child).ok().as_deref() != Some(id)
+            {
                 continue;
             }
             let (label, how) = if owed.interrupted {
@@ -443,6 +520,57 @@ impl Wakes {
             self.schedule_owed(&mut state, id, now, RETURNED_MS);
         }
     }
+    /// The dispatched worker `id` is about to be closed here, or goes on as
+    /// `switched`: no later row will show its end, so its hub hears it now.
+    /// Before [`Self::forget`].
+    pub(crate) async fn report_leaving(&self, id: &str, switched: Option<&str>) {
+        let Some(receiver) = self.remote.get().filter(|_| self.awaited(id)) else {
+            return;
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let Some(row) = self.child(id).filter(|row| !long_at_rest(row, now)) else {
+            return;
+        };
+        let reply = tokio::time::timeout(Duration::from_secs(3), self.final_turn(id))
+            .await
+            .map(|(_, reply)| reply)
+            .unwrap_or_default();
+        let mut entry = json!({"label":label(&row),"sessionId":id,"cwd":row["cwd"]});
+        let ended = switched
+            .map(|to| format!("{}session:{to}", child_finishes::SWITCHED))
+            .or_else(|| over(&row).then(|| self.ending(&row)).flatten())
+            .or_else(|| {
+                let state = self.state.lock().unwrap();
+                state.owed.get(id).and_then(|owed| owed.ended.clone())
+            });
+        match ended {
+            Some(how) => entry["ended"] = how.into(),
+            None => entry["stopped"] = (!idle(&row) || over(&row)).into(),
+        }
+        let mut kind = crate::services::topology::remote_dispatch::Kind::WorkerFinished;
+        if let Some(escalation) = worker_results::read_escalation(&reply) {
+            if let Some(json) = escalation.json {
+                entry["escalation"] = json.into();
+                kind = crate::services::topology::remote_dispatch::Kind::WorkerEscalated;
+            }
+            if let Some(error) = escalation.error {
+                entry["escalationError"] = error.into();
+            }
+        }
+        if let Some(reason) = failure_reason(&row, &reply) {
+            entry["failed"] = reason.into();
+        }
+        if !reply.is_empty() {
+            let excerpt = fleet_messages::excerpt(&reply);
+            if excerpt != reply.trim() {
+                entry["fullReply"] = reply.into();
+            }
+            entry["lastReply"] = excerpt.into();
+        }
+        if let Err(error) = receiver.report(id.into(), kind, entry).await {
+            eprintln!("the end of dispatched worker {id} was not reported: {error:#}");
+        }
+    }
     /// `id` was closed or deleted. Whether anyone was still owed news of it
     /// or by it.
     pub fn forget(&self, id: &str) -> bool {
@@ -468,6 +596,7 @@ impl Wakes {
         state.running.remove(id);
         state.stops.remove(id);
         state.noting.remove(id);
+        state.unsure.remove(id);
         let owed = state.owed.len();
         state
             .owed
@@ -529,14 +658,22 @@ impl Wakes {
             // it start.
             self.owe(&mut state, row, now);
         }
-        let State { owed, running, .. } = &mut *state;
+        let State {
+            owed,
+            running,
+            unsure,
+            ..
+        } = &mut *state;
         for (id, owed) in owed.iter_mut().filter(|(_, owed)| !owed.finished) {
             owed.interrupted = !running.contains(id);
             // Idle with its process still there: it finished meanwhile.
-            owed.finished = !owed.interrupted
-                && rows
-                    .iter()
-                    .any(|row| text(row, "sessionId") == id && idle(row));
+            let row = rows
+                .iter()
+                .find(|row| text(row, "sessionId") == id && idle(row));
+            owed.finished = !owed.interrupted && row.is_some();
+            if let Some(row) = row.filter(|_| owed.finished && self.is_remote(id)) {
+                doubt(unsure, row);
+            }
         }
         let parents: BTreeSet<_> = state
             .owed
@@ -547,12 +684,18 @@ impl Wakes {
         for parent in parents {
             self.schedule_owed(&mut state, &parent, now, SETTLE_MS);
         }
+        self.schedule_returns(&mut state, now, SETTLE_MS);
     }
     /// `row`'s session is working: its parent is owed how that ends.
     fn owe(&self, state: &mut State, row: &Value, now: i64) {
         let id = text(row, "sessionId");
         let parent = reports::parent(row);
-        if parent.is_empty() || parent == id || self.is_remote(id) {
+        let nobody = if self.is_remote(id) {
+            !self.awaited(id)
+        } else {
+            parent.is_empty() || parent == id
+        };
+        if nobody {
             state.owed.remove(id);
             return;
         }
@@ -578,10 +721,17 @@ impl Wakes {
     pub fn worked(&self, id: &str) {
         self.state.lock().unwrap().worked.insert(id.into());
     }
+    /// Another hub dispatched `worker` here.
     fn is_remote(&self, worker: &str) -> bool {
         self.remote
-            .as_ref()
+            .get()
             .is_some_and(|receiver| receiver.owns(worker))
+    }
+    /// ... and has yet to hear how that ended.
+    fn awaited(&self, worker: &str) -> bool {
+        self.remote
+            .get()
+            .is_some_and(|receiver| receiver.awaits(worker))
     }
     fn target(&self, parent: &str, worker: &str) -> Result<String> {
         if parent == reports::PARENT || self.is_remote(worker) {
@@ -666,7 +816,10 @@ impl Wakes {
             {
                 (owed.interrupted, owed.finished) = (false, true);
                 let parent = owed.parent.clone();
-                if state.running.contains(&parent) {
+                if remote {
+                    doubt(&mut state.unsure, row);
+                    self.schedule_returns(&mut state, now, SETTLE_MS);
+                } else if state.running.contains(&parent) {
                     self.schedule_owed(&mut state, &parent, now, SETTLE_MS);
                 }
             }
@@ -697,8 +850,11 @@ impl Wakes {
         }
         // A blocked worker that is stopped never gets back to working, so its
         // end is the edge. One that merely unblocks to idle is not a finish.
-        let finished =
-            mode == "idle" && (worked || (previous.as_deref().is_some_and(blocked) && ended(row)));
+        // Nor does one dispatched here that ends before it did anything, say
+        // because its CLI is not signed in: nobody on its own hub sees that.
+        let finished = mode == "idle"
+            && (worked || (previous.as_deref().is_some_and(blocked) && ended(row)))
+            || remote && over(row) && self.awaited(id) && !long_at_rest(row, now);
         if working(mode) || blocked(mode) || worked {
             self.owe(&mut state, row, now);
         }
@@ -730,6 +886,7 @@ impl Wakes {
         }
         if worked || working(mode) {
             state.finishes.remove(id);
+            state.unsure.remove(id);
         }
     }
     fn due(&self, now: i64, limit: usize) -> Vec<Action> {
@@ -806,9 +963,9 @@ impl Wakes {
         let rows = (self.list)();
         let mut state = self.state.lock().unwrap();
         for child in &rows {
-            if self.is_remote(text(child, "sessionId")) && idle(child) {
+            if self.awaited(text(child, "sessionId")) && idle(child) {
                 let at = child["lastActivity"].as_i64().unwrap_or(0);
-                if at > 0 && now.saturating_sub(at) > 180000 {
+                if at > 0 && (180_001..RETURN_STALE_MS).contains(&now.saturating_sub(at)) {
                     schedule_for(
                         &mut state,
                         "worker-finished",
@@ -914,14 +1071,30 @@ impl Wakes {
                 schedule(&mut state, &action.kind, &target, &id, 0, now, 5000);
                 continue;
             }
-            let (task, reply) = self.final_turn(&id).await;
+            let chat = self.chat(&id).await;
             let Some(current) = self.child(&id) else {
                 continue;
             };
+            if action.remote && !over(&current) && self.may_be_at_work(&current, &chat) {
+                schedule_for(
+                    &mut self.state.lock().unwrap(),
+                    &action.kind,
+                    &action.parent,
+                    &id,
+                    0,
+                    chrono::Utc::now().timestamp_millis(),
+                    5_000,
+                    true,
+                );
+                continue;
+            }
+            let (task, reply) = final_turn(chat);
             // Cut off before its CLI wrote anything down, it still had a task.
             let cut_off = current["interrupted"] == true
-                || over(&current) && current["user_prompts"].as_u64() > Some(0);
-            let Some(task) = task.or_else(|| cut_off.then(String::new)) else {
+                || over(&current) && (action.remote || current["user_prompts"].as_u64() > Some(0));
+            // So had a dispatched one that is owed for: it was at work.
+            let had = cut_off || action.remote && self.state.lock().unwrap().owed.contains_key(&id);
+            let Some(task) = task.or_else(|| had.then(String::new)) else {
                 // It was never given anything to do.
                 self.state.lock().unwrap().owed.remove(&id);
                 continue;
@@ -961,6 +1134,12 @@ impl Wakes {
                 entry["ended"] = how.clone().into();
             }
             let running = self.children_running(&id);
+            if action.remote && running > 0 && !interrupted && !over(&current) {
+                // A dispatch has one result, and this is not it: the worker
+                // goes on when its own children report. If they never do, the
+                // backstop comes back to it.
+                continue;
+            }
             if running > 0 {
                 entry["running"] = running.into();
             }
@@ -1104,7 +1283,7 @@ impl Wakes {
             if action.remote {
                 let receiver = self
                     .remote
-                    .as_ref()
+                    .get()
                     .ok_or_else(|| anyhow!("remote wake return channel unavailable"))?;
                 for (entry, signature, _) in items {
                     let id = text(&entry, "sessionId").to_owned();
@@ -1115,10 +1294,33 @@ impl Wakes {
                         }
                         _ => crate::services::topology::remote_dispatch::Kind::WorkerFinished,
                     };
-                    if receiver.report(id.clone(), kind, entry).await? && kind.terminal() {
-                        let mut state = self.state.lock().unwrap();
-                        state.signatures.insert(id.clone(), signature);
-                        state.finishes.remove(&id);
+                    match receiver.report(id.clone(), kind, entry).await {
+                        Ok(_) if !kind.terminal() => (),
+                        // Written down, now or before: its hub gets it, however
+                        // long the link is down.
+                        Ok(reported) => {
+                            self.settle(&id);
+                            let mut state = self.state.lock().unwrap();
+                            if reported {
+                                state.signatures.insert(id.clone(), signature);
+                            }
+                            state.finishes.remove(&id);
+                        }
+                        Err(error) => {
+                            if kind.terminal() {
+                                schedule_for(
+                                    &mut self.state.lock().unwrap(),
+                                    "worker-finished",
+                                    &action.parent,
+                                    &id,
+                                    0,
+                                    chrono::Utc::now().timestamp_millis(),
+                                    RETURN_AGAIN_MS,
+                                    true,
+                                );
+                            }
+                            delivery_error.get_or_insert(error);
+                        }
                     }
                 }
                 continue;
@@ -1363,6 +1565,14 @@ impl Wakes {
 /// Which message a session last worked on (`None`: it was never given one),
 /// and what it last said. The message is named by its place in the
 /// conversation, so an unreadable conversation names it only as unknown.
+/// An engine that started again says idle of a worker whose process went on
+/// meanwhile, also in the middle of its turn.
+fn doubt(unsure: &mut BTreeMap<String, (u64, i64)>, row: &Value) {
+    if !row["lastTurn"].is_object() {
+        let now = chrono::Utc::now().timestamp_millis();
+        unsure.insert(text(row, "sessionId").into(), (0, now));
+    }
+}
 fn final_turn(result: Result<Value>) -> (Option<String>, String) {
     let unknown = || (Some("?".to_owned()), String::new());
     let Ok(value) = result else {
@@ -1509,7 +1719,7 @@ mod remote_tests {
         let inventory = rows.clone();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let deliveries = sent.clone();
-        let mut service = Wakes::new(
+        let service = Wakes::new(
             Arc::new(move |id| lookup.lock().unwrap().get(id).cloned()),
             Arc::new(move || inventory.lock().unwrap().values().cloned().collect()),
             Arc::new(|_| {
@@ -1531,7 +1741,7 @@ mod remote_tests {
             None,
         );
         let returns = TestReturns::new();
-        Arc::get_mut(&mut service).unwrap().remote = Some(returns.clone());
+        service.attach_returns(returns.clone());
         (service, returns, rows, sent)
     }
     /// Its rows never showed the turn, so what the engine's updates said does.
@@ -1559,6 +1769,36 @@ mod remote_tests {
         service.worked("worker");
         service.observe(&busy, 40_000);
         assert!(service.state.lock().unwrap().groups.is_empty());
+    }
+    /// Its hub was killed in its turn. The engine that came back calls it idle
+    /// at once, and its chat may still be empty.
+    #[tokio::test]
+    async fn a_worker_still_at_its_turn_after_a_restart_is_not_reported_yet() {
+        for recorded in [true, false] {
+            let (service, returns, rows, _) = fixture();
+            let now = chrono::Utc::now().timestamp_millis();
+            let mut row = rows.lock().unwrap()["worker"].clone();
+            row["lastActivity"] = json!(now - 60_000);
+            service.prime(&[row.clone()]);
+            row["ambientState"] = json!("idle");
+            rows.lock().unwrap().insert("worker".into(), row.clone());
+            service.prime(&[row.clone()]);
+            for at in [now + 20_000, now + 40_000] {
+                service.tick(at).await.unwrap();
+                assert!(returns.entries.lock().unwrap().is_empty());
+                assert!(service.state.lock().unwrap().owed.contains_key("worker"));
+            }
+            if recorded {
+                row["lastTurn"] = json!({"outcome":"finished","at":now});
+                rows.lock().unwrap().insert("worker".into(), row);
+            } else {
+                // Its chat ends in its own words, and nothing was added since.
+                let mut state = service.state.lock().unwrap();
+                state.unsure.get_mut("worker").unwrap().1 -= SAID_MS;
+            }
+            service.tick(now + 60_000).await.unwrap();
+            assert_eq!(returns.entries.lock().unwrap().len(), 1);
+        }
     }
     #[tokio::test]
     async fn boot_idle_remote_finish_backstop_reports_once_without_local_delivery() {
@@ -1611,6 +1851,116 @@ mod remote_tests {
         }
         service.backstop(200_000);
         service.tick(200_000).await.unwrap();
+        assert_eq!(returns.entries.lock().unwrap().len(), 1);
+    }
+    /// It ended before it did a thing (its CLI is not signed in, say): nobody
+    /// on its own hub sees that, so it hears, and once.
+    #[tokio::test]
+    async fn a_dispatched_worker_that_is_over_at_once_is_reported() {
+        let (service, returns, rows, sent) = fixture();
+        let row = {
+            let mut rows = rows.lock().unwrap();
+            let worker = rows.get_mut("worker").unwrap();
+            worker["ambientState"] = json!("idle");
+            worker["status"] = json!("ended");
+            worker.clone()
+        };
+        for at in [1_000, 10_000] {
+            service.observe(&row, at);
+            service.tick(at + 5_000).await.unwrap();
+        }
+        let entries = returns.entries.lock().unwrap();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].0, Kind::WorkerFinished);
+        assert!(sent.lock().unwrap().is_empty());
+    }
+    /// One that ended long ago, before this hub reported any, is no news.
+    #[tokio::test]
+    async fn a_dispatched_worker_long_over_is_not_reported() {
+        let (service, returns, rows, _) = fixture();
+        let mut row = rows.lock().unwrap()["worker"].clone();
+        row["ambientState"] = json!("idle");
+        row["status"] = json!("ended");
+        rows.lock().unwrap().insert("worker".into(), row.clone());
+        service.prime(&[row.clone()]);
+        let now = RETURN_STALE_MS + 1_000;
+        service.observe(&row, now);
+        service.tick(now + 60_000).await.unwrap();
+        assert!(returns.entries.lock().unwrap().is_empty());
+    }
+    /// Closed, or continued as another session: no later row shows its end.
+    #[tokio::test]
+    async fn a_dispatched_worker_that_leaves_is_reported_first() {
+        for switched in [None, Some("other")] {
+            let (service, returns, rows, _) = fixture();
+            let row = rows.lock().unwrap()["worker"].clone();
+            service.prime(&[row]);
+            service.report_leaving("worker", switched).await;
+            service.report_leaving("remote-parent", switched).await;
+            service.forget("worker");
+            let entries = returns.entries.lock().unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].0, Kind::WorkerFinished);
+            let entry = &entries[0].1;
+            assert_eq!(entry["lastReply"], "done");
+            match switched {
+                None => assert_eq!(entry["stopped"], true),
+                Some(_) => assert!(entry["ended"].as_str().unwrap().ends_with("session:other")),
+            }
+        }
+    }
+    /// Its user stopped it, then closed it: that is what its hub hears. One
+    /// long at rest is no news on its way out either.
+    #[tokio::test]
+    async fn a_stopped_worker_that_is_closed_is_said_to_be_stopped() {
+        for (age, reports) in [(1_000, 1), (RETURN_STALE_MS + 1_000, 0)] {
+            let (service, returns, rows, _) = fixture();
+            let row = rows.lock().unwrap()["worker"].clone();
+            service.prime(&[row]);
+            service.stopping("worker", true);
+            {
+                let mut rows = rows.lock().unwrap();
+                let worker = rows.get_mut("worker").unwrap();
+                worker["ambientState"] = json!("idle");
+                worker["status"] = json!("ended");
+                worker["lastActivity"] = json!(chrono::Utc::now().timestamp_millis() - age);
+            }
+            service.report_leaving("worker", None).await;
+            let entries = returns.entries.lock().unwrap();
+            assert_eq!(entries.len(), reports);
+            for (_, entry) in entries.iter() {
+                assert_eq!(entry["ended"], child_finishes::STOPPED_BY_USER);
+            }
+        }
+    }
+    /// A dispatch has one result: not the turn it hands work on in.
+    #[tokio::test]
+    async fn a_dispatched_worker_is_not_finished_while_its_children_run() {
+        let (service, returns, rows, _) = fixture();
+        rows.lock().unwrap().insert(
+            "grandchild".into(),
+            json!({"sessionId":"grandchild","parentSessionId":"worker","ambientState":"streaming","lastActivity":1}),
+        );
+        let turn = |id: &str, mode: &str, at: i64| {
+            let row = {
+                let mut rows = rows.lock().unwrap();
+                let row = rows.get_mut(id).unwrap();
+                row["ambientState"] = json!(mode);
+                row["lastActivity"] = json!(at);
+                row.clone()
+            };
+            service.observe(&row, at);
+        };
+        turn("grandchild", "streaming", 500);
+        turn("worker", "streaming", 600);
+        turn("worker", "idle", 1_000);
+        service.tick(10_000).await.unwrap();
+        assert!(returns.entries.lock().unwrap().is_empty());
+        turn("grandchild", "idle", 20_000);
+        service.tick(20_500 + SETTLE_MS).await.unwrap();
+        turn("worker", "streaming", 21_000);
+        turn("worker", "idle", 22_000);
+        service.tick(40_000).await.unwrap();
         assert_eq!(returns.entries.lock().unwrap().len(), 1);
     }
     #[tokio::test]

@@ -103,6 +103,38 @@ fn cap(text: &str, max: usize) -> String {
         })
         .collect()
 }
+/// A final message within `max`: its beginning and its end, where a structured
+/// result or an escalation stands. A code block the cut goes through is closed
+/// before it and opened again after it, so every later fence keeps its side.
+fn cap_message(text: &str, max: usize) -> String {
+    const CUT: &str = "\n\n[… the middle of this message was left out …]\n\n";
+    const FENCE: &str = "```";
+    if text.encode_utf16().count() <= max {
+        return text.into();
+    }
+    let half = (max - CUT.encode_utf16().count()) / 2 - (FENCE.len() + 1);
+    let head = cap(text, half);
+    let head = head.trim_end_matches('`');
+    let mut count = 0;
+    let tail: usize = text
+        .chars()
+        .rev()
+        .take_while(|c| {
+            count += c.len_utf16();
+            count <= half
+        })
+        .map(char::len_utf8)
+        .sum();
+    let tail = text[text.len() - tail..].trim_start_matches('`');
+    let inside = |before: &str| before.matches(FENCE).count() % 2 == 1;
+    let close = if inside(head) { "\n```" } else { "" };
+    let open = if inside(&text[..text.len() - tail.len()]) {
+        "```\n"
+    } else {
+        ""
+    };
+    format!("{head}{close}{CUT}{open}{tail}")
+}
 fn line(value: &Value) -> Option<String> {
     let raw = value.as_str()?;
     let flat = raw
@@ -117,6 +149,7 @@ pub fn sanitize_entry(value: &Value, session: &str) -> Value {
         json!({"label":line(&value["label"]).unwrap_or_else(||"Agent".into()),"sessionId":session});
     for key in [
         "cwd",
+        "ended",
         "lastReply",
         "note",
         "failed",
@@ -140,7 +173,12 @@ pub fn sanitize_entry(value: &Value, session: &str) -> Value {
             .as_str()
             .filter(|s| !s.trim_matches(js_space).is_empty())
         {
-            out[key] = cap(value, 24_000).into();
+            out[key] = if key == "fullReply" {
+                cap_message(value, 24_000)
+            } else {
+                cap(value, 24_000)
+            }
+            .into();
         }
     }
     out
@@ -151,6 +189,25 @@ pub struct Provider {
     pub found: bool,
     pub authenticated: Option<bool>,
     pub note: String,
+}
+/// Whether this host can ask `provider`'s CLI if it is signed in
+/// ([`readiness`](super::readiness) runs `claude auth status` and
+/// `codex login status`). The other CLIs have no such question.
+pub fn asks_login(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex")
+}
+/// Whether a worker of `provider` may start on another machine that says this
+/// about its login. A CLI that can be asked must have confirmed it; one that
+/// cannot is given the work, and a login it lacks comes back as the worker's
+/// failure.
+pub fn login_suffices(provider: &str, authenticated: Option<bool>) -> bool {
+    authenticated.unwrap_or(!asks_login(provider))
+}
+impl Provider {
+    /// Installed, and as far as that can be known signed in.
+    pub fn takes_work(&self) -> bool {
+        self.found && login_suffices(&self.provider, self.authenticated)
+    }
 }
 /// One directory choice a host advertises (`fleet.dispatchCapabilities`
 /// cwds, `queue.targets[].cwds`). `name` and `remote` identify the same
@@ -320,6 +377,9 @@ pub struct OriginRecord {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_schema: Option<Value>,
+    /// The peer knows that the final report arrived: nothing is left to say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
 }
 
 #[cfg(test)]

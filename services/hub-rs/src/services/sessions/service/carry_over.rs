@@ -58,6 +58,7 @@ impl Sessions {
         };
         // Its end is not news to the parent any more.
         if let Some(wakes) = &self.wakes {
+            wakes.report_leaving(from, Some(to)).await;
             let wakes = wakes.clone();
             let (from, row) = (from.to_owned(), self.local_row(to));
             tokio::task::spawn_blocking(move || wakes.continued(&from, &row)).await?;

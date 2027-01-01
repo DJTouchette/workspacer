@@ -201,12 +201,12 @@ impl Receiver {
         if !capabilities.executes || capabilities.protocol != PROTOCOL {
             bail!("execution host cannot run dispatched work and report back")
         }
-        if !capabilities.providers.iter().any(|provider| {
-            provider.provider == p.provider
-                && provider.found
-                && provider.authenticated == Some(true)
-        }) {
-            bail!("provider is not authenticated on this execution host")
+        if !capabilities
+            .providers
+            .iter()
+            .any(|provider| provider.provider == p.provider && provider.takes_work())
+        {
+            bail!("provider is not installed or not signed in on this execution host")
         }
         let directory = capabilities
             .cwds
@@ -393,6 +393,12 @@ impl Receiver {
     pub fn dispatch_for(&self, session: &str) -> Option<String> {
         self.by_session.lock().unwrap().get(session).cloned()
     }
+    /// Whether `session` was dispatched here and its end is not yet reported.
+    pub fn awaits(&self, session: &str) -> bool {
+        self.dispatch_for(session)
+            .and_then(|id| self.journal.get(&id))
+            .is_some_and(|row| row.last.is_none_or(|last| !last.terminal))
+    }
     pub fn forget(&self, session: &str) {
         self.by_session.lock().unwrap().remove(session);
     }
@@ -468,6 +474,10 @@ impl Receiver {
             .transpose()?
             && seq > 0
         {
+            // An older hub says it every few seconds.
+            if row.acked_at > 0 && row.last.as_ref().is_some_and(|last| last.seq == seq) {
+                return Ok(json!({"state":"acknowledged"}));
+            }
             self.journal.change(|rows| {
                 let row = rows
                     .get_mut(id)
