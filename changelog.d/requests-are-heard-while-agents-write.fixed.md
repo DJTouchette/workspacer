@@ -1,0 +1,1 @@
+- With many agents writing at once, Workspacer answers right away again: a request could wait many seconds for them, and the desktop app then said that its backend had stopped.
