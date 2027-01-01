@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The rollout of a Codex chat is bad for a moment as the chat is opened after the machine went off in a turn: half
-written, empty, gone, full of zeros, another thread's, in archived_sessions, packed. Does the chat keep every word it
+written, empty, gone, full of zeros (`zeros_t`: with the time of the whole one), another thread's, in archived_sessions, packed. Does the chat keep every word it
 had, and is it right once the file is? One chat for each.   bad_file.py [stream|pty] [turn|unique|same] [only,these]"""
 from settle_lib import *
 import shutil
 t = (sys.argv[1:] or ['stream'])[0]; ids = (sys.argv[2:] or ['unique'])[0]; only = (sys.argv[3:] or [''])[0].split(',')
-r = CodyRig('bad-%s-%s' % (t, ids), ids); kinds = ['cut25', 'cut60', 'cut90', 'empty', 'gone', 'zeros', 'other', 'archived', 'packed', 'dir', 'header']
+r = CodyRig('bad-%s-%s' % (t, ids), ids); kinds = ['cut25', 'cut60', 'cut90', 'empty', 'gone', 'zeros', 'zeros_t', 'other', 'archived', 'packed', 'dir', 'header']
 kinds = [k for k in kinds if only == [''] or k in only]; chats = {}
 def agents_die():
     want = ('HOME=' + r.home).encode()
@@ -21,7 +21,7 @@ def spoil(kind, f):
     elif kind == 'header': open(f, 'wb').write(data[:200])
     elif kind == 'empty': open(f, 'wb').close()
     elif kind == 'gone': os.remove(f)
-    elif kind == 'zeros': open(f, 'wb').write(data[:n // 2] + bytes(n - n // 2))
+    elif kind in ('zeros', 'zeros_t'): at = os.stat(f); open(f, 'wb').write(data[:n // 2] + bytes(n - n // 2)); kind == 'zeros_t' and os.utime(f, ns=(at.st_atime_ns, at.st_mtime_ns))
     elif kind == 'other': open(f, 'wb').write(open(next(c['file'] for k, c in chats.items() if k != kind), 'rb').read())
     elif kind == 'dir': os.remove(f); os.makedirs(f)
     elif kind == 'archived':
@@ -33,7 +33,8 @@ def mend(kind, f, data):
     if kind == 'dir': shutil.rmtree(f)
     if kind == 'archived': os.remove(f.replace('/sessions/', '/archived_sessions/'))
     if kind == 'packed': os.path.exists(f + '.zst') and os.remove(f + '.zst')
-    open(f, 'wb').write(data)
+    at = os.stat(f) if kind == 'zeros_t' else None; open(f, 'wb').write(data)
+    if at: os.utime(f, ns=(at.st_atime_ns, at.st_mtime_ns))
 try:
     r.start()
     for n, k in enumerate(kinds):

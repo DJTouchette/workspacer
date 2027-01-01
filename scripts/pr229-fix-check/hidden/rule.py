@@ -22,10 +22,17 @@ def flow(*names, live=False):
     return put
 
 
+class RRig(CRig):
+    def start(self, *a, **k):
+        if not self.fake or self.fake.poll() is not None:
+            self.fake = subprocess.Popen(['python3', os.path.dirname(os.path.abspath(__file__)) + '/model_goes_on.py', str(self.model), self.log])
+        return super().start(*a, **k)
+
+
 class F:
     """What a flow works with: the rig and its sessions, each with all that was
     said in it (`chat`) and the words of conversations the user took it into (`also`, patterns)."""
-    def __init__(s, name, older, fresh=True): s.name, s.older, s.ss, s.out, s.rig, s.hands = name, older, [], {'stages': {}, 'knew': {}}, None, []; rig_module.ROOTS = ROOTS_; s.rig = CRig('%s-%s' % (name, older), fresh=fresh); s.N = {}
+    def __init__(s, name, older, fresh=True): s.name, s.older, s.ss, s.out, s.rig, s.hands = name, older, [], {'stages': {}, 'knew': {}}, None, []; rig_module.ROOTS = ROOTS_; s.rig = RRig('%s-%s' % (name, older), fresh=fresh); s.N = {}
     def add(s, x, label): x.label = label; x.also = []; s.ss.append(x); s.N[x.id] = label; time.sleep(2); return x
     def new(s, label, t='pty'): return s.add(S(s.rig, label.lower() * 2 if len(label) == 1 else label.lower(), t).begin(), label)
     def hand(s, n, hooks=True):
@@ -176,6 +183,54 @@ def _(f, switch):
     if f.name.endswith('earlier'): x = begin()
     switch(False); f.resume(t); t.also = ['*-hand-*']; x.also = ['*-tt-*']; f.cmd(t, '/resume ' + x.id); f.kill(t); f.ss.sort(key=lambda s: s.label != 'T')
 
+# -- p9's conditions: alone in the folder, the end of the first one, whose words go ---------
+@flow('ended-hand', 'ended-handexit', 'ended-hand-oldtrim')
+def _(f):
+    """T is opened and ended; then a Claude is begun by hand there, and the older build puts it under T."""
+    t = f.new('T')
+    if f.name == 'ended-handexit': keys(f.rig, t.id, '/exit'); time.sleep(4)
+    else: f.end(t); time.sleep(1)
+    h = f.hand(1); h.quit(); time.sleep(1)
+    if f.name.endswith('oldtrim'): f.days_later()
+@flow('ended-other', 'ended-otherdeleted', 'ended-appdeleted')
+def _(f):
+    """A is open, B is opened and ended, then A is cleared: that lands in B's row. Then A is deleted."""
+    if 'app' in f.name: global_hooks(f.rig)
+    a = f.new('A', 'stream' if 'app' in f.name else 'pty'); b = f.new('B'); f.end(b); time.sleep(1)
+    if 'app' in f.name: f.app(a, '/clear'); f.app(a)
+    else: f.cmd(a, '/clear')
+    f.kill(a)
+    if 'deleted' in f.name: forget(f.rig, a.id); f.ss.remove(a)
+@flow('branch-reopened', 'clear2-reopened', 'branch-reopened-deleted', 'reopened-oldtrim')
+def _(f):
+    """The terminal's own conversation is a second session too; T's words in both."""
+    t = f.new('T'); f.cmd(t, '/branch' if 'branch' in f.name else '/clear'); f.name.startswith('clear2') and f.cmd(t, '/clear'); f.rig.restart(); time.sleep(3); f.say(t); time.sleep(1); f.kill(t)
+    if f.name.endswith('deleted'): [forget(f.rig, i) for i in rows(f.rig) if i != t.id]
+    if f.name.endswith('oldtrim'): f.days_later()
+@flow('clear1-oldtrim', 'clear1-crash')
+def _(f):
+    """Cleared alone; the hooks are gone by the update, or engine and agent died."""
+    t = f.new('T'); f.cmd(t, '/clear')
+    if f.name.endswith('crash'): f.rig.kill(); f.rig.close(); f.rig.start(); time.sleep(3)
+    else: f.kill(t); f.days_later()
+@flow('otherfolder')
+def _(f):
+    """A terminal in another folder whose transcripts are in the same one (dots and slashes are dashes there)."""
+    d = f.rig.project + '-x'; os.makedirs(d); e = f.rig.project + '/x'; os.makedirs(e); c = json.load(open(f.rig.home + '/.claude.json')); c['projects'].update({d: {'hasTrustDialogAccepted': True}, e: {'hasTrustDialogAccepted': True}}); json.dump(c, open(f.rig.home + '/.claude.json', 'w'))
+    f.add(S(f.rig, 'oo', 'pty', cwd=d).begin(), 'O'); t = f.add(S(f.rig, 'tt', 'pty', cwd=e).begin(), 'T'); f.cmd(t, '/clear')
+@flow('live-open-alone', 'live-open-later', 'live-open-laterclear', 'live-open-branch', live=True)
+def _(f, switch):
+    """T goes on elsewhere under the older build; B, if any, has that in its row. Open through the update."""
+    t = f.new('T')
+    if f.name != 'live-open-alone': b = f.new('B')
+    f.cmd(t, '/branch' if f.name.endswith('branch') else '/clear'); f.stage('older'); switch(True); f.stage('open')
+    if f.name.endswith('laterclear'): f.cmd(b, '/clear')
+    [f.say(x) for x in reversed(f.ss)]; time.sleep(3); f.stage('talked'); f.name != 'live-open-alone' and (f.cmd(b, '/clear'), f.stage('cleared')); [f.kill(x) for x in f.ss]
+@flow('live-fork', live=True)
+def _(f, switch):
+    """A fork of a session whose row names another's transcript"""
+    a = f.new('A'); b = f.new('B'); f.cmd(a, '/clear'); [f.kill(x) for x in (a, b)]; switch(False); import_all(f.rig); x = S(f.rig, 'ff', 'stream'); x.chat = list(b.chat); x.id = f.rig.bus('launch.fork', {'sessionId': b.id})['sessionId']; f.rig.settled(x.id); f.add(x, 'F'); f.app(x); f.stage('forked'); f.kill(x)
+
 
 def after(f, build):
     """The newer build (or c27) starts on what there is."""
@@ -190,7 +245,7 @@ def after(f, build):
         # One begun in the app that is a terminal by now takes no message with its resume, c27 neither.
         typed_ = x.transport == 'pty' and f.name in ('fromapp', 'wrongapp') and x.label == 'R'
         try:
-            rig.launch('claude', None if typed_ else p, resume=x.id, transport=x.transport)
+            rig.launch('claude', None if typed_ else p, resume=x.id, transport=x.transport, cwd=sql(rig, 'select cwd from sessions where id=?', x.id)[0]['cwd'] or rig.project)
             if typed_: time.sleep(7); keys(rig, x.id, 'ask-%s \\' % w); keys(rig, x.id, 'SAY said-' + w)
         except Refused as e: print('resume refused', x.label, str(e)[:200])
         got = lambda: [r for r in rig.requests() if r['answer'].get('text') == 'said-' + w]

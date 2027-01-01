@@ -3,6 +3,7 @@
 forks (also at a message, of forks), going back (also killed right behind it), /compact, stops and resumes. Each chat is
 compared with what was said in it, the agent's memory too, and at the end all with an import.
    walk.py <stream|pty> <seed> [ops=18] [ids] [from149|from155|from160: begun with that Codex, updated on the way; COV_CLIS: another one for all]
+   [back: mostly going back, with a kill, a stop or an end right behind it, read at once; miss: at the end files of the threads are missing for a while]
    [plain: without forks made in a turn, and without what is done outside of Workspacer]"""
 from hist_lib import *
 t, seed = sys.argv[1], int(sys.argv[2]); ops = int((sys.argv[3:] or [18])[0]); ids = (sys.argv[4:] or ['unique'])[0]
@@ -45,7 +46,9 @@ def turn(id, kills, fork=False):
     try: r.row(id).get('mode') == 'stopped' and print('   (stopped by itself: %s)' % names[id], r.resume(id))
     except Refused: pass
     r.say(id, 'Q%d x\nTOOL echo m-%d1\nWAIT %s\nCALL view_image {"path": "/m-fo-%d.png"}\nTOOL echo m-%d2\nSLOW %s\nSAY a%d b c d e f end-%d' % (q, q, 2.5 if kills else 0, q, q, 5 if fork else 1.5, q, q)); f = None
-    if fork: time.sleep(R.choice([.6, 1.5, 3, 4, 5])); f = r.bus('launch.fork', {'sessionId': id})['sessionId']; has[f] = list(has[id]); part[f] = part.get(id, set()) | {q}; names[f] = 'm%d<%s' % (len(names), names[id].split('<')[0]); alive.add(f); time.sleep(2)   # a kill before the fork has its thread: forkkill.py
+    if fork: time.sleep(R.choice([.6, 1.5, 3, 4, 5])); f = r.bus('launch.fork', {'sessionId': id})['sessionId']; has[f] = list(has[id]); part[f] = part.get(id, set()) | {q}; names[f] = 'm%d<%s' % (len(names), names[id].split('<')[0]); alive.add(f); r.until(lambda: os.path.exists(r.home + '/.workspacer/codex-threads/%s.json' % f), 30); time.sleep(1)   # a kill before the fork has its thread: forkkill.py
+    # One sent just before a kill can be lost (documented): the model has it first.
+    kills and (r.until(lambda: any('Q%d x' % q in y for x in r.requests(at) for _, y in x['turns']), 20) or check('%s: turn %d reaches the model' % (names[id], q), '      no'))
     for _ in range(kills): time.sleep(R.choice([.5, .8, 1.5, 2.6])); r.restart()
     if not r.has(id, 'end-%d' % q, 40): check('%s: turn %d ends' % (names[id], q), '      %s' % shown(id))
     r.settled(id, 20); last = [x for x in r.requests(at) if any('Q%d x' % q in y for _, y in x['turns'])]
@@ -67,21 +70,30 @@ try:
         if step == UP:
             [r.end(x) for x in list(alive)]; r.stop(); alive.clear(); rig_module.CLIS = NEW; r.start(); history.append(('update',)); print('   Codex is updated', flush=True); [look(x, 'Codex updated') for x in has]
         id = R.choice(list(has)[-4:]); op = R.choice(['say', 'say', 'say', 'twice', 'fork', 'forkat', 'back', 'back', 'killback', 'stop', 'compact'] + ['midfork', 'midfork', 'out', 'outback', 'outcompact'] * ('plain' not in sys.argv))
+        if 'back' in sys.argv and R.random() < .65: op = R.choice(['back', 'killback', 'killback', 'stopback', 'endback', 'backback', 'outback', 'fork', 'forkat', 'compact'])
         if 'fork' in op and len(has) > 7: op = 'back'
-        if op in ('back', 'killback', 'forkat', 'outback') and len(has[id]) < 2: op = 'say'
+        if op in ('back', 'killback', 'stopback', 'endback', 'backback', 'forkat', 'outback') and len(has[id]) < 2: op = 'say'
         if op == 'stop' and id not in alive: op = 'say'
         history.append((op, names[id], [q for q, _ in has[id]]))
         try:
             if op in ('say', 'twice'): resume(id); turn(id, 1 + (op == 'twice'))
             if op == 'compact': resume(id); r.http('POST', '/sessions/%s/compact' % id, {}); time.sleep(1); r.settled(id); turn(id, 1)
-            if op in ('back', 'killback'):
-                resume(id); q = R.choice([q for q, _ in has[id]][1:]); history[-1] += (q,); r.bus('sessions.revert', {'sessionId': id, 'userMessageId': mid(id, q)}); has[id] = has[id][:[x for x, _ in has[id]].index(q)]
-                if op == 'killback': r.restart(); r.settled(id); look(id, 'killed right after going back to %d' % q)
-                if R.random() < .7: turn(id, R.choice([0, 1, 1]))
+            if op in ('back', 'killback', 'stopback', 'endback', 'backback'):
+                for again in range(1 + (op == 'backback') * 2):
+                    if len(has[id]) < 2: break
+                    resume(id); q = R.choice([q for q, _ in has[id]][1:]); history[-1] += (q,); gone = {'U%d' % x for x, _ in has[id]}; r.revert(id, mid(id, q)); has[id] = has[id][:[x for x, _ in has[id]].index(q)]
+                    gone -= {'U%d' % x for x, _ in has[id]}
+                    if op != 'back': time.sleep(R.choice([0, 0, .02, .1, .3]))
+                    if op == 'killback' or op == 'backback' and R.random() < .5: r.restart()
+                    if op == 'stopback': r.stop(); alive.clear(); r.start()
+                    if op == 'endback': r.end(id); alive.discard(id)
+                    now = [x for x in shown(id) if x in gone]; check('%s %d %s: %s, read at once' % (t, seed, names[id], op), '' if not now else '      %s is there, after %s' % (now, history[-4:]))
+                    look(id, 'right after going back to %d' % q)
+                if R.random() < .7: resume(id); turn(id, R.choice([0, 1, 1]))
             if op in ('fork', 'forkat'):
                 p = {'sessionId': id}; keep = list(has[id])
                 if op == 'forkat': resume(id); q = R.choice([q for q, _ in has[id]][1:]); history[-1] += (q,); p['atMessageId'] = mid(id, q); keep = keep[:[x for x, _ in keep].index(q)]
-                f = r.bus('launch.fork', p)['sessionId']; has[f] = keep; part[f] = set(part.get(id, ())); names[f] = 's%d<%s' % (len(names), names[id].split('<')[0]); alive.add(f); r.settled(f, 20); time.sleep(1); look(f, 'forked'); look(id, 'the forked one is as before'); id = f
+                f = r.bus('launch.fork', p)['sessionId']; has[f] = keep; part[f] = set(part.get(id, ())); names[f] = 's%d<%s' % (len(names), names[id].split('<')[0]); alive.add(f); r.until(lambda: os.path.exists(r.home + '/.workspacer/codex-threads/%s.json' % f), 30); r.settled(f, 20); time.sleep(1); look(f, 'forked'); look(id, 'the forked one is as before'); id = f
                 if R.random() < .8: turn(id, 1)
             if op == 'midfork':
                 resume(id); f = turn(id, R.choice([0, 1]), True); r.settled(f, 20); look(id, 'forked in a turn'); [r.restart, lambda: (r.end(f), time.sleep(1), r.resume(f)), lambda: turn(f, 1)][R.randrange(3)](); time.sleep(1); look(f, 'the fork of a turn')
@@ -96,7 +108,16 @@ try:
             if op == 'stop': r.end(id); alive.discard(id); time.sleep(.7)
         except (Refused, StopIteration) as e: 'requires experimentalApi' in str(e) or 'only supports paginated' in str(e) or check('%s %d %s: %s' % (t, seed, names[id], history[-1]), '      refused: %r' % str(e)[:300])
         look(id, op)
-    r.restart(); [look(x, 'all, killed and up') for x in has]; judge(r, list(has), '%s %d' % (t, seed))
+    r.restart(); [look(x, 'all, killed and up') for x in has]
+    if 'miss' in sys.argv:
+        for x in list(alive): r.end(x)
+        alive.clear(); time.sleep(1); files = {f: open(f, 'rb').read() for f in rollouts(r)}
+        for once in range(3):
+            newest = {thread_of(r, x): None for x in has}; newest = {rollouts(r, th)[-1] for th in newest}; old_ones = sorted(set(files) - newest)   # without the newest the thread is an earlier one: gone.py last
+            if not old_ones: break
+            away = R.sample(old_ones, R.randint(1, len(old_ones))); r.stop(); [os.remove(f) for f in away]; once == 1 and forget_place(r); r.start(); r.http('POST', '/chats/import', {}); time.sleep(3); print('   missing', len(away), 'of', len(files)); [look(x, 'with files missing (%d)' % once) for x in has]
+            r.stop(); [open(f, 'wb').write(files[f]) for f in away]; r.start(); r.http('POST', '/chats/import', {}); time.sleep(3); [look(x, 'they are back (%d)' % once) for x in has]
+    judge(r, list(has), '%s %d' % (t, seed))
     for x in list(has)[:2]: alive.discard(x); resume(x); turn(x, 1); look(x, 'resumed after the import, a turn with a kill')
     print(history); done(r)
 finally: r.close()

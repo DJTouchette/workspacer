@@ -1,7 +1,7 @@
 """What the history_*.py probes share: cody_lib's rig with hist_model.py, the chat in one plain form, and its comparison
 with an import of the same rollouts into an empty chats.db (`judge`)."""
 import os, sys
-os.environ.setdefault('COV_BIN', '/home/user/rev/bin/p6'); os.environ.setdefault('COV_NO_CLAUDE', '1'); os.environ.setdefault('COV_ROOTS', '/home/user/rev/roots/history/one')
+os.environ.setdefault('COV_BIN', '/home/user/rev/bin/p8'); os.environ.setdefault('COV_NO_CLAUDE', '1'); os.environ.setdefault('COV_ROOTS', '/home/user/rev/roots/history/one')
 sys.path.insert(0, '/home/user/rev/cody')
 import cody_lib
 from cody_lib import *
@@ -16,6 +16,21 @@ class HistRig(CodyRig):
         if not self.fake or self.fake.poll() is not None:
             self.fake = subprocess.Popen(['python3', OWN + '/hist_model.py', str(self.model), self.log, self.ids]); time.sleep(.3)
         return super().start(*a, **k)
+
+    def requests(self, since=0):
+        out = []
+        for l in open(self.log) if os.path.exists(self.log) else ():
+            try: out.append(json.loads(l))
+            except ValueError: pass     # is being written
+        return out[since:]
+
+    def revert(self, id, mid):
+        """Right after a start the thread is not open yet."""
+        for n in range(20):
+            try: return self.bus('sessions.revert', {'sessionId': id, 'userMessageId': mid})
+            except Refused as e:
+                if 'not open yet' not in str(e) or n == 19: raise
+                time.sleep(.5)
 
     def first(self, message='Q1 a\nTOOL echo m-1\nSAY end-1', end='end-1', **k):
         id = self.launch('codex', message, transport=self.t, **k); self.has(id, end, 60); self.settled(id); time.sleep(.3); return id
