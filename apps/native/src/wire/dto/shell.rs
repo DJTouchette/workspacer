@@ -363,7 +363,11 @@ mod tests {
         let calm = json!({"keepDays": 0, "toolOutputDays": 90, "backupFolder": "",
             "unconfirmed": false, "held": null, "going": false, "summary": []});
         assert_eq!(Retention::parse(&calm), Some(Retention::default()));
-        for broken in [json!({}), json!({"keepDays": "x", "summary": []}), json!(null)] {
+        for broken in [
+            json!({}),
+            json!({"keepDays": "x", "summary": []}),
+            json!(null),
+        ] {
             assert!(Retention::parse(&broken).is_none());
         }
     }

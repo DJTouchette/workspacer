@@ -107,7 +107,8 @@ impl SavedChats {
     }
 
     fn reply(&self) -> Value {
-        let mut summary = vec![json!({"tone": "info", "text": format!("{SAVED} chats are saved.")})];
+        let mut summary =
+            vec![json!({"tone": "info", "text": format!("{SAVED} chats are saved.")})];
         if let Some(text) = self.working {
             summary.push(json!({"tone": "loading", "text": text}));
         } else if let Some(text) = &self.done {

@@ -2,7 +2,7 @@
 //! their tool output, and backups of them. Keeping more is asked of the hub at
 //! once; keeping less only after the user has read how many chats would go.
 use super::*;
-use gpui_component::{Disableable, input::InputEvent};
+use gpui_component::input::InputEvent;
 use wks_native::kernel::methods;
 use wks_native::requests::ShellRequest;
 use wks_native::shell::chat_retention::{
@@ -348,7 +348,7 @@ impl Workspace {
         chats
             .folder
             .update(cx, |input, cx| input.set_value(folder.clone(), window, cx));
-        if *chats.backup_to.read(cx).value() == *before {
+        if chats.backup_to.read(cx).value().as_ref() == before.as_str() {
             chats
                 .backup_to
                 .update(cx, |input, cx| input.set_value(folder, window, cx));
@@ -663,13 +663,7 @@ impl Workspace {
 
     /// The periods offered, the one in the config when it is another, and a
     /// field for one's own.
-    fn render_days(
-        &self,
-        row: Row,
-        offered: &[u32],
-        current: u32,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn render_days(&self, row: Row, offered: &[u32], current: u32, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let ix = usize::from(row != Row::Keep);
         let (id, field, save) = if row == Row::Keep {
@@ -934,8 +928,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let days = days.to_owned();
-        self.extras.saved_chats.days[0]
-            .update(cx, |input, cx| input.set_value(days, window, cx));
+        self.extras.saved_chats.days[0].update(cx, |input, cx| input.set_value(days, window, cx));
     }
 
     pub(in crate::ui) fn set_chat_backup_folder(

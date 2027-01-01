@@ -27,10 +27,7 @@ fn read() -> ContextRequest {
 }
 
 /// Settings → Background of a hub that answered `now`.
-fn opened(
-    cx: &mut TestAppContext,
-    now: Value,
-) -> (Entity<Workspace>, VisualTestContext, Commands) {
+fn opened(cx: &mut TestAppContext, now: Value) -> (Entity<Workspace>, VisualTestContext, Commands) {
     let (workspace, mut visual, mut commands) = unanswered(cx);
     assert_eq!(asked(&mut commands), [Ask::Read]);
     request_state(&workspace, &mut visual, read(), 1, now);
@@ -116,6 +113,20 @@ fn refuse(
     redraw(visual);
 }
 
+/// Drawn again from nothing: what is gone has no bounds left.
+fn redraw(visual: &mut VisualTestContext) {
+    visual.run_until_parked();
+    visual.update(|window, _| {
+        window.clear_debug_bounds();
+        window.refresh();
+    });
+}
+
+fn press(visual: &mut VisualTestContext, selector: &'static str) {
+    redraw(visual);
+    click(visual, selector);
+}
+
 fn shown(visual: &mut VisualTestContext, selector: &'static str) -> bool {
     redraw(visual);
     visual.debug_bounds(selector).is_some()
@@ -128,7 +139,7 @@ fn keeping_more_is_asked_of_the_hub_at_once(cx: &mut TestAppContext) {
         assert_eq!(this.ungrouped_settings(cx), Vec::<&str>::new());
     });
     // Forever, 30, 90, 180, 365, Other.
-    click(&mut visual, "keep-chats-days-3");
+    press(&mut visual, "keep-chats-days-3");
     let set = |wish| Ask::Set {
         wish,
         shown: Due::default(),
@@ -138,16 +149,16 @@ fn keeping_more_is_asked_of_the_hub_at_once(cx: &mut TestAppContext) {
         (vec![set(wish(180, 90, ""))], Vec::new())
     );
     // The period in use again is no change.
-    click(&mut visual, "keep-chats-days-1");
+    press(&mut visual, "keep-chats-days-1");
     assert_eq!(sent(&mut commands), (Vec::new(), Vec::new()));
-    click(&mut visual, "keep-tool-output-days-0");
+    press(&mut visual, "keep-tool-output-days-0");
     assert_eq!(asked(&mut commands), [set(wish(30, 0, ""))]);
 }
 
 #[gpui::test]
 fn keeping_less_asks_with_the_counts_first(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands) = opened(cx, status(0, 90, ""));
-    click(&mut visual, "keep-chats-days-1");
+    press(&mut visual, "keep-chats-days-1");
     let less = wish(30, 90, "");
     assert_eq!(sent(&mut commands), (Vec::new(), vec![less.clone()]));
     // Not before the counts are there.
@@ -155,7 +166,7 @@ fn keeping_less_asks_with_the_counts_first(cx: &mut TestAppContext) {
     assert!(!shown(&mut visual, "saved-chats-agree"));
     counted(&workspace, &mut visual, 2, less.clone(), 12, 3);
     assert!(asked(&mut commands).is_empty());
-    click(&mut visual, "saved-chats-agree");
+    press(&mut visual, "saved-chats-agree");
     assert_eq!(
         asked(&mut commands),
         [Ask::Set {
@@ -173,18 +184,18 @@ fn keeping_less_asks_with_the_counts_first(cx: &mut TestAppContext) {
 fn cancel_another_value_and_leaving_send_nothing(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands) = opened(cx, status(0, 90, ""));
     let less = wish(30, 90, "");
-    click(&mut visual, "keep-chats-days-1");
+    press(&mut visual, "keep-chats-days-1");
     counted(&workspace, &mut visual, 2, less.clone(), 0, 0);
     // Asked although nothing is that old yet.
     assert!(shown(&mut visual, "saved-chats-agree"));
-    click(&mut visual, "saved-chats-cancel");
+    press(&mut visual, "saved-chats-cancel");
     assert!(!shown(&mut visual, "saved-chats-question"));
 
-    click(&mut visual, "keep-chats-days-1");
+    press(&mut visual, "keep-chats-days-1");
     // The counts of the question before are not this one's.
     assert!(!shown(&mut visual, "saved-chats-agree"));
     counted(&workspace, &mut visual, 3, less, 12, 0);
-    click(&mut visual, "keep-tool-output-days-1");
+    press(&mut visual, "keep-tool-output-days-1");
     counted(&workspace, &mut visual, 4, wish(0, 30, ""), 0, 85);
     assert!(shown(&mut visual, "saved-chats-agree"));
     workspace.update(&mut visual, |this, cx| {
@@ -199,18 +210,15 @@ fn cancel_another_value_and_leaving_send_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn days_of_ones_own_are_typed(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands) = opened(cx, status(30, 90, ""));
-    click(&mut visual, "keep-chats-days-5");
+    press(&mut visual, "keep-chats-days-5");
     let mut save = |typed: &str| {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 this.set_typed_chat_days(typed, window, cx);
             })
         });
-        click(&mut visual, "keep-chats-save");
-        (
-            sent(&mut commands),
-            shown(&mut visual, "saved-chats-error"),
-        )
+        press(&mut visual, "keep-chats-save");
+        (sent(&mut commands), shown(&mut visual, "saved-chats-error"))
     };
     assert_eq!(save("soon"), ((Vec::new(), Vec::new()), true));
     assert_eq!(save("7"), ((Vec::new(), vec![wish(7, 90, "")]), false));
@@ -228,11 +236,11 @@ fn chats_held_back_go_only_after_the_same_question(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands) = opened(cx, now);
     assert!(shown(&mut visual, "saved-chats-held"));
     assert!(!shown(&mut visual, "saved-chats-unconfirmed"));
-    click(&mut visual, "saved-chats-review");
+    press(&mut visual, "saved-chats-review");
     let same = wish(30, 90, "");
     assert_eq!(sent(&mut commands), (Vec::new(), vec![same.clone()]));
     counted(&workspace, &mut visual, 2, same.clone(), 300, 0);
-    click(&mut visual, "saved-chats-agree");
+    press(&mut visual, "saved-chats-agree");
     let shown = Due {
         chats: 300,
         tool_outputs: 0,
@@ -246,11 +254,11 @@ fn a_config_that_keeps_less_waits_for_the_users_word(cx: &mut TestAppContext) {
     now["unconfirmed"] = json!(true);
     let (_workspace, mut visual, mut commands) = opened(cx, now);
     assert!(shown(&mut visual, "saved-chats-unconfirmed"));
-    click(&mut visual, "saved-chats-review");
+    press(&mut visual, "saved-chats-review");
     assert_eq!(sent(&mut commands), (Vec::new(), vec![wish(30, 90, "")]));
-    click(&mut visual, "saved-chats-cancel");
+    press(&mut visual, "saved-chats-cancel");
     // Keeping more than the file asks for may still be less than was agreed.
-    click(&mut visual, "keep-chats-days-2");
+    press(&mut visual, "keep-chats-days-2");
     assert_eq!(sent(&mut commands), (Vec::new(), vec![wish(90, 90, "")]));
 }
 
@@ -282,10 +290,10 @@ fn a_hub_without_these_settings_shows_none(cx: &mut TestAppContext) {
 fn backing_up_and_importing_send_the_path(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands) = opened(cx, status(30, 90, "/srv/backups"));
     // The folder of the backups before a deletion is offered.
-    click(&mut visual, "back-up-chats-go");
+    press(&mut visual, "back-up-chats-go");
     let folder = "/srv/backups".to_owned();
     assert_eq!(asked(&mut commands), [Ask::Backup { folder }]);
-    click(&mut visual, "import-chats-go");
+    press(&mut visual, "import-chats-go");
     assert!(asked(&mut commands).is_empty());
     assert!(shown(&mut visual, "saved-chats-error"));
     visual.update(|window, cx| {
@@ -293,11 +301,11 @@ fn backing_up_and_importing_send_the_path(cx: &mut TestAppContext) {
             this.set_chat_import_path(" /srv/chats.db ", window, cx);
         })
     });
-    click(&mut visual, "import-chats-go");
+    press(&mut visual, "import-chats-go");
     let path = "/srv/chats.db".to_owned();
     assert_eq!(asked(&mut commands), [Ask::Import { path }]);
     // Deleting without the backup keeps less.
-    click(&mut visual, "chat-expiry-choice-0");
+    press(&mut visual, "chat-expiry-choice-0");
     assert_eq!(sent(&mut commands), (Vec::new(), vec![wish(30, 90, "")]));
 }
 
@@ -305,7 +313,7 @@ fn backing_up_and_importing_send_the_path(cx: &mut TestAppContext) {
 fn a_backup_first_is_saved_with_its_folder(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands) = opened(cx, status(30, 90, ""));
     assert!(!shown(&mut visual, "chat-expiry-path"));
-    click(&mut visual, "chat-expiry-choice-1");
+    press(&mut visual, "chat-expiry-choice-1");
     assert!(shown(&mut visual, "chat-expiry-path"));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -313,7 +321,7 @@ fn a_backup_first_is_saved_with_its_folder(cx: &mut TestAppContext) {
         })
     });
     assert!(asked(&mut commands).is_empty());
-    click(&mut visual, "chat-expiry-save");
+    press(&mut visual, "chat-expiry-save");
     let set = Ask::Set {
         wish: wish(30, 90, "/srv/backups"),
         shown: Due::default(),
@@ -324,7 +332,7 @@ fn a_backup_first_is_saved_with_its_folder(cx: &mut TestAppContext) {
 #[gpui::test]
 fn why_a_change_failed_stays_until_the_next(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands) = opened(cx, status(30, 90, ""));
-    click(&mut visual, "keep-chats-days-4");
+    press(&mut visual, "keep-chats-days-4");
     let more = wish(365, 90, "");
     let set = Ask::Set {
         wish: more.clone(),
@@ -338,7 +346,7 @@ fn why_a_change_failed_stays_until_the_next(cx: &mut TestAppContext) {
     request_state(&workspace, &mut visual, read(), 3, status(30, 90, ""));
     assert!(shown(&mut visual, "saved-chats-error"));
     // The same again shows what would go, so that it can go through.
-    click(&mut visual, "keep-chats-days-4");
+    press(&mut visual, "keep-chats-days-4");
     assert_eq!(sent(&mut commands), (Vec::new(), vec![more]));
     assert!(!shown(&mut visual, "saved-chats-error"));
 }
