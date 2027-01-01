@@ -142,7 +142,8 @@ pub(super) fn summary(status: &Value, broken: Option<&str>, now: i64) -> Value {
     }
     let import = &status["last_import"];
     let stopped = text(import, "problem");
-    if !stopped.is_empty() {
+    let found = count(import, "added") + count(import, "there");
+    if !stopped.is_empty() && found == 0 {
         say("error", format!("The last import failed: {stopped}"));
     } else if !import.is_null() {
         let mut text = format!(
@@ -158,7 +159,11 @@ pub(super) fn summary(status: &Value, broken: Option<&str>, now: i64) -> Value {
             text.push_str(&format!(", {failed} could not be read"));
         }
         text.push('.');
-        say(if failed > 0 { "warning" } else { "success" }, text);
+        if !stopped.is_empty() {
+            text.push_str(&format!(" What went wrong: {stopped}."));
+        }
+        let whole = failed == 0 && stopped.is_empty();
+        say(if whole { "success" } else { "warning" }, text);
     }
     said.into()
 }
@@ -240,6 +245,12 @@ mod tests {
             text,
             "Last import on 10 Jan 2026: 3 chats added, 7 already here, 1 could not be read."
         );
+        let (tone, text) =
+            one(json!({"last_import": {"at": NOW, "added": 3, "failed": 1, "problem": "no name"}}));
+        assert_eq!(tone, "warning");
+        assert!(text.ends_with("1 could not be read. What went wrong: no name."));
+        let failed = json!({"last_import": {"at": NOW, "problem": "it is damaged"}});
+        assert_eq!(one(failed).1, "The last import failed: it is damaged");
         // Said once, though the engine gives it twice.
         let failed = json!({"problem": "No chat was deleted: the disk is full.",
             "last_backup": {"problem": "the disk is full."}});
