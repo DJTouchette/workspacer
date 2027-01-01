@@ -467,9 +467,10 @@ pub(super) fn render_search(f: &mut Frame, area: Rect, app: &App) {
         row.push(Span::styled(more, dim));
         lines.push(Line::from(row));
     }
-    if s.hits.is_empty() {
-        let hint = match (s.query.trim().chars().count(), s.searching()) {
-            (0 | 1, _) => "type to search in every chat, stopped sessions too",
+    let is_blank = s.query.trim().is_empty();
+    if s.hits.is_empty() && (is_blank || words.is_enough()) {
+        let hint = match (is_blank, s.searching()) {
+            (true, _) => "type to search in every chat, stopped sessions too",
             (_, true) => "searching…",
             (_, false) => "nothing found",
         };

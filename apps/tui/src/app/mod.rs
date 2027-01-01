@@ -714,6 +714,9 @@ impl App {
                 // The read is over either way: its slot is free, so the next
                 // delta gap reads again rather than waiting out the timeout.
                 self.resyncing.remove(&session_id);
+                if snapshot["deleted"] == true && self.forget_past(session_id.as_str()) {
+                    return;
+                }
                 // Wider than this session reads now, and no scroll-up read
                 // asked for it since its limits were last reset: asked
                 // before a close or a log rebuild. Adopting it would raise

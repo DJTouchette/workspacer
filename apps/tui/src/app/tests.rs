@@ -1432,12 +1432,20 @@ async fn a_search_shows_only_answers_to_what_is_typed_and_says_what_was_left_out
         search.note.as_deref(),
         Some("Not searched: barn (not connected).")
     );
-    // One letter is not searched for.
+    // One letter is not searched for, and the user is told.
     for _ in 0..4 {
         key(&mut app, KeyCode::Backspace);
     }
     let search = app.search.as_ref().unwrap();
     assert!(search.hits.is_empty() && !search.searching());
+    let told = search.note.clone().unwrap();
+    assert!(told.contains("at least two characters"), "{told}");
+    // One that is a word is.
+    key(&mut app, KeyCode::Backspace);
+    assert_eq!(app.search.as_ref().unwrap().note, None);
+    key(&mut app, KeyCode::Char('搜'));
+    let search = app.search.as_ref().unwrap();
+    assert!(search.searching() && search.note.is_none());
 }
 
 #[tokio::test]

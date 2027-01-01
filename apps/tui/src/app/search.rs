@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use workspacer_kernel::linked::Reach;
-use workspacer_kernel::search_text::{fold, Words};
+use workspacer_kernel::search_text::{fold, Words, TOO_SHORT};
 use workspacer_kernel::HostName;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -17,8 +17,6 @@ use crate::types::Place;
 
 /// Matches asked for: more than fit on a screen.
 const LIMIT: usize = 100;
-/// What the engine and the hub take.
-const MIN_QUERY_CHARS: usize = 2;
 /// Pause in typing before the hub is asked.
 const DEBOUNCE: Duration = Duration::from_millis(200);
 /// Lines of a transcript looked at together for the message of a match.
@@ -180,9 +178,11 @@ impl App {
         search.stop();
         search.note = None;
         let query = search.query.trim().to_owned();
-        if query.chars().count() < MIN_QUERY_CHARS {
+        // Of two that are not enough, such as `#1`, the hub knows a ticket.
+        if query.chars().count() < 2 && !Words::new(&query).is_enough() {
             search.hits.clear();
             search.selected = 0;
+            search.note = (!query.is_empty()).then(|| TOO_SHORT.to_owned());
             return;
         }
         let (cm, tx) = (self.claudemon.clone(), self.tx.clone());
@@ -300,6 +300,22 @@ impl App {
             *held = row;
             self.fold_fleet();
         }
+    }
+
+    /// A session [`App::show_past`] listed was deleted from History since it
+    /// was found: there is nothing to show, and nothing to resume.
+    pub(in crate::app) fn forget_past(&mut self, session_id: &str) -> bool {
+        let Some(at) = self.past.iter().position(|a| a.session_id == session_id) else {
+            return false;
+        };
+        self.past.remove(at);
+        self.landing = None;
+        if self.chat_session_id().as_deref() == Some(session_id) {
+            self.close_chat();
+        }
+        self.fold_fleet();
+        self.set_toast("This session was deleted from History");
+        true
     }
 
     /// A chat was read: show the match opened in it, or read further back. What

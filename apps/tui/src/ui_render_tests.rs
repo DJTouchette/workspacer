@@ -1294,6 +1294,38 @@ async fn a_match_opens_its_chat_at_the_message() {
 /// The same words are said again and again: a match is the one that was chosen,
 /// also among texts that follow each other, and after the chat was left.
 #[tokio::test]
+async fn a_match_in_a_chat_deleted_since_says_so_and_leaves_no_chat_to_resume() {
+    use crate::app::AppMsg;
+    use crossterm::event::KeyCode;
+    let mut app = app_with_agents();
+    app.search = Some(Default::default());
+    for c in "go on".chars() {
+        app.handle_key(KeyCode::Char(c).into());
+    }
+    let hit = serde_json::json!({
+        "session_id": "past", "title": "Animals", "cwd": "/w", "seq": 5, "item": 5,
+        "snippet": "go on",
+    });
+    app.apply_msg(AppMsg::Searched {
+        query: "go on".into(),
+        reply: Box::new(Ok(serde_json::json!({ "results": [hit] }))),
+        last: true,
+    });
+    app.handle_key(KeyCode::Enter.into());
+    assert_eq!(app.chat_session_id().as_deref(), Some("past"));
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "past".into(),
+        snapshot: Box::new(serde_json::json!({
+            "items": [], "item_ids": [], "seq": 0, "first_seq": 0, "deleted": true,
+        })),
+        limit: 400,
+    });
+    assert!(app.chat_session_id().is_none());
+    assert_eq!(app.toast(), Some("This session was deleted from History"));
+    assert!(!joined(&mut app).contains("Animals"));
+}
+
+#[tokio::test]
 async fn a_match_opens_at_its_own_message_and_not_at_another_with_the_same_words() {
     use crate::app::AppMsg;
     use crossterm::event::KeyCode;
