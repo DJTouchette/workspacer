@@ -1242,6 +1242,8 @@ async fn follow(
             (seen, printed) = (Some(from), known);
         }
         let items = tail(&read, count.filter(|_| seen.is_none() && printed == 0));
+        // Entries before those, which the count leaves out.
+        let left_out = tail(&read, None).len() - items.len();
         if args.json {
             // Whole entries only, and the last one may still be growing. The
             // place in the transcript stays until then, so it is read again.
@@ -1253,8 +1255,17 @@ async fn follow(
             if whole == items.len() {
                 seen = read["seq"].as_u64().or(seen);
                 printed = 0;
+            } else if left_out > 0 {
+                // Not read again either.
+                let first = ids(&read).get(left_out).and_then(Value::as_u64);
+                seen = first.map(|id| id - 1);
             }
-            shown = ids(&read).iter().take(printed).cloned().collect();
+            shown = ids(&read)
+                .iter()
+                .skip(left_out)
+                .take(printed)
+                .cloned()
+                .collect();
         } else {
             write!(out, "{}", printer.print(items))?;
             seen = read["seq"].as_u64().or(seen);
