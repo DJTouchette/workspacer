@@ -241,11 +241,23 @@ A file that was cut, rewritten, moved or deleted never takes anything out of the
 new file (`/clear`, a resume with another id) goes on in the same chat: the hooks of a
 terminal say which terminal they are of (see
 [session-lifecycle](../domains/session-lifecycle.md)), never its folder; a stream's
-frames name the conversation they are of. The row's `transcript_path` is the last file and
-`earlier_transcripts` the ones before it: what the chat lacks of those is read first
-(`behind_from`), and never again what it has, as an error has no id to be known by. A resume,
-a fork and a move to another account go on in the last one that says anything
-(`daemon::spawn::claude_transcripts`). A fork nothing was said in has no file, as Claude
+frames name the conversation they are of (those of one that died while no engine listened
+are in its shim's journal: `observe_conversations`).
+
+The transcripts of a Claude session are a set: `transcript_path` is the current one and
+`earlier_transcripts` all of them, the current one included, as an earlier engine moves
+`transcript_path` and keeps no list. Any of them may be missing, grow or come back (a
+`/resume` typed back, an earlier engine that goes on in the first file). `file::Place` keeps
+how far each was read, told apart by its content, and each is read to its end once, in the
+order of their last words (`by_last_words`). What is known of a file by its place is not
+added again, as an error has no id to be known by. The tail of a terminal looks at the others
+whenever their length changed (`Tail::past`). `tail/walk_tests.rs` walks through all of this
+at random. Subagents' files are beside each of them (`claude_subagents::artifacts`), and the
+usage is one fold over all, as `/branch` copies messages with their ids.
+
+A resume, a fork and a move to another account go on in the one with the newest words
+(`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the
+row's current one comes first. A fork nothing was said in has no file, as Claude
 writes it with its first message: its resume forks the source again, where the chat of the
 fork ends (`outside::fork_again_if_unwritten`). What a rewind left behind stays in the transcript as a branch of the `parentUuid`
 tree: `claude_file` leaves it out, and a rewind seen while the chat grows
@@ -284,7 +296,9 @@ empty chat) or `failed`
 (tried again when opened or asked). `reading` has the imports that are going on. An engine
 that finds one there did not end in order; after two in a row without getting any further the
 file is left out, with the reason, until somebody asks again: also when its session is used
-meanwhile, and a subagent's file is told of with its parent. It covers imports only: a file
+meanwhile, and a subagent's file is told of with its parent. A resume in the app tries it once
+more, and when a history cannot be read then, the chat says what is missing before it goes on
+(`bring_up_to_go_on`): later it would come behind the new words. It covers imports only: a file
 that a running session reads is read again. A session that is being deleted is left alone
 (`is_deleting`); a delete that a crash cut off is finished before the first import.
 `GET /chats/import` is the state (`gone_titles`: the first five without a file), `POST` clears the notes and starts. The hub has
@@ -402,6 +416,8 @@ What is not covered:
   (`goes_on_elsewhere`): Codex names the threads that begin or work to every connection.
 - A message that Claude or Codex did not get yet is on no record: one sent with a launch or
   a resume is lost when the engine goes before the agent is up (Codex: has its thread).
+- If `chats.db` is lost, the transcripts of a Claude session are read one after the other:
+  a conversation that was gone back to stands in one piece.
 - Which transcripts a Claude session went through is known only for a `/clear` that an engine
   with `earlier_transcripts` heard. The files themselves do not name the one before them, so
   an older session still has what its row names, and a resume goes on from its own id.

@@ -40,7 +40,7 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use crate::store::chats::child_chat;
-pub use claude_file::{claude_says_anything, ClaudeFile};
+pub use claude_file::{by_last_words, claude_says_anything, ClaudeFile};
 pub use codex_file::{
     codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
     CodexTurns,
@@ -583,13 +583,14 @@ impl ConversationStore {
             .saved_place(session_id)
             .is_some_and(|place| place.file.is_some());
         let current = || {
-            let path = std::path::PathBuf::from(self.idle.path(session_id)?);
+            let paths = self.idle.paths(session_id)?;
+            let path = paths.last()?;
             // A Codex thread can go on in another file.
-            let thread = crate::providers::codex_rollout::thread_in(&path);
+            let thread = crate::providers::codex_rollout::thread_in(path);
             let goes_on = thread.is_none_or(|thread| {
-                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(&path)
+                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(path)
             });
-            Some(goes_on && self.is_up_to(session_id, &path).ok()?)
+            Some(goes_on && self.is_up_to_all(session_id, &paths))
         };
         (!read || current() == Some(true)).then_some(name)
     }
@@ -599,9 +600,10 @@ impl ConversationStore {
         self.idle.len()
     }
 
-    /// The saved chat of `session_id` has all of the file at `path`.
-    pub fn note_read(&self, session_id: &str, path: &std::path::Path) {
-        self.idle.note(session_id, &path.to_string_lossy());
+    /// The saved chat of `session_id` has all of the files at `paths`, the
+    /// one it is in last.
+    pub fn note_read(&self, session_id: &str, paths: &[std::path::PathBuf]) {
+        self.idle.note(session_id, paths);
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources

@@ -48,10 +48,15 @@ pub struct History {
     /// Where the session ran.
     pub cwd: Option<String>,
     pub decisions: Vec<Decision>,
+    /// Another file of the same conversation is read after this one.
+    pub more: bool,
     /// Nobody waits: rest as long as it works.
     pub slowly: bool,
     /// Somebody needs all of it: what cannot be written stays in memory.
     pub hold: bool,
+    /// Its session goes on: what it lacks now would come behind that. One that
+    /// was left out is read once more.
+    pub goes_on: bool,
 }
 
 /// The import of all earlier sessions (`daemon::chat_import`): what it is at,
@@ -238,10 +243,19 @@ impl ConversationStore {
     /// far as its length says (blocking, one small read). An error is a file
     /// that cannot be read.
     pub fn is_up_to(&self, key: &str, path: &Path) -> std::io::Result<bool> {
-        match self.saved_place(key).and_then(|place| place.file) {
-            Some(place) => Ok(place.is_all_of(path)? && self.replayed(key, LATEST).is_empty()),
-            None => std::fs::metadata(path).map(|_| false),
-        }
+        let place = self.saved_place(key).unwrap_or_default();
+        Ok(place.has_all_of(path)? && self.replayed(key, LATEST).is_empty())
+    }
+
+    /// The same of a session's transcripts, the one it is in last. None of the
+    /// others need to be there.
+    pub fn is_up_to_all(&self, key: &str, paths: &[std::path::PathBuf]) -> bool {
+        let (last, others) = match paths {
+            [others @ .., last] => (last, others),
+            [] => return false,
+        };
+        let has = |path: &std::path::PathBuf| self.is_up_to(key, path);
+        others.iter().all(|path| has(path).unwrap_or(true)) && has(last).unwrap_or(false)
     }
 
     /// What an older engine added to the chat `key` as it resumed the session,
@@ -280,8 +294,9 @@ impl ConversationStore {
 
     /// Whether an import of the chat `key` had to stop halfway (blocking).
     pub fn is_part(&self, key: &str) -> bool {
-        let file = self.saved_place(key).and_then(|place| place.file);
-        file.is_some_and(|file| file.part)
+        let place = self.saved_place(key).unwrap_or_default();
+        let is_part = place.files().any(|file| file.part);
+        is_part
     }
 
     /// How much of its files the chat `key` holds.
@@ -319,7 +334,7 @@ impl ConversationStore {
         if self.logs.contains_key(key) && !self.flush_chats(WRITE_WAIT) && !history.hold {
             bail!(self.not_written());
         }
-        let _reading = self.begin_reading(key)?;
+        let _reading = self.begin_reading(key, history.goes_on)?;
         let there = doubles::in_file(&self.replayed(key, usize::MAX), path, reader())?;
         self.drop_replayed(key, |one| there.contains(&one.id))?;
         let step = self.all_imports.step();
@@ -356,21 +371,23 @@ impl ConversationStore {
 
     /// The file of `key` is going to be read, unless that stopped the engine
     /// again and again (out of memory, say).
-    fn begin_reading<'a>(&'a self, key: &'a str) -> Result<BeingRead<'a>> {
+    fn begin_reading<'a>(&'a self, key: &'a str, once_more: bool) -> Result<BeingRead<'a>> {
         let being_read = BeingRead { conv: self, key };
         let Some(saver) = self.saver() else {
             return Ok(being_read);
         };
-        let place = self.saved_place(key).and_then(|place| place.file);
+        let place = self.saved_place(key).unwrap_or_default();
         // The chat grows too where a line stands for a whole other file.
-        let far = place.map_or(0, |file| file.end) + saver.head(key).map_or(0, |head| head.seq);
-        match saver.db.writer().begin_reading(key, far) {
-            Ok(times) if times >= LEFT_OUT_AFTER => {
+        let far = place.files().map(|file| file.end).sum::<u64>()
+            + saver.head(key).map_or(0, |head| head.seq);
+        let most = LEFT_OUT_AFTER + u32::from(once_more);
+        match saver.db.writer().begin_reading(key, far, most) {
+            Ok(false) => {
                 // So that it stays noted.
                 std::mem::forget(being_read);
-                bail!("Workspacer stopped {LEFT_OUT_AFTER} times while it read this; `workspacer import-chats` tries it again");
+                bail!("Workspacer stopped {most} times while it read this; `workspacer import-chats` tries it again");
             }
-            Ok(_) => {}
+            Ok(true) => {}
             Err(err) => {
                 tracing::warn!(session = %owner(key).0, ?err, "that a chat is being imported was not noted");
             }
@@ -452,7 +469,8 @@ impl ConversationStore {
                 break;
             }
             let gains = std::mem::take(&mut gains);
-            self.take_in(key, gains, Some((place, done)), history, fresh);
+            let all = done && !history.more;
+            self.take_in(key, gains, Some((place, all)), history, fresh);
             drop(step);
             if self.lost_any(key) {
                 error = Some("it says more at once than can be held".into());

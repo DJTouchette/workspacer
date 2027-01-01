@@ -110,6 +110,9 @@ pub(super) struct Place {
     /// The last record the chat holds, whichever file it is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tip: Option<u64>,
+    /// The same of other files, which the conversation left since.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) left: Vec<u64>,
     /// The chat's last item then, where records are the ends of turns: what
     /// comes after is of later ones (see [`super::turns`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,6 +127,10 @@ pub(super) struct Place {
     /// The file it was last read from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) file: Option<FilePlace>,
+    /// The others it was read from: a session can have many, go back to one,
+    /// and have more of each (see [`Self::in_file`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) others: Vec<FilePlace>,
 }
 
 impl Place {
@@ -136,6 +143,36 @@ impl Place {
     pub(super) fn all_found(&mut self, last: u64) {
         self.sent = Some(last);
         self.found.clear();
+    }
+
+    pub(super) fn files(&self) -> impl Iterator<Item = &FilePlace> {
+        self.file.iter().chain(&self.others)
+    }
+
+    /// How far the chat holds the file at `path`, whatever that was called
+    /// then. An error is one that cannot be opened.
+    pub(super) fn in_file(&self, path: &Path) -> std::io::Result<Option<&FilePlace>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        let known = self.files().filter(|place| place.is_in(&mut file, len));
+        Ok(known.max_by_key(|place| place.end))
+    }
+
+    /// Whether the file at `path` is as it was when it was last read. An
+    /// error is one that cannot be opened.
+    pub(super) fn has_all_of(&self, path: &Path) -> std::io::Result<bool> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(self
+            .files()
+            .any(|place| place.seen == len && place.is_in(&mut file, len)))
+    }
+
+    /// The driver's agent goes on in another file.
+    pub(super) fn leaves_file(&mut self) {
+        let left = self.tip.take();
+        self.left.retain(|tip| Some(*tip) != left);
+        self.left.extend(left);
     }
 }
 
@@ -189,15 +226,9 @@ impl FilePlace {
 
     /// Whether `file`, `len` bytes long, goes on from here.
     fn is_in(&self, file: &mut std::fs::File, len: u64) -> bool {
-        self.end <= len && before(file, self.end).is_ok_and(|before| before == self.before)
-    }
-
-    /// Whether the file at `path` is as it was when it was last read. An
-    /// error is one that cannot be opened.
-    pub(super) fn is_all_of(&self, path: &Path) -> std::io::Result<bool> {
-        let mut file = std::fs::File::open(path)?;
-        let len = file.metadata()?.len();
-        Ok(len == self.seen && self.is_in(&mut file, len))
+        self.end > 0
+            && self.end <= len
+            && before(file, self.end).is_ok_and(|before| before == self.before)
     }
 }
 
@@ -326,20 +357,27 @@ pub(super) fn rest_of(held: &mut String, whole: &str) -> Option<String> {
 }
 
 impl ConversationStore {
-    /// The [`record_id`]s of what the chat of `session_id` has of the file it
+    /// The [`record_id`]s of what the chat of `session_id` has of the files it
     /// was last read from (blocking).
-    pub fn records_held(&self, session_id: &str, mut reader: Box<dyn FileReader>) -> HashSet<u64> {
+    pub fn records_held(
+        &self,
+        session_id: &str,
+        reader: impl Fn() -> Box<dyn FileReader>,
+    ) -> HashSet<u64> {
         let mut held = HashSet::new();
-        let place = self.saved_place(session_id).and_then(|place| place.file);
-        let Some((path, place)) = self.idle.path(session_id).zip(place) else {
-            return held;
-        };
-        let read = for_each_line(Path::new(&path), 0, place.end, |line, end| {
-            held.extend(reader.look_over(line, end));
-            true
-        });
-        if let Err(err) = read {
-            tracing::warn!(?err, session = %session_id, "what a chat has of its transcript could not be read");
+        let place = self.saved_place(session_id).unwrap_or_default();
+        for path in self.idle.paths(session_id).unwrap_or_default() {
+            let Ok(Some(known)) = place.in_file(&path) else {
+                continue;
+            };
+            let mut reader = reader();
+            let read = for_each_line(&path, 0, known.end, |line, end| {
+                held.extend(reader.look_over(line, end));
+                true
+            });
+            if let Err(err) = read {
+                tracing::warn!(?err, session = %session_id, "what a chat has of its transcript could not be read");
+            }
         }
         held
     }
@@ -407,8 +445,15 @@ pub(super) struct Joining {
     /// [`FilePlace::within`], here and where it began.
     within: Vec<(u64, usize)>,
     began_within: Vec<(u64, usize)>,
-    /// The record the chat's place named.
+    /// The last record of this file that the chat held.
     named: Option<u64>,
+    /// [`Place::tip`], if it is of another file, and those of the others.
+    ends_in: Option<u64>,
+    left: Vec<u64>,
+    /// The chat lacked something of this file.
+    adds: bool,
+    /// [`Place::others`], seen from here.
+    others: Vec<FilePlace>,
     /// Records are the ends of turns ([`FileReader::names_turns`]).
     names_turns: bool,
     /// [`Place::sent`] and [`Place::found`].
@@ -461,10 +506,12 @@ impl Joining {
     ) -> std::io::Result<Self> {
         held.steered
             .retain(|sent| !place.found.contains(&sent.source));
+        let known = place.in_file(path)?;
+        let len = std::fs::metadata(path)?.len();
         let mut file = std::fs::File::open(path)?;
-        let len = file.metadata()?.len();
-        let known = place.file.as_ref();
-        let known = known.filter(|place| place.is_in(&mut file, len));
+        let others = place.files().filter(|other| other.end > 0);
+        let others = others.filter(|other| !other.is_in(&mut file, len));
+        let others = others.cloned().collect();
         let from = known.map_or(0, |place| place.end);
         let within = known.map_or(Vec::new(), |place| place.within.clone());
         for (id, before) in &within {
@@ -472,11 +519,16 @@ impl Joining {
                 *words = words.chars().skip(*before).collect();
             }
         }
-        let mut tip = None;
+        let (mut tip, mut named) = (None, None);
+        let (mut ends_in, mut left) = (place.tip, place.left.clone());
         for_each_line(path, 0, len, |line, end| {
-            let id = reader.look_over(line, end);
-            if id.is_some() && id == place.tip {
-                tip = Some(end);
+            if let Some(id) = reader.look_over(line, end) {
+                let before = left.len();
+                left.retain(|tip| *tip != id);
+                let ends = ends_in.take_if(|tip| *tip == id).is_some();
+                if ends || left.len() < before {
+                    (tip, named) = (Some(end), Some(id));
+                }
             }
             true
         })?;
@@ -499,7 +551,11 @@ impl Joining {
             end: from,
             within: within.clone(),
             began_within: within,
-            named: place.tip,
+            named,
+            ends_in,
+            left,
+            others,
+            adds: false,
             names_turns,
             sent: place.sent,
             found: place.found.clone(),
@@ -524,10 +580,12 @@ impl Joining {
         if end <= self.from {
             let back = self.back.contains(&end).then_some(record.items);
             let items = back.into_iter().flatten();
+            let items: Vec<_> = items
+                .filter_map(|item| self.lacking(item, false, record.unnamed))
+                .collect();
+            self.adds |= !items.is_empty();
             return Gain {
-                items: items
-                    .filter_map(|item| self.lacking(item, false, record.unnamed))
-                    .collect(),
+                items,
                 ..Gain::default()
             };
         }
@@ -554,6 +612,7 @@ impl Joining {
         if heard || had && record.id.is_some() {
             took_back.clear();
         }
+        self.adds |= !took_back.is_empty();
         Gain {
             items,
             took_back,
@@ -616,6 +675,7 @@ impl Joining {
             }
             items.extend(new);
         }
+        self.adds |= !items.is_empty();
         (items, had > 0)
     }
 
@@ -674,12 +734,23 @@ impl Joining {
             None if self.again.is_none() => rest.map_or(&self.within, |rest| &rest.within).clone(),
             _ => self.began_within.clone(),
         };
+        // Of two files, the chat ends in the one that said something last.
+        let (mut tip, mut left) = (last.or(self.named), self.left.clone());
+        if let Some(ends_in) = self.ends_in {
+            let other = match tip {
+                Some(_) if self.adds => Some(ends_in),
+                here => tip.replace(ends_in).and(here),
+            };
+            left.extend(other);
+        }
         Ok(Place {
-            tip: last.or(self.named),
+            tip,
+            left,
             at: None,
             sent: self.sent,
             found: self.found.clone(),
             file: Some(file),
+            others: self.others.clone(),
         })
     }
 

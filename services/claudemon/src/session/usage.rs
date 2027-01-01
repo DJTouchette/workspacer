@@ -78,24 +78,6 @@ pub struct Usage {
     pub last_request: Option<super::prompt_cache::RequestObservation>,
 }
 
-impl Usage {
-    fn spent_before(&mut self, earlier: &Usage) {
-        let priced = |usage: &Usage| usage.priced_cost_usd.unwrap_or(usage.cost_usd);
-        let priced = priced(self) + priced(earlier);
-        self.cost_usd += earlier.cost_usd;
-        if let Some(tokens) = earlier.unpriced_tokens {
-            *self.unpriced_tokens.get_or_insert_default() += tokens;
-        }
-        self.priced_cost_usd = self.unpriced_tokens.map(|_| priced);
-        if let Some(earlier) = &earlier.cache {
-            let cache = self.cache.get_or_insert_default();
-            cache.fresh += earlier.fresh;
-            cache.write += earlier.write;
-            cache.read += earlier.read;
-        }
-    }
-}
-
 struct Rates {
     /// USD per million input tokens. Cache writes bill at a multiple of this
     /// (see `CACHE_WRITE_5M_MULTIPLIER` / `CACHE_WRITE_1H_MULTIPLIER`);
@@ -215,15 +197,11 @@ pub fn usage_for_session_within(
 }
 
 /// The usage in `state`'s transcript, with what was spent in those before it.
-fn fold_session(state: &super::state::SessionState, mut budget: Option<&mut u64>) -> Option<Usage> {
-    let mut usage = match state.transcript_path.as_deref() {
-        Some(path) => fold_path(path, budget.as_deref_mut())?,
-        None => Usage::default(),
-    };
-    for path in &state.earlier_transcripts {
-        usage.spent_before(&fold_path(path, budget.as_deref_mut())?);
+fn fold_session(state: &super::state::SessionState, budget: Option<&mut u64>) -> Option<Usage> {
+    match state.transcript_path.as_deref() {
+        Some(path) => fold_path(path, &state.earlier_transcripts, budget),
+        None => Some(Usage::default()),
     }
-    Some(usage)
 }
 
 /// `u`, folded from `state`'s transcript, with what only the session knows.
@@ -792,7 +770,7 @@ impl Fold {
     fn advance(&mut self, inputs: &[FileStamp]) {
         self.usage.peak_context = self.peak_context;
         self.usage.last_request = self.last_request.take();
-        for (ix, (path, len, mtime)) in inputs.iter().enumerate() {
+        for (path, len, mtime) in inputs {
             let cursor = match self.files.iter().position(|f| f.path == *path) {
                 Some(at) => at,
                 None => {
@@ -831,7 +809,7 @@ impl Fold {
                         &mut self.billed,
                         &mut self.seen,
                         &mut self.peak_context,
-                        ix > 0,
+                        *path != self.key,
                     );
                     let end = offset + complete as u64;
                     let from = (complete as u64).saturating_sub(TAIL_BYTES) as usize;
@@ -1102,13 +1080,15 @@ fn usage_inputs(path: &str) -> Vec<FileStamp> {
 /// are applied to the folded tokens on each read.
 pub fn usage_for_path(transcript_path: Option<&str>) -> Usage {
     transcript_path
-        .and_then(|path| fold_path(path, None))
+        .and_then(|path| fold_path(path, &[], None))
         .unwrap_or_default()
 }
 
-/// The fold behind [`usage_for_path`]. `None` only with a `budget`: see
+/// The fold behind [`usage_for_path`], with what was spent in the `earlier`
+/// transcripts of the same session: one fold, as a `/branch` copies messages
+/// into the next one. `None` only with a `budget`: see
 /// [`usage_for_session_within`].
-fn fold_path(path: &str, budget: Option<&mut u64>) -> Option<Usage> {
+fn fold_path(path: &str, earlier: &[String], budget: Option<&mut u64>) -> Option<Usage> {
     // A confinement refusal is otherwise invisible here: the session just
     // reports zero cost and zero tokens forever. Name the path, so someone
     // staring at a session that bills nothing has a thread to pull.
@@ -1135,7 +1115,12 @@ fn fold_path(path: &str, budget: Option<&mut u64>) -> Option<Usage> {
     };
     // Stamped under the lock: whoever held it may have folded lines an
     // earlier look would not have seen yet.
-    let inputs = usage_inputs(path);
+    let mut inputs = usage_inputs(path);
+    for path in earlier {
+        if super::transcript::path_is_allowed(std::path::Path::new(path)) {
+            inputs.extend(usage_inputs(path));
+        }
+    }
     if inputs.is_empty() {
         return Some(Usage::default());
     }
@@ -2469,7 +2454,7 @@ mod tests {
         std::fs::write(&saved, on_disk.to_string()).unwrap();
         forget(&path);
         let mut budget = 0;
-        let repriced = fold_path(p, Some(&mut budget)).expect("nothing to read");
+        let repriced = fold_path(p, &[], Some(&mut budget)).expect("nothing to read");
         assert!(first.cost_usd > 0.0);
         assert_ne!(repriced.cost_usd, first.cost_usd);
         let _ = std::fs::remove_file(&saved);
@@ -2502,7 +2487,7 @@ mod tests {
         let slot = Arc::new(Mutex::new(None));
         USAGE_CACHE.lock().unwrap().insert(p.clone(), slot.clone());
         let mut folding = slot.lock().unwrap();
-        assert!(fold_path(&p, Some(&mut u64::MAX.clone())).is_none());
+        assert!(fold_path(&p, &[], Some(&mut u64::MAX.clone())).is_none());
         let second = std::thread::spawn({
             let p = p.clone();
             move || usage_for_path(Some(&p))

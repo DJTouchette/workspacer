@@ -384,7 +384,7 @@ async fn a_subagents_file_that_is_left_out_is_told_of() {
     let key = crate::session::conversation::child_chat("parent", "a1");
     for _ in 0..2 {
         let mut writer = home.state.conv.hold_writer();
-        writer.begin_reading(&key, 0).unwrap();
+        writer.begin_reading(&key, 0, 2).unwrap();
     }
     crate::daemon::chat_import::spawn(
         home.state.store.clone(),
