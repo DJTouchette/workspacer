@@ -1290,3 +1290,69 @@ async fn a_match_opens_its_chat_at_the_message() {
     app.chat_follow = true;
     assert!(!joined(&mut app).contains("into the Café to wait"));
 }
+
+/// The same words are said again and again: a match is the one that was chosen,
+/// also among texts that follow each other, and after the chat was left.
+#[tokio::test]
+async fn a_match_opens_at_its_own_message_and_not_at_another_with_the_same_words() {
+    use crate::app::AppMsg;
+    use crossterm::event::KeyCode;
+    let mut app = app_with_agents();
+    let item = |seq: u64| {
+        let said = |text: String| match seq % 4 {
+            1 => serde_json::json!({"kind": "user_message", "text": text}),
+            _ => {
+                serde_json::json!({"kind": "assistant_text", "message_id": seq.to_string(), "text": text})
+            }
+        };
+        match seq {
+            _ if seq.is_multiple_of(10) => said(format!("yes **go on** {seq}x")),
+            _ => said(format!("between {seq}x\n\n")),
+        }
+    };
+    let page = |from: u64, limit| AppMsg::Transcript {
+        session_id: "past".into(),
+        snapshot: Box::new(serde_json::json!({
+            "items": (from..=900).map(item).collect::<Vec<_>>(),
+            "item_ids": (from..=900).collect::<Vec<_>>(),
+            "seq": 900, "epoch": 1, "first_seq": 1, "window_first_seq": from,
+        })),
+        limit,
+    };
+    for seq in [60u64, 300, 70, 890, 900, 80] {
+        app.search = Some(Default::default());
+        for c in "go on".chars() {
+            app.handle_key(KeyCode::Char(c).into());
+        }
+        let hit = serde_json::json!({
+            "session_id": "past", "title": "Animals", "cwd": "/w", "seq": seq, "item": seq,
+            "snippet": "yes **go on**",
+        });
+        app.apply_msg(AppMsg::Searched {
+            query: "go on".into(),
+            reply: Box::new(Ok(serde_json::json!({ "results": [hit] }))),
+            last: true,
+        });
+        app.handle_key(KeyCode::Enter.into());
+        joined(&mut app);
+        // The chat was closed: it is read from its end again.
+        app.apply_msg(page(501, 400));
+        joined(&mut app);
+        if seq < 501 {
+            let limit = 901 - seq as usize;
+            assert_eq!(app.older_loading, Some(("past".to_string(), limit)));
+            app.apply_msg(page(seq, limit));
+        }
+        let shown = joined(&mut app);
+        assert!(
+            shown.contains(&format!("yes go on {seq}x")),
+            "{seq}: {shown}"
+        );
+        assert!(!app.chat_follow);
+        // Near the top, where there is enough below it.
+        let above = format!("between {}x", seq - 3);
+        assert!(seq > 880 || !shown.contains(&above), "{seq}: {shown}");
+        app.handle_key(KeyCode::Esc.into());
+        assert!(app.chat_session_id().is_none(), "left");
+    }
+}

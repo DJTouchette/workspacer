@@ -762,7 +762,7 @@ impl App {
                 if current {
                     if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
                         self.retire_echo();
-                        self.seek_landing(session_id.as_str());
+                        self.seek_landing(session_id.as_str(), &snapshot);
                     }
                     return;
                 }
@@ -778,7 +778,7 @@ impl App {
                 if open {
                     self.retire_echo();
                     self.invalidate_transcript_cache();
-                    self.seek_landing(session_id.as_str());
+                    self.seek_landing(session_id.as_str(), &snapshot);
                 }
             }
             AppMsg::TranscriptFailed {

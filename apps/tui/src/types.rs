@@ -897,6 +897,16 @@ pub enum Part {
     },
 }
 
+/// A message in the turns: a part, and the bytes of its text that are the
+/// message. Texts that follow each other are one part, and the newest may not
+/// be one yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub turn: usize,
+    pub part: usize,
+    pub text: std::ops::Range<usize>,
+}
+
 /// One step of the agent's plan (Claude's `TodoWrite`, Codex's `update_plan`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanStep {
@@ -1175,6 +1185,27 @@ impl ConvFold {
             (seq_of("window_first_seq"), seq_of("first_seq")),
             (Some(window), Some(first)) if window > first
         );
+    }
+
+    /// Where the item `id` of `snapshot` is in the turns folded from it.
+    pub fn place_in(&self, snapshot: &Value, id: u64) -> Option<Place> {
+        let ids = snapshot["item_ids"].as_array()?;
+        let at = ids.iter().position(|held| held.as_u64() == Some(id))?;
+        let items = snapshot["items"].as_array()?.get(..=at)?;
+        let mut until = Self::new(self.stream);
+        until.apply_items(items);
+        until.flush_text();
+        let turn = until.turns.len().checked_sub(1)?;
+        let part = until.turns[turn].parts.len().checked_sub(1)?;
+        let Part::Text(text) = &until.turns[turn].parts[part] else {
+            return None;
+        };
+        let said = items[at]["text"].as_str().unwrap_or(text).trim();
+        Some(Place {
+            turn,
+            part,
+            text: text.len().saturating_sub(said.len())..text.len(),
+        })
     }
 
     /// Apply one `conversation.delta` frame.

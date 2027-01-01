@@ -1958,6 +1958,7 @@ async fn a_transcript_refold_invalidates_the_memoized_render() {
         session_id: app.chat_session_id(),
         commits: app.commits(),
         lines: Vec::new(),
+        texts: Vec::new(),
     });
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),

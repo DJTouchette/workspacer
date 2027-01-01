@@ -13,6 +13,7 @@ use workspacer_kernel::HostName;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::*;
+use crate::types::Place;
 
 /// Matches asked for: more than fit on a screen.
 const LIMIT: usize = 100;
@@ -42,8 +43,10 @@ pub struct SearchHit {
     /// The session's name, or its folder.
     pub name: String,
     pub snippet: String,
-    /// Its place in the chat (a conversation item's `seq`).
+    /// Its place in the chat (a conversation item's `seq`), and that item, as
+    /// a read names it. An older machine names none.
     pub seq: u64,
+    pub item: Option<u64>,
     /// Its chat has more matches than are listed.
     pub more: bool,
     cwd: String,
@@ -90,6 +93,8 @@ pub struct Landing {
     query: Words,
     /// The chat holds the message: the next draw goes there.
     pub ready: bool,
+    /// Where, if the read named it.
+    pub place: Option<Place>,
 }
 
 impl Landing {
@@ -135,6 +140,7 @@ fn hits_of(reply: &Value) -> Vec<SearchHit> {
             name,
             snippet: text(&row["snippet"]),
             seq: row["seq"].as_u64().unwrap_or(0),
+            item: row["item"].as_u64(),
             more: row["more"] == true,
             cwd,
         })
@@ -253,9 +259,9 @@ impl App {
             hit,
             query,
             ready: false,
+            place: None,
         });
         self.open_session_transcript(id.clone());
-        self.seek_landing(&id);
         // What else is known of it, such as who can resume it.
         if subagent(&id).is_none() && self.past.iter().any(|a| a.session_id == id) {
             let (cm, tx) = (self.claudemon.clone(), self.tx.clone());
@@ -296,21 +302,27 @@ impl App {
         }
     }
 
-    /// A chat was read: show the match opened in it, or read further back.
-    pub(in crate::app) fn seek_landing(&mut self, session_id: &str) {
+    /// A chat was read: show the match opened in it, or read further back. What
+    /// was held before that read may go with it.
+    pub(in crate::app) fn seek_landing(&mut self, session_id: &str, snapshot: &Value) {
         let Some(landing) = self.landing.as_ref() else {
             return;
         };
         if landing.hit.session_id != session_id {
             return;
         }
-        let Some((first, last)) = self.folds.get(session_id).and_then(|fold| fold.window()) else {
+        let Some(fold) = self.folds.get(session_id) else {
+            return;
+        };
+        let Some((first, last)) = fold.window() else {
             return;
         };
         let seq = landing.hit.seq;
         if seq == 0 || first <= seq || !self.chat_has_older() {
+            let item = landing.hit.item;
+            let place = item.and_then(|item| fold.place_in(snapshot, item));
             if let Some(landing) = self.landing.as_mut() {
-                landing.ready = true;
+                (landing.ready, landing.place) = (true, place);
             }
         } else if !self.read_back_to(session_id, last.saturating_sub(seq) as usize + 1) {
             self.landing = None;
