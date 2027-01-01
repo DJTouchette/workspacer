@@ -219,6 +219,52 @@ async fn one_that_could_not_be_read_is_told_with_the_reason_and_tried_again_by_h
 }
 
 #[tokio::test]
+async fn one_with_nothing_to_read_does_not_wait_for_ever() {
+    let home = Home::new();
+    let silent = home.transcript("-work", "silent", "");
+    std::fs::write(&silent, "{\"type\":\"system\",\"subtype\":\"x\"}\n").unwrap();
+    home.session("silent", Some(&silent), 1);
+    // Codex compressed this one, and the file is broken.
+    let _codex = crate::providers::codex_rollout::HomeInUse::new(&home.dir.0);
+    let packed = home.dir.0.join("sessions/2026/12/31");
+    std::fs::create_dir_all(&packed).unwrap();
+    let name = "rollout-2026-12-31T10-00-00-01a2cc97-58bf-7bd1-854f-653d2e1a9299.jsonl";
+    std::fs::write(packed.join(format!("{name}.zst")), "no such thing").unwrap();
+    let mut row = SessionState::new("packed".into(), Some("/work".into()));
+    row.provider = Provider::Codex;
+    row.mode = SessionMode::Stopped;
+    row.user_prompts = 1;
+    row.transcript_path = Some(packed.join(name).to_string_lossy().into_owned());
+    home.record(&row);
+    // What an engine that was killed had unpacked.
+    let unpacked = home.state.db.transcript_copies_dir().join("unpacked");
+    std::fs::create_dir_all(&unpacked).unwrap();
+
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    assert!(!unpacked.exists());
+    for _ in 0..2 {
+        let status = home.import().await;
+        assert_eq!(counts(&status), [0, 0, 0, 2], "{status}");
+        let why = |id: &str| {
+            let mut failed = status["failed"].as_array().unwrap().iter();
+            let one = failed.find(|one| one["session_id"] == id).unwrap();
+            one["why"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            why("silent"),
+            "its transcript has nothing of a conversation"
+        );
+        assert!(why("packed").starts_with("its compressed file: "));
+    }
+    // Still an empty chat, no error, for who opens it.
+    assert!(home.said("silent").await.is_empty());
+}
+
+#[tokio::test]
 async fn one_that_is_opened_does_not_wait_for_the_others() {
     let home = Home::new();
     let transcript = home.transcript("-work", "now", "now");

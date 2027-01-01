@@ -239,7 +239,9 @@ seen, including hidden (archived) ones, which are labelled as such.
   fails, nothing is deleted), notes the delete in `session-deletes.json`, and
   asks claudemon: `POST /sessions/{id}/forget`, 409 for a live session, and
   then nothing is touched. claudemon removes the row, events, transcript copy,
-  saved chat and its handoff briefs. Then the hub clears what it keeps: the sidebar,
+  saved chat and its handoff briefs. The agent's own file (Claude's transcript,
+  Codex's rollout) stays where that program keeps it, and the apps say so where the
+  delete is confirmed. Then the hub clears what it keeps: the sidebar,
   archive, triage and reading marks, queued and sent messages, attached tickets
   and links, the handoff briefs written here (one an agent wrote for an older
   version does not say whose it is, and stays), and the records of finished

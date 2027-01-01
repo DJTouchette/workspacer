@@ -1252,7 +1252,7 @@ const MAX_RESULT = 4000;
 export function convOf(id) {
   let st = conv.get(id);
   if (!st) {
-    st = { seq: 0, turns: [], tools: new Map(), at: 0, loaded: false, inflight: false, timer: null, error: '',
+    st = { seq: 0, space: null, turns: [], tools: new Map(), at: 0, loaded: false, inflight: false, timer: null, error: '',
       items: [], windowFirst: 0, cursor: true, older: false, fetchingOlder: false, prefetched: false,
       limit: CONV_FIRST, hasOlder: false, loadingOlder: false, reload: false };
     conv.set(id, st);
@@ -1362,7 +1362,7 @@ export function refreshConversation(id) {
   if (!st.inflight) fetchConv(id);
 }
 function resetConv(st) {
-  st.seq = 0; st.turns = []; st.tools = new Map(); st.items = []; st.windowFirst = 0; st.plan = null;
+  st.seq = 0; st.space = null; st.turns = []; st.tools = new Map(); st.items = []; st.windowFirst = 0; st.plan = null;
   st.limit = CONV_FIRST; st.hasOlder = false; st.older = false; st.prefetched = false;
 }
 /** Fold every held item from scratch (a page landed in front, or the window
@@ -1405,11 +1405,15 @@ async function fetchConv(id) {
     const items = r && Array.isArray(r.items) ? r.items : [];
     const windowFirst = r && typeof r.window_first_seq === 'number' ? r.window_first_seq : 0;
     const first = Math.max(1, r && typeof r.first_seq === 'number' ? r.first_seq : 1);
-    if (seq < st.seq) {
+    // The sequence space `seq` counts in; an older engine names none.
+    const space = r && typeof r.epoch === 'number' ? r.epoch : r && typeof r.idle_epoch === 'number' ? r.idle_epoch : null;
+    const moved = !full && space !== null && st.space !== null && space !== st.space;
+    if (seq < st.seq || moved) {
       // The daemon rebuilt its log: nothing held describes it. Start over.
       resetConv(st); st.inflight = false;
       return fetchConv(id);
     }
+    if (full || space !== null) st.space = space;
     if (older && !(r && r.before === before)) {
       // No echo: this daemon ignored the cursor and sent its newest page.
       // Page this chat the old way, by re-reading a larger window.

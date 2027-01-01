@@ -89,17 +89,19 @@ pub(super) fn in_file(
         let said = words(&said);
         let is_whole = !said.is_empty() && messages.contains(&record_id(&said));
         for one in message {
-            let named = source_of(&one.item).is_some_and(|id| ids.contains(&record_id(&id)));
+            let named = || source_of(&one.item).is_some_and(|id| ids.contains(&record_id(&id)));
             let part = text_of(&one.item)
                 .map(words)
                 .filter(|part| !part.is_empty());
-            let is_part = part.is_some_and(|part| {
-                let begins = same(one, one) && all.contains(&format!(" {part}"));
-                begins
-                    || messages.contains(&record_id(&part))
-                    || part.len() >= PROOF && all.contains(&part)
-            });
-            if named || is_whole || is_part {
+            // To look through all of it is left for last.
+            let is_part = || {
+                part.is_some_and(|part| {
+                    messages.contains(&record_id(&part))
+                        || same(one, one) && all.contains(&format!(" {part}"))
+                        || part.len() >= PROOF && all.contains(&part)
+                })
+            };
+            if is_whole || named() || is_part() {
                 there.insert(one.id);
             }
         }

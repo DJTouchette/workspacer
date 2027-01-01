@@ -44,6 +44,12 @@ const SEARCHED_NOW: usize = 300;
 const LOOKED_LATELY: Duration = Duration::from_secs(5);
 /// ...and it goes on without them after this long.
 const SEARCH_WAIT: Duration = Duration::from_millis(500);
+/// How long a reader waits for what a terminal session wrote, one that runs or
+/// one that ended: all of a long transcript may be new.
+const NEW_ROWS: Duration = Duration::from_secs(2);
+const LAST_ROWS: Duration = Duration::from_secs(5);
+/// Why a session whose file was read has no chat.
+const EMPTY: &str = "its transcript has nothing of a conversation";
 
 /// A session's files, as far as they are still there.
 struct Files {
@@ -53,7 +59,9 @@ struct Files {
     main: Option<PathBuf>,
     /// Something was said in it.
     used: bool,
-    _unpacks: Option<Unpacking>,
+    unpacks: Option<Unpacking>,
+    /// Why there is no `main`, if there is one that cannot be unpacked.
+    problem: Option<String>,
 }
 
 /// Bring the chat of `id` up to its provider's file, with those of its
@@ -87,7 +95,21 @@ async fn bring_up_or_hold(
     state: Option<SessionState>,
     hold: bool,
 ) -> Result<(), String> {
-    if conv.is_driven(id) || conv.is_deleting(id) {
+    if conv.is_deleting(id) {
+        return Ok(());
+    }
+    // A terminal's chat is read from its transcript a moment after that is
+    // written. While the agent is at work there is always more to come.
+    let mode = state.as_ref().map(|state| state.mode);
+    let wait = match mode {
+        Some(SessionMode::Responding) => Duration::ZERO,
+        Some(SessionMode::Stopped) => LAST_ROWS,
+        _ => NEW_ROWS,
+    };
+    if conv.is_driven(id) && !wait.is_zero() {
+        conv.until_read(id, wait).await;
+    }
+    if conv.is_driven(id) {
         return Ok(());
     }
     // Nothing more to look up for the usual one: a file that did not grow.
@@ -111,10 +133,15 @@ async fn bring_up_or_hold(
     let row = history_row(db, id).await;
     // A look through every project folder is for the one chance to get it.
     let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
-    let Some(files) = files_of(state, row, everywhere, unpack_into(conv, db, id)).await else {
+    let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
         return Ok(());
     };
-    import(conv, db, id, files, (false, hold)).await
+    import(conv, db, id, files, (false, hold)).await?;
+    // Who reads it along may have opened it meanwhile.
+    if conv.is_driven(id) && !wait.is_zero() {
+        conv.until_read(id, wait).await;
+    }
+    Ok(())
 }
 
 async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
@@ -129,11 +156,16 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
 /// that has it all lost nothing when they were compressed.
 fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
     let is_whole = conv.has_saved(id) && !conv.is_part(id);
-    (!is_whole).then(|| db.transcript_copies_dir().join("unpacked"))
+    (!is_whole).then(|| unpacked_dir(db))
+}
+
+fn unpacked_dir(db: &Db) -> PathBuf {
+    db.transcript_copies_dir().join("unpacked")
 }
 
 /// `None` for a session whose chat is not read from a file.
 async fn files_of(
+    id: &str,
     state: Option<SessionState>,
     row: Option<HistoryRow>,
     everywhere: bool,
@@ -160,6 +192,7 @@ async fn files_of(
         row.as_ref()
             .and_then(|row| Some(row.copy.as_ref()?.original.clone())),
     ];
+    let was_at = recorded.iter().flatten().next().map(PathBuf::from);
     let mut main = None;
     for path in recorded.into_iter().flatten() {
         probe.transcript_path = Some(path);
@@ -175,7 +208,10 @@ async fn files_of(
         probe.transcript_path = None;
         main = adapter.find_transcript(&probe, everywhere).await;
     }
+    let mut problem = None;
     if main.is_none() {
+        let unpacks = unpacks.as_ref();
+        problem = unpacks.and_then(|unpacks| unpacks.problem(id, was_at.as_deref()));
         let copy = row.and_then(|row| Some(PathBuf::from(row.copy?.copy)));
         main = match copy {
             Some(copy) if is_file(&copy).await => Some(copy),
@@ -188,7 +224,8 @@ async fn files_of(
         provider: probe.provider,
         main,
         used,
-        _unpacks: unpacks,
+        unpacks,
+        problem,
     })
 }
 
@@ -218,6 +255,10 @@ async fn import(
     (slowly, hold): (bool, bool),
 ) -> Result<(), String> {
     let Some(main) = files.main else {
+        if let Some(why) = files.problem {
+            note(conv, id, Some(ImportNote::Failed(why.clone()))).await;
+            return Err(why);
+        }
         if (!conv.has_saved(id) || conv.is_part(id)) && files.used {
             note(conv, id, Some(ImportNote::Gone)).await;
         }
@@ -226,6 +267,7 @@ async fn import(
     let children = files.adapter.child_chat_files(&main).await;
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
+    let (used, _unpacks) = (files.used, files.unpacks);
     let result = tokio::task::spawn_blocking(move || {
         let history = History {
             preambles: db.launch_preambles(&key),
@@ -247,7 +289,8 @@ async fn import(
     match result {
         Ok(Imported::Not) => Ok(()),
         Ok(Imported::Whole) => {
-            note(conv, id, None).await;
+            let is_empty = used && !conv.has_saved(id) && !conv.has_conversation(id);
+            note(conv, id, is_empty.then_some(ImportNote::Empty)).await;
             Ok(())
         }
         Err(why) => {
@@ -349,6 +392,8 @@ pub(crate) async fn bring_up_child(
 
 /// Import all of History now, and again from time to time.
 pub(crate) fn spawn(store: SessionStore, conv: ConversationStore, db: Db) {
+    // An engine that was killed left what it had unpacked.
+    let _ = std::fs::remove_dir_all(unpacked_dir(&db));
     tokio::spawn(async move {
         let _ = tokio::time::timeout(START_AFTER, conv.import_asked()).await;
         loop {
@@ -394,8 +439,14 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             }
             let note = conv.import_note(&id);
             let everywhere = !conv.has_saved(&id) && note.is_none();
-            if let Some(files) =
-                files_of(state, Some(row), everywhere, unpack_into(conv, db, &id)).await
+            if let Some(files) = files_of(
+                &id,
+                state,
+                Some(row),
+                everywhere,
+                unpack_into(conv, db, &id),
+            )
+            .await
             {
                 looked_at += 1;
                 let _ = import(conv, db, &id, files, (true, false)).await;
@@ -467,7 +518,8 @@ async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db
             bring_up_children(conv, &state, false).await;
         }
         let adapter = session_adapter(&state);
-        if adapter.chat_file(false).is_none() {
+        // Of one somebody runs, what is said is read along.
+        if adapter.chat_file(false).is_none() || conv.is_driven(&row.id) {
             continue;
         }
         // Nothing was said in some when the import of all read them.
@@ -512,7 +564,10 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                 if adapter.chat_file(false).is_none() {
                     continue;
                 }
-                let note = conv.import_note(&row.id);
+                let mut note = conv.import_note(&row.id);
+                if note == Some(ImportNote::Empty) && !conv.has_saved(&row.id) {
+                    note = Some(ImportNote::Failed(EMPTY.to_owned()));
+                }
                 let has_words =
                     row.user_prompts > 0 || row.tool_calls > 0 || row.first_prompt.is_some();
                 let title = row.title.or(row.first_prompt).unwrap_or(row.name);
@@ -525,14 +580,14 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                     _ if conv.has_saved(&row.id) => saved += 1,
                     Some(ImportNote::Gone) => gone.push(title),
                     // One nothing was said in has no chat to wait for.
-                    None if has_words => {
+                    _ if has_words => {
                         waiting += u64::from(
                             store
                                 .get(&row.id)
                                 .is_none_or(|state| state.mode == SessionMode::Stopped),
                         );
                     }
-                    None => {}
+                    _ => {}
                 }
             }
             before = next;

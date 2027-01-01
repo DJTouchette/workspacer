@@ -84,7 +84,7 @@ pub(super) struct Saved {
     /// The session ended: the log goes once it is written.
     pub(super) ended: bool,
     /// Items were let go of unsaved, which was logged once.
-    lost: bool,
+    pub(super) lost: bool,
     /// A record of the source is being taken in: the log is not written until
     /// it is complete, so a record and its place in the source go together.
     pub(super) mid_record: bool,
@@ -925,11 +925,30 @@ impl ConversationStore {
         self.saver().is_none_or(|saver| saver.flush(timeout, true))
     }
 
+    /// Whether the log of `key` can take in more of a file without losing what
+    /// is not written yet. One that is never written has no such limit.
+    pub(crate) fn has_room(&self, key: &str) -> bool {
+        self.logs.get(key).is_none_or(|log| {
+            let saved = log.saved.as_ref();
+            let Some(saved) = saved.filter(|saved| saved.given_up.is_none()) else {
+                return true;
+            };
+            let written = log.item_seqs.partition_point(|seq| *seq <= saved.seq);
+            log.item_seqs.len() - written < MAX_UNSAVED_ITEMS / 2
+        })
+    }
+
+    pub(super) fn lost_any(&self, key: &str) -> bool {
+        let log = self.logs.get(key);
+        log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.lost))
+    }
+
     /// The engine is stopping: write what is left and save nothing more
     /// (blocking). `agents_stay`: agents keep running for the next engine,
     /// which reads a record that was only half taken in again.
     pub fn close_chats(&self, agents_stay: bool, timeout: Duration) {
         let Some(saver) = self.saver() else { return };
+        self.imports_stop();
         if !agents_stay {
             for mut log in self.logs.iter_mut() {
                 if let Some(saved) = &mut log.saved {

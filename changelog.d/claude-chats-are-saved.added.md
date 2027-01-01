@@ -10,3 +10,5 @@
   and `workspacer import-chats` say how many are done, how many had nothing left
   to read and which could not be read, and try those again. Conversations you
   only had outside Workspacer are not touched.
+- Deleting a session from History says that the agent's own copy of the chat,
+  Claude's or Codex's for example, stays where that program keeps it.
