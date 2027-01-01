@@ -176,10 +176,7 @@ async fn files_of(
     let used = state
         .as_ref()
         .is_some_and(|state| state.user_prompts > 0 || state.tool_calls > 0)
-        || row.as_ref().is_some_and(|row| {
-            let told = row.first_prompt.is_some() || row.title.is_some() || row.copy.is_some();
-            told || row.user_prompts > 0 || row.tool_calls > 0
-        });
+        || row.as_ref().is_some_and(HistoryRow::was_used);
     let mut probe = match (state, &row) {
         (Some(state), _) => state,
         (None, Some(row)) => {
@@ -265,7 +262,7 @@ async fn import(
     let children = files.adapter.child_chat_files(&main).await;
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
-    let (used, _unpacks) = (files.used, files.unpacks);
+    let _unpacks = files.unpacks;
     let result = tokio::task::spawn_blocking(move || {
         let history = History {
             preambles: db.launch_preambles(&key),
@@ -287,7 +284,7 @@ async fn import(
     match result {
         Ok(Imported::Not) => Ok(()),
         Ok(Imported::Whole) => {
-            let is_empty = used && !conv.has_saved(id) && !conv.has_conversation(id);
+            let is_empty = !conv.has_saved(id) && !conv.has_conversation(id);
             note(conv, id, is_empty.then_some(ImportNote::Empty)).await;
             Ok(())
         }
@@ -479,9 +476,10 @@ const NAMED: usize = 5;
 
 /// How the import stands, over the sessions of History that have a file.
 pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &Db) -> Value {
+    let owner = conv;
     let (store, conv, db) = (store.clone(), conv.clone(), db.clone());
     let counted = tokio::task::spawn_blocking(move || {
-        let (mut saved, mut waiting) = (0, 0);
+        let (mut saved, mut waiting, mut unknown) = (0, 0, Vec::new());
         let (mut gone, mut failed) = (Vec::new(), Vec::new());
         let mut before = None;
         loop {
@@ -494,30 +492,27 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                 if adapter.chat_file(false).is_none() {
                     continue;
                 }
-                let mut note = conv.import_note(&row.id);
-                if note == Some(ImportNote::Empty) && !conv.has_saved(&row.id) {
-                    note = Some(ImportNote::Failed(EMPTY.to_owned()));
-                }
-                let has_words =
-                    row.user_prompts > 0 || row.tool_calls > 0 || row.first_prompt.is_some();
-                let title = row.title.or(row.first_prompt).unwrap_or(row.name);
+                let note = conv.import_note(&row.id);
+                let is_saved = conv.has_saved(&row.id);
+                let was_used = row.was_used();
+                // Only a file says so of an old session that nobody counted for.
+                let maybe = (!was_used && note.is_none()).then(|| row.clone());
+                let title = row.title.or(row.first_prompt);
+                let title = title.unwrap_or_else(|| day_of(&row.name, row.created_at));
                 match note {
-                    Some(ImportNote::Failed(why)) => failed.push(json!({
-                        "session_id": row.id,
-                        "title": title,
-                        "why": why,
-                    })),
-                    _ if conv.has_saved(&row.id) => saved += 1,
-                    Some(ImportNote::Gone) => gone.push(title),
                     // One nothing was said in has no chat to wait for.
-                    _ if has_words => {
-                        waiting += u64::from(
-                            store
-                                .get(&row.id)
-                                .is_none_or(|state| state.mode == SessionMode::Stopped),
-                        );
+                    Some(ImportNote::Empty) if !was_used && !is_saved => {}
+                    Some(ImportNote::Failed(why)) => failed.push((row.id, title, why)),
+                    _ if is_saved => saved += 1,
+                    Some(ImportNote::Empty) => failed.push((row.id, title, EMPTY.to_owned())),
+                    Some(ImportNote::Gone) => gone.push(title),
+                    _ => {
+                        let state = store.get(&row.id);
+                        if state.is_none_or(|state| state.mode == SessionMode::Stopped) {
+                            waiting += u64::from(was_used);
+                            unknown.extend(maybe);
+                        }
                     }
-                    _ => {}
                 }
             }
             before = next;
@@ -525,20 +520,38 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                 break;
             }
         }
-        anyhow::Ok(json!({
-            "running": conv.importing_all(),
-            "saved": saved,
-            "gone": gone.len(),
-            "gone_titles": &gone[..gone.len().min(NAMED)],
-            "waiting": waiting,
-            "failed": failed,
-            "problem": conv.chats_problem(),
-        }))
+        anyhow::Ok((saved, waiting, unknown, gone, failed))
     });
-    match counted.await {
-        Ok(Ok(status)) => status,
-        Ok(Err(err)) => json!({ "problem": format!("{err:#}") }),
-        Err(err) => json!({ "problem": err.to_string() }),
+    let (saved, mut waiting, unknown, gone, failed) = match counted.await {
+        Ok(Ok(counted)) => counted,
+        Ok(Err(err)) => return json!({ "problem": format!("{err:#}") }),
+        Err(err) => return json!({ "problem": err.to_string() }),
+    };
+    for row in unknown {
+        let id = row.id.clone();
+        let files = files_of(&id, None, Some(row), false, None).await;
+        waiting += u64::from(files.is_some_and(|files| files.main.is_some()));
+    }
+    let failed = failed
+        .into_iter()
+        .map(|(id, title, why)| json!({ "session_id": id, "title": title, "why": why }));
+    json!({
+        "running": owner.importing_all(),
+        "saved": saved,
+        "gone": gone.len(),
+        "gone_titles": &gone[..gone.len().min(NAMED)],
+        "waiting": waiting,
+        "failed": failed.collect::<Vec<_>>(),
+        "problem": owner.chats_problem(),
+    })
+}
+
+/// What a session is called that nothing else tells apart from its project's
+/// others.
+fn day_of(name: &str, unix: i64) -> String {
+    match time::OffsetDateTime::from_unix_timestamp(unix) {
+        Ok(at) if unix > 0 => format!("{name} of {}", at.date()),
+        _ => name.to_owned(),
     }
 }
 
