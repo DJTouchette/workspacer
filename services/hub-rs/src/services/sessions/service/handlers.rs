@@ -1230,6 +1230,17 @@ impl Sessions {
             return Ok(json!({"ok": true, "queued": true}));
         }
 
+        // So is one to the assistant of the linked machine that started it.
+        if let Some(author) = agent_caller(params.caller_session_id.as_deref()).filter(|_| !peer)
+            && let Some(wakes) = self.wakes.clone()
+            && self.rows.read().unwrap().get(id.as_str()).is_none()
+            && wakes
+                .tell_assistant(author, &id, text.as_deref().unwrap_or(""))
+                .await?
+        {
+            return Ok(json!({"ok": true, "queued": true}));
+        }
+
         // An agent's message names who wrote it, whether the facade stamped
         // its session (`callerSessionId`) or it named one (`fromSessionId`):
         // never read as the user's own words.
@@ -1494,7 +1505,7 @@ impl Sessions {
             return Ok(json!({"ok":true}));
         }
         // Whoever waits for this session is told who ended it.
-        if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP")
+        if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP" | "SIGINT")
             && let Some(wakes) = &self.wakes
         {
             let by_user = !caller.hub_service && !self.is_agent(caller.token_id).await;
