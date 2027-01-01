@@ -1023,8 +1023,13 @@ Behaviour worth knowing before changing the driver:
   (`providers::cut_short`): it is the turn's end there. Pi and OpenCode may go on after such a stop
   (Pi retries, or compacts and goes on; OpenCode's step can have a tool call), so they say it once
   they gave up: OpenCode at `session.idle` (`Taken::cut`), Pi over RPC at `agent_settled`, a Pi
-  terminal when its file stays still for `GIVES_UP_AFTER`. A later good end in the turn takes it
-  back. What ended so while no engine ran is not told. Copilot's JSON
+  terminal once it says so to its terminal: Pi 1.12 writes OSC 7501 (`state=working|blocked|done|error|idle`)
+  with `PI_PROGRAM_STATUS=1`, and is `working` through a retry's wait and a compaction
+  (`pi::follow_status`). One that does not say: after 30 s without a new line (`GIVES_UP_AFTER`).
+  Its file alone cannot tell: Pi writes `context_edit` before every retry, but also after a `length`
+  stop it then rests on. Until then the row stays at work. A later good end in the turn takes it
+  back. What ended so while no engine ran is not told. OpenCode tells a failed answer and `session.idle`
+  again after the end: an answer that is over is no work (`Taken::take`). Copilot's JSON
   output (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.

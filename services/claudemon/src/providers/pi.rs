@@ -232,7 +232,7 @@ fn fell_short(message: &Value) -> Option<AgentUpdate> {
     super::cut_short("Pi", reason)
 }
 
-/// A turn that looked finished so far ends as failed: Pi does not go on.
+/// The turn ends as failed: Pi does not go on.
 fn gave_up(
     store: &SessionStore,
     conv: &ConversationStore,
@@ -247,9 +247,14 @@ fn gave_up(
 }
 
 /// How long the file of a Pi terminal is quiet before a turn that fell short
-/// counts as given up. Nothing in it says so, and the longest wait before Pi
-/// tries again is 8 s.
+/// counts as given up, for a Pi that does not tell its terminal what it does
+/// ([`follow_status`]): nothing in the file says so, and the longest wait
+/// before Pi tries again is 8 s.
 const GIVES_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The same for one that does, and is at rest. Its file is read only now and
+/// then, so the two may be told out of order.
+const RESTS_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Extract a `Usage` update from a Pi message object (`usage` + `model`). Pi's
 /// unified API has used a few key spellings across versions, so we probe the
@@ -824,7 +829,8 @@ fn is_older(conv: &ConversationStore, session_id: &str, launch: i64) -> bool {
 /// ended in.
 ///
 /// The file is the chat's source, line by line. `launched_at`: when the TUI
-/// was started, in milliseconds.
+/// was started, in milliseconds. `is_new`: by this engine, so a file that began
+/// since holds nothing of the past. `at_work`: see [`follow_status`].
 #[allow(clippy::too_many_arguments)]
 async fn tail_session_file(
     store: &SessionStore,
@@ -832,6 +838,8 @@ async fn tail_session_file(
     session_id: &str,
     path: &std::path::Path,
     launched_at: Option<i64>,
+    is_new: bool,
+    at_work: &tokio::sync::watch::Receiver<Option<bool>>,
     // Messages that are in the chat before Pi writes them down.
     sent: &Mutex<Sent>,
     // Told once the chat has what the file already held.
@@ -859,7 +867,9 @@ async fn tail_session_file(
     // inside a character.
     let mut line = Vec::new();
     // What the file already holds is the past.
-    let mut history = Some(store.reading_back(session_id));
+    let is_past = !is_new || launched_at.is_none() || began_at(path) < launched_at;
+    let mut history = is_past.then(|| store.reading_back(session_id));
+    let mut is_caught_up = false;
     // What was wrong with the last turn, and when the file last grew.
     let mut fell: Option<(AgentUpdate, tokio::time::Instant)> = None;
     loop {
@@ -903,27 +913,38 @@ async fn tail_session_file(
                     }
                     in_chat_until = None;
                 }
+                let message = &value["message"];
+                let why = match (value["type"].as_str(), message["role"].as_str()) {
+                    _ if history.is_some() => None,
+                    (Some("message"), Some("assistant")) => fell_short(message),
+                    (Some("message"), Some("user")) => None,
+                    _ => fell.take().map(|(why, _)| why),
+                };
+                // Pi may try again: the turn is not over before it gives up.
+                if why.is_some() {
+                    updates.retain(|update| !matches!(update, AgentUpdate::Idle));
+                }
+                fell = why.map(|why| (why, tokio::time::Instant::now()));
                 conv.begin(Step::Said);
                 conv.happened_at(at);
                 if !updates.is_empty() {
                     apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
                 }
                 conv.end();
-                let message = &value["message"];
-                let why = match (value["type"].as_str(), message["role"].as_str()) {
-                    _ if history.is_some() => None,
-                    (Some("message"), Some("assistant")) => fell_short(message),
-                    // Said again by the user, or taken back by Pi to try again.
-                    (Some("message"), Some("user")) | (Some("context_edit"), _) => None,
-                    _ => fell.take().map(|(why, _)| why),
-                };
-                fell = why.map(|why| (why, tokio::time::Instant::now()));
             }
         }
-        if let Some((why, _)) = fell.take_if(|(_, at)| at.elapsed() > GIVES_UP_AFTER) {
+        let gives_up = match *at_work.borrow() {
+            Some(true) => None,
+            _ if last => Some(std::time::Duration::ZERO),
+            Some(false) => Some(RESTS_AFTER),
+            None => Some(GIVES_UP_AFTER),
+        };
+        let is_up = |at: &tokio::time::Instant| gives_up.is_some_and(|after| at.elapsed() >= after);
+        if let Some((why, _)) = fell.take_if(|(_, at)| is_up(at)) {
             gave_up(store, conv, session_id, why, &mut cur_mode, &mut acc);
         }
-        if history.take().is_some() {
+        history = None;
+        if !std::mem::replace(&mut is_caught_up, true) {
             conv.caught_up();
             if let Some(is_read) = is_read {
                 is_read.send_replace(true);
@@ -1000,12 +1021,59 @@ async fn started(mut output: broadcast::Receiver<Vec<u8>>) {
             Err(broadcast::error::RecvError::Lagged(_)) => continue,
             Err(broadcast::error::RecvError::Closed) => return,
         }
-        if shown.windows(TITLE.len()).any(|at| at == TITLE) {
+        if find(&shown, TITLE).is_some() {
             return;
         }
         // A title may come in two chunks.
         shown.drain(..shown.len().saturating_sub(TITLE.len()));
     }
+}
+
+/// How Pi tells its terminal what it does, when asked to by [`STATUS_ENV`]
+/// (the Program Status Protocol, OSC 7501; not every version does).
+const STATUS: &[u8] = b"\x1b]7501;state=";
+const STATUS_ENV: &str = "PI_PROGRAM_STATUS";
+
+/// Keep `at_work` at whether Pi is, as the `output` of its TUI says. A wait
+/// before it tries again, a compaction and a question to the user are work.
+/// `None` while it has not said.
+async fn follow_status(
+    output: Option<broadcast::Receiver<Vec<u8>>>,
+    at_work: tokio::sync::watch::Sender<Option<bool>>,
+) {
+    let Some(mut output) = output else { return };
+    let mut shown = Vec::new();
+    loop {
+        match output.recv().await {
+            Ok(chunk) => shown.extend(chunk),
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                shown.clear();
+                at_work.send_replace(None);
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+        let mut read = shown.len().saturating_sub(STATUS.len() - 1);
+        let mut from = 0;
+        while let Some(at) = find(&shown[from..], STATUS) {
+            let state = from + at + STATUS.len();
+            let Some(len) = (shown[state..].iter()).position(|byte| !byte.is_ascii_lowercase())
+            else {
+                // Its end is in the next chunk.
+                read = from + at;
+                break;
+            };
+            let is_working = matches!(&shown[state..state + len], b"working" | b"blocked");
+            at_work.send_replace(Some(is_working));
+            from = state + len;
+            read = read.max(from);
+        }
+        shown.drain(..read);
+    }
+}
+
+fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|at| at == what)
 }
 
 /// Hybrid driver: native Pi TUI in a PTY (Term view) pinned to our session id,
@@ -1030,6 +1098,9 @@ async fn run_tui_session(
     launched_at: Option<i64>,
 ) -> anyhow::Result<()> {
     let output = store.subscribe_bytes(session_id);
+    let (work_tx, at_work) = tokio::sync::watch::channel(None);
+    tokio::spawn(follow_status(store.subscribe_bytes(session_id), work_tx));
+    let is_new = reattached.is_none();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input(session_id, tx);
     // What a later engine needs to drive the TUI, which outlives this one
@@ -1072,13 +1143,14 @@ async fn run_tui_session(
         }
         None => {
             let argv = tui_argv(bin, session_id, model.as_deref(), ask_ext);
-            // No env: pi is not a profile harness — see the opencode note.
+            // Nothing else: pi is not a profile harness — see the opencode note.
+            let env = [(STATUS_ENV.to_owned(), "1".to_owned())].into();
             let tui = super::spawn_attach_pty_with(
                 store,
                 session_id,
                 &argv,
                 cwd,
-                &std::collections::HashMap::new(),
+                &env,
                 None,
                 Some(&config.engine("tui")),
             );
@@ -1129,6 +1201,8 @@ async fn run_tui_session(
                 &sid,
                 &path,
                 launched_at,
+                is_new,
+                &at_work,
                 &sent,
                 Some(&read_tx),
                 is_over,
@@ -1503,12 +1577,15 @@ async fn last_words(store: &SessionStore, conv: &ConversationStore, cfg: &RpcCon
     let sent = Mutex::new(Sent::of(cfg.sent.clone()));
     if let Some(path) = session_file(session_id, &cfg.cwd) {
         let (_, over) = tokio::sync::watch::channel(true);
+        let (_, at_work) = tokio::sync::watch::channel(None);
         let tail = tail_session_file(
             store,
             conv,
             session_id,
             &path,
             cfg.launched_at,
+            false,
+            &at_work,
             &sent,
             None,
             over,
@@ -2160,6 +2237,8 @@ mod tests {
                     &sid,
                     &path,
                     None,
+                    false,
+                    &tokio::sync::watch::channel(None).1,
                     &Mutex::default(),
                     None,
                     over,
@@ -2188,46 +2267,168 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_turn_in_a_terminal_fails_once_pi_is_quiet_after_a_bad_end() {
-        let message = |role: &str, stop: &str| {
-            json!({ "type": "message", "message": { "role": role, "stopReason": stop,
-                "content": [{ "type": "text", "text": "words" }] } })
-        };
-        let bad = message("assistant", "length");
-        let edit = json!({ "type": "context_edit", "targetId": "x", "replacement": null });
-        for (then, fails) in [
-            (vec![bad.clone()], true),
-            (vec![bad.clone(), json!({ "type": "compaction" })], true),
-            (vec![bad.clone(), edit], false),
-            (vec![bad, message("assistant", "stop")], false),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("session.jsonl");
-            let mut file = format!("{}\n", message("user", ""));
-            std::fs::write(&path, &file).unwrap();
-            let (store, conv) = (SessionStore::new(), ConversationStore::new());
-            store.register_managed("s", "/tmp", "pi");
-            let (going, over) = tokio::sync::watch::channel(false);
-            let sent = Mutex::default();
-            let tail = tail_session_file(&store, &conv, "s", &path, None, &sent, None, over);
-            let failed = || {
-                let turn = store.get("s").unwrap().last_turn;
-                turn.is_some_and(|turn| turn.outcome.fell_short())
-            };
-            let look = async {
-                let wait = |secs| tokio::time::sleep(std::time::Duration::from_secs(secs));
-                wait(1).await;
-                file.extend(then.iter().map(|entry| format!("{entry}\n")));
-                std::fs::write(&path, &file).unwrap();
-                wait(20).await;
-                assert!(!failed(), "it may try again");
-                wait(20).await;
-                assert_eq!(failed(), fails, "{then:?}");
-                going.send(true).unwrap();
-            };
-            tokio::join!(tail, look).0.unwrap();
+    /// A Pi in its terminal that says `works` of itself, its file, and what
+    /// its row tells of the turn.
+    struct Terminal {
+        file: std::path::PathBuf,
+        store: SessionStore,
+        works: tokio::sync::watch::Sender<Option<bool>>,
+        // Dropped last.
+        dir: tempfile::TempDir,
+    }
+
+    impl Terminal {
+        fn writes(&self, entries: &[Value]) {
+            use std::io::Write;
+            let mut file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(&self.file);
+            let text: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+            file.as_mut().unwrap().write_all(text.as_bytes()).unwrap();
         }
+
+        fn fell_short(&self) -> Option<bool> {
+            let turn = self.store.get("s").unwrap().last_turn;
+            turn.map(|turn| turn.outcome.fell_short())
+        }
+
+        /// Read the file, launched at 0 by this engine or not, while `look` runs.
+        async fn read<T>(
+            works: Option<bool>,
+            is_new: bool,
+            before: &[Value],
+            look: impl AsyncFnOnce(&Terminal) -> T,
+        ) -> T {
+            let dir = tempfile::tempdir().unwrap();
+            let pi = Terminal {
+                file: dir.path().join("session.jsonl"),
+                store: SessionStore::new(),
+                works: tokio::sync::watch::channel(works).0,
+                dir,
+            };
+            pi.writes(before);
+            pi.store.register_managed("s", "/tmp", "pi");
+            let (conv, sent, at_work) = (
+                ConversationStore::new(),
+                Mutex::default(),
+                pi.works.subscribe(),
+            );
+            let (going, over) = tokio::sync::watch::channel(false);
+            let path = pi.dir.path().join("session.jsonl");
+            let tail = tail_session_file(
+                &pi.store,
+                &conv,
+                "s",
+                &path,
+                Some(1),
+                is_new,
+                &at_work,
+                &sent,
+                None,
+                over,
+            );
+            let look = async {
+                let seen = look(&pi).await;
+                going.send(true).unwrap();
+                seen
+            };
+            let (tailed, seen) = tokio::join!(tail, look);
+            tailed.unwrap();
+            seen
+        }
+    }
+
+    fn message(role: &str, stop: &str) -> Value {
+        json!({ "type": "message", "message": { "role": role, "stopReason": stop,
+            "content": [{ "type": "text", "text": "words" }] } })
+    }
+
+    /// What Pi 1.12 writes after a stop at the limit, and before it tries again.
+    fn taken_back() -> Value {
+        json!({ "type": "context_edit", "targetId": "x", "replacement": null })
+    }
+
+    async fn wait(secs: u64) {
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_in_a_terminal_ends_as_failed_once_pi_rests_after_a_bad_end() {
+        let bad = || message("assistant", "length");
+        for (then, fails) in [
+            (vec![bad()], true),
+            (vec![bad(), json!({ "type": "compaction" })], true),
+            (vec![bad(), taken_back()], true),
+            (vec![message("assistant", "error"), taken_back()], true),
+            (vec![bad(), message("assistant", "stop")], false),
+        ] {
+            let before = [message("user", "")];
+            Terminal::read(Some(true), false, &before, async |pi| {
+                wait(1).await;
+                pi.writes(&then);
+                wait(100).await;
+                let so_far = pi.fell_short();
+                assert_eq!(so_far, (!fails).then_some(false), "Pi is at work: {then:?}");
+                pi.works.send_replace(Some(false));
+                wait(1).await;
+                assert_eq!(pi.fell_short(), Some(fails), "{then:?}");
+            })
+            .await;
+            // One that does not tell.
+            Terminal::read(None, false, &before, async |pi| {
+                wait(1).await;
+                pi.writes(&then);
+                wait(20).await;
+                assert_eq!(pi.fell_short(), (!fails).then_some(false), "{then:?}");
+                wait(20).await;
+                assert_eq!(pi.fell_short(), Some(fails), "{then:?}");
+            })
+            .await;
+        }
+    }
+
+    /// Pi makes its file with the first answer, so that is there when it is
+    /// first read.
+    #[tokio::test(start_paused = true)]
+    async fn a_first_turn_that_fails_at_once_is_told() {
+        let header = json!({ "type": "session", "timestamp": "2026-12-31T07:29:01.000Z" });
+        let refused = [header, message("user", ""), message("assistant", "error")];
+        for (is_new, told) in [(true, true), (false, false)] {
+            Terminal::read(Some(false), is_new, &refused, async |pi| {
+                wait(2).await;
+                assert_eq!(pi.fell_short(), Some(told));
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_says_whether_pi_is_at_work() {
+        let (output, _keep) = broadcast::channel(8);
+        let (said, at_work) = tokio::sync::watch::channel(None);
+        let follow = tokio::spawn(follow_status(Some(output.subscribe()), said));
+        for (bytes, is) in [
+            (&b"words \x1b]0;pi\x07"[..], None),
+            (b"\x1b]7501;state=working:app=pi\x1b\\more", Some(true)),
+            // In the middle of it, and of its name.
+            (b"\x1b]75", Some(true)),
+            (b"01;state=do", Some(true)),
+            (b"ne:app=pi\x1b\\", Some(false)),
+            (
+                b"\x1b]7501;state=blocked:app=pi:kind=question\x1b\\",
+                Some(true),
+            ),
+            (
+                b"\x1b]7501;state=working\x1b\\x\x1b]7501;state=error:msg=eA==\x1b\\",
+                Some(false),
+            ),
+        ] {
+            output.send(bytes.to_vec()).unwrap();
+            wait(1).await;
+            assert_eq!(*at_work.borrow(), is, "{bytes:?}");
+        }
+        follow.abort();
     }
 
     /// The writer's page ends inside a character.
@@ -2251,7 +2452,10 @@ mod tests {
         store.register_managed("pi-cut", "/tmp", "pi");
         let (going, over) = tokio::sync::watch::channel(false);
         let sent = Mutex::default();
-        let tail = tail_session_file(&store, &conv, "pi-cut", &path, None, &sent, None, over);
+        let unsaid = tokio::sync::watch::channel(None).1;
+        let tail = tail_session_file(
+            &store, &conv, "pi-cut", &path, None, false, &unsaid, &sent, None, over,
+        );
         let write = async {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             std::fs::write(&path, &whole).unwrap();
@@ -2314,6 +2518,8 @@ mod tests {
             sid,
             &path,
             Some(launched_at),
+            false,
+            &tokio::sync::watch::channel(None).1,
             &Mutex::default(),
             None,
             over,
