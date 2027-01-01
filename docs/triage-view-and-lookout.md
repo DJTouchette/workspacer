@@ -267,9 +267,17 @@ are involved.
   `list_agents`, `get_conversation` and `close_session`, loaded from the start
   with short schemas. `close_session` also stops an agent it started. The Fleet
   Manager and worker tools are not in its list.
-- **Not covered.** An agent started on a linked machine does not report, nor
-  does a thread the Lookout picked back up with `resume_session`; for the
-  latter, and any session it did not start, `notify_when` still works.
+- **On a linked machine.** All of this also holds for an agent it starts there
+  (`spawn_agent` with `hub`). A report names the machine: `Errand (on box)`.
+  Reports are kept there until this hub has saved them, so a restart of either
+  machine or a link that drops loses none and repeats none. A link that stays
+  down for 15 minutes is told once. To read more the Lookout uses
+  `get_conversation` with `hub`; summaries stay on the machine they are made on.
+  A machine on an older Workspacer still runs the agent, but cannot report: the
+  receipt says so (`reportsToYou: false`).
+- **Not covered.** A thread the Lookout picked back up with `resume_session`
+  does not report; for it, and any session it did not start, `notify_when`
+  still works. Nor does a custom ACP agent on a linked machine.
 
 ### Not systematized: lazy wakes
 

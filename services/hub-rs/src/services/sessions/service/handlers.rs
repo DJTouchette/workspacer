@@ -1230,6 +1230,19 @@ impl Sessions {
             return Ok(json!({"ok": true, "queued": true}));
         }
 
+        // So is one to the assistant of the linked machine that started it.
+        if let Some(author) = author(
+            params.from_session_id.as_ref(),
+            params.caller_session_id.as_deref(),
+        ) && let Some(wakes) = self.wakes.clone()
+            && self.rows.read().unwrap().get(id.as_str()).is_none()
+            && wakes
+                .tell_assistant(author, &id, text.as_deref().unwrap_or(""))
+                .await?
+        {
+            return Ok(json!({"ok": true, "queued": true}));
+        }
+
         // An agent's message names who wrote it, whether the facade stamped
         // its session (`callerSessionId`) or it named one (`fromSessionId`):
         // never read as the user's own words.

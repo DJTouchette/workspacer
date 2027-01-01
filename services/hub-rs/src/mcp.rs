@@ -350,11 +350,6 @@ async fn lookout_name(client: &Client, session: &str) -> anyhow::Result<Option<S
             .to_owned()
     }))
 }
-/// [`lookout_check`] where an unknown answer may read as "not the
-/// Lookout" (it only decides whether a spawn is parented).
-async fn is_lookout(client: &Client, session: &str) -> bool {
-    lookout_check(client, session).await.unwrap_or(false)
-}
 /// [`lookout_check`] for a path the Lookout must not take: an unknown
 /// answer refuses (fails closed) with an error the caller may retry.
 async fn not_the_lookout(client: &Client, session: &str, tool: &str) -> anyhow::Result<()> {
@@ -651,6 +646,7 @@ impl ServerHandler for Adapter {
                 | "send_message"
                 | "set_model"
                 | "spawn_agent"
+                | "close_session"
         );
         let method = if routed && let Some(peer) = params["hub"].as_str().filter(|s| !s.is_empty())
         {
@@ -801,12 +797,9 @@ impl ServerHandler for Adapter {
                     .await?
             } else if spawning {
                 // Sessions the Lookout starts belong to the user, not to it.
-                // This hub's launcher drops the claim itself, and needs it to
-                // know who asked (`agents.lookout.fullAccess`); a Peer's
-                // cannot tell, so it goes here.
-                if method.starts_with("hub:") && is_lookout(&client, &identity.session_id).await {
-                    spawn::unparent(&mut params);
-                }
+                // This hub's launcher drops the claim itself, and for one on a
+                // linked machine its dispatch does: both need it to know who
+                // asked.
                 spawn::call(&client, &method, params.clone()).await?
             } else {
                 if identity.lookout

@@ -455,7 +455,7 @@ impl Wakes {
     fn schedule_returns(&self, state: &mut State, now: i64, wait: i64) {
         state
             .owed
-            .retain(|id, _| !self.is_remote(id) || self.awaited(id));
+            .retain(|id, _| !self.is_remote(id) || self.expected(id));
         let due: Vec<_> = state
             .owed
             .iter()
@@ -524,9 +524,21 @@ impl Wakes {
     /// `switched`: no later row will show its end, so its hub hears it now.
     /// Before [`Self::forget`].
     pub(crate) async fn report_leaving(&self, id: &str, switched: Option<&str>) {
-        let Some(receiver) = self.remote.get().filter(|_| self.awaited(id)) else {
+        let Some(receiver) = self.remote.get().filter(|_| self.expected(id)) else {
             return;
         };
+        if let Some(to) = switched {
+            match receiver.moved(id, to) {
+                // That hub hears the rest from the session that goes on.
+                Ok(true) => return self.report_moved(receiver.as_ref(), id, to).await,
+                Ok(false) => (),
+                Err(error) => eprintln!("dispatched worker {id} did not move to {to}: {error:#}"),
+            }
+        }
+        // One that rests already said how it ended.
+        if !self.awaited(id) && !self.owes(id) {
+            return;
+        }
         let now = chrono::Utc::now().timestamp_millis();
         let Some(row) = self.child(id).filter(|row| !long_at_rest(row, now)) else {
             return;
@@ -570,6 +582,39 @@ impl Wakes {
         if let Err(error) = receiver.report(id.into(), kind, entry).await {
             eprintln!("the end of dispatched worker {id} was not reported: {error:#}");
         }
+    }
+    /// The work of the dispatched worker `from` goes on as `to`.
+    async fn report_moved(
+        &self,
+        receiver: &dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel,
+        from: &str,
+        to: &str,
+    ) {
+        let row = (self.lookup)(to).unwrap_or_default();
+        let note = reports::moved_note(from, &row);
+        let entry = json!({"label":label(&row),"sessionId":to,"cwd":row["cwd"],"note":note});
+        let kind = crate::services::topology::remote_dispatch::Kind::Progress;
+        if let Err(error) = receiver.report(to.into(), kind, entry).await {
+            eprintln!("the new session of dispatched worker {from} was not reported: {error:#}");
+        }
+    }
+    /// `author` writes `text` to `to`, the assistant of the linked machine that
+    /// started it here. `false`: that is not what `to` is.
+    pub(crate) async fn tell_assistant(&self, author: &str, to: &str, text: &str) -> Result<bool> {
+        let Some(receiver) = self.remote.get().filter(|_| self.followed(author)) else {
+            return Ok(false);
+        };
+        if !receiver.assisted(author, to) {
+            return Ok(false);
+        }
+        let text = reports::checked(text)?;
+        let row = (self.lookup)(author).unwrap_or_default();
+        let entry = json!({"label":label(&row),"sessionId":author,"cwd":row["cwd"],"note":text,"sent":true});
+        receiver.say(author.into(), entry).await
+    }
+    /// `id` is at work, or ended a turn that is not told yet.
+    pub(crate) fn owes(&self, id: &str) -> bool {
+        self.state.lock().unwrap().owed.contains_key(id)
     }
     /// `id` was closed or deleted. Whether anyone was still owed news of it
     /// or by it.
@@ -691,7 +736,7 @@ impl Wakes {
         let id = text(row, "sessionId");
         let parent = reports::parent(row);
         let nobody = if self.is_remote(id) {
-            !self.awaited(id)
+            !self.expected(id)
         } else {
             parent.is_empty() || parent == id
         };
@@ -732,6 +777,16 @@ impl Wakes {
         self.remote
             .get()
             .is_some_and(|receiver| receiver.awaits(worker))
+    }
+    /// ... and hears how each later turn of it ends, too.
+    fn followed(&self, worker: &str) -> bool {
+        self.remote
+            .get()
+            .is_some_and(|receiver| receiver.follows(worker))
+    }
+    /// ... and hears how its turn ends.
+    fn expected(&self, worker: &str) -> bool {
+        self.awaited(worker) || self.followed(worker)
     }
     fn target(&self, parent: &str, worker: &str) -> Result<String> {
         if parent == reports::PARENT || self.is_remote(worker) {
@@ -1065,10 +1120,12 @@ impl Wakes {
                 }
                 continue;
             }
-            if action.parent == reports::PARENT && self.holds(&row).await {
+            let followed = action.remote && self.followed(&id);
+            if (action.parent == reports::PARENT || followed) && self.holds(&row).await {
                 let now = chrono::Utc::now().timestamp_millis();
                 let mut state = self.state.lock().unwrap();
-                schedule(&mut state, &action.kind, &target, &id, 0, now, 5000);
+                let remote = action.remote;
+                schedule_for(&mut state, &action.kind, &target, &id, 0, now, 5000, remote);
                 continue;
             }
             let chat = self.chat(&id).await;
@@ -1134,7 +1191,7 @@ impl Wakes {
                 entry["ended"] = how.clone().into();
             }
             let running = self.children_running(&id);
-            if action.remote && running > 0 && !interrupted && !over(&current) {
+            if action.remote && !followed && running > 0 && !interrupted && !over(&current) {
                 // A dispatch has one result, and this is not it: the worker
                 // goes on when its own children report. If they never do, the
                 // backstop comes back to it.
@@ -1223,6 +1280,10 @@ impl Wakes {
                 let session = id.clone();
                 tokio::task::spawn_blocking(move || history.validated(&session, contract, outcome))
                     .await??;
+            }
+            if action.remote {
+                // Its hub is told once, also when this one restarts meanwhile.
+                entry["_told"] = signature.clone().into();
             }
             let item = (entry, signature, reply);
             if contract == "escalated" {
@@ -1930,6 +1991,55 @@ mod remote_tests {
                 assert_eq!(entry["ended"], child_finishes::STOPPED_BY_USER);
             }
         }
+    }
+    /// Its hub hears of each turn: the answer to a later message too, and once
+    /// its own agents are done, however it was started.
+    #[tokio::test]
+    async fn a_followed_worker_reports_each_turn_once_its_children_are_done() {
+        let (service, returns, rows, sent) = fixture();
+        let follows = std::sync::atomic::Ordering::SeqCst;
+        returns.follows.store(true, follows);
+        let turn = |id: &str, mode: &str, at: i64| {
+            let row = {
+                let mut rows = rows.lock().unwrap();
+                let parent = if id == "worker" { "far" } else { "worker" };
+                let row = rows
+                    .entry(id.into())
+                    .or_insert_with(|| json!({"sessionId":id,"parentSessionId":parent}));
+                row["ambientState"] = json!(mode);
+                row["lastActivity"] = json!(at);
+                row.clone()
+            };
+            service.observe(&row, at);
+        };
+        let count = || returns.entries.lock().unwrap().len();
+        let now = chrono::Utc::now().timestamp_millis();
+        turn("worker", "streaming", now);
+        turn("worker", "idle", now + 1_000);
+        service.tick(now + 3_000).await.unwrap();
+        assert_eq!(count(), 1);
+        assert!(!service.owes("worker"));
+
+        turn("worker", "streaming", now + 4_000);
+        assert!(service.owes("worker"));
+        turn("child", "streaming", now + 5_000);
+        turn("worker", "idle", now + 6_000);
+        service.tick(now + 8_000).await.unwrap();
+        // It waits for its child, for as long as that works.
+        assert_eq!(count(), 1);
+        turn("child", "idle", now + 60_000);
+        service.tick(now + 62_000).await.unwrap();
+        sent.lock().unwrap().clear();
+        turn("worker", "streaming", now + 63_000);
+        // The same words: the task is another one.
+        service.state.lock().unwrap().signatures.clear();
+        turn("worker", "idle", now + 64_000);
+        service.tick(now + 70_000).await.unwrap();
+        assert_eq!(count(), 2);
+        assert!(returns.entries.lock().unwrap()[1].1["_told"].is_string());
+        // Closed while it rests: that is no news.
+        service.report_leaving("worker", None).await;
+        assert_eq!(count(), 2);
     }
     /// A dispatch has one result: not the turn it hands work on in.
     #[tokio::test]

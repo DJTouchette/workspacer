@@ -573,8 +573,16 @@ pub(super) async fn run(
     }
     if let Some(observer) = remote_observer {
         observer.stop();
-        observer.task.abort();
-        let _ = observer.task.await;
+        // A delivery under way may arrive: cut off, it could not be told apart
+        // from one that did not.
+        let (abort, mut task) = (observer.task.abort_handle(), observer.task);
+        if tokio::time::timeout(std::time::Duration::from_secs(4), &mut task)
+            .await
+            .is_err()
+        {
+            abort.abort();
+            let _ = task.await;
+        }
     }
     if let Some(receiver) = remote_receiver {
         receiver.begin_close();

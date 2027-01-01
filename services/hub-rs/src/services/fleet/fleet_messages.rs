@@ -61,8 +61,12 @@ pub fn entry(row: &Value) -> String {
             }
         )
     };
+    let hub = match text(row, "hub") {
+        "" => String::new(),
+        hub => format!(" (on {hub})"),
+    };
     let mut line = format!(
-        "{} (session:{}, {where_})",
+        "{}{hub} (session:{}, {where_})",
         text(row, "label"),
         text(row, "sessionId")
     );
@@ -164,6 +168,9 @@ pub fn build(kind: &str, entries: &[Value], ordinary_parent: bool) -> Result<Str
         !text(row, "ended").is_empty() || super::child_finishes::is_ending(text(row, "crossed"))
     }) {
         extras.push(text(assets, "endedNote").into());
+    }
+    if entries.iter().any(|row| !text(row, "hub").is_empty()) {
+        extras.push(text(assets, "hubNote").into());
     }
     if entries.iter().any(|row| row["running"].as_u64() > Some(0)) {
         extras.push(text(assets, "runningNote").into());

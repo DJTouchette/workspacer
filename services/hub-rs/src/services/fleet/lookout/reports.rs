@@ -22,9 +22,11 @@ use crate::services::{
     sessions::row::SessionRow,
 };
 use anyhow::{Result, bail};
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
@@ -58,6 +60,10 @@ const MESSAGE_CHARS: usize = 12_000;
 /// Reports kept for a Lookout nobody brings back, and notes of one session.
 const MAX_KEPT: usize = 200;
 const MAX_NOTES: usize = 10;
+/// Dispatches to linked machines whose last report is known.
+const MAX_HEARD: usize = 1_024;
+/// How long a linked machine has to say whether a session still waits.
+const AFAR: Duration = Duration::from_secs(5);
 
 /// `row`'s session was started by the Lookout and has no parent of its own.
 pub(crate) fn marked(row: &Value) -> bool {
@@ -96,10 +102,16 @@ impl Report {
 struct State {
     reports: Vec<Report>,
     next: u64,
+    /// The last report of each dispatch to a linked machine that was put here,
+    /// and when: the other hub sends again what it is not sure of.
+    heard: BTreeMap<String, (u64, i64)>,
     /// When the next delivery may go.
     due: i64,
     refused: u32,
 }
+/// The row of a session on a linked machine: `hub`, `sessionId`.
+pub(crate) type Afar =
+    Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 struct Host {
     lookout: Weak<Lookout>,
     lookup: OwnerLookup,
@@ -111,6 +123,7 @@ pub struct Reports {
     /// One save at a time, in order.
     saving: Mutex<()>,
     host: OnceLock<Host>,
+    afar: OnceLock<Afar>,
     changed: tokio::sync::Notify,
     stop: tokio::sync::watch::Sender<bool>,
 }
@@ -120,20 +133,23 @@ impl Reports {
     /// A file that cannot be read starts empty.
     pub(crate) fn open(directory: Option<PathBuf>) -> Arc<Self> {
         let path = directory.map(|directory| directory.join(FILE));
-        let reports: Vec<Report> = path
+        let saved = path
             .as_deref()
             .map(|path| super::read(path, "the reports for the assistant"))
-            .and_then(|saved| serde_json::from_value(saved["reports"].clone()).ok())
             .unwrap_or_default();
+        let reports: Vec<Report> =
+            serde_json::from_value(saved["reports"].clone()).unwrap_or_default();
         Arc::new(Self {
             path,
             state: Mutex::new(State {
                 next: reports.iter().map(|report| report.id).max().unwrap_or(0) + 1,
                 reports,
+                heard: serde_json::from_value(saved["heard"].clone()).unwrap_or_default(),
                 ..State::default()
             }),
             saving: Mutex::new(()),
             host: OnceLock::new(),
+            afar: OnceLock::new(),
             changed: tokio::sync::Notify::new(),
             stop: tokio::sync::watch::channel(false).0,
         })
@@ -146,61 +162,79 @@ impl Reports {
             deliver,
         });
     }
+    /// How to ask for a session on a linked machine.
+    pub(crate) fn attach_afar(&self, afar: Afar) {
+        let _ = self.afar.set(afar);
+    }
     /// Blocks.
     fn save(&self) {
-        let Some(path) = &self.path else { return };
-        let _saving = self.saving.lock().unwrap();
-        let reports = self.state.lock().unwrap().reports.clone();
-        let document = json!({"version": 1, "reports": reports});
-        if let Err(error) = crate::services::platform::atomic_json(path, &document, true) {
+        if let Err(error) = self.saved() {
             eprintln!("the reports for the assistant could not be saved: {error:#}");
         }
     }
-    fn put(&self, kind: Kind, entries: Vec<Value>) {
-        {
-            let now = now_ms();
-            let mut state = self.state.lock().unwrap();
-            for entry in entries {
-                let session = entry["sessionId"].clone();
-                let same = |report: &Report| report.entry["sessionId"] == session;
-                match kind {
-                    // How it stands now replaces how it stood.
-                    Kind::Finished => state
-                        .reports
-                        .retain(|report| !same(report) || report.kind == Kind::Note),
-                    Kind::Blocked => state
-                        .reports
-                        .retain(|report| !same(report) || report.kind != Kind::Blocked),
-                    Kind::Note => {
-                        let notes = |report: &Report| same(report) && report.kind == Kind::Note;
-                        // Only progress makes room: a message was accepted, and
-                        // a decision is waited for. Both are few by themselves.
-                        let progress = |r: &Report| {
-                            notes(r) && r.entry["needsDecision"] != true && r.entry["sent"] != true
-                        };
-                        if state.reports.iter().filter(|r| notes(r)).count() >= MAX_NOTES
-                            && let Some(oldest) = state.reports.iter().position(progress)
-                        {
-                            state.reports.remove(oldest);
-                        }
-                    }
-                }
-                if state.reports.is_empty() {
-                    state.due = now + TOGETHER_MS;
-                    state.refused = 0;
-                }
-                let id = state.next;
-                state.next += 1;
-                state.reports.push(Report {
-                    id,
-                    kind,
-                    at: now,
-                    entry,
-                });
-            }
-            let extra = state.reports.len().saturating_sub(MAX_KEPT);
-            state.reports.drain(..extra);
+    fn saved(&self) -> Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let _saving = self.saving.lock().unwrap();
+        let (reports, heard) = {
+            let state = self.state.lock().unwrap();
+            (state.reports.clone(), state.heard.clone())
+        };
+        let mut document = json!({"version": 1, "reports": reports});
+        if !heard.is_empty() {
+            document["heard"] = json!(heard);
         }
+        crate::services::platform::atomic_json(path, &document, true)
+    }
+    /// Report `seq` of `dispatch`, an agent the Lookout started on the linked
+    /// machine `hub`; `seq` 0 is this hub's own word about it. Each is put here
+    /// once, however often it is sent. An error: it is not saved, and has to be
+    /// sent again. Blocks.
+    pub(crate) fn from_afar(
+        &self,
+        dispatch: &str,
+        hub: &str,
+        seq: u64,
+        kind: crate::services::topology::remote_dispatch::Kind,
+        entry: &Value,
+    ) -> Result<()> {
+        use crate::services::topology::remote_dispatch::Kind as Sent;
+        let mut entry = entry.clone();
+        entry["hub"] = hub.into();
+        let (kind, entry) = match kind {
+            Sent::Progress => (Kind::Note, entry),
+            Sent::Blocked => (Kind::Blocked, kept(&entry)),
+            Sent::WorkerFinished | Sent::WorkerEscalated => (Kind::Finished, short(&entry)),
+        };
+        if seq > 0 {
+            let mut state = self.state.lock().unwrap();
+            let heard = state.heard.get(dispatch);
+            if heard.is_some_and(|(last, _)| *last >= seq) {
+                drop(state);
+                // It may not have been saved the last time.
+                return self.saved();
+            }
+            if state.heard.len() >= MAX_HEARD
+                && let Some(oldest) = state
+                    .heard
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(id, _)| id.clone())
+            {
+                state.heard.remove(&oldest);
+            }
+            state.heard.insert(dispatch.into(), (seq, now_ms()));
+            add(&mut state, kind, vec![entry]);
+        } else {
+            add(&mut self.state.lock().unwrap(), kind, vec![entry]);
+        }
+        let saved = self.saved();
+        self.changed.notify_one();
+        saved
+    }
+    fn put(&self, kind: Kind, entries: Vec<Value>) {
+        add(&mut self.state.lock().unwrap(), kind, entries);
         self.save();
         self.changed.notify_one();
     }
@@ -231,15 +265,7 @@ impl Reports {
                 "sessions.sendMessage: the user's assistant hears only from the agents it started. Nothing was sent. You report to your own parent, session {parent}."
             );
         }
-        let length = flatten_note(text).encode_utf16().count();
-        if length == 0 {
-            bail!("sessions.sendMessage: the message is empty");
-        }
-        if length > MAX_MESSAGE {
-            bail!(
-                "sessions.sendMessage: the message is {length} characters; the assistant takes at most {MAX_MESSAGE}. Nothing was sent. Say what it must know or decide, and leave the detail in your own conversation, where it can read it."
-            );
-        }
+        checked(text)?;
         let id = SessionRow::new(row).id_wire().unwrap_or("").to_owned();
         let untold = {
             let state = self.state.lock().unwrap();
@@ -278,14 +304,7 @@ impl Reports {
                 }
             }
         }
-        let provider = row["provider"].as_str().unwrap_or("another one");
-        self.note(
-            row,
-            &format!(
-                "[workspacer] The user moved this agent to another provider ({provider}). Its work was not cancelled: it goes on as this session. session:{from} is over and does not report again, so use the new id."
-            ),
-            false,
-        );
+        self.note(row, &moved_note(from, row), false);
     }
     /// An agent closed `id`: the Lookout itself, as a rule. Nothing it still
     /// had to say matters. Blocks.
@@ -364,7 +383,8 @@ impl Reports {
         if *self.stop.borrow() {
             return None;
         }
-        let (batch, entries) = self.batch(&host.lookup);
+        let away = self.blocked_afar().await;
+        let (batch, entries) = self.batch(&host.lookup, &away);
         let settle = |refused: bool| {
             let now = now.max(now_ms());
             let mut state = self.state.lock().unwrap();
@@ -395,13 +415,51 @@ impl Reports {
         Some(Duration::ZERO)
     }
     /// The reports the next message settles, and what it says of them.
-    fn batch(&self, lookup: &OwnerLookup) -> (Vec<u64>, Vec<Value>) {
+    /// The rows of the sessions on linked machines that a report says wait on
+    /// someone. `None` where the machine does not answer.
+    async fn blocked_afar(&self) -> BTreeMap<String, Option<Value>> {
+        let blocked: Vec<(String, String)> = {
+            let state = self.state.lock().unwrap();
+            let blocked = state.reports.iter().filter(|r| r.kind == Kind::Blocked);
+            blocked
+                .filter_map(|r| Some((r.entry["hub"].as_str()?.into(), r.session().into())))
+                .take(MESSAGE_REPORTS)
+                .collect()
+        };
+        let Some(afar) = self.afar.get() else {
+            return BTreeMap::new();
+        };
+        let rows = blocked.into_iter().map(|(hub, id)| async move {
+            let row = tokio::time::timeout(AFAR, afar(hub, id.clone())).await;
+            (id, row.ok().and_then(Result::ok))
+        });
+        futures_util::future::join_all(rows)
+            .await
+            .into_iter()
+            .collect()
+    }
+    fn batch(
+        &self,
+        lookup: &OwnerLookup,
+        away: &BTreeMap<String, Option<Value>>,
+    ) -> (Vec<u64>, Vec<Value>) {
         let reports = self.state.lock().unwrap().reports.clone();
         let (mut ids, mut entries, mut size) = (Vec::new(), Vec::new(), 0);
         for report in reports {
             let entry = if report.kind == Kind::Blocked {
-                // Settled meanwhile: no longer news.
-                match lookup(report.session()).and_then(|row| waiting(&row, &report.entry)) {
+                let row = if report.entry["hub"].is_string() {
+                    away.get(report.session()).cloned().flatten()
+                } else {
+                    lookup(report.session())
+                };
+                // Settled meanwhile: no longer news. What cannot be asked now
+                // is told as it was reported.
+                let told = match row {
+                    Some(row) => waiting(&row, &report.entry),
+                    None if report.entry["hub"].is_string() => Some(report.entry.clone()),
+                    None => None,
+                };
+                match told {
                     Some(entry) => entry,
                     None => {
                         ids.push(report.id);
@@ -422,6 +480,71 @@ impl Reports {
     }
 }
 
+/// A message to the Lookout as it is shown, on one line, when it may be sent.
+pub(crate) fn checked(text: &str) -> Result<String> {
+    let text = flatten_note(text);
+    let length = text.encode_utf16().count();
+    if length == 0 {
+        bail!("sessions.sendMessage: the message is empty");
+    }
+    if length > MAX_MESSAGE {
+        bail!(
+            "sessions.sendMessage: the message is {length} characters; the assistant takes at most {MAX_MESSAGE}. Nothing was sent. Say what it must know or decide, and leave the detail in your own conversation, where it can read it."
+        );
+    }
+    Ok(text)
+}
+/// What is said when the work of `from` goes on as the session of `row`.
+pub(crate) fn moved_note(from: &str, row: &Value) -> String {
+    let provider = row["provider"].as_str().unwrap_or("another one");
+    format!(
+        "[workspacer] The user moved this agent to another provider ({provider}). Its work was not cancelled: it goes on as this session. session:{from} is over and does not report again, so use the new id."
+    )
+}
+/// Put `entries` with what the Lookout is not told yet.
+fn add(state: &mut State, kind: Kind, entries: Vec<Value>) {
+    let now = now_ms();
+    for entry in entries {
+        let session = entry["sessionId"].clone();
+        let same = |report: &Report| report.entry["sessionId"] == session;
+        match kind {
+            // How it stands now replaces how it stood.
+            Kind::Finished => state
+                .reports
+                .retain(|report| !same(report) || report.kind == Kind::Note),
+            Kind::Blocked => state
+                .reports
+                .retain(|report| !same(report) || report.kind != Kind::Blocked),
+            Kind::Note => {
+                let notes = |report: &Report| same(report) && report.kind == Kind::Note;
+                // Only progress makes room: a message was accepted, and
+                // a decision is waited for. Both are few by themselves.
+                let progress = |r: &Report| {
+                    notes(r) && r.entry["needsDecision"] != true && r.entry["sent"] != true
+                };
+                if state.reports.iter().filter(|r| notes(r)).count() >= MAX_NOTES
+                    && let Some(oldest) = state.reports.iter().position(progress)
+                {
+                    state.reports.remove(oldest);
+                }
+            }
+        }
+        if state.reports.is_empty() {
+            state.due = now + TOGETHER_MS;
+            state.refused = 0;
+        }
+        let id = state.next;
+        state.next += 1;
+        state.reports.push(Report {
+            id,
+            kind,
+            at: now,
+            entry,
+        });
+    }
+    let extra = state.reports.len().saturating_sub(MAX_KEPT);
+    state.reports.drain(..extra);
+}
 /// The entry of a note, or of a message (`sent`), from `row`'s session.
 fn said(row: &Value, text: &str, decision: bool, sent: bool) -> Value {
     let view = SessionRow::new(row);
@@ -477,8 +600,9 @@ fn waiting(row: &Value, entry: &Value) -> Option<Value> {
 }
 /// The parts of a wake's entry a report shows.
 fn kept(entry: &Value) -> Value {
-    const KEPT: [&str; 10] = [
+    const KEPT: [&str; 11] = [
         "label",
+        "hub",
         "sessionId",
         "cwd",
         "blockedOn",

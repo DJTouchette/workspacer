@@ -75,7 +75,7 @@ pub(super) fn present(tool: &mut Tool) {
                 "model": "only when the user named one",
                 "effort": "low, medium, high, xhigh or max; only when the user named one",
                 "worktree": "true gives it a git worktree of its own, for code changes",
-                "hub": "a linked machine to start it on; one there does not report to you",
+                "hub": "a linked machine to start it on; it reports to you from there too",
             },
         }),
         "send_message" => json!({
