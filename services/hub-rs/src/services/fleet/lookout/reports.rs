@@ -173,11 +173,13 @@ impl Reports {
                         .retain(|report| !same(report) || report.kind != Kind::Blocked),
                     Kind::Note => {
                         let notes = |report: &Report| same(report) && report.kind == Kind::Note;
-                        // One that needs a decision is the last to go.
-                        let minor = |r: &Report| notes(r) && r.entry["needsDecision"] != true;
+                        // Only progress makes room: a message was accepted, and
+                        // a decision is waited for. Both are few by themselves.
+                        let progress = |r: &Report| {
+                            notes(r) && r.entry["needsDecision"] != true && r.entry["sent"] != true
+                        };
                         if state.reports.iter().filter(|r| notes(r)).count() >= MAX_NOTES
-                            && let Some(oldest) = (state.reports.iter().position(minor))
-                                .or_else(|| state.reports.iter().position(notes))
+                            && let Some(oldest) = state.reports.iter().position(progress)
                         {
                             state.reports.remove(oldest);
                         }
@@ -212,16 +214,9 @@ impl Reports {
         };
         self.put(kind, entries);
     }
-    /// A progress note of `row`'s session, or a message it sent. Blocks.
+    /// A progress note of `row`'s session. Blocks.
     pub(crate) fn note(&self, row: &Value, note: &str, decision: bool) {
-        let view = SessionRow::new(row);
-        self.put(
-            Kind::Note,
-            vec![
-                json!({"label": progress::label(row), "sessionId": view.id_wire(),
-                "cwd": view.cwd(), "note": flatten_note(note), "needsDecision": decision}),
-            ],
-        );
+        self.put(Kind::Note, vec![said(row, note, decision, false)]);
     }
     /// `send_message` to the Lookout from the session of `row`. Blocks.
     pub(crate) fn message(&self, row: &Value, text: &str) -> Result<()> {
@@ -256,7 +251,7 @@ impl Reports {
                 "sessions.sendMessage: the assistant is busy and has {untold} messages of yours to read first. Nothing was sent. Go on, or end your turn with what it must know: your last message reaches it too."
             );
         }
-        self.note(row, text, false);
+        self.put(Kind::Note, vec![said(row, text, false, true)]);
         Ok(())
     }
     /// The user closed a session whose work was not over.
@@ -427,6 +422,12 @@ impl Reports {
     }
 }
 
+/// The entry of a note, or of a message (`sent`), from `row`'s session.
+fn said(row: &Value, text: &str, decision: bool, sent: bool) -> Value {
+    let view = SessionRow::new(row);
+    json!({"label": progress::label(row), "sessionId": view.id_wire(), "cwd": view.cwd(),
+        "note": flatten_note(text), "needsDecision": decision, "sent": sent})
+}
 /// Whether the Lookout of `row` can be told something now; `None` when it is
 /// not running and only the user brings it back.
 fn free(row: &Value, waited: i64) -> Option<bool> {

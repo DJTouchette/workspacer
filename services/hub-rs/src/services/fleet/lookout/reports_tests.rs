@@ -255,6 +255,8 @@ async fn messages_it_has_no_time_for_are_refused_and_never_dropped() {
     }
     let error = write("message 10.").unwrap_err().to_string();
     assert!(error.contains("Nothing was sent"), "{error}");
+    // Nor does its progress push one out.
+    desk.reports.note(&row, "half done", false);
     desk.state(&desk.juno.current(), "idle");
     desk.pass(2_000).await;
     let told = desk.told().join("\n");
