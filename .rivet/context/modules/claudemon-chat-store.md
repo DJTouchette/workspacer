@@ -283,7 +283,8 @@ An import that lost something all the same fails, and its place stays where it w
 empty chat) or `failed`
 (tried again when opened or asked). `reading` has the imports that are going on. An engine
 that finds one there did not end in order; after two in a row without getting any further the
-file is left out, with the reason, until somebody asks again. It covers imports only: a file
+file is left out, with the reason, until somebody asks again: also when its session is used
+meanwhile, and a subagent's file is told of with its parent. It covers imports only: a file
 that a running session reads is read again. A session that is being deleted is left alone
 (`is_deleting`); a delete that a crash cut off is finished before the first import.
 `GET /chats/import` is the state (`gone_titles`: the first five without a file), `POST` clears the notes and starts. The hub has
@@ -382,7 +383,8 @@ Easy to get wrong:
 - With `local_thread_store_compression` (off by default in 0.180) Codex turns a rollout that was
   not used for some time into `.jsonl.zst`, and back as it resumes the thread. Only a chat that
   is not there or not whole looks for those (`Unpacking`), in a folder that goes afterwards, or at the next start after a crash. One that
-  unpacks to more than 2 GB is refused, with the reason.
+  unpacks to more than 2 GB is refused, with the reason. A fork whose beginning is in one that
+  cannot be unpacked is not imported without it: it is told as failed, and tried again.
 - Codex moves files to `archived_sessions/`. A subagent has a thread and a file of its own that
   names its parent (`source.subagent.thread_spawn`).
 

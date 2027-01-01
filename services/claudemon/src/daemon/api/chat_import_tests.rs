@@ -91,6 +91,17 @@ impl Home {
         }
     }
 
+    /// Have it done as from time to time, and wait for its end.
+    async fn look_through(&self) -> Value {
+        let conv = &self.state.conv;
+        conv.set_importing_all(true);
+        conv.ask_for_import();
+        while conv.importing_all() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        self.status().await
+    }
+
     /// What was said in the chat, with whatever provider file is left.
     async fn said(&self, path: &str) -> Vec<String> {
         let reply = self
@@ -300,6 +311,97 @@ async fn one_with_nothing_to_read_does_not_wait_for_ever() {
     }
     // Still an empty chat, no error, for who opens it.
     assert!(home.said("silent").await.is_empty());
+}
+
+/// The fork's own rollout is there, and the one it goes on from is compressed.
+#[tokio::test]
+async fn a_fork_whose_beginning_cannot_be_unpacked_is_tried_until_it_can() {
+    use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+    let home = Home::new();
+    let _codex = crate::providers::codex_rollout::HomeInUse::new(&home.dir.0);
+    let sessions = home.dir.0.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let (first, fork) = (
+        "01a2cc97-58bf-7bd1-854f-000000000001",
+        "01a2cc97-58bf-7bd1-854f-000000000002",
+    );
+    let row = |kind: &str, payload: Value| json!({ "type": kind, "payload": payload });
+    let says = |turn: &str| {
+        let item = json!({ "type": "UserMessage", "id": format!("said-{turn}"), "content": [{ "type": "text", "text": turn }] });
+        [
+            json!({ "type": "task_started", "turn_id": turn }),
+            json!({ "type": "item_completed", "item": item }),
+            json!({ "type": "task_complete", "turn_id": turn }),
+        ]
+        .map(|payload| format!("{}\n", row("event_msg", payload)))
+        .concat()
+    };
+    let meta = row("session_meta", json!({ "id": first }));
+    let base = format!("{meta}\n{}", says("one"));
+    let packed = sessions.join(format!("rollout-2026-12-31T10-00-00-{first}.jsonl.zst"));
+    let whole = compress_to_vec(base.as_bytes(), CompressionLevel::Fastest);
+    std::fs::write(&packed, &whole[..whole.len() / 2]).unwrap();
+    let builds_on = json!({ "thread_id": first, "end_byte_offset": base.len() });
+    let meta = row(
+        "session_meta",
+        json!({ "id": fork, "history_base": builds_on }),
+    );
+    let path = sessions.join(format!("rollout-2026-12-31T11-00-00-{fork}.jsonl"));
+    std::fs::write(&path, format!("{meta}\n{}", says("two"))).unwrap();
+    let mut session = SessionState::new("fork".into(), Some("/work".into()));
+    session.provider = Provider::Codex;
+    session.mode = SessionMode::Stopped;
+    session.user_prompts = 1;
+    session.transcript_path = Some(path.to_string_lossy().into_owned());
+    home.record(&session);
+
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    for _ in 0..2 {
+        let status = home.look_through().await;
+        assert_eq!(counts(&status), [0, 0, 0, 1], "{status}");
+        let why = status["failed"][0]["why"].as_str().unwrap();
+        let begins = "the conversation it was forked from: its compressed file: ";
+        assert!(why.contains(begins), "{why}");
+    }
+    std::fs::write(&packed, whole).unwrap();
+    assert_eq!(counts(&home.look_through().await), [1, 0, 0, 0]);
+    assert_eq!(home.said("fork").await, ["one", "two"]);
+}
+
+/// As one that ended the engine twice is.
+#[tokio::test]
+async fn a_subagents_file_that_is_left_out_is_told_of() {
+    let home = Home::new();
+    let parent = home.transcript("-work", "parent", "parent");
+    home.session("parent", Some(&parent), 1);
+    let children = parent.with_extension("").join("subagents");
+    std::fs::create_dir_all(&children).unwrap();
+    write(&children.join("agent-a1.jsonl"), "child", "the child");
+    let key = crate::session::conversation::child_chat("parent", "a1");
+    for _ in 0..2 {
+        let mut writer = home.state.conv.hold_writer();
+        writer.begin_reading(&key, 0).unwrap();
+    }
+    crate::daemon::chat_import::spawn(
+        home.state.store.clone(),
+        home.state.conv.clone(),
+        home.state.db.clone(),
+    );
+    for _ in 0..2 {
+        let status = home.look_through().await;
+        assert_eq!(counts(&status), [0, 0, 0, 1], "{status}");
+        let why = status["failed"][0]["why"].as_str().unwrap();
+        let begins = "the chat of its subagent a1: Workspacer stopped 2 times";
+        assert!(why.starts_with(begins), "{why}");
+        assert_eq!(home.said("parent").await, both("parent"));
+    }
+    // By hand it is tried again.
+    assert_eq!(counts(&home.import().await), [1, 0, 0, 0]);
+    assert_eq!(home.said("parent/subagents/a1").await, both("the child"));
 }
 
 #[tokio::test]

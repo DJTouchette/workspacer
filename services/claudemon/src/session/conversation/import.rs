@@ -25,7 +25,7 @@ use super::{
     reactions, ConversationDelta, ConversationItem, ConversationStore, Decision, Preambles,
 };
 
-use crate::store::chats::{owner, ImportNote};
+use crate::store::chats::{owner, ImportNote, LEFT_OUT_AFTER};
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -38,9 +38,6 @@ pub(super) const PART_BYTES: u64 = 4 * 1024 * 1024;
 const LATEST: usize = 20;
 /// How long one part may take to get to disk.
 pub(super) const WRITE_WAIT: Duration = Duration::from_secs(60);
-/// A file that was the end of this many engines in a row is not read again by
-/// itself.
-const LEFT_OUT_AFTER: u32 = 2;
 
 pub(super) type Holds = Arc<DashMap<String, Arc<Mutex<()>>>>;
 
@@ -365,6 +362,7 @@ impl ConversationStore {
             return Ok(being_read);
         };
         let place = self.saved_place(key).and_then(|place| place.file);
+        // The chat grows too where a line stands for a whole other file.
         let far = place.map_or(0, |file| file.end) + saver.head(key).map_or(0, |head| head.seq);
         match saver.db.writer().begin_reading(key, far) {
             Ok(times) if times >= LEFT_OUT_AFTER => {

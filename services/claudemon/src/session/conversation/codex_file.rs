@@ -36,7 +36,7 @@ use super::import::{PART_BYTES, PART_ITEMS};
 use super::turns::{Turn, Turns};
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
-use crate::providers::codex_rollout::{rollout_by_id, rollouts_of_thread};
+use crate::providers::codex_rollout::{not_unpacked, rollout_by_id, rollouts_of_thread};
 use tools::{as_sent, shown, tool, Tools, ENDED, STARTED, TOOLS};
 
 /// The record that ends `turn`, by which the last one a driver heard and the
@@ -466,23 +466,24 @@ impl CodexFile {
         left
     }
 
-    /// The rollouts this one builds on, the oldest first.
-    fn parts(&self, base: Base) -> Vec<Part> {
+    /// The rollouts this one builds on, the oldest first. One that is gone is
+    /// left out with those before it. One that is there and cannot be read is
+    /// an error, as it may be read another time.
+    fn parts(&self, base: Base) -> std::io::Result<Vec<Part>> {
         let mut parts: Vec<Part> = Vec::new();
         let mut next = Some(base);
         while let Some(base) = next.take() {
             let path = rollout_by_id(&base.thread_id);
+            let unread = path.is_none().then(|| not_unpacked(&base.thread_id));
+            if let Some(why) = unread.flatten() {
+                let why = format!("the conversation it was forked from: {why}");
+                return Err(std::io::Error::other(why));
+            }
             let Some(path) = path.filter(|path| parts.iter().all(|part| part.path != *path)) else {
                 tracing::warn!(rollout = %base.thread_id, "the start of a Codex conversation is not there");
                 break;
             };
-            let (file, before) = match look_over(&path) {
-                Ok(read) => read,
-                Err(err) => {
-                    tracing::warn!(?err, path = %path.display(), "the start of a Codex conversation could not be read");
-                    break;
-                }
-            };
+            let (file, before) = look_over(&path)?;
             next = before;
             parts.push(Part {
                 path,
@@ -492,7 +493,7 @@ impl CodexFile {
             });
         }
         parts.reverse();
-        parts
+        Ok(parts)
     }
 }
 
@@ -689,7 +690,7 @@ impl FileReader for CodexFile {
             own.at = from;
         } else {
             if let Some(base) = base {
-                parts = own.file.parts(base);
+                parts = own.file.parts(base)?;
             }
             for_each_line(path, 0, kept, |line, _| {
                 took_back = own.file.left_behind(line, &parts);
@@ -732,7 +733,13 @@ impl FileReader for CodexFile {
             return record;
         };
         if let Says::Began(base) = says {
-            let parts = base.map(|base| self.parts(base)).unwrap_or_default();
+            let parts = match base.map(|base| self.parts(base)).transpose() {
+                Ok(parts) => parts.unwrap_or_default(),
+                Err(err) => {
+                    record.rest = Some(Box::new(std::iter::once(Err(err))));
+                    return record;
+                }
+            };
             record.took_back = self.left_behind(line, &parts);
             if !parts.is_empty() {
                 record.rest = Some(Box::new(parts.into_iter().flatten()));
@@ -829,7 +836,8 @@ pub struct CodexTurns {
 /// The turns of the thread whose rollout is at `path` (blocking).
 pub fn codex_turns(path: &Path) -> std::io::Result<CodexTurns> {
     let (file, base) = look_over(path)?;
-    let mut parts = base.map(|base| file.parts(base)).unwrap_or_default();
+    let parts = base.map(|base| file.parts(base)).transpose()?;
+    let mut parts = parts.unwrap_or_default();
     parts.push(Part {
         path: path.to_owned(),
         kept: file.seen,

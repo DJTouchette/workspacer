@@ -618,10 +618,7 @@ impl Unpacking {
     /// Why the rollout of `session_id`, last known to be `recorded`, could not
     /// be unpacked.
     pub(crate) fn problem(&self, session_id: &str, recorded: Option<&Path>) -> Option<String> {
-        let thread = thread_for(session_id).or_else(|| thread_in(recorded?))?;
-        let all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
-        let found = all.2.iter().find(|(name, _)| name.contains(&thread));
-        found.map(|(_, why)| why.clone())
+        not_unpacked(&thread_for(session_id).or_else(|| thread_in(recorded?))?)
     }
 
     fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {
@@ -659,6 +656,14 @@ impl Drop for Unpacking {
             let _ = std::fs::remove_dir_all(&all.1);
         }
     }
+}
+
+/// Why the rollout with `id` in its name could not be unpacked, if that was
+/// tried while there is an [`Unpacking`].
+pub(crate) fn not_unpacked(id: &str) -> Option<String> {
+    let all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
+    let found = all.2.iter().find(|(name, _)| name.contains(id));
+    found.map(|(_, why)| why.clone())
 }
 
 fn unpack(packed: &Path, into: &Path, limit: u64) -> anyhow::Result<()> {
