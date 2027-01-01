@@ -49,6 +49,11 @@ const REBUILD_FREE: i64 = 16 * 1024;
 /// 100 MB, which is what bounds how long a rebuild holds the connection.
 const REBUILD_USED: i64 = 25 * 1024;
 const INCREMENTAL: i64 = 2;
+/// The SQLite of the first engine that leaves no deleted text behind.
+const LEAVES_NOTHING: i32 = 3_055_000;
+/// An empty table for as long as the file is to be rebuilt, whatever is free in
+/// it.
+const REBUILD: &str = "rebuild_due";
 /// How long a statement waits for another process's lock.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -74,6 +79,24 @@ pub(super) fn prepare(conn: &Connection) -> rusqlite::Result<()> {
         conn.pragma_update(None, "auto_vacuum", INCREMENTAL)?;
     }
     Ok(())
+}
+
+/// Whether an SQLite that could leave deleted text in the file at `path`,
+/// `secure_delete` or not, wrote to it last, as far as its header says. Before
+/// `conn` writes to it.
+pub(super) fn is_of_older_sqlite(conn: &Connection, path: &std::path::Path) -> bool {
+    use std::io::Read;
+    // One that was killed has its header in the log.
+    let _ = truncate_log(conn);
+    let mut header = [0; 100];
+    let read = std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header));
+    let by = header[96..].try_into().map(i32::from_be_bytes);
+    read.is_ok() && by.is_ok_and(|by| by < LEAVES_NOTHING)
+}
+
+/// See [`Db::rebuild_mostly_free`].
+pub(super) fn ask_for_rebuild(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {REBUILD} (x)"))
 }
 
 /// Settings of every connection to the database.
@@ -279,16 +302,19 @@ impl Db {
         Ok(last)
     }
 
-    /// Rebuild the file when most of it is free, or when pages can only be
-    /// given back once it was. Needs as much free disk as the rows take; an
+    /// Rebuild the file when most of it is free, when pages can only be given
+    /// back once it was, or, unless that takes long, when it may have text an
+    /// older engine deleted. Needs as much free disk as the rows take; an
     /// error is that there is not enough, and nothing has changed.
     pub(crate) fn rebuild_mostly_free(&self) -> Result<()> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let free = pragma(&guard, "freelist_count")?;
         let before = pragma(&guard, "page_count")?;
         let in_steps = pragma(&guard, "auto_vacuum")? == INCREMENTAL;
-        let mostly_free = free > REBUILD_FREE && before - free < REBUILD_USED;
-        if free <= SPARE_PAGES || (in_steps && !mostly_free) {
+        let is_quick = before - free < REBUILD_USED;
+        let mostly_free = free > REBUILD_FREE && is_quick;
+        let asked = guard.table_exists(None, REBUILD)?;
+        if !(asked && is_quick) && (free <= SPARE_PAGES || (in_steps && !mostly_free)) {
             return Ok(());
         }
         let started = std::time::Instant::now();
@@ -297,6 +323,7 @@ impl Db {
         // Also what a failed one left in it: it may have filled the disk.
         truncate_log(&guard)?;
         rebuilt?;
+        guard.execute_batch(&format!("DROP TABLE IF EXISTS {REBUILD}"))?;
         tracing::info!(
             pages_before = before,
             pages = pragma(&guard, "page_count")?,
@@ -841,6 +868,43 @@ mod tests {
         assert_eq!(number(&db, "PRAGMA freelist_count"), 0);
         assert_eq!(number(&db, "PRAGMA auto_vacuum"), INCREMENTAL);
         assert_eq!(number(&db, "SELECT COUNT(*) FROM sessions"), 1);
+    }
+
+    /// Text an older engine deleted can be in a page that is in use, where
+    /// nothing else ever takes it out.
+    #[test]
+    fn what_an_older_engine_left_of_deleted_text_goes_once_this_one_has_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let db = open(&dir);
+        agent(&db, "kept", 1000, true);
+        agent(&db, "unwanted", 1000, true);
+        let conn = db.conn.lock().unwrap();
+        conn.pragma_update(None, "secure_delete", false).unwrap();
+        conn.execute_batch("DELETE FROM events WHERE session_id = 'unwanted'; DELETE FROM sessions WHERE id = 'unwanted'")
+            .unwrap();
+        drop(conn);
+        drop(db);
+        let is_left = || {
+            let bytes = std::fs::read(&path).unwrap();
+            bytes.windows(12).any(|w| w == b"for unwanted")
+        };
+        // It wrote the file itself: nothing to look for.
+        give_back_all(&open(&dir));
+        assert!(is_left());
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[96..100].copy_from_slice(&3_046_000_i32.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        // The first engine stops before it comes to it.
+        drop(open(&dir));
+        let db = open(&dir);
+        give_back_all(&db);
+        assert!(!is_left());
+        assert_eq!(number(&db, "SELECT COUNT(*) FROM sessions"), 1);
+        drop(db);
+        let asked = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'rebuild_due'";
+        assert_eq!(number(&open(&dir), asked), 0, "only once");
     }
 
     #[test]

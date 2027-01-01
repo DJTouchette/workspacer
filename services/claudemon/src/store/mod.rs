@@ -167,11 +167,15 @@ impl Db {
         let conn = Connection::open(&path)
             .with_context(|| format!("opening sqlite at {}", path.display()))?;
         compact::prepare(&conn)?;
+        let may_have_deleted = compact::is_of_older_sqlite(&conn, &path);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         compact::configure(&conn)?;
         schema::migrate(&conn).context("running schema migrations")?;
+        if may_have_deleted {
+            compact::ask_for_rebuild(&conn)?;
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path,
