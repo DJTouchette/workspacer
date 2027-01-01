@@ -392,6 +392,15 @@
 <a href="shots/native-history.webp" target="_blank"><img src="shots/native-history.webp" width="1000" height="680" loading="lazy" alt="Session history: 18 sessions in 4 projects, with a search field and a filter for hidden ones." /></a>
 <figcaption>Every session, also the ones that ended.</figcaption>
 </figure>
+<h3 id="saved-chats">How long chats are kept</h3>
+<p>Workspacer saves every chat on this computer. Choose how long in Settings, <strong>Background</strong>, under <strong>Saved chats</strong>. A linked machine has its own settings.</p>
+<ul>
+<li><strong>Keep chats</strong> is forever unless you choose a number of days. Then a chat is deleted that long after it was last used, as if you deleted it from Session history. Agents that run or rest, open chats and those with unsent messages stay. Before a shorter period takes effect, you see how many chats would go.</li>
+<li><strong>Keep tool output</strong> starts at 90 days. After that the results of tools, the output of commands and long inputs are removed from the chat, which then says so. What was said stays, and so do cards such as boards, plans, questions and edits.</li>
+<li><strong>When a chat expires</strong> it is deleted, or first backed up to a folder you choose. The backup is read back and compared. If that fails, nothing is deleted and the page says why.</li>
+<li><strong>Back up now</strong> writes all saved chats to one file. <strong>Import a backup</strong> brings back the chats that are not here. Chats that are here stay as they are. A restored chat counts as used on the day it came back.</li>
+</ul>
+<p>If very many chats become due at once, for example because the computer's clock is wrong, none of them is deleted until you confirm it there.</p>
 <h3>Projects <code class="n">g p</code></h3>
 <p>The hub's list of folders. Give a project a name and an icon, pin it, or group several folders into one project. Opening a project filters the sidebar to it. You can also save the commands you run often in a folder, such as a dev server, and start them here with a button. The commands that set up a new worktree are in the same place.</p>
 <figure class="fig">
@@ -931,7 +940,7 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <li>macOS: <code>~/Library/Application Support/Workspacer Native</code></li>
 <li>Windows: <code>%LOCALAPPDATA%\Workspacer Native</code></li>
 </ul>
-<p>In it, <code>config/</code> has <code>config.yaml</code>, tokens and linked machines, <code>hub/</code> has the jobs, <code>state.db</code> has the sessions and <code>chats.db</code> the saved chats. <code>chats.db</code> cannot be made again from anything else, so include it in your backups, with Workspacer closed.</p>
+<p>In it, <code>config/</code> has <code>config.yaml</code>, tokens and linked machines, <code>hub/</code> has the jobs, <code>state.db</code> has the sessions and <code>chats.db</code> the saved chats. <code>chats.db</code> cannot be made again from anything else, so include it in your backups, with Workspacer closed, or use <strong>Back up now</strong> in Settings.</p>
 <p><strong>A hub on its own</strong>, started with <code class="n">workspacer serve</code> or in the background by <code class="n">workspacer run</code>, uses two folders:</p>
 <ul>
 <li><code>~/.config/workspacer/</code>, or <code>%APPDATA%\workspacer</code> on Windows: the config folder, with the same files as <code>config/</code> above.</li>
@@ -959,6 +968,9 @@ workspacer jobs remove &lt;id&gt;</code></pre>
 <tr><td><code>projects</code></td><td>Your projects. For one of them, <code>worktreeSetup</code> lists commands to run in each new worktree.</td></tr>
 <tr><td><code>scripts</code></td><td>The commands you saved for a project, by folder: a list of <code>name</code> and <code>command</code>. Edit them in the folder's settings on the Projects page; run them there, from Ctrl+K or beside the chat.</td></tr>
 <tr><td><code>sessions.idleShutdownMinutes</code></td><td>When a quiet session pauses. Default 30, <code>0</code> for never.</td></tr>
+<tr><td><code>chats.keepDays</code></td><td>How many days a <a href="#saved-chats">chat is kept</a> after it was last used. Default <code>0</code>: forever. A shorter period written here takes effect once you confirm it in Settings.</td></tr>
+<tr><td><code>chats.toolOutputDays</code></td><td>The same for the output of tools in chats. Default 90, <code>0</code> for forever.</td></tr>
+<tr><td><code>chats.backupFolder</code></td><td>The full path of a folder where chats are backed up before they expire. Empty for no backup.</td></tr>
 <tr><td><code>sessions.checkpoints</code></td><td>The <a href="#undo">undo</a> snapshots: <code>enabled</code>, <code>maxPerSession</code> and size limits.</td></tr>
 <tr><td><code>queue</code></td><td>How busy the machine may be before queued work waits, and how many shell commands may run from the queue at once.</td></tr>
 <tr><td><code>tickets.jira</code></td><td>The Jira <code>site</code>, <code>email</code>, <code>tokenFile</code> and <code>projects</code>.</td></tr>
