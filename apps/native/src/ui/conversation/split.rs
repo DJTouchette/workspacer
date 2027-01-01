@@ -151,10 +151,17 @@ impl Workspace {
         if self.split.saved == self.split.written {
             return;
         }
-        if let Some(path) = &self.split.path
-            && let Err(error) = splits::save(path, &self.project_scope, &self.split.saved)
-        {
-            eprintln!("Could not save the chats side by side: {error}");
+        if let Some(path) = &self.split.path {
+            let (saved, hub) = (&self.split.saved, &self.project_scope);
+            let mut written = self.split.written.clone();
+            written.alone = saved.alone.clone();
+            let result = match written == *saved {
+                true => splits::save_alone(path, hub, saved.alone.clone()),
+                false => splits::save(path, hub, saved),
+            };
+            if let Err(error) = result {
+                eprintln!("Could not save the chats side by side: {error}");
+            }
         }
         self.split.written = self.split.saved.clone();
     }

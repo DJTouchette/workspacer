@@ -745,19 +745,23 @@ impl Workspace {
     }
 
     /// The chat to show for the project just filtered to: the one in use when
-    /// it is the project's, else the first its list shows, where something
-    /// last happened. `None`: it lists none.
-    pub(in crate::ui) fn filtered_chat(&self, cx: &App) -> Option<wks_native::kernel::SessionId> {
+    /// it is the project's, else the first of its list, where something last
+    /// happened. One in Later or Done only when there is no other. `None`: it
+    /// has none, or the archive is still to say which were put away.
+    pub(in crate::ui) fn filtered_chat(&self) -> Option<wks_native::kernel::SessionId> {
         let groups = self.project_groups();
-        let mut listed = self.visible_sessions(cx);
-        // Without the managers and workers listed along with them.
-        listed.retain(|ix| self.filter_holds(&groups, *ix));
-        let id = |ix: usize| &self.view.sessions.roster[ix].id;
+        // Of the whole list: Later and Done may be closed, or show a page.
+        let sections = self.all_sections();
+        let rows = sections.iter().flat_map(|(_, lineages)| lineages);
+        let chats: Vec<_> = rows
+            .flat_map(|lineage| &lineage.rows)
+            .filter(|(ix, _)| self.filter_holds(&groups, *ix))
+            .map(|(ix, _)| &self.view.sessions.roster[*ix].id)
+            .collect();
         let in_use = self.session_in_use();
-        { listed.iter() }
-            .find(|ix| in_use == Some(id(**ix).as_str()))
-            .or(listed.first())
-            .map(|ix| id(*ix).clone())
+        let in_use = chats.iter().find(|id| in_use == Some(id.as_str()));
+        let first = chats.first().filter(|_| !self.archive_loading());
+        in_use.or(first).map(|id| (*id).clone())
     }
 
     pub(in crate::ui) fn open_project_path(
@@ -778,10 +782,13 @@ impl Workspace {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.linked.host_filter = Default::default();
-        if let Some(id) = self.filtered_chat(cx) {
+        if let Some(id) = self.filtered_chat() {
             self.show_screen(Screen::Conversation, window, cx);
             self.project_filter = Some(path);
             self.go_to_session(id, window, cx);
+        } else if self.archive_loading() {
+            self.show_screen(Screen::Conversation, window, cx);
+            self.project_filter = Some(path);
         } else if !self.demo {
             self.show_new_session(window, cx);
         }

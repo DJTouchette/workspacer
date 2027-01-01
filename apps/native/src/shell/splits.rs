@@ -115,6 +115,14 @@ pub fn save(path: &Path, hub: &str, splits: &Splits) -> anyhow::Result<()> {
     crate::sessions::kept_drafts::write_private(path, &serde_json::to_vec_pretty(&all)?)
 }
 
+/// Write only which chat was open by itself. Another copy of the app may have
+/// written `hub`'s splits since they were read here: those stay.
+pub fn save_alone(path: &Path, hub: &str, alone: Option<String>) -> anyhow::Result<()> {
+    let mut splits = load(path, hub);
+    splits.alone = alone;
+    save(path, hub, &splits)
+}
+
 impl Split {
     fn new(id: u64, chats: Vec<String>) -> Self {
         let mut split = Self {

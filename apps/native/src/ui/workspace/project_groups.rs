@@ -106,7 +106,7 @@ impl Workspace {
 
     /// Filter the sidebar to a project and show a chat of it
     /// ([`Self::filtered_chat`]), or the New Agent form in its first folder
-    /// when it lists none.
+    /// when it has none.
     pub(in crate::ui) fn open_group(
         &mut self,
         id: &str,
@@ -122,11 +122,15 @@ impl Workspace {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.linked.host_filter = Default::default();
-        match self.filtered_chat(cx) {
+        match self.filtered_chat() {
             Some(session) => {
                 self.show_screen(Screen::Conversation, window, cx);
                 self.project_filter = Some(group_filter(id));
                 self.go_to_session(session, window, cx);
+            }
+            None if self.archive_loading() => {
+                self.show_screen(Screen::Conversation, window, cx);
+                self.project_filter = Some(group_filter(id));
             }
             None => {
                 if let Some(folder) = group.folders.first().cloned() {

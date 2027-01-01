@@ -146,3 +146,21 @@ fn a_window_for_one_session_leaves_the_last_chat_alone(cx: &mut TestAppContext) 
     assert_eq!(show(&mut f, listed()), ["b"]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// Opening a chat writes that alone: what another copy of the app keeps
+/// beside it is not put back to what this one read at its start.
+#[gpui::test]
+fn opening_a_chat_leaves_another_copys_splits(cx: &mut TestAppContext) {
+    let path = scratch("copies");
+    let mut first = start(cx, &path);
+    show(&mut first, four("a"));
+    let mut second = start(cx, &path);
+    show(&mut second, four("c"));
+    second.open("d");
+    show(&mut first, four("b"));
+    drop((first, second));
+    let mut f = start(cx, &path);
+    show(&mut f, listed());
+    assert_eq!(f.split().unwrap().chats, ["c", "d"]);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
