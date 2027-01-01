@@ -470,9 +470,14 @@ the questions an agent put with their answers and notes (`search::said`; a `deci
 but not one that says a question was stopped before anyone saw it). Not what tools did,
 notices, reasoning or context the hub adds, and not titles: `sessions.history` with a `query`
 finds those. Nor what Workspacer wrote in the user's place, such as a `[fleet]` report or
-`[Request interrupted by user]`: `workspacer_kernel::user_request` has the one list of those, which
-the hub goes by as well. Of a message from another agent its text is found, as that agent's
-words. Questions in a chat that was imported from a transcript are tool calls there, and
+`[Request interrupted by user]`: `user_request::is_generated` in the kernel. It takes a message
+for that only when all of it is, or when it can tell where that part ends, so what the user wrote
+after it, or about it, is found. (`is_user_request` asks less, as it decides who acts on a
+message.) Messages are not marked when they are sent: a chat read again from its provider's file
+would lose the mark. A new text the hub sends needs its first and last line there; the hub's tests
+ask `is_generated` of each. Of a message from another agent its text is found, as that agent's
+words. So is the task an agent was started with by another (`taskedBy` in the hub's record, for the
+hit that is the chat's `opening`). Questions in a chat that was imported from a transcript are tool calls there, and
 are not found. `GET /sessions/:id/find` looks through all of one chat, tools too, and uses no
 index; with `item` it names that match however many came after it.
 
@@ -483,7 +488,8 @@ streamed reply is never indexed twice.
 
 Only saved chats are searched, no provider's file. So a search first has the 300 sessions used
 last brought up to their files, and the subagents of those used in the last two hours, if that
-was not done within 5 s (`chat_import::is_ready_to_search`). It waits half a second for that,
+was not done within 5 s (`chat_import::is_ready_to_search`). One look serves every search that
+waits for it, takes eight chats at a time, and asks for the times of Codex's day folders once. It waits half a second for that,
 then goes on and says `importing`. Sessions that run are looked at with every search. What a
 stopped session, continued in a terminal of its own, said less than 5 s ago can be missing
 without the answer saying so: to know it costs as much as to find it. It says `importing` too while sessions of History still wait for
@@ -511,11 +517,14 @@ ones those are. Rules:
   the delete keeps the chat's row as a note (`PiecesLeft`, `chat_left` in the reply), and each
   start tries again. Once everything is in the new index the old tables go (`drop_old_indexes`).
   One that cannot be dropped is taken off `sqlite_master`, and a `VACUUM` writes the file anew
-  without its pages. Nothing is saved meanwhile, and it needs as much free space as the file
-  has. `search_rebuild` is there until that worked, so the next start tries again.
+  without its pages. Nothing is saved meanwhile, and it needs about twice the file's size free. An
+  engine that stops gives it up (`ChatDb::stop_rewriting`). `search_rebuild` is there until it
+  worked, so the next start tries again.
 - Rows of `chats` are reused: a part also compares `created_at`.
 - What writes items past `Writer::save` (`name`, `copy`) has to call `Index::written`. The
   triggers and `seq` keep a search right without it, but nobody would index what is new.
+- What a subagent said in a turn that was taken back is still found: nothing says which turn
+  began a subagent's chat.
 - What was taken back is in the file until the next write. Until then `search` leaves out what
   is at or after `Saved::cut`.
 - Clearing or cutting a tool's output in place (`UPDATE items`) does not touch the index: the

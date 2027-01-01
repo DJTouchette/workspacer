@@ -191,8 +191,10 @@ Every connection keeps 64 prepared statements (use `execute_cached` and
 on all the time: switched on only for a delete, copies left by earlier page
 splits stay in the file. A delete also empties the log. This holds from SQLite
 3.55 on (rusqlite 0.44): the ones before left a piece of a deleted row in the
-unused part of a page they rebuilt, `secure_delete` or not. What they left stays
-until the next rebuild of the file.
+unused part of a page they rebuilt, `secure_delete` or not. So a file that an
+older SQLite wrote last (its header says which) is rebuilt once, in the background
+after the start: with 100 MB or less in use, and otherwise once it has become that
+small. The table `rebuild_due` is there until then.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop
