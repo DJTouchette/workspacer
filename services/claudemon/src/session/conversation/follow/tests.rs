@@ -404,6 +404,27 @@ fn a_thread_that_builds_on_more_than_a_log_holds_has_all_of_it() {
     assert!(said(&conv) == turns_and_after(turns));
 }
 
+/// As `chats.db` cannot be opened.
+#[test]
+fn a_long_chat_that_is_saved_nowhere_ends_in_what_was_said_last() {
+    let thread = Thread::new();
+    let most = super::super::MAX_CONVERSATION_ITEMS;
+    let mut rows = Thread::begins(1, serde_json::Value::Null);
+    for turn in 0..most + 500 {
+        rows += &Thread::says(2, &format!("turn {turn}"));
+    }
+    let conv = ConversationStore::new();
+    open(&conv, "s");
+    for last in ["one", "two"] {
+        rows += &Thread::says(3, last);
+        let path = thread.write(1, false, &rows);
+        conv.catch_up("s", &path, &*reader()).unwrap();
+        let (_, items) = conv.snapshot("s").unwrap();
+        assert_eq!(items.len(), most);
+        assert_eq!(shown(&items[most - 1..]), [format!("> {last}")]);
+    }
+}
+
 #[test]
 fn a_chat_whose_reading_was_cut_off_is_not_taken_for_whole() {
     let thread = Thread::new();

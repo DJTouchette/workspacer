@@ -199,6 +199,11 @@ impl ConversationStore {
         path: &Path,
         reader: &dyn FileReader,
     ) -> std::io::Result<Option<Settled>> {
+        if self.saver().is_none() {
+            // Nobody opened it then.
+            let log = self.logs.entry(session_id.to_owned());
+            log.or_insert_with(|| self.log_to_append_to(session_id));
+        }
         let history = self.known_history(session_id);
         self.settle(session_id, path, reader, &history, || {
             if self.has_room(session_id) {
