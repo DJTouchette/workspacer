@@ -215,7 +215,9 @@ from journals. An OpenCode has none: its server must answer, and one that hangs
 or is busy (over a minute on its first use of a config folder) does not. It gets
 3 s (`ANSWER_LIMIT`, `providers::must_answer`) and then goes on behind boot; its
 row meanwhile says what the last engine knew, `responding` when it was at work.
-A message it gets meanwhile is on record and in the chat at once.
+A message it gets meanwhile is on record and in the chat at once. The saved
+chats are all read before the first driver starts (`load_picked_up`): each read
+on its own would wait for a `chats.db` that another program keeps.
 The order matters for two reasons:
 - Replay re-runs every frame, so nothing should be subscribed to session
   updates yet.

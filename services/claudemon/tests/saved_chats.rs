@@ -853,6 +853,53 @@ async fn a_power_cut(agent: Agent) {
     engine.stop().await;
 }
 
+/// Each of them would wait for the file on its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_that_are_gone_hold_up_no_start_while_another_program_keeps_the_chats() {
+    const AGENTS: usize = 8;
+    let Some(shim) = shim() else { return };
+    let tmp = home_with(AGENT);
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    std::fs::write(home.join("hold"), "").unwrap();
+    for n in 0..AGENTS {
+        let (ok, said) = engine
+            .post(
+                "/sessions/spawn-managed",
+                json!({
+                    "provider": "acp", "acp_agent": "stub", "bin": home.join("agent"), "cwd": home,
+                    "session_id": format!("{SESSION}-{n}"), "first_message": "hi",
+                    "env": { "WORDS": WORDS.to_string() },
+                }),
+            )
+            .await;
+        assert!(ok, "{said}");
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    engine.kill();
+    all_die(home);
+    let chats = rusqlite::Connection::open(home.join("data/chats.db")).unwrap();
+    chats.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let log = home.join("engine.log");
+    let before = std::fs::read(&log).unwrap().len();
+    // Until it listens: a start also waits for the chats to be saved.
+    let kept = std::thread::spawn(move || {
+        let started = Instant::now();
+        let listens = || {
+            let log = std::fs::read(&log).unwrap();
+            String::from_utf8_lossy(&log[before..]).contains("api_addr=")
+        };
+        while !listens() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(chats);
+        started.elapsed()
+    });
+    let _engine = Engine::start(home, &shim).await;
+    let took = kept.join().unwrap();
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_copilot_said_before_a_power_cut_is_in_the_chat() {
     a_power_cut(("copilot", None)).await;

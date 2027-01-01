@@ -32,7 +32,7 @@ recreates the file, and only a delete from History removes a chat.
 `ProviderAdapter::saves_chats`: Copilot, Antigravity, OpenCode, Pi, ACP. Claude and
 Codex are still read from their own files. `open_chat` starts it, on the log and
 before the driver runs: from `handle_managed` (`load_chat`, off the runtime) through
-`start_native_managed`, and from `open_picked_up` for an agent an earlier engine left
+`start_native_managed`, and from `reattach_shims` for an agent an earlier engine left
 running. A log nobody opened is never saved.
 
 The file can hold chats of a provider this version does not save: a later version ran on

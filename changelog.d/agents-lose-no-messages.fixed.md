@@ -23,5 +23,6 @@
 - After a restart of Workspacer, an OpenCode that answers late still shows the
   approval it waits for, and can be stopped, also when it hangs.
   A message to it is in the chat at once.
+- Workspacer starts at once when another program keeps its saved chats busy.
 - A message sent at the moment its session ends is in the chat, or you are told
   that it was not sent.

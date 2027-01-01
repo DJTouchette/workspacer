@@ -498,27 +498,26 @@ const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// How many of a reattached terminal agent's latest hooks rebuild its state.
 const REATTACH_HOOKS: usize = 2000;
 
-/// Open the log of a session whose agent an earlier engine left running,
-/// before its driver replays anything into it.
-async fn open_picked_up(
-    store: &SessionStore,
+/// The saved chats of the sessions an earlier engine left, `None` for one
+/// without. All before the first driver starts: what that saves can hold up
+/// each later read while another program keeps the file.
+async fn load_picked_up(
     conv: &ConversationStore,
-    session_id: &str,
-    provider: &str,
-) {
-    let id = crate::session::state::Provider::from(provider);
-    let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
-        return;
-    };
-    if !adapter.saves_chats() {
-        return;
-    }
-    let (owner, owned) = (conv.clone(), session_id.to_owned());
-    let chat = tokio::task::spawn_blocking(move || owner.load_chat(&owned))
-        .await
-        .unwrap_or_default();
-    let cwd = store.get(session_id).and_then(|state| state.cwd);
-    conv.open_chat(session_id, provider, cwd.as_deref(), chat);
+    sessions: impl Iterator<Item = (&String, &String)>,
+) -> std::collections::HashMap<String, Option<conversation::SavedChat>> {
+    let saved = sessions.filter(|(_, provider)| {
+        let id = crate::session::state::Provider::from(provider.as_str());
+        let adapter = crate::providers::adapter::managed_adapter(&id);
+        adapter.is_some_and(|adapter| adapter.saves_chats())
+    });
+    let saved: std::collections::HashSet<_> = saved.map(|(id, _)| id.clone()).collect();
+    let owner = conv.clone();
+    tokio::task::spawn_blocking(move || {
+        let load = |id: String| (id.clone(), owner.load_chat(&id));
+        saved.into_iter().map(load).collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Reconnect to every agent shim a previous engine left running, newest per
@@ -604,12 +603,22 @@ async fn reattach_shims(
             let _ = std::fs::remove_dir_all(&older.dir);
         }
     }
+    let sessions = revived.iter().map(|(id, left)| (id, &left.record.provider));
+    let others = newest.iter().map(|(id, left)| (id, &left.record.provider));
+    let mut chats = load_picked_up(conv, sessions.chain(others)).await;
+    // Before its driver replays anything into it.
+    let mut open_chat = |session_id: &str, provider: &str| {
+        if let Some(chat) = chats.remove(session_id) {
+            let cwd = store.get(session_id).and_then(|state| state.cwd);
+            conv.open_chat(session_id, provider, cwd.as_deref(), chat);
+        }
+    };
     for (session_id, record) in revived {
         let turn = newest.remove(&session_id);
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
         conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(store, conv, &session_id, &provider).await;
+        open_chat(&session_id, &provider);
         let replay = store.replaying(&session_id);
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
@@ -627,7 +636,7 @@ async fn reattach_shims(
         // Instructions sent at launch, so a replayed transcript drops them.
         conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
         conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(store, conv, &session_id, &provider).await;
+        open_chat(&session_id, &provider);
         if shim.dead {
             // Its session is over, whatever its driver makes of it: only the
             // chat takes in what the agent said.
