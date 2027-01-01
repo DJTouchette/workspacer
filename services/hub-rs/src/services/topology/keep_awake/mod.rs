@@ -47,8 +47,8 @@ pub fn enabled(config: &Value) -> bool {
 #[derive(Default)]
 struct Sample {
     sessions: Vec<Value>,
-    /// A job's command or call or a queued script is running, or a session is
-    /// being launched.
+    /// A job's command or call or a queued script is running, a session is
+    /// being launched, or chats are being backed up or imported.
     busy: bool,
 }
 
@@ -205,11 +205,15 @@ impl KeepAwake {
                 let job = jobs
                     .and_then(|jobs| jobs.schedule().ok())
                     .is_some_and(|jobs| jobs.iter().any(|job| job.running));
+                // What the user asked for; old chats can go another time.
+                let work = crate::services::sessions::retention::at_work(&engine).await;
+                let copying = matches!(work.as_deref(), Some("backup" | "import"));
                 let launching = launches.is_some_and(|launches| launches.active_count() > 0);
                 Some(Sample {
                     sessions,
                     busy: job
                         || launching
+                        || copying
                         || queue.is_some_and(|queue| script_runs(&queue.snapshot())),
                 })
             }

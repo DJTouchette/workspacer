@@ -325,6 +325,27 @@ impl Lifecycle {
     /// Every record, shared rather than copied. The journal holds hundreds of
     /// them, so one-session lookups still use [`Self::record`] or
     /// [`Self::generation`] instead.
+    /// The sessions that run, start, or are kept ready to start.
+    pub(crate) fn running(&self) -> std::collections::BTreeSet<String> {
+        let records = self.records();
+        let running = records
+            .iter()
+            .filter(|(_, record)| matches!(record.phase, Phase::Preparing | Phase::Running));
+        let running = running.map(|(id, _)| id.clone());
+        running.chain(self.prewarmed_sessions()).collect()
+    }
+    /// Who started each session this hub launched.
+    pub(crate) fn parents(&self) -> BTreeMap<String, String> {
+        let records = self.records();
+        let parent = |record: &LaunchRecord| {
+            let parent = record.metadata["parentSessionId"].as_str()?;
+            (!parent.is_empty()).then(|| parent.to_owned())
+        };
+        records
+            .iter()
+            .filter_map(|(id, record)| Some((id.clone(), parent(record)?)))
+            .collect()
+    }
     pub fn records(&self) -> BTreeMap<String, Arc<LaunchRecord>> {
         let rows = self.rows.lock().unwrap();
         rows.0

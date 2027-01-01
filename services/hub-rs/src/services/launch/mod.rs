@@ -142,6 +142,13 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
         &Arc::new(facade_configs(&directory)),
         |directory, id| forget_facade_config(directory, id),
     );
+    if let Some(lifecycle) = services.lifecycle.clone() {
+        let parents = lifecycle.clone();
+        services.wanted.add_parents(move || parents.parents());
+        services
+            .wanted
+            .add("the running agents", move || Ok(lifecycle.running()));
+    }
     if let Some(coordinator) = services.spawn_coordinator.clone() {
         let forks = coordinator.clone();
         let prewarms = coordinator.clone();

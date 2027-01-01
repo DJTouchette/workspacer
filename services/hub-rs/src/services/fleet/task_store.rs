@@ -97,6 +97,17 @@ fn in_progress(task: &Value) -> bool {
             .flatten()
             .any(|attempt| attempt["live"] == true)
 }
+/// Work is still to come of it: a worker runs, or steps are left. One that
+/// failed is left to whoever wants to try it again.
+fn unfinished(task: &Value) -> bool {
+    in_progress(task)
+        || task["cancelled"] != true
+            && task["workflow"]["steps"].as_array().is_some_and(|steps| {
+                steps
+                    .iter()
+                    .any(|step| !terminal(&step["state"]) && step["state"] != "failed")
+            })
+}
 fn source_delivered(task: &Value) -> bool {
     task["sources"].as_array().is_none_or(|s| {
         s.is_empty()
@@ -259,6 +270,29 @@ impl TaskStore {
         );
         *self.attempted.lock().unwrap() = stamp.map(|stamp| (stamp, sessions.clone()));
         Ok(sessions)
+    }
+    /// The sessions of the tasks that are not finished, and the managers with
+    /// a request that is not settled.
+    pub(crate) fn unfinished(&self) -> Result<BTreeSet<String>> {
+        let history = self.snapshot()?;
+        let mut ids = BTreeSet::new();
+        let open = history.tasks.iter().filter(|task| unfinished(task));
+        for task in open {
+            ids.insert(text(&task["ownerSessionId"]).to_owned());
+            let attempts = task["attempts"].as_array().into_iter().flatten();
+            let steps = task["workflow"]["steps"].as_array().into_iter().flatten();
+            ids.extend(
+                attempts
+                    .chain(steps)
+                    .map(|row| text(&row["sessionId"]).to_owned()),
+            );
+        }
+        let requests = history.requests.iter().filter(|request| {
+            request.get("intents").is_none() && request["delivery"] != "rejected"
+        });
+        ids.extend(requests.map(|request| text(&request["ownerSessionId"]).to_owned()));
+        ids.remove("");
+        Ok(ids)
     }
     fn read(&self) -> Result<History> {
         let bytes = match std::fs::read(&self.path) {
@@ -703,3 +737,5 @@ fn validate(state: &History) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests;
