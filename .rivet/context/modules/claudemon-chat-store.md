@@ -283,6 +283,8 @@ hook does: two that were cleared at the same moment had their hooks mixed up, an
 one that is in there would stand still. Limits: where nothing says so the words stay, as they may be its own; and
 until then the same words can be in two sessions.
 
+An engine that ends before it has taken those words out leaves that to the next one, which finds
+it in the hooks of a terminal that still runs (`Db::was_put_in`).
 A resume, a fork and a move to another account go on in the one with the newest words
 (`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the
 row's current one comes first. A fork nothing was said in has no file, as Claude
