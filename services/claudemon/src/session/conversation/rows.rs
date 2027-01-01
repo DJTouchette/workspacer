@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde_json::Value;
-use workspacer_kernel::user_request::is_only_tags;
+use workspacer_kernel::user_request::{claude_command, is_claude_meta};
 
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::transcript::{blocks, flatten_tool_result, Block};
@@ -19,26 +19,6 @@ use super::ConversationItem;
 /// folded from the transcript itself (`session::usage`), and as items they took
 /// up nearly half of every page.
 /// Thinking blocks and meta rows are skipped.
-/// Injected, non-conversational user blocks Claude Code writes into the
-/// transcript: system reminders, the caveat wrapper around local-command
-/// output, and the background-task notifications workflows emit. They're UI
-/// noise — never what the user typed — so they're filtered out of the
-/// conversation surfaced to clients. Slash-command echoes and local-command
-/// output are NOT dropped here anymore: [`command_items_from_text`] parses
-/// them into `SlashCommand` / `CommandOutput` items first; this filter only
-/// catches the command-shaped tags it didn't recognize (e.g. a stray
-/// `<command-message>`-only row, `<local-command-caveat>`).
-fn is_injected_meta(text: &str) -> bool {
-    // One the user typed goes on after it.
-    is_only_tags(text, |tag| {
-        ["task-notification", "system-reminder"].contains(&tag) || is_command_tag(tag)
-    })
-}
-
-fn is_command_tag(tag: &str) -> bool {
-    tag.starts_with("command-") || tag.starts_with("local-command-") || tag == "skill-format"
-}
-
 /// Extract the inner text of the first `<tag>…</tag>` pair, if present.
 fn tag_content<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
@@ -86,9 +66,6 @@ fn strip_ansi(s: &str) -> String {
 /// Returns an empty vec when the text has no command markers.
 fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationItem> {
     let mut out = Vec::new();
-    if !is_only_tags(text, is_command_tag) {
-        return out;
-    }
     if let Some(name) = tag_content(text, "command-name") {
         // A failed MCP prompt is echoed under its display name
         // (`/srv:prompt (MCP)`, CLI 2.1.332), a successful one under the
@@ -230,7 +207,9 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     let Block::Text { text } = b else { continue };
                     // Slash-command traffic first (invocation echoes, local
                     // output) — surfaced as typed items, in timeline order.
-                    let cmd = command_items_from_text(text, &ts);
+                    let cmd = claude_command(text)
+                        .map(|text| command_items_from_text(text, &ts))
+                        .unwrap_or_default();
                     if !cmd.is_empty() {
                         out.extend(cmd);
                         continue;
@@ -239,7 +218,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     // blocks (system reminders, command caveats, our
                     // background-task notifications) — transcript plumbing,
                     // not something the user typed.
-                    if !is_injected_meta(text) {
+                    if !is_claude_meta(text) {
                         texts.push(*text);
                     }
                 }
@@ -354,7 +333,7 @@ fn queued_message(value: &Value, ts: Option<String>) -> Option<ConversationItem>
     let texts: Vec<&str> = blocks(queued.get("prompt")?)
         .into_iter()
         .filter_map(|block| match block {
-            Block::Text { text } if !is_injected_meta(text) => Some(text),
+            Block::Text { text } if !is_claude_meta(text) => Some(text),
             _ => None,
         })
         .collect();

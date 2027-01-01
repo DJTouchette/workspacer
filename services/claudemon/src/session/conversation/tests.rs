@@ -560,10 +560,16 @@ fn injected_meta_user_rows_are_dropped() {
     }
 }
 
-/// A tag copied out of a transcript to ask about it.
+/// The user's own XML, and a tag copied out of a transcript to ask about it.
 #[test]
-fn a_message_that_only_begins_with_a_tag_is_the_users() {
+fn a_message_that_is_not_all_the_clis_is_the_users() {
     for content in [
+        "<command-line>make zqaax</command-line>",
+        "<command-name-list>a</command-name-list>",
+        "<local-command-runner>make</local-command-runner>",
+        "<command-args>-v</command-args>",
+        "<skill-format>true</skill-format>",
+        "<command-name>/x</command-name><command-line>make</command-line>",
         "<command-name>/clear</command-name> shows up, why?",
         "<system-reminder>be kind</system-reminder> why <b>this</b>",
         "<local-command-stdout>done</local-command-stdout>\nwhat is <this>",
@@ -576,6 +582,32 @@ fn a_message_that_only_begins_with_a_tag_is_the_users() {
             "{content}: {items:?}"
         );
     }
+}
+
+#[test]
+fn a_slash_command_between_reminders_stays_in_the_chat() {
+    let content = "<system-reminder>not <command-name>/y</command-name></system-reminder>\n<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>-v</command-args>\n<skill-format>true</skill-format>\n<system-reminder>y</system-reminder>";
+    let row = json!({ "type": "user", "message": { "role": "user", "content": content } });
+    let items = items_from_row(&row, ApiErrorMarking::Tailer);
+    assert!(
+        matches!(&items[..], [ConversationItem::SlashCommand { name, args: Some(args), .. }] if name == "x" && args == "-v"),
+        "{items:?}"
+    );
+}
+
+/// Such a row is always the CLI's, whatever a newer one puts beside the command.
+#[test]
+fn a_system_rows_command_is_read_beside_what_is_not_known() {
+    let row = json!({
+        "type": "system",
+        "subtype": "local_command",
+        "content": "<command-name>/x</command-name>\n<mood>calm</mood>",
+    });
+    let items = items_from_row(&row, ApiErrorMarking::Tailer);
+    assert!(
+        matches!(&items[..], [ConversationItem::SlashCommand { name, .. }] if name == "x"),
+        "{items:?}"
+    );
 }
 
 #[test]

@@ -214,10 +214,13 @@ fn only_what_somebody_said_is_found() {
             user("[fleet] session:abc (Juno, the user's assistant) says:\nmarker by Juno"),
             user("[fleet] Reports from agents you started:\n- marker in a report\nWrite to the user only when it is done; otherwise answer only: Noted."),
             user("[Request interrupted by user]\nI typed a marker after it"),
+            user("<command-line>make marker zqaax</command-line>"),
+            user("<command-name>/x</command-name>\n<command-args>marker in the CLI's own</command-args>"),
         ],
     );
     let said = [
         "/review marker in a command",
+        "<command-line>make marker zqaax</command-line>",
         "Which marker? the red marker",
         "[Request interrupted by user] I typed a marker after it",
         "marker by Juno",
@@ -228,10 +231,11 @@ fn only_what_somebody_said_is_found() {
     // Of one chat only the best are shown.
     let check = |when: &str| {
         let each = [
-            "command",
+            "\"a command\"",
             "\"the agent\"",
             "\"by the user\"",
             "typed",
+            "zqaax",
             "there",
             "which red",
             "juno",
@@ -253,6 +257,7 @@ fn only_what_somebody_said_is_found() {
             "taken",
             "assistant",
             "report",
+            "own",
         ] {
             assert_eq!(finds(&conv, &format!("marker {never}")), [""; 0], "{when}");
         }

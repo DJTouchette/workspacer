@@ -112,10 +112,20 @@ const MARKS: [&str; 2] = [
     "[Request interrupted by user]",
     "[Request interrupted by user for tool use]",
 ];
-const TAGS: [&str; 13] = [
-    "task-notification",
-    "system-reminder",
-    "skill-format",
+/// The elements Claude Code writes a slash command and its output in. By whole
+/// names: the user's own XML may have any other, as `<command-line>`...
+const COMMAND_TAGS: [&str; 5] = [
+    "command-name",
+    "command-message",
+    "local-command-caveat",
+    "local-command-stdout",
+    "local-command-stderr",
+];
+/// ...and those that only stand behind one of them.
+const COMMAND_PARTS: [&str; 3] = ["command-args", "command-contents", "skill-format"];
+/// What else it puts into a conversation by itself.
+const CLAUDE_TAGS: [&str; 2] = ["task-notification", "system-reminder"];
+const TAGS: [&str; 10] = [
     "bash-input",
     "bash-stdout",
     "bash-stderr",
@@ -144,10 +154,15 @@ pub fn is_generated(text: &str) -> bool {
     !text.trim().is_empty() && is_all(text, after_generated)
 }
 
-/// Whether `text` is nothing but one or more elements (`<a>…</a>`) whose names
-/// `is_ours` knows.
-pub fn is_only_tags(text: &str, is_ours: fn(&str) -> bool) -> bool {
-    !text.trim().is_empty() && is_all(text, |text| after_tag(text, is_ours))
+/// Whether `text` is nothing but elements (`<a>…</a>`) with one of these names.
+pub fn is_only_tags(text: &str, names: &[&str]) -> bool {
+    !text.trim().is_empty() && is_all(text, |text| after_tag(text, names))
+}
+
+/// Whether `text` is nothing but what Claude Code writes into a transcript in
+/// the user's name: commands and their output, reminders, notifications.
+pub fn is_claude_meta(text: &str) -> bool {
+    !text.trim().is_empty() && is_all(text, after_claude_meta)
 }
 
 /// Whether `after`, which takes one part off the start, leaves nothing.
@@ -163,10 +178,7 @@ fn is_all<'a>(text: &'a str, after: impl Fn(&'a str) -> Option<&'a str>) -> bool
 }
 
 fn after_generated(text: &str) -> Option<&str> {
-    let is_ours = |tag: &str| {
-        TAGS.contains(&tag) || tag.starts_with("command-") || tag.starts_with("local-command-")
-    };
-    if let Some(rest) = after_tag(text, is_ours) {
+    if let Some(rest) = after_claude_meta(text).or_else(|| after_tag(text, &TAGS)) {
         return Some(rest);
     }
     if let Some(rest) = MARKS.iter().find_map(|mark| text.strip_prefix(mark)) {
@@ -187,12 +199,36 @@ fn after_generated(text: &str) -> Option<&str> {
     None
 }
 
-/// What is after the element `text` starts with.
-fn after_tag(text: &str, is_ours: impl Fn(&str) -> bool) -> Option<&str> {
+/// Of a text that [`is_claude_meta`], what begins with a command or its output:
+/// a reminder before it may quote another.
+pub fn claude_command(text: &str) -> Option<&str> {
+    if !is_claude_meta(text) {
+        return None;
+    }
+    let mut rest = text.trim();
+    while let Some(left) = after_tag(rest, &CLAUDE_TAGS) {
+        rest = left.trim_start();
+    }
+    (!rest.is_empty()).then_some(rest)
+}
+
+fn after_claude_meta(text: &str) -> Option<&str> {
+    let Some(mut rest) = after_tag(text, &COMMAND_TAGS) else {
+        return after_tag(text, &CLAUDE_TAGS);
+    };
+    while let Some(left) = after_tag(rest.trim_start(), &COMMAND_PARTS) {
+        rest = left;
+    }
+    Some(rest)
+}
+
+/// What is after the element `text` starts with, if it has one of these names.
+fn after_tag<'a>(text: &'a str, names: &[&str]) -> Option<&'a str> {
     let inner = text.strip_prefix('<')?;
     let name = &inner[..inner.find(|c: char| c == '>' || c.is_whitespace())?];
     let close = format!("</{name}>");
-    is_ours(name)
+    names
+        .contains(&name)
         .then(|| text.find(&close))
         .flatten()
         .map(|at| &text[at + close.len()..])
@@ -222,7 +258,9 @@ mod tests {
             "[Request interrupted by user for tool use]\n".into(),
             "<system-reminder>\nnote\n</system-reminder>".into(),
             "<command-message>x</command-message>\n<command-name>/x</command-name>\n<skill-format>true</skill-format>".into(),
+            "<command-name>/x</command-name>\n<command-args>a <b>c</b></command-args>\n<system-reminder>y</system-reminder>".into(),
             "<local-command-caveat>Caveat: x</local-command-caveat>".into(),
+            "<local-command-stdout>done</local-command-stdout>\n<local-command-stderr>x</local-command-stderr>".into(),
             "<task-notification>\n<summary>a `<task-notification>` came</summary>\n</task-notification>".into(),
             "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>\n<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>".into(),
             format!("{REPORT}\r\n\r\n{REPORT}"),
@@ -266,6 +304,13 @@ mod tests {
             "<system-reminder> never closes",
             "<bash-button color=\"red\"> is my web component</bash-button>",
             "<environment_context> is what the parser chokes on",
+            "<command-line>make all</command-line>",
+            "<command-name-list>a</command-name-list>",
+            "<local-command-runner>make</local-command-runner>",
+            "<command-name>/x</command-name><command-line>make</command-line>",
+            "<command-args>-v</command-args>",
+            "<skill-format>true</skill-format>",
+            "<system-reminder>x</system-reminder><command-args>-v</command-args>",
             "<",
             "<>",
             "# AGENTS.md instructions for the new repo: write them",
