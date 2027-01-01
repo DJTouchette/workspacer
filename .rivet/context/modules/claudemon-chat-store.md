@@ -242,7 +242,9 @@ frames name the conversation they are of. The row's `transcript_path` is the las
 `earlier_transcripts` the ones before it: what the chat lacks of those is read first
 (`behind_from`), and never again what it has, as an error has no id to be known by. A resume,
 a fork and a move to another account go on in the last one that says anything
-(`daemon::spawn::claude_transcripts`). What a rewind left behind stays in the transcript as a branch of the `parentUuid`
+(`daemon::spawn::claude_transcripts`). A fork nothing was said in has no file, as Claude
+writes it with its first message: its resume forks the source again, where the chat of the
+fork ends (`outside::fork_again_if_unwritten`). What a rewind left behind stays in the transcript as a branch of the `parentUuid`
 tree: `claude_file` leaves it out, and a rewind seen while the chat grows
 (`Record::took_back`) takes the messages back from the chat too. A branch that goes on after it was taken back
 (two terminals on one conversation) is added again (`FileReader::came_back`). An older engine

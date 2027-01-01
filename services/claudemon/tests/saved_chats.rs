@@ -1515,6 +1515,62 @@ async fn a_fork_begins_with_the_part_of_its_source(agent: Agent) {
     engine.kill();
 }
 
+/// Claude writes a fork with the first message in it, so there is nothing to
+/// resume before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_fork_nothing_was_said_in_goes_on_after_a_stop() {
+    const FORK: &str = "0a1b2c3d-0000-4000-8000-0000000000f1";
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(CLAUDE, home, false, "please 1").await;
+    comes_to(&engine, &turn_of(CLAUDE, 1)).await;
+    let body = |resume: &str, fork: bool, first: Option<&str>| {
+        json!({
+            "provider": "claude", "bin": home.join("agent"), "cwd": home, "session_id": FORK,
+            "resume": resume, "fork": fork, "first_message": first,
+        })
+    };
+    let fork = body(SESSION, true, None);
+    let (ok, why) = engine.post("/sessions/spawn-managed", fork).await;
+    assert!(ok, "{why}");
+    assert_eq!(engine.chat_of(FORK).await, turn_of(CLAUDE, 1));
+    // The source goes on without it.
+    sends(&engine, "please 2").await;
+    let mut said = turn_of(CLAUDE, 1);
+    said.extend(turn_of(CLAUDE, 2));
+    comes_to(&engine, &said).await;
+    let end = json!({ "signal": "SIGTERM" });
+    assert!(
+        engine
+            .post(&format!("/sessions/{FORK}/signal"), end)
+            .await
+            .0
+    );
+    let stopped = async |e: &Engine| {
+        let row = e.get(&format!("/sessions/{FORK}")).await;
+        row["mode"] == "stopped"
+    };
+    engine.until("the fork stops", stopped).await;
+    engine.kill();
+
+    let engine = Engine::start(home, &shim).await;
+    let resumed = body(FORK, false, Some("please 3"));
+    let (ok, why) = engine.post("/sessions/spawn-managed", resumed).await;
+    assert!(ok, "{why}");
+    let mut wanted = turn_of(CLAUDE, 1);
+    wanted.extend(turn_of(CLAUDE, 3));
+    for (_, text) in &mut wanted {
+        *text = text.replace("call_3 ", "call_2 ");
+    }
+    let answers = async |e: &Engine| e.chat_of(FORK).await == wanted;
+    engine.until("the fork answers", answers).await;
+    let file = transcript(home).with_file_name(format!("{FORK}.jsonl"));
+    let file = std::fs::read_to_string(file).unwrap();
+    assert!(file.contains("please 1") && !file.contains("please 2"));
+    engine.kill();
+}
+
 /// End every shim under `home` and its agent, as a machine that goes down.
 fn all_die(home: &Path) {
     let states = std::fs::read_dir(home.join("data/agent-shims")).unwrap();

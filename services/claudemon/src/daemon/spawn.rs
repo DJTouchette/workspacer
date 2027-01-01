@@ -1059,6 +1059,7 @@ pub async fn handle_managed(
     {
         return (StatusCode::CONFLICT, problem).into_response();
     }
+    super::outside::fork_again_if_unwritten(&store, &conv, &db, &mut payload, &session_id).await;
     // A session whose start failed before anything of it was written has no
     // conversation to rejoin: sent to again, it starts anew, still itself.
     if !payload.fork
@@ -1084,9 +1085,11 @@ pub async fn handle_managed(
         if payload.resume.as_deref() == Some(session_id.as_str()) {
             return (StatusCode::BAD_REQUEST, "a fork needs its own session id").into_response();
         }
-        match resolve_fork(&store, &conv, &db, &payload).await {
-            Ok(plan) => payload.fork_plan = Some(plan),
-            Err((status, problem)) => return (status, problem).into_response(),
+        if payload.fork_plan.is_none() {
+            match resolve_fork(&store, &conv, &db, &payload).await {
+                Ok(plan) => payload.fork_plan = Some(plan),
+                Err((status, problem)) => return (status, problem).into_response(),
+            }
         }
     }
     if let Some(source) = (payload.resume.as_deref())
@@ -1336,6 +1339,11 @@ pub async fn handle_prewarm(
         if super::outside::keep_originals(&mut payload.extra_args, &payload.cwd, None).is_err() {
             return skip("settings");
         }
+    } else if !super::outside::unwritten_fork_of(&store, &db, &payload.cwd, &resume)
+        .await
+        .is_empty()
+    {
+        return skip("never-started");
     }
     crate::agent_shim::last_agent_gone(&resume).await;
     payload.conversation = claude_conversation(&store, &db, &resume).await;

@@ -226,19 +226,20 @@ class Claude:
                 rows = rows[:last + 1]
             if '--fork-session' in args:
                 self.begin(option('--session-id'))
-                for row in rows:
-                    self.write({**row, 'sessionId': self.session})
+                # Written with the first message.
+                self.copied = [{**row, 'sessionId': self.session} for row in rows]
             self.tip = rows[-1]['uuid']
             self.said = [(row['parentUuid'], row['message']['content']) for row in rows
                          if row['type'] == 'user' and isinstance(row['message']['content'], str)]
 
     def begin(self, session):
-        self.session, self.tip, self.said = session, None, []
+        self.session, self.tip, self.said, self.copied = session, None, [], []
         self.path = '%s/%s.jsonl' % (self.folder, session)
 
     def write(self, row):
+        rows, self.copied = self.copied + [row], []
         with open(self.path, 'a') as file:
-            file.write(json.dumps(row) + '\n')
+            file.writelines(json.dumps(row) + '\n' for row in rows)
 
     def row(self, kind, id=None, **more):
         id = id or str(uuid.uuid4())

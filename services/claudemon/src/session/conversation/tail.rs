@@ -13,7 +13,7 @@ use crate::session::transcript::path_is_allowed;
 use crate::session::{SessionMode, SessionStore};
 
 use super::claude_file::ClaudeFile;
-use super::file::{for_each_line, FilePlace, FileReader, Gain, Joining};
+use super::file::{for_each_line, record_id, FilePlace, FileReader, Gain, Joining};
 use super::import::History;
 use super::rows::{plan_from_row, ApiErrorMarking};
 use super::tasks::TaskFold;
@@ -554,6 +554,27 @@ impl ConversationStore {
             .as_ref()
             .and_then(|known| known.is_all_of(&files[at]).ok());
         (at + usize::from(whole == Some(true))).min(last)
+    }
+
+    /// The last message of the transcript at `path` that is in the chat, if the
+    /// chat ends in that file (blocking).
+    pub(crate) fn last_message_in(&self, session_id: &str, path: &Path) -> Option<String> {
+        let tip = self.saved_place(session_id)?.tip?;
+        let (mut message, mut reached) = (None, false);
+        let len = std::fs::metadata(path).ok()?.len();
+        let read = for_each_line(path, 0, len, |line, _| {
+            let row: Value = serde_json::from_slice(line).unwrap_or_default();
+            let Some(uuid) = row["uuid"].as_str() else {
+                return true;
+            };
+            let says = row["type"] == "user" || row["type"] == "assistant";
+            if says && row["isMeta"] != true && row["isSidechain"] != true {
+                message = Some(uuid.to_owned());
+            }
+            reached = record_id(uuid) == tip;
+            !reached
+        });
+        message.filter(|_| read.is_ok() && reached)
     }
 }
 
