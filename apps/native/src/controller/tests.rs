@@ -3665,9 +3665,8 @@ mod federation_tests {
         assert!(ctl.sessions.contains_key(&key));
         assert!(ctl.sessions.contains_key("local"));
         assert_eq!(
-            ctl.view.sessions.selected.as_ref().map(|id| id.as_str()),
-            Some("local"),
-            "this machine's session opens first"
+            ctl.view.sessions.selected, None,
+            "no chat opens by itself: one on screen counts as read"
         );
         // A stamped snapshot is a sign of life.
         ctl.event(stamped("studio", json!({"sessionId":"s1","label":"Back"})))
@@ -3676,6 +3675,22 @@ mod federation_tests {
         // A peers read that no longer lists the machine forgets its rows.
         assert!(ctl.peers_read(Ok(json!([]))));
         assert!(!ctl.sessions.contains_key(&key));
+    }
+
+    /// The chat that was open is gone: another is not opened in its place.
+    #[tokio::test]
+    async fn a_fleet_read_lets_go_of_a_session_without_a_row_and_opens_no_other() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let rows = || Ok(json!([{"sessionId":"a"},{"sessionId":"b"}]));
+        ctl.fleet_read(rows()).await;
+        ctl.select(Some("b".into())).await;
+        ctl.fleet_read(rows()).await;
+        assert_eq!(ctl.view.selected_id(), Some("b"), "stays");
+        ctl.follow_up(FollowUp::Forgotten("b".into())).await;
+        ctl.sessions.remove("b");
+        ctl.fleet_read(Ok(json!([{"sessionId":"a"}]))).await;
+        assert_eq!(ctl.view.selected_id(), None);
     }
 
     #[tokio::test]
@@ -4400,6 +4415,29 @@ mod federation_tests {
         ctl.view.sessions.selected = Some(worker.clone());
         ctl.act(worker, crate::sessions::controls::Action::Stop);
         assert_eq!(ctl.in_flight.len(), 1, "the stop was sent");
+    }
+}
+
+/// The hub lists a closed assistant's session no more, and says so with no
+/// event: its row would stay until the next read of the roster.
+#[tokio::test]
+async fn closing_the_assistant_reads_the_roster_again() {
+    use crate::sessions::requests::Request::CloseLookout;
+    let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+    let mut ctl = ControllerLoop::new(Backend::connect(config).0);
+    ctl.event(Event::Connected).await;
+    ctl.fleet_pending = false;
+    let juno = json!({"sessionId": "look", "mode": "input", "lookout": true});
+    ctl.upsert(&juno);
+    ctl.select(Some("look".into())).await;
+    for (result, read) in [(Err(anyhow::anyhow!("no")), false), (Ok(json!({})), true)] {
+        ctl.request(CloseLookout);
+        let number = ctl.view.status("lookout-close").unwrap().number;
+        let done = Completion::Request(ctl.epoch, number, CloseLookout.into(), result);
+        ctl.complete(done).await;
+        assert_eq!(ctl.fleet_pending, read);
+        // Left open, its row would be kept.
+        assert_eq!(ctl.view.sessions.selected.is_none(), read);
     }
 }
 

@@ -1100,13 +1100,33 @@ impl Core {
             // A session deleted there leaves this hub's own marks for it.
             let marks = (method == workspacer_kernel::methods::SESSIONS_FORGET)
                 .then(|| self.services.linked_forgetters.clone());
+            // An agent here stops or answers one that was started there: what
+            // that one reports is read accordingly.
+            let origin = self.remote.origin.clone().filter(|_| {
+                matches!(
+                    method.as_str(),
+                    workspacer_kernel::methods::SESSIONS_CLOSE
+                        | workspacer_kernel::methods::SESSIONS_SIGNAL
+                        | workspacer_kernel::methods::SESSIONS_SEND_MESSAGE
+                )
+            });
+            let agent = self.peers[&caller].identity.session().map(str::to_owned);
             Some(Arc::new(move |caller: Caller, params: Value| {
                 let (routes, peer, method) = (routes.clone(), peer.clone(), method.clone());
                 let marks = marks.clone();
+                let (origin, agent) = (origin.clone(), agent.clone());
                 Box::pin(async move {
                     let viewer = caller.connection_id;
                     let id = params["sessionId"].as_str().unwrap_or("").to_owned();
-                    let answer = routes.forward_for(viewer, &peer, &method, params).await?;
+                    let answer = match origin {
+                        Some(origin) => {
+                            let call = |params| routes.forward_for(viewer, &peer, &method, params);
+                            origin
+                                .controlling(agent.as_deref(), &peer, &method, params, call)
+                                .await?
+                        }
+                        None => routes.forward_for(viewer, &peer, &method, params).await?,
+                    };
                     if let Some(marks) = marks {
                         let gone = crate::services::sessions::forget::Gone {
                             id: format!("hub:{peer}/{id}"),

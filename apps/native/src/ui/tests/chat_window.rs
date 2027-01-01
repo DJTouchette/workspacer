@@ -77,6 +77,24 @@ fn a_chat_moves_to_its_own_window_and_back(cx: &mut TestAppContext) {
     assert_eq!(f.text(&window), "for a, more");
 }
 
+/// Raised from a list narrowed to a count, it stays in that list as one
+/// opened here does.
+#[gpui::test]
+fn a_raised_chat_stays_in_a_narrowed_list(cx: &mut TestAppContext) {
+    use wks_native::kernel::sidebar::mark::Mark;
+    let mut f = Fixture::new(cx, 1700., None);
+    let window = f.window.clone();
+    let _ = move_out(&mut f, "b");
+    f.visual.update(|win, cx| {
+        window.update(cx, |this, cx| {
+            this.pick_mark(Some(Mark::Working), cx);
+            assert!(!this.opened_since_pick(&"b".into()));
+            this.go_to_session("b".into(), win, cx);
+            assert!(this.opened_since_pick(&"b".into()));
+        })
+    });
+}
+
 /// Opened beside another chat, it leaves its window; moved to a window, it
 /// leaves its split.
 #[gpui::test]

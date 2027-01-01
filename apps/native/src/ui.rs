@@ -726,6 +726,11 @@ pub fn bind_keys(cx: &mut App) {
             DialogTabBack,
             Some("MoveDialog || ClosingQuestion || Cover"),
         ),
+        // An open right-click menu of the sidebar.
+        KeyBinding::new("down", DialogTab, Some("SidebarMenu")),
+        KeyBinding::new("tab", DialogTab, Some("SidebarMenu")),
+        KeyBinding::new("up", DialogTabBack, Some("SidebarMenu")),
+        KeyBinding::new("shift-tab", DialogTabBack, Some("SidebarMenu")),
         // The file viewer is modal: Tab must not walk focus out to the
         // covered composer or sidebar.
         KeyBinding::new("tab", ViewerTab, Some("FileViewer")),
@@ -890,6 +895,8 @@ pub struct Workspace {
     nav_menu: Option<gpui::Point<gpui::Pixels>>,
     /// A sidebar session's right-click menu, while it is open.
     session_menu: Option<sessions::session_menu::SessionMenu>,
+    menu_keys: sessions::menu_keys::MenuKeys,
+    row_focus: sessions::row_focus::RowFocus,
     /// Session details to open once this session is the selected one (a
     /// menu's Rename on a session not yet shown).
     details_pending: Option<wks_native::kernel::SessionId>,
@@ -1533,6 +1540,8 @@ impl Workspace {
             sidebar_collapsed: false,
             nav_menu: None,
             session_menu: None,
+            menu_keys: Default::default(),
+            row_focus: Default::default(),
             details_pending: None,
             sidebar_drag: None,
             layout: Default::default(),
@@ -1932,6 +1941,7 @@ impl Workspace {
                 .clone()
                 .map(|id| (id, view.launch.shown_number));
         }
+        let mut started = None;
         // This window's own launch opens its conversation as soon as the
         // controller shows the session, not at the receipt. Once: a user
         // who goes back to the form meanwhile stays there.
@@ -1944,6 +1954,7 @@ impl Workspace {
             self.new_session = false;
             self.screen = Screen::Conversation;
             self.launch_opened = true;
+            started = view.sessions.selected.clone();
         }
         self.receipts.advance(&view);
         self.note_rename_receipts(cx);
@@ -2040,8 +2051,12 @@ impl Workspace {
             self.spawn_error = receipt.error.clone().unwrap_or_default();
             // A refused launch that had opened its conversation is back on
             // the form it was sent from, which still holds what was typed.
-            if std::mem::take(&mut self.launch_opened) && own_launch && receipt.error.is_some() {
+            let was_opened = std::mem::take(&mut self.launch_opened);
+            if was_opened && own_launch && receipt.error.is_some() {
                 self.new_session = true;
+            }
+            if own_launch && !was_opened {
+                started = receipt.session.clone();
             }
             // A refused launch is back on its form, where the first message
             // was hidden while it showed as a bubble: typing goes on there.
@@ -2311,6 +2326,7 @@ impl Workspace {
         for receipt in &fresh {
             self.note_model_receipt(receipt);
             self.note_decision_receipt(receipt);
+            self.note_unopened_refusal(&view, receipt);
             if receipt.error.is_none()
                 && matches!(receipt.action, Action::Stop)
                 && let Some(clock) = self.turn_clocks.get_mut(receipt.session.as_str())
@@ -2420,6 +2436,10 @@ impl Workspace {
         self.sync_projects(&view);
         let default_before = self.default_provider();
         self.view = view;
+        self.follow_queued(window, cx);
+        if let Some(id) = started {
+            self.list_started(&id, window, cx);
+        }
         // Which CLIs are installed was read after New session opened: the
         // default nobody picked moves with it, a pick on the form stays.
         let default_provider = self.default_provider();
@@ -2480,6 +2500,7 @@ impl Workspace {
             self.show_asked_board(window, cx);
         }
         self.sync_split(window, cx);
+        self.sync_last_chat(cx);
         self.land_on_latest();
         self.sync_chat_lines(window, cx);
         self.sync_find(cx);
@@ -2660,6 +2681,10 @@ impl Workspace {
         let Some(at) = self.view.sessions.unseen_since(id.as_str()) else {
             return;
         };
+        // What finished there may not be on screen.
+        if self.away_notice().is_some() {
+            return;
+        }
         if self.seen_sent.as_ref() == Some(&(id.to_string(), at)) {
             return;
         }
@@ -2922,7 +2947,11 @@ impl Workspace {
         {
             return;
         }
-        if let Some(problem) = self.comments_too_long(id.as_str(), &text) {
+        if let Some(problem) = self
+            .away_notice()
+            .map(|away| format!("{away}. Your message is still here."))
+            .or_else(|| self.comments_too_long(id.as_str(), &text))
+        {
             self.extras.notice = problem;
             cx.notify();
             return;
@@ -3042,10 +3071,13 @@ impl Workspace {
 
     /// `false` when it did not go, and no answer will come.
     fn acted(&mut self, action: Action, cx: &mut Context<Self>) -> bool {
-        // A linked machine's Lookout is only read here: say why (a
-        // shortcut can still ask).
+        // A linked machine's Lookout is only read here, and nothing reaches a
+        // machine that is away: say why (a shortcut can still ask).
         if !matches!(action, Action::McpStatus)
-            && let Some(notice) = self.selected_session().and_then(Session::read_only_notice)
+            && let Some(notice) = self
+                .selected_session()
+                .and_then(Session::read_only_notice)
+                .or_else(|| self.away_notice())
         {
             self.extras.notice = notice;
             cx.notify();
@@ -3556,7 +3588,10 @@ impl Render for Workspace {
         self.settle_own_window(window);
         self.hold_closing_focus(window, cx);
         self.hold_move_focus(window, cx);
+        // A menu gives the keyboard back before what lies over the chat looks.
+        self.hold_menu_focus(window, cx);
         self.hold_cover_focus(window, cx);
+        self.follow_row_focus(window, cx);
         self.follow_browser(window, cx);
         self.sync_chat_lines(window, cx);
         self.sync_marks(cx);

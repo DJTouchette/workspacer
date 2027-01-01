@@ -720,12 +720,14 @@ impl SessionOpen {
     }
 
     /// [`Self::observe`] for a row a Peer's hub republished (`peer`): its
-    /// bare id is not this hub's session, so triage, which its own hub
-    /// keeps, does not see it.
+    /// bare id is not this hub's session, so neither the unseen marks nor
+    /// triage see it: the sidebar tells them, under the key it lists it by.
     pub fn observe_from(&self, row: &Value, shells: &BTreeSet<String>, peer: bool) -> bool {
         if !shells.contains(row_id(row).unwrap_or("")) {
             let unseen = self.unseen.lock().unwrap().clone();
-            if let Some(unseen) = unseen {
+            if let Some(unseen) = unseen
+                && !peer
+            {
                 unseen.observe(row);
             }
             let triage = self.triage.lock().unwrap().clone();

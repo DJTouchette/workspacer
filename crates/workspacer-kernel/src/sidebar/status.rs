@@ -19,7 +19,7 @@ pub enum Tone {
     Success,
     /// Failed.
     Error,
-    /// Can be picked up again.
+    /// At work, as a [`super::mark::Mark`].
     Accent,
 }
 
@@ -140,7 +140,8 @@ pub fn status<'a>(life: Life<'a>, facts: Facts) -> Word<'a> {
 /// an archived session reads Ended.
 pub fn display(state: DisplayState<'_>) -> Word<'_> {
     match state {
-        DisplayState::Paused => word("Paused", Tone::Accent),
+        // Every idle session is, after a restart: no more than Idle asks.
+        DisplayState::Paused => word("Paused", Tone::Muted),
         DisplayState::Archived | DisplayState::Ended => word("Ended", Tone::Muted),
         DisplayState::Approval => word("Needs approval", Tone::Warning),
         DisplayState::Question => word("Needs your input", Tone::Warning),

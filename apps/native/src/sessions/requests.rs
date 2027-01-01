@@ -303,18 +303,6 @@ impl TriageChange {
             }
         }
     }
-
-    /// The one root this change names, if it names one.
-    pub fn session(&self) -> Option<&str> {
-        match self {
-            Self::Pin { session }
-            | Self::Unpin { session }
-            | Self::Later { session, .. }
-            | Self::Done { session }
-            | Self::Restore { session } => Some(session),
-            Self::Reorder { .. } => None,
-        }
-    }
 }
 
 /// Whether a failed triage change lost a compare-and-swap: the document
@@ -1037,6 +1025,7 @@ pub fn apply(
         Request::Lookout => {
             state.adopt_lookout_read(reply);
         }
+        Request::CloseLookout => return Some(FollowUp::LookoutClosed),
         // An older page joins the list it was asked for; one asked for a
         // list since replaced (a refresh) is dropped.
         Request::HistoryPage {

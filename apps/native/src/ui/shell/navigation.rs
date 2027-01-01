@@ -167,6 +167,13 @@ impl Workspace {
         self.load_kept_drafts(window, cx);
         self.load_splits();
         self.load_review_comments();
+        if self.owns_window()
+            && !self.demo
+            && let Some(path) = &self.settings_path
+        {
+            let path = wks_native::sessions::linked_rows::path(path, &self.project_scope);
+            self.command(Command::KeepLinked(path), cx);
+        }
     }
 
     /// Say in the window what happened to a settings file that did not load.
@@ -320,9 +327,7 @@ impl Workspace {
         &self,
         session: &wks_native::sessions::session::Session,
     ) -> Option<Mark> {
-        let away = wks_native::topology::federation::host_of(session.id.as_str())
-            .is_some_and(|host| !self.host_reachable(host));
-        if !self.view.shell.connected || away {
+        if !self.view.shell.connected || self.unreachable(session) {
             return None;
         }
         let unseen = self.unseen_since(session).is_some();
@@ -343,6 +348,39 @@ impl Workspace {
             .into_iter()
             .map(|mark| (mark, marks.iter().filter(|m| **m == mark).count()))
             .collect()
+    }
+
+    /// Every section with its lineages, whatever the list is filtered to, in
+    /// the order it is drawn.
+    pub(in crate::ui) fn all_sections(
+        &self,
+    ) -> Vec<(
+        wks_native::shell::navigation::SessionSection,
+        Vec<wks_native::shell::navigation::TriageLineage>,
+    )> {
+        let sessions = &self.view.sessions.roster;
+        // The Lookout row stands for the Lookout's own Session: it is not
+        // listed again below it. Only the one the status names (see
+        // `hidden_by_lookout`): old Lookouts and a linked machine's list.
+        let visible: Vec<usize> = self
+            .listable_sessions()
+            .into_iter()
+            .filter(|&ix| !self.view.sessions.hidden_by_lookout(&sessions[ix]))
+            .collect();
+        let empty = wks_native::sessions::sets::TriageSet::default();
+        let triage = self.view.sessions.triage_set().unwrap_or(&empty);
+        let now = wks_native::conversation::timing::now_ms();
+        let mut sections = wks_native::shell::navigation::triage_sections(
+            sessions,
+            &visible,
+            |ix| self.sidebar_unseen(ix),
+            triage,
+            now,
+        );
+        if let Some(hold) = &self.triage.hold {
+            hold.keep(sessions, &mut sections);
+        }
+        sections
     }
 
     /// The sidebar's sections as drawn: each with its full count and the
@@ -376,36 +414,22 @@ impl Workspace {
         if self.archive_loading() {
             return Vec::new();
         }
-        let visible = self.listable_sessions();
-        let mut kept = self.filtered_sessions(&visible, cx);
+        let mut kept = self.filtered_sessions(&self.listable_sessions(), cx);
         if only.is_some() {
             kept = wks_native::shell::navigation::lineage_filter(
                 &self.view.sessions.roster,
                 |ix| kept.binary_search(&ix).is_ok(),
-                |ix| self.row_mark(&self.view.sessions.roster[ix]) == only,
+                |ix| {
+                    let session = &self.view.sessions.roster[ix];
+                    self.row_mark(session) == only || self.opened_since_pick(&session.id)
+                },
             );
         }
         // A match in Later or Done is shown, not only counted.
         let searching = !self.search.read(cx).value().trim().is_empty();
         let kept = |ix: &usize| kept.binary_search(ix).is_ok();
         let sessions = &self.view.sessions.roster;
-        // The Lookout row stands for the Lookout's own Session: it is not
-        // listed again below it. Only the one the status names (see
-        // `hidden_by_lookout`): old Lookouts and a linked machine's list.
-        let visible: Vec<usize> = visible
-            .into_iter()
-            .filter(|&ix| !self.view.sessions.hidden_by_lookout(&sessions[ix]))
-            .collect();
-        let empty = wks_native::sessions::sets::TriageSet::default();
-        let triage = self.view.sessions.triage_set().unwrap_or(&empty);
-        let now = wks_native::conversation::timing::now_ms();
-        let sections = wks_native::shell::navigation::triage_sections(
-            sessions,
-            &visible,
-            |ix| self.sidebar_unseen(ix),
-            triage,
-            now,
-        );
+        let sections = self.all_sections();
         // The open session's lineage is always listed, even in a collapsed
         // Later/Done section or past Done's page, so its highlight, ↑/↓ and
         // reveal never lose it.
@@ -496,6 +520,24 @@ impl Workspace {
             self.project_filter = None;
             self.triage.mark = None;
         }
+    }
+
+    /// A chat just started here is listed, whatever the list was filtered to.
+    pub(in crate::ui) fn list_started(
+        &mut self,
+        session: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut roster = self.view.sessions.roster.iter();
+        let ix = roster.position(|s| s.id == *session);
+        let kept = self.filtered_sessions(&self.listable_sessions(), cx);
+        if ix.is_some_and(|ix| kept.contains(&ix)) {
+            return;
+        }
+        self.project_filter = None;
+        self.linked.host_filter = Default::default();
+        self.clear_search(window, cx);
     }
 
     pub(in crate::ui) fn show_screen(
@@ -728,7 +770,32 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_project_path(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// The chat to show for the project just filtered to: the one in use when
+    /// it is the project's, else the first of its list, where something last
+    /// happened. One in Later or Done only when there is no other. `None`: it
+    /// has none, or the archive is still to say which were put away.
+    pub(in crate::ui) fn filtered_chat(&self) -> Option<wks_native::kernel::SessionId> {
+        let groups = self.project_groups();
+        // Of the whole list: Later and Done may be closed, or show a page.
+        let sections = self.all_sections();
+        let rows = sections.iter().flat_map(|(_, lineages)| lineages);
+        let chats: Vec<_> = rows
+            .flat_map(|lineage| &lineage.rows)
+            .filter(|(ix, _)| self.filter_holds(&groups, *ix))
+            .map(|(ix, _)| &self.view.sessions.roster[*ix].id)
+            .collect();
+        let in_use = self.session_in_use();
+        let in_use = chats.iter().find(|id| in_use == Some(id.as_str()));
+        let first = chats.first().filter(|_| !self.archive_loading());
+        in_use.or(first).map(|id| (*id).clone())
+    }
+
+    pub(in crate::ui) fn open_project_path(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.requested_session.is_some() {
             self.settings_error =
                 "This window is pinned to a session. Open another window to browse projects."
@@ -740,17 +807,14 @@ impl Workspace {
         self.triage.mark = None;
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        if let Some(session) = self
-            .view
-            .sessions
-            .roster
-            .iter()
-            .find(|s| wks_native::workspace::projects::same_dir(&s.folder(), &path))
-        {
-            let id = session.id.clone();
+        self.linked.host_filter = Default::default();
+        if let Some(id) = self.filtered_chat() {
             self.show_screen(Screen::Conversation, window, cx);
             self.project_filter = Some(path);
             self.go_to_session(id, window, cx);
+        } else if self.archive_loading() {
+            self.show_screen(Screen::Conversation, window, cx);
+            self.project_filter = Some(path);
         } else if !self.demo {
             self.show_new_session(window, cx);
         }
@@ -902,12 +966,12 @@ impl Workspace {
                 d.children(self.render_status_menu(window, cx))
                     .children(self.render_nav_menu(cx))
             })
-            .children(self.render_base_menu(cx))
+            .children(self.render_base_menu(window, cx))
             .when(owns, |d| {
-                d.children(self.render_start_menu(cx))
-                    .children(self.render_session_menu(cx))
-                    .children(self.render_split_menu(cx))
-                    .children(self.render_lookout_menu(cx))
+                d.children(self.render_start_menu(window, cx))
+                    .children(self.render_session_menu(window, cx))
+                    .children(self.render_split_menu(window, cx))
+                    .children(self.render_lookout_menu(window, cx))
             })
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))

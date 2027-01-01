@@ -2,6 +2,7 @@
 use super::servers;
 use super::split_rows::OnScreen;
 use super::*;
+use crate::ui::sessions::sent::SentDraft;
 use crate::ui::shell::portrait;
 use crate::ui::shell::settings;
 use crate::ui::usage::cache;
@@ -34,12 +35,16 @@ fn provider_clear(parent: &str, child: &ChildAgent) -> (String, ClearMark) {
     )
 }
 
-pub(in crate::ui) fn session_clear(session: &Session) -> (String, ClearMark) {
+fn session_clear(session: &Session) -> (String, ClearMark) {
     (
         clear_key_session(session.id.as_str()),
         ClearMark::of_session(session, super::timing::now_ms()),
     )
 }
+
+/// A session or child in the docked list, and one with a line of its own.
+const ROW_HEIGHT: f32 = 64.;
+const TALL_ROW_HEIGHT: f32 = 82.;
 
 /// Rail rows share one height (it is a uniform_list); sessions take the
 /// larger mark and nested children the smaller.
@@ -134,8 +139,33 @@ fn rail_avatar(
     )
 }
 
+/// What a row of the list stands on at rest: what its small text must be
+/// readable on ([`Palette::legible`]).
+fn row_fill(shown: OnScreen, p: Palette) -> u32 {
+    match shown {
+        OnScreen::InUse => p.selected,
+        OnScreen::Beside => {
+            wks_native::shell::appearance::blend(p.text, p.base, alpha::TONE as f64)
+        }
+        OnScreen::No => p.base,
+    }
+}
+
+/// What a session is marked with, on its rail mark's upper right.
+pub(super) fn rail_mark(mark: Mark, p: Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(-2.))
+        .right(px(-2.))
+        .size(px(9.))
+        .rounded_full()
+        .border_2()
+        .border_color(rgb(p.base))
+        .bg(rgb(tone_color(mark.tone(), p)))
+}
+
 /// The working loader, tucked under a rail mark's lower edge.
-fn rail_spinner(p: Palette) -> Div {
+pub(super) fn rail_spinner(p: Palette) -> Div {
     div()
         .absolute()
         .bottom(px(-6.))
@@ -223,6 +253,17 @@ pub(in crate::ui) enum RowHeight {
     Tall,
 }
 
+impl RowHeight {
+    /// Its height; of a heading, which has several, about the most.
+    fn most(self) -> f32 {
+        match self {
+            Self::Heading => 36.,
+            Self::Row => ROW_HEIGHT,
+            Self::Tall => TALL_ROW_HEIGHT,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::ui) enum SidebarRow {
     /// A group's heading, with how many sessions it holds; `collapsed` is
@@ -308,9 +349,29 @@ impl Workspace {
         rows
     }
 
-    /// How many sessions the sidebar lists, collapsed Later/Done included.
+    /// Whether the count beside SESSIONS takes a section in: Later and Done
+    /// have counts of their own, but a search opens both.
+    fn counted(&self, section: wks_native::shell::navigation::SessionSection, cx: &App) -> bool {
+        !section.collapsible() || !self.search.read(cx).value().trim().is_empty()
+    }
+
+    /// How many sessions the list has, filtered as it is.
     pub(in crate::ui) fn listed_count(&self, cx: &App) -> usize {
-        self.listed_sections(cx).iter().map(|s| s.count).sum()
+        self.listed_sections(cx)
+            .iter()
+            .filter(|listed| self.counted(listed.section, cx))
+            .map(|listed| listed.count)
+            .sum()
+    }
+
+    /// The same without a filter.
+    fn session_total(&self, cx: &App) -> usize {
+        self.all_sections()
+            .iter()
+            .filter(|(section, _)| self.counted(*section, cx))
+            .flat_map(|(_, lineages)| lineages)
+            .map(|lineage| lineage.rows.len())
+            .sum()
     }
 
     /// The lineage root of a listed session (itself when it is a root, or
@@ -367,12 +428,52 @@ impl Workspace {
     pub(in crate::ui) fn reveal_sidebar_session(&self, index: usize, cx: &App) {
         let rows = self.sidebar_rows(cx);
         let panel = self.sidebar_session_position(&rows, index, cx);
-        self.sidebar_list.scroll_to_reveal_item(panel);
+        self.sync_sidebar_list(&rows);
+        self.reveal_sidebar_row(panel);
         let rail: Vec<_> = rows.into_iter().filter(|row| !row.heading()).collect();
         self.sidebar_scroll.scroll_to_item(
             self.sidebar_session_position(&rail, index, cx),
             gpui::ScrollStrategy::Center,
         );
+    }
+
+    /// The same for session `id`, where it is listed.
+    pub(in crate::ui) fn reveal_listed(&self, id: &str, cx: &App) {
+        let roster = &self.view.sessions.roster;
+        let listed = self.visible_sessions(cx);
+        if let Some(index) = listed.iter().position(|&ix| roster[ix].id == id) {
+            self.reveal_sidebar_session(index, cx);
+        }
+    }
+
+    /// Scroll the docked list no further than it takes to show row `ix`. The
+    /// list itself counts a row never drawn as having no height, so a far one
+    /// is found by how tall its kind is.
+    fn reveal_sidebar_row(&self, ix: usize) {
+        let shape = self.sidebar_shape.borrow();
+        let top = self.sidebar_list.logical_scroll_top();
+        let room = self.sidebar_list.viewport_bounds().size.height;
+        let mut to = ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        };
+        if ix > top.item_ix && room > px(0.) {
+            // Up from it, until the rows fill the list: its lower edge ends
+            // at the list's, unless it is in view already.
+            let mut tall = px(0.);
+            for (at, row) in shape.iter().enumerate().take(ix + 1).rev() {
+                tall += px(row.most());
+                if at == top.item_ix && tall - top.offset_in_item <= room {
+                    return;
+                }
+                if tall >= room {
+                    to.item_ix = at;
+                    to.offset_in_item = tall - room;
+                    break;
+                }
+            }
+        }
+        self.sidebar_list.scroll_to(to);
     }
 
     /// Keep the docked list's measurements in step with `rows`: headings and
@@ -411,9 +512,7 @@ impl Workspace {
     /// question, why its turn failed, or the first words of its reply.
     pub(in crate::ui) fn row_line(&self, session: &Session) -> Option<String> {
         use wks_native::kernel::sidebar::{list, status};
-        let unreachable = wks_native::topology::federation::host_of(session.id.as_str())
-            .is_some_and(|host| !self.host_reachable(host));
-        if !self.view.shell.connected || unreachable {
+        if !self.view.shell.connected || self.unreachable(session) {
             return None;
         }
         let needs = list::unseen_since(
@@ -431,6 +530,19 @@ impl Workspace {
         .map(str::to_owned)
     }
 
+    /// A linked machine's ended session, which Continue resumes by name as
+    /// its composer does: that machine's hub takes a message from here as a
+    /// linked hub's, which brings back no session it paused.
+    fn resumes_by_name(&self, id: &wks_native::kernel::SessionId) -> Option<&Session> {
+        wks_native::topology::federation::host_of(id.as_str())?;
+        self.view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == *id)
+            .filter(|s| self.resumable(s) || self.resumes_after_refusal(s))
+    }
+
     /// Go on with the turn that was cut off, and open its session.
     fn row_continue(
         &self,
@@ -438,7 +550,12 @@ impl Workspace {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let can = self.view.may_call(methods::SESSIONS_SEND_MESSAGE);
+        let can = self.view.may_call(methods::SESSIONS_SEND_MESSAGE)
+            && self.resumes_by_name(&id).is_none_or(|session| {
+                self.no_work_there(session).is_none()
+                    && self.resuming.is_none()
+                    && !self.view.launch.creating
+            });
         self.quiet_button(
             SharedString::from(format!("continue-{id}")),
             "Continue",
@@ -454,6 +571,22 @@ impl Workspace {
             d.on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.pick_session(id.clone(), false, window, cx);
+                if let Some(session) = this.resumes_by_name(&id).cloned() {
+                    let sent = SentDraft::new(String::new(), "continue".into()).cleared();
+                    // Its own chat resumes it: this window would open it.
+                    let chat = this
+                        .chat_in_window(id.as_str())
+                        .or_else(|| this.side_showing(id.as_str()));
+                    match chat.cloned() {
+                        Some(chat) => chat.update(cx, |chat, cx| {
+                            if chat.resuming.is_none() {
+                                chat.resume_with(&session, sent, cx);
+                            }
+                        }),
+                        None => this.resume_with(&session, sent, cx),
+                    }
+                    return;
+                }
                 let action = Action::Continue;
                 this.command(
                     Command::Act {
@@ -495,23 +628,37 @@ impl Workspace {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(p.muted));
         let Some(collapsed) = collapsed else {
-            return heading
-                .child(section.label())
-                .child(div().text_color(rgb(p.disabled)).child(count.to_string()));
+            return heading.child(section.label()).child(
+                div()
+                    .text_color(rgb(p.legible(p.disabled, p.base)))
+                    .child(count.to_string()),
+            );
         };
         // Later and Done open and close from their heading.
         heading.child(
-            chrome::interactive_control(
-                div().id(SharedString::from(format!(
-                    "sidebar-toggle-{}",
-                    section.label()
-                ))),
-                p,
-                true,
-            )
-            .debug_selector(move || {
-                format!("sidebar-section-toggle-{}", section.label().to_lowercase())
-            })
+            self.section_toggle(section.label(), count, collapsed)
+                .debug_selector(move || {
+                    format!("sidebar-section-toggle-{}", section.label().to_lowercase())
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.triage.open.remove(&section) {
+                        this.triage.open.insert(section);
+                    }
+                    cx.notify();
+                })),
+        )
+    }
+
+    /// A section's name and count, which open and close it.
+    pub(in crate::ui) fn section_toggle(
+        &self,
+        label: &'static str,
+        count: usize,
+        collapsed: bool,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let id = SharedString::from(format!("sidebar-toggle-{label}"));
+        chrome::interactive_control(div().id(id), p, true)
             .flex()
             .items_center()
             .gap_1()
@@ -525,15 +672,12 @@ impl Workspace {
                 })
                 .size(px(icon_size::XS)),
             )
-            .child(section.label())
-            .child(div().text_color(rgb(p.disabled)).child(count.to_string()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.triage.open.remove(&section) {
-                    this.triage.open.insert(section);
-                }
-                cx.notify();
-            })),
-        )
+            .child(label)
+            .child(
+                div()
+                    .text_color(rgb(p.legible(p.disabled, p.base)))
+                    .child(count.to_string()),
+            )
     }
 
     /// How many sessions show each mark, beside "SESSIONS": with no state
@@ -576,8 +720,7 @@ impl Workspace {
                 .child(session_mark(mark, p))
                 .child(count.to_string())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.triage.mark = (!on).then_some(mark);
-                    cx.notify();
+                    this.pick_mark((!on).then_some(mark), cx);
                 }))
             })
             .collect()
@@ -671,10 +814,11 @@ impl Workspace {
                 }),
             );
         }
-        // The sidebar is a uniform_list: every row takes the 64px session-card
-        // height, so child rows must fit two lines like session cards do.
+        let fill = row_fill(shown, p);
+        // As tall as a session's row, so child rows must fit two lines like
+        // session cards do.
         div()
-            .h(px(64.))
+            .h(px(ROW_HEIGHT))
             .px_2()
             .pl(px(8. + depth.min(6) as f32 * 16.))
             .pb_1()
@@ -756,13 +900,13 @@ impl Workspace {
                         .items_center()
                         .gap(px(6.))
                         .text_size(px(chrome::scale::CAPTION))
-                        .text_color(rgb(p.muted))
+                        .text_color(rgb(p.legible(p.muted, fill)))
                         .child(
                             div()
                                 .debug_selector(move || format!("sidebar-child-model-{ix}"))
                                 .flex_1()
                                 .min_w_0()
-                                .child(chrome::brand_badge(
+                                .child(chrome::row_badge(
                                     &wks_native::launch::model_catalog::model_provider(
                                         &child.model,
                                     )
@@ -772,17 +916,22 @@ impl Workspace {
                                     ),
                                     p,
                                     11.,
+                                    fill,
+                                    false,
                                 )),
                         )
                         .when(!(child.running() && self.view.shell.connected), |d| {
                             d.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_color(rgb(if !self.view.shell.connected {
-                                        p.muted
-                                    } else {
-                                        tone_color(word.tone, p)
-                                    }))
+                                    .text_color(rgb(p.legible(
+                                        if !self.view.shell.connected {
+                                            p.muted
+                                        } else {
+                                            tone_color(word.tone, p)
+                                        },
+                                        fill,
+                                    )))
                                     .child(state),
                             )
                         }),
@@ -828,25 +977,63 @@ impl Workspace {
             .is_some_and(|marks| marks.contains_key(&clear_key_session(id)))
     }
 
+    /// The sessions that `session` started, and those started by them.
+    fn children_under<'a>(&'a self, session: &'a Session) -> Vec<&'a Session> {
+        let roster = &self.view.sessions.roster;
+        let mut found = vec![session];
+        let mut at = 0;
+        while let Some(parent) = found.get(at).copied() {
+            at += 1;
+            for child in roster.iter().filter(|s| s.parent_session_id == parent.id) {
+                // A list that loops ends.
+                if !found.iter().any(|s| s.id == child.id) {
+                    found.push(child);
+                }
+            }
+        }
+        found.remove(0);
+        found.retain(|s| !self.archived(s.id.as_str()));
+        found
+    }
+
+    /// Finished, and so is every agent under it: one at work keeps the row
+    /// that it is nested in, so clearing that would show nothing.
+    pub(in crate::ui) fn clearable_child(&self, session: &Session) -> bool {
+        use wks_native::sessions::child_agents::session_finished;
+        session_finished(session) && { self.children_under(session).into_iter() }
+            .all(session_finished)
+    }
+
+    /// The marks that clear a finished child and what is nested in it, which
+    /// would keep it.
+    fn clear_with_children(&self, session: &Session) -> Vec<(String, ClearMark)> {
+        let under = self.children_under(session).into_iter();
+        std::iter::once(session)
+            .chain(under.filter(|s| !self.session_cleared(s)))
+            .map(session_clear)
+            .collect()
+    }
+
+    /// Clear a finished child, and what is nested in it.
+    pub(in crate::ui) fn clear_child(&mut self, session: &Session, cx: &mut Context<Self>) {
+        let marks = self.clear_with_children(session);
+        self.clear_children(marks, cx);
+    }
+
     /// The parent's finished, shown children: Workspacer sessions nested
-    /// beneath it and its provider-native agents. Running ones never count.
+    /// beneath it, with what is nested in them, and its provider-native
+    /// agents. Running ones never count.
     pub(in crate::ui) fn clearable_children(&self, parent: &Session) -> Vec<(String, ClearMark)> {
-        let now = super::timing::now_ms();
         let sessions = self.view.sessions.roster.iter().filter(|s| {
             s.parent_session_id == parent.id
                 && s.id != parent.id
                 && !self.archived(s.id.as_str())
-                && wks_native::sessions::child_agents::session_finished(*s)
                 && !self.session_cleared(s)
+                && self.clearable_child(s)
         });
         let native = wks_native::sessions::child_agents::project(parent, &[], std::iter::empty());
         sessions
-            .map(|s| {
-                (
-                    clear_key_session(s.id.as_str()),
-                    ClearMark::of_session(s, now),
-                )
-            })
+            .flat_map(|s| self.clear_with_children(s))
             .chain(
                 native
                     .unanchored
@@ -1160,16 +1347,28 @@ impl Workspace {
                         )
                     }),
             )
-            .child(
-                self.icon_button(
-                    "search-rail",
-                    "Search sessions · Ctrl K",
-                    IconName::Search,
-                    true,
-                )
-                .debug_selector(|| "sidebar-search".into())
-                .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx))),
-            )
+            // A search left on hides sessions here too: its icon is then ringed
+            // like the other filters below, and opens the list to clear it.
+            .child({
+                let on = !self.search.read(cx).value().trim().is_empty();
+                let tip = match on {
+                    true => "Showing search results only · click to change or clear the search",
+                    false => "Search sessions · Ctrl K",
+                };
+                let button = self
+                    .icon_button("search-rail", tip, IconName::Search, true)
+                    .debug_selector(|| "sidebar-search".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_switcher(window, cx)));
+                div()
+                    .rounded_full()
+                    .when(on, |d| {
+                        d.debug_selector(|| "rail-search-on".into())
+                            .border_1()
+                            .border_color(rgb(p.accent))
+                            .bg(rgb(p.selected))
+                    })
+                    .child(button)
+            })
             // The rail hides the filter header, so the filtered project is
             // shown here and clicking it shows every session again.
             .when_some(self.rail_filter(), |d, mark| {
@@ -1223,6 +1422,7 @@ impl Workspace {
                     "session-rail",
                     rows.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        let first = range.start;
                         range
                             .map(|ix| {
                                 let (index, depth) = match &rows[ix] {
@@ -1293,19 +1493,7 @@ impl Workspace {
                                             session.stopped() || !connected,
                                             p,
                                         )
-                                        .when_some(mark, |d, mark| {
-                                            d.child(
-                                                div()
-                                                    .absolute()
-                                                    .top(px(-2.))
-                                                    .right(px(-2.))
-                                                    .size(px(9.))
-                                                    .rounded_full()
-                                                    .border_2()
-                                                    .border_color(rgb(p.base))
-                                                    .bg(rgb(tone_color(mark.tone(), p))),
-                                            )
-                                        })
+                                        .when_some(mark, |d, mark| d.child(rail_mark(mark, p)))
                                         .map(|d| {
                                             // Working shows the loader; otherwise
                                             // the provider rides the corner.
@@ -1340,6 +1528,10 @@ impl Workspace {
                                 )
                             })
                             .collect::<Vec<_>>()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(at, row)| this.focusable_row(first + at, true, row, cx))
+                            .collect::<Vec<_>>()
                     }),
                 )
                 .w_full()
@@ -1361,6 +1553,8 @@ impl Workspace {
                     }),
                 )
             })
+            .children(self.render_archive_undo_rail(cx))
+            .children(self.render_separate_undo_rail(cx))
             .children(self.render_proposals_chip(true, cx))
             .child(
                 self.icon_button("nav-menu-rail", "Workspace", IconName::Menu, true)
@@ -1395,6 +1589,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        self.note_opened();
         // A Lookout menu outlives no row: a view switch, filter or search
         // that hides the row closes it.
         if self.lookout.menu.is_some() && !self.lookout_shown(cx) {
@@ -1434,7 +1629,10 @@ impl Workspace {
             || self.host_filtered()
             || self.mark_filter().is_some();
         let counts = self.render_mark_counts(cx);
-        let no_visible_sessions = visible_sessions.is_empty();
+        // A search that finds the assistant's row has found something.
+        let found_lookout =
+            !self.search.read(cx).value().trim().is_empty() && self.lookout_shown(cx);
+        let no_visible_sessions = visible_sessions.is_empty() && !found_lookout;
         div()
             .id("sidebar")
             .relative()
@@ -1484,6 +1682,20 @@ impl Workspace {
                                 .text_color(rgb(p.muted)),
                         )
                         .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false)))
+                        .when(!self.search.read(cx).value().is_empty(), |d| {
+                            d.child(
+                                self.icon_button(
+                                    "clear-search",
+                                    "Clear search",
+                                    IconName::Close,
+                                    true,
+                                )
+                                .debug_selector(|| "clear-search".into())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clear_search(window, cx)
+                                })),
+                            )
+                        })
                         // The sidebar's one action, apart from the header's
                         // destinations so it is not one icon among four.
                         .child(
@@ -1497,7 +1709,7 @@ impl Workspace {
                         ),
                 ),
             )
-            .children(self.render_overload_banner(cx))
+            .children(self.render_overload_banner(window, cx))
             .children(self.render_chats_problem(cx))
             .children(self.render_cleanup_banner(cx))
             .when(self.view.shell.power_paused, |d| {
@@ -1522,29 +1734,25 @@ impl Workspace {
             .when(!self.ui_bus.notice.is_empty(), |d| {
                 d.child(self.render_ui_notice(cx))
             })
-            .children(self.render_split_rows(cx))
+            .children(self.render_split_rows(window, cx))
             .child(
+                // In a narrow sidebar the counts take a line of their own.
                 div()
+                    .debug_selector(|| "sidebar-sessions-heading".into())
                     .px_4()
                     .pb_2()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(6.))
                     .text_size(px(chrome::scale::OVERLINE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
-                    .child("SESSIONS")
-                    .child(div().flex_1())
+                    .child(div().flex_1().child("SESSIONS"))
                     // The counts stand in for the total, except where a
                     // filter hides some of it.
                     .when(filtered || counts.is_empty(), |d| d.child(if filtered {
-                        let total = self
-                            .view
-                            .sessions.roster
-                            .iter()
-                            .filter(|s| !self.archived(s.id.as_str()) && !self.session_cleared(s))
-                            .count();
-                        format!("{} / {total}", self.listed_count(cx))
+                        format!("{} / {}", self.listed_count(cx), self.session_total(cx))
                     } else {
                         self.listed_count(cx).to_string()
                     }))
@@ -1616,11 +1824,11 @@ impl Workspace {
                 )
             })
             .children(self.render_lookout_row(cx))
-            .children(self.render_archive_undo(cx))
             .children(self.render_first_tidy(cx))
             .when(no_visible_sessions, |d| {
                 d.child(
                     div()
+                        .debug_selector(|| "sidebar-empty".into())
                         .px_4()
                         .py_3()
                         .flex()
@@ -1655,10 +1863,7 @@ impl Workspace {
                                         this.project_filter = None;
                                         this.triage.mark = None;
                                         this.linked.host_filter = Default::default();
-                                        this.search.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                        cx.notify();
+                                        this.clear_search(window, cx);
                                     })),
                             )
                         }),
@@ -1668,11 +1873,12 @@ impl Workspace {
                 self.sync_sidebar_list(&visible_sessions);
                 let entity = cx.entity().downgrade();
                 let visible_sessions = std::rc::Rc::new(visible_sessions.clone());
-                list(self.sidebar_list.clone(), move |ix, _, cx| {
+                let rows = list(self.sidebar_list.clone(), move |at, _, cx| {
                     let visible_sessions = visible_sessions.clone();
                     entity
                         .update(cx, |this, cx| {
                             let row = (|| -> Div {
+                                let ix = at;
                                 let row = &visible_sessions[ix];
                                 match row {
                                     SidebarRow::Header { section, count, collapsed } => {
@@ -1762,10 +1968,23 @@ impl Workspace {
                                 };
                                 // Nested, finished children offer Clear (this
                                 // device's child view) in place of Archive.
+                                // With an agent still at work under it, it
+                                // offers neither.
                                 let finished_child = depth > 0
                                     && wks_native::sessions::child_agents::session_finished(session);
+                                let clears = finished_child && this.clearable_child(session);
                                 let clearable = this.clearable_children(session);
-                                let badge = chrome::model_badge(session, p, 11.);
+                                // Its small text is read on what it stands on.
+                                let fill = row_fill(shown, p);
+                                let small = move |color: u32| rgb(p.legible(color, fill));
+                                let badge = chrome::row_badge(
+                                    &session.provider,
+                                    session.display_model(),
+                                    p,
+                                    11.,
+                                    fill,
+                                    recedes,
+                                );
                                 let context = session
                                     .context_window
                                     .map(|tokens| {
@@ -1808,7 +2027,7 @@ impl Workspace {
                                     None => details,
                                 };
                                 div()
-                                    .h(px(if line.is_some() { 82. } else { 64. }))
+                                    .h(px(if line.is_some() { TALL_ROW_HEIGHT } else { ROW_HEIGHT }))
                                     .px_2()
                                     .pl(px(8. + depth.min(6) as f32 * 16.))
                                     .pb_1()
@@ -1899,7 +2118,7 @@ impl Workspace {
                                                             .debug_selector(move || format!("sidebar-time-{ix}"))
                                                             .flex_shrink_0()
                                                             .text_size(px(chrome::scale::CAPTION))
-                                                            .text_color(rgb(p.disabled))
+                                                            .text_color(small(p.disabled))
                                                             .child(label),
                                                     )
                                                 })
@@ -1943,8 +2162,8 @@ impl Workspace {
                                                         })),
                                                     )
                                                 })
-                                                .child(if finished_child {
-                                                    this.icon_button(
+                                                .children(if clears {
+                                                    Some(this.icon_button(
                                                         SharedString::from(format!("clear-child-{}", session.id)),
                                                         CLEAR_CHILD,
                                                         IconName::EyeOff,
@@ -1953,19 +2172,21 @@ impl Workspace {
                                                     .debug_selector(move || format!("sidebar-clear-{ix}"))
                                                     .size(px(20.))
                                                     .on_click(cx.listener({
-                                                        let clear = session_clear(session);
+                                                        let painted = session.clone();
                                                         move |this, _, _, cx| {
                                                             cx.stop_propagation();
-                                                            this.clear_children(vec![clear.clone()], cx);
+                                                            this.clear_child(&painted, cx);
                                                         }
-                                                    }))
+                                                    })))
+                                                } else if finished_child {
+                                                    None
                                                 } else {
-                                                    this.icon_button(
+                                                    Some(this.icon_button(
                                                         SharedString::from(format!("archive-sidebar-{}", session.id)),
                                                         if host.is_some() {
                                                             crate::ui::topology::federation::REMOTE_ARCHIVE
                                                         } else {
-                                                            "Archive · ends its agent and hides it in every client · restore from Session history → Archived"
+                                                            "Archive · ends its agent and hides it in every client · restore from Session history → Hidden"
                                                         },
                                                         IconName::Inbox,
                                                         host.is_none(),
@@ -1978,7 +2199,7 @@ impl Workspace {
                                                             cx.stop_propagation();
                                                             this.archive_from_ui(id.as_str(), window, cx);
                                                         }
-                                                    })))
+                                                    }))))
                                                 }),
                                         )
                                         // Model, folder and state share one line.
@@ -1988,15 +2209,16 @@ impl Workspace {
                                                 .items_center()
                                                 .gap(px(6.))
                                                 .text_size(px(chrome::scale::CAPTION))
-                                                .text_color(rgb(p.muted))
+                                                .text_color(small(p.muted))
                                                 .child(
                                                     div()
                                                         .debug_selector(move || {
                                                             format!("sidebar-model-{ix}")
                                                         })
-                                                        .flex_shrink_0()
+                                                        // Gives way to the state, down
+                                                        // to its provider's mark.
+                                                        .min_w(px(icon_size::XS))
                                                         .max_w(gpui::relative(0.55))
-                                                        .when(recedes, |d| d.opacity(0.7))
                                                         .child(badge),
                                                 )
                                                 .when_some(host.as_deref(), |d, host| {
@@ -2010,21 +2232,39 @@ impl Workspace {
                                                             .flex()
                                                             .items_center()
                                                             .gap(px(3.))
-                                                            .text_color(rgb(p.accent))
+                                                            .text_color(small(p.accent))
                                                             .child(Icon::new(IconName::Calendar).size(px(icon_size::XS)))
                                                             .child("Job"),
                                                     )
                                                 })
                                                 .children(this.sidebar_browser_mark(session, ix))
-                                                .child(div().text_color(rgb(p.disabled)).child("·"))
+                                                // The first to go when the line is
+                                                // crowded, but never for a long
+                                                // name beside it alone: they
+                                                // shrink with it.
                                                 .child(
-                                                    Icon::new(IconName::Folder)
-                                                        .size(px(icon_size::XS))
-                                                        .flex_shrink_0(),
+                                                    div()
+                                                        .flex_auto()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.))
+                                                        .child(div().text_color(rgb(p.disabled)).child("·"))
+                                                        .child(
+                                                            Icon::new(IconName::Folder)
+                                                                .size(px(icon_size::XS))
+                                                                .flex_shrink_0(),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .debug_selector(move || format!("sidebar-folder-{ix}"))
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .child(this.session_project_name(session)),
+                                                        ),
                                                 )
-                                                .child(div().flex_1().min_w_0().truncate().child(
-                                                    this.session_project_name(session),
-                                                ))
                                                 .when(cold.is_some(), |d| {
                                                     d.child(
                                                         cache::marker(p, 11., false)
@@ -2035,8 +2275,10 @@ impl Workspace {
                                                     d.child(
                                                         div()
                                                             .debug_selector(move || format!("sidebar-triage-tag-{ix}"))
-                                                            .flex_shrink_0()
-                                                            .text_color(rgb(p.disabled))
+                                                            .min_w_0()
+                                                            .max_w(gpui::relative(0.4))
+                                                            .truncate()
+                                                            .text_color(small(p.disabled))
                                                             .child(tag),
                                                     )
                                                 })
@@ -2046,7 +2288,7 @@ impl Workspace {
                                                         div()
                                                             .debug_selector(move || format!("sidebar-status-{ix}"))
                                                             .flex_shrink_0()
-                                                            .text_color(rgb(color))
+                                                            .text_color(small(color))
                                                             .child(if !child_limit_note(session).is_empty() { format!("{status} · {}", wks_native::kernel::sidebar::CHILDREN_CAPPED) } else { status }),
                                                     )
                                                 }),
@@ -2081,13 +2323,25 @@ impl Workspace {
                                         ),
                                     )
                             })();
-                            row.into_any_element()
+                            this.focusable_row(at, false, row, cx).into_any_element()
                         })
                         .unwrap_or_else(|_| div().into_any_element())
                 })
                 .flex_1()
-                .min_h_0()
+                .min_h_0();
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.list_pointer(cx))
+                    .child(rows)
             })
+            // Below the list: above it, it would push the rows down under
+            // the pointer that archived.
+            .children(self.render_archive_undo(cx))
+            .children(self.render_separate_undo(cx))
             .children(self.render_usage_strip(cx))
             .child(
                 div()
@@ -2156,12 +2410,10 @@ impl Workspace {
                             .child(div().flex_1())
                             .when_some(self.cli_release_pill(), |d, (provider, label, tip)| {
                                 d.child(
-                                    div()
-                                        .id("cli-update-pill")
+                                    chrome::interactive_control(div().id("cli-update-pill"), p, true)
                                         .debug_selector(|| "cli-update-pill".into())
                                         .flex_shrink_0()
-                                        .px_2()
-                                        .py(px(2.))
+                                        .px(px(6.))
                                         .rounded_full()
                                         .bg(gpui::Hsla::from(rgb(p.accent)).opacity(0.15))
                                         .text_size(px(chrome::scale::CAPTION))
@@ -2182,12 +2434,10 @@ impl Workspace {
                             })
                             .when(self.update_available(), |d| {
                                 d.child(
-                                    div()
-                                        .id("update-pill")
+                                    chrome::interactive_control(div().id("update-pill"), p, true)
                                         .debug_selector(|| "update-pill".into())
                                         .flex_shrink_0()
-                                        .px_2()
-                                        .py(px(2.))
+                                        .px(px(6.))
                                         .rounded_full()
                                         .bg(gpui::Hsla::from(rgb(p.accent)).opacity(0.15))
                                         .text_size(px(chrome::scale::CAPTION))

@@ -377,8 +377,10 @@ impl Workspace {
         }
         let p = self.palette();
         let live = enabled && !session.stopped();
-        let tidy =
-            self.view.shell.connected && !self.view.shell.busy && !self.view.conversation.loading;
+        let tidy = self.view.shell.connected
+            && self.away_notice().is_none()
+            && !self.view.shell.busy
+            && !self.view.conversation.loading;
         let count = queue.entries.len();
         let header = div()
             .flex()

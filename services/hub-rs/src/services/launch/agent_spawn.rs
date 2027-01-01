@@ -1506,6 +1506,9 @@ impl SpawnCoordinator {
                 // Through the channel this launch reads: a Claude PTY worker
                 // never sees `instructions`, only its argv's system prompt.
                 plan.require_contract(super::result_contracts::ESCALATION_CONTRACT)?;
+                if let Some(assistant)=remote.assistant() {
+                    plan.require_contract(&super::result_contracts::assistant_contract(&assistant.name,&assistant.session_id))?;
+                }
                 if remote.worktree() {worktree=Some(json!({"projectCwd":remote.repo_cwd(),"executionCwd":remote.cwd(),"requested":true,"allocated":true,"fallback":false,"branch":remote.branch()}));}
             }
             if let Some(previous)=&previous {
