@@ -342,6 +342,7 @@ impl App {
             DenyWithNote => self.open_deny_note(),
             ApproveAlways => self.approve("always", "Approved (always)"),
             Interrupt => self.signal("SIGINT", "Interrupted"),
+            SendHeld => self.send_held(),
             Stop => {
                 // On a failed launch's row there is nothing to stop: X
                 // dismisses the row instead.
@@ -517,6 +518,21 @@ impl App {
         self.dispatch(ok, async move { drv.signal(&sid, &signal).await });
     }
 
+    /// Send the queued messages that the hub holds back.
+    fn send_held(&mut self) {
+        let Some(agent) = self.target_agent().filter(|agent| agent.held.is_some()) else {
+            return;
+        };
+        let sid = agent.session_id.clone();
+        if self.blocked(sid.as_str()) {
+            return;
+        }
+        let drv = self.driver_for(sid.as_str());
+        self.dispatch("Sent the held messages", async move {
+            drv.send_held(sid.as_str()).await
+        });
+    }
+
     /// Send the composer's contents — as an answer if the agent is on a
     /// question, otherwise as a chat message. Mirrors the `/remote` heuristic.
     ///
@@ -633,6 +649,14 @@ impl App {
         });
     }
 
+    /// Stopped session `sid` of this machine, when a message may start it
+    /// again. Where one to the assistant goes is the hub's to say.
+    fn resumable(&self, sid: &str) -> Option<(crate::types::Agent, crate::profiles::Profile)> {
+        let agent = self.all_agents.iter().find(|a| a.session_id == sid)?;
+        let ready = agent.is_stopped() && !agent.lookout && !agent.cwd_str().is_empty();
+        (ready && !agent.is_remote()).then(|| Some((agent.clone(), self.default_profile()?)))?
+    }
+
     pub(in crate::app) fn send_chat(&mut self, sid: SessionId, text: String) {
         // Optimistic echo: render the message as a pending user turn now; the
         // refold that includes it (or a failure) retires it. Slash commands
@@ -643,15 +667,23 @@ impl App {
             self.invalidate_transcript_cache();
         }
         // `driver_for`: a remote chat sends via `hub:<peer>/sessions.sendMessage`.
-        let drv = self.driver_for(sid.as_str());
+        let mut drv = self.driver_for(sid.as_str());
+        let stopped = self.resumable(sid.as_str());
+        if stopped.is_some() {
+            drv.transport = self.respawn_transport(sid.as_str());
+        }
         let cm = self.claudemon.clone();
         let roster = self.roster();
         let tx = self.tx.clone();
         let limit = self.conv_limit(sid.as_str());
         tokio::spawn(async move {
             let remote = drv.hub.is_some();
-            match drv.message(sid.as_str(), &text).await {
-                Ok(_) => {
+            let sent = match stopped {
+                Some((agent, profile)) => drv.message_stopped(agent, &profile, &text).await,
+                None => drv.message(sid.as_str(), &text).await.map(|()| sid.clone()),
+            };
+            match sent {
+                Ok(sid) => {
                     let _ = tx.send(AppMsg::Toast("Sent".into()));
                     roster.read().await;
                     // The delta feed carries the echo and the reply; this just

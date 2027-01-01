@@ -360,10 +360,14 @@ impl Claudemon {
         provider: &str,
         cwd: &str,
         session_id: &str,
+        model: Option<&str>,
     ) -> Result<SessionId> {
-        let body = json!({
+        let mut body = json!({
             "provider": provider, "cwd": cwd, "resume": session_id, "session_id": session_id,
         });
+        if let Some(model) = model {
+            add_model_wire_fields(&mut body, provider, model);
+        }
         let resp = self.post_json("/sessions/spawn-managed", &body).await?;
         spawned_id(resp, "spawn-managed")
     }
@@ -1750,6 +1754,40 @@ mod tests {
             let (_, _, body) = srv.await.unwrap();
             assert_eq!(body["permission_mode"], sent);
             assert_eq!(body["yolo"], json!(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_without_a_hub_keeps_the_chosen_model() {
+        let profile = crate::profiles::Profile::default_profile();
+        for (provider, window, model) in [
+            ("claude", json!(1_000_000), "chosen[1m]"),
+            ("pi", json!(null), "chosen"),
+            ("acp", json!(null), ""),
+        ] {
+            let (base, srv) = mock_server(200, "OK", r#"{"session_id":"s"}"#).await;
+            let driver = crate::bus::Driver {
+                claudemon: Claudemon::new(base),
+                bus: None,
+                transport: crate::config::Transport::Stream,
+                hub: None,
+                worktree: false,
+            };
+            let row = json!({"session_id": "s", "mode": "stopped", "provider": provider,
+                "requested_selection": {"model": "chosen", "context_window": window}});
+            let agent = serde_json::from_value(row).unwrap();
+            let resumed = driver.spawn_as("/w".into(), &profile, Some(agent), None);
+            if provider == "acp" {
+                let why = resumed.await.err().unwrap().to_string();
+                assert!(why.contains("--direct"), "{why}");
+                continue;
+            }
+            assert!(resumed.await.is_ok());
+            let (_, _, body) = srv.await.unwrap();
+            assert_eq!(
+                (&body["model"], &body["resume"]),
+                (&json!(model), &json!("s"))
+            );
         }
     }
 

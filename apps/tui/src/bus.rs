@@ -23,7 +23,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
-use workspacer_kernel::{methods, CodexAccess};
+use workspacer_kernel::{methods, refusal, CodexAccess, Refusal};
 
 use crate::types::{HostName, SessionId};
 
@@ -152,6 +152,15 @@ impl std::fmt::Display for OutcomeUnknown {
 }
 
 impl std::error::Error for OutcomeUnknown {}
+
+/// Whether a hub refused a message because its session has ended. An older
+/// one says it in words only.
+fn has_ended(error: &anyhow::Error) -> bool {
+    match Refusal::of(error.as_ref()) {
+        Some(why) => why.code == refusal::ENDED || why.code == refusal::GONE,
+        None => error.to_string().contains("has ended and cannot accept"),
+    }
+}
 
 /// The bus handshake. The token goes in an `Authorization: Bearer` header,
 /// never the URL: a query string ends up in proxy and access logs, and the
@@ -319,7 +328,14 @@ fn handle_frame(
                         .get("error")
                         .and_then(|e| e.as_str())
                         .unwrap_or("bus error");
-                    let _ = tx.send(Err(anyhow!(err.to_string())));
+                    let _ = tx.send(Err(match v["code"].as_str() {
+                        Some(code) => anyhow::Error::new(Refusal {
+                            code: code.to_owned(),
+                            message: err.to_owned(),
+                            session: v["sessionId"].as_str().map(str::to_owned),
+                        }),
+                        None => anyhow!(err.to_string()),
+                    }));
                 }
             }
         }
@@ -415,13 +431,35 @@ impl Driver {
             (Some(b), _) => b
                 .call(
                     &self.method(methods::SESSIONS_SEND_MESSAGE),
-                    json!({ "sessionId": sid, "text": text }),
+                    json!({ "sessionId": sid, "text": text, "resumePaused": true }),
                 )
                 .await
                 .map(|_| ()),
             (None, Some(_)) => Err(anyhow!("remote session but no hub bus connection")),
             (None, None) => self.claudemon.message(sid, text).await,
         }
+    }
+
+    /// [`Self::message`] to `agent`, a stopped session. The hub brings back
+    /// one that is paused; one that has ended is resumed first. Its id then.
+    pub async fn message_stopped(
+        &self,
+        agent: crate::types::Agent,
+        profile: &crate::profiles::Profile,
+        text: &str,
+    ) -> Result<SessionId> {
+        let sid = agent.session_id.clone();
+        if self.bus.is_some() {
+            match self.message(sid.as_str(), text).await {
+                Err(why) if has_ended(&why) => {}
+                sent => return sent.map(|()| sid),
+            }
+        }
+        let cwd = agent.cwd_str().to_owned();
+        let resumed = self.spawn_as(cwd, profile, Some(agent), None).await?;
+        let sid = resumed.session_id;
+        self.message(sid.as_str(), text).await?;
+        Ok(sid)
     }
 
     pub async fn answer_text(&self, sid: &str, text: &str) -> Result<()> {
@@ -522,6 +560,15 @@ impl Driver {
         }
     }
 
+    /// Have the hub send the messages it holds for a session.
+    pub async fn send_held(&self, sid: &str) -> Result<()> {
+        let bus = self.bus.as_ref();
+        let bus = bus.ok_or_else(|| anyhow!("the queue needs the hub"))?;
+        let method = self.method(methods::SESSIONS_QUEUE_RESUME);
+        bus.call(&method, json!({ "sessionId": sid })).await?;
+        Ok(())
+    }
+
     /// Spawn a fresh Claude agent and return its session id.
     ///
     /// Both paths now *state* the transport rather than letting anything infer
@@ -583,7 +630,13 @@ impl Driver {
         // A resume names the session it reopens; nothing is proposed for it.
         let proposed = proposed.filter(|_| resume.is_none());
         let stream = self.transport == crate::config::Transport::Stream;
-        let profile_model = crate::profiles::profile_model(profile);
+        // A resume keeps the model that was chosen for it. With a hub, that
+        // knows it.
+        let chosen = resume.as_ref().and_then(|agent| agent.chosen_model());
+        let profile_model = match &chosen {
+            Some(model) => Some(model.as_str()),
+            None => crate::profiles::profile_model(profile),
+        };
         let session_id = match &self.bus {
             Some(b) => {
                 let mut params = json!({
@@ -612,8 +665,15 @@ impl Driver {
             }
             None if resume.as_ref().is_some_and(|a| a.provider != "claude") => {
                 let agent = resume.expect("checked above");
+                if agent.provider == "acp" {
+                    // Its command is in the settings, which the hub reads.
+                    return Err(anyhow!(
+                        "a custom agent is resumed through the hub: start wks-tui without --direct"
+                    ));
+                }
+                let (provider, id) = (agent.provider.as_str(), agent.session_id.as_str());
                 self.claudemon
-                    .resume_managed(agent.provider.as_str(), &cwd, agent.session_id.as_str())
+                    .resume_managed(provider, &cwd, id, chosen.as_deref())
                     .await?
             }
             None if stream => {
@@ -1463,6 +1523,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn held_messages_are_sent_by_the_hub_that_holds_them() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = recording_hub(listener, json!({ "ok": true }));
+        bus_driver(addr).send_held("s1").await.expect("send ok");
+        let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("call within 3s")
+            .expect("recorder open");
+        assert_eq!(method, "sessions.queueResume");
+        assert_eq!(params["sessionId"], json!("s1"));
+    }
+
+    #[tokio::test]
     async fn driver_routes_set_model_to_capability() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1616,7 +1690,8 @@ mod tests {
     }
 
     /// A fake hub that answers each call with the next reply in `replies`
-    /// (the last one repeats), as a result frame or, for a string, an error.
+    /// (the last one repeats), as a result frame or, for a string or what
+    /// has a `code`, an error.
     fn scripted_hub(
         listener: TcpListener,
         replies: Vec<Value>,
@@ -1637,6 +1712,9 @@ mod tests {
                 at += 1;
                 let reply = match answer.as_str() {
                     Some(error) => json!({ "op": "error", "id": id, "error": error }),
+                    None if answer["code"].is_string() => {
+                        json!({ "op": "error", "id": id, "error": answer["error"], "code": answer["code"] })
+                    }
                     None => json!({ "op": "result", "id": id, "result": answer }),
                 };
                 let _ = write.send(Message::Text(reply.to_string())).await;
@@ -1645,6 +1723,42 @@ mod tests {
             }
         });
         rx
+    }
+
+    #[tokio::test]
+    async fn a_message_to_an_ended_session_resumes_it_and_no_other_refusal_does() {
+        let row = json!({"session_id": "old", "mode": "stopped", "provider": "pi", "cwd": "/w"});
+        let profile = crate::profiles::Profile::default_profile();
+        let ended = json!({"error": "no", "code": "ended"});
+        let words = json!("session 'old' has ended and cannot accept messages");
+        for (said, resumes) in [
+            (ended, true),
+            (words, true),
+            (json!("no such thing"), false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut calls = scripted_hub(listener, vec![said, json!({ "sessionId": "old" })]);
+            let agent = serde_json::from_value(row.clone()).unwrap();
+            let driver = bus_driver(addr);
+            let sent = driver.message_stopped(agent, &profile, "go on").await;
+            assert_eq!(sent.is_ok(), resumes);
+            let mut called = Vec::new();
+            while let Ok((method, params)) = calls.try_recv() {
+                called.push(method);
+                let resume = params["resumeSessionId"].as_str();
+                assert!(
+                    params["text"] == "go on" || resume == Some("old"),
+                    "{params}"
+                );
+            }
+            let all = [
+                "sessions.sendMessage",
+                "launch.spawn",
+                "sessions.sendMessage",
+            ];
+            assert_eq!(called, all[..if resumes { 3 } else { 1 }]);
+        }
     }
 
     #[tokio::test]
@@ -2015,7 +2129,10 @@ mod tests {
         next_call(&mut rx).await;
         let (method, params) = next_call(&mut rx).await;
         assert_eq!(method, "sessions.sendMessage");
-        assert_eq!(params, json!({ "sessionId": "m-2", "text": "go" }));
+        assert_eq!(
+            (&params["sessionId"], &params["text"]),
+            (&json!("m-2"), &json!("go"))
+        );
     }
 
     #[tokio::test]

@@ -180,6 +180,7 @@ analytics and rich browser/editor workflows. See
 | `1`–`9` | answer a pending question |
 | `e` | rename |
 | `S` | resume a stopped agent, on its own provider |
+| `Q` | send the messages that are held back |
 | `W` | open the runs overlay — workflow runs, subagents + plan |
 | `C` | dock the changes pane — files the agent changed |
 | `N` | open the notes scratchpad |

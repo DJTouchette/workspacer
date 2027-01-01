@@ -89,10 +89,8 @@ pub struct Usage {
 /// without another wire change.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RequestedSelection {
-    #[allow(dead_code)]
     #[serde(default)]
     pub model: Option<String>,
-    #[allow(dead_code)]
     #[serde(default, alias = "contextWindow")]
     pub context_window: Option<u64>,
 }
@@ -464,6 +462,10 @@ pub struct Agent {
     /// the hub knows and the desktop app answers.
     #[serde(skip)]
     pub site: Option<String>,
+    /// Why the hub does not send the messages in its queue, and how many: it
+    /// waits for the user's word (`queuePaused`).
+    #[serde(skip)]
+    pub held: Option<String>,
     /// Peer hub this session lives on (federation). `None` — the overwhelmingly
     /// common case, and everything claudemon returns — means local. Remote rows
     /// are built from hub-stamped `sessions.snapshot` events / `sessions.snapshots`
@@ -769,6 +771,14 @@ impl Agent {
     /// True when the agent is actively producing a turn.
     pub fn is_busy(&self) -> bool {
         self.mode.is_responding()
+    }
+
+    /// The model that was asked for, as a launch spells it.
+    pub fn chosen_model(&self) -> Option<String> {
+        let chosen = self.requested_selection.as_ref()?;
+        let model = chosen.model.as_deref()?.trim();
+        let long = self.provider == "claude" && chosen.context_window == Some(1_000_000);
+        (!model.is_empty()).then(|| format!("{model}{}", if long { "[1m]" } else { "" }))
     }
 
     /// True when the session has ended.
@@ -1307,16 +1317,6 @@ impl ConvFold {
         (ti, self.turns[ti].parts.len() - 1)
     }
 
-    /// Commit the open text run as one part, trimmed exactly once.
-    fn flush_text(&mut self) {
-        if self.pending.is_empty() {
-            return;
-        }
-        let text = std::mem::take(&mut self.pending);
-        let text = text.trim();
-        if !text.is_empty() {
-            self.push(Role::Assistant, Part::Text(text.to_string()));
-        }
     /// Whether a call under `id`, which an earlier one has, is another one.
     fn names_another(&self, id: &str) -> bool {
         let asked = self.turns.iter().rposition(|turn| turn.role == Role::User);
@@ -1327,6 +1327,16 @@ impl ConvFold {
                 .is_some_and(|(turn, _)| asked.is_some_and(|asked| *turn < asked))
     }
 
+    /// Commit the open text run as one part, trimmed exactly once.
+    fn flush_text(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.pending);
+        let text = text.trim();
+        if !text.is_empty() {
+            self.push(Role::Assistant, Part::Text(text.to_string()));
+        }
     }
 
     fn apply_items(&mut self, items: &[Value]) {
@@ -2812,16 +2822,6 @@ mod tests {
     }
 
     #[test]
-    fn stream_transport_concats_fragments_verbatim() {
-        // Stream sessions store per-token fragments; they must join into ONE
-        // text part with no per-fragment trimming ("Hello" + " " + "world").
-        let v = serde_json::json!({ "items": [
-            { "kind": "assistant_text", "text": "Hel" },
-            { "kind": "assistant_text", "text": "lo" },
-            { "kind": "assistant_text", "text": " " },
-            { "kind": "assistant_text", "text": "world" },
-            { "kind": "assistant_text", "text": "\n" },
-    #[test]
     fn a_later_turns_call_under_the_same_id_is_shown_with_its_own_result() {
         let turn = |n: &str| {
             [
@@ -2844,6 +2844,16 @@ mod tests {
         assert_eq!(results, ["one", "two"]);
     }
 
+    #[test]
+    fn stream_transport_concats_fragments_verbatim() {
+        // Stream sessions store per-token fragments; they must join into ONE
+        // text part with no per-fragment trimming ("Hello" + " " + "world").
+        let v = serde_json::json!({ "items": [
+            { "kind": "assistant_text", "text": "Hel" },
+            { "kind": "assistant_text", "text": "lo" },
+            { "kind": "assistant_text", "text": " " },
+            { "kind": "assistant_text", "text": "world" },
+            { "kind": "assistant_text", "text": "\n" },
         ]});
         let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 1);
