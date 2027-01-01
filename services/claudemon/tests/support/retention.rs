@@ -47,10 +47,19 @@ impl Engine {
         let policy = json!({
             "keep_days": days, "tool_output_days": output, "backup_to": backup_to,
         });
-        let (ok, said) = self.post("/chats/retention", policy).await;
-        assert!(ok, "{said}");
         // Else it waits for a start to be over.
         assert!(self.post("/chats/import", json!({})).await.0);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (ok, said) = self.post("/chats/retention", policy.clone()).await;
+            if ok {
+                break;
+            }
+            // Until then nobody knows how much it is.
+            assert!(said.contains("still being imported"), "{said}");
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn kept(&self) -> Value {
@@ -150,6 +159,8 @@ async fn old_output_stays_away(agent: Agent) {
     } else {
         engine.stop().await;
     }
+    // What is left of it stays from now on.
+    engine.keep(None, None, None).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     engine.kill();
     assert!(!has_output(home, 1) && has_output(home, 2));
