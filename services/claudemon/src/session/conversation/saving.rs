@@ -945,6 +945,14 @@ impl ConversationStore {
         log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.lost))
     }
 
+    /// The engine is going to stop: nothing waits for a rewrite of the file any
+    /// more, so what its agents say until they end is on disk at once.
+    pub fn stop_rewriting(&self) {
+        if let Some(saver) = self.saver() {
+            saver.db.stop_rewriting();
+        }
+    }
+
     /// The engine is stopping: write what is left and save nothing more
     /// (blocking). `agents_stay`: agents keep running for the next engine,
     /// which reads a record that was only half taken in again.
