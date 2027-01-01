@@ -560,13 +560,22 @@ impl Retention {
         self.conv.set_retention_setting(PARTIAL, None)
     }
 
+    /// Take out what a cut off import left (blocking).
+    fn drop_unfinished(&self) -> Result<()> {
+        loop {
+            let began = Instant::now();
+            if self.conv.drop_unfinished()? {
+                return Ok(());
+            }
+            rest(&self.conv, began)?;
+        }
+    }
+
     /// Bring every chat of the backup at `path` in that is not here (blocking).
     fn import(&self, path: &Path) -> Result<LastImport> {
         let mut found = LastImport::default();
         let back = Saved::open(path)?;
-        while !self.conv.drop_unfinished()? {
-            rest(&self.conv, Instant::now())?;
-        }
+        self.drop_unfinished()?;
         let sessions = back.sessions()?;
         let mut why = None;
         for (done, session) in sessions.iter().enumerate() {
@@ -588,9 +597,7 @@ impl Retention {
         if found.problem.is_none() {
             found.problem = why;
         }
-        while !self.conv.drop_unfinished()? {
-            rest(&self.conv, Instant::now())?;
-        }
+        self.drop_unfinished()?;
         Ok(found)
     }
 
@@ -758,13 +765,19 @@ fn name_of_backup(kind: &str) -> String {
 pub(crate) fn spawn(me: Retention) {
     tokio::spawn(async move {
         let keeper = me.conv.keeper().clone();
+        let turn = keeper.turn.lock().await;
         let begun = me.run(|me| {
             me.conv.restore_told();
-            me.drop_partial()
+            if !me.conv.saves_chats() {
+                return Ok(());
+            }
+            me.drop_partial()?;
+            me.drop_unfinished()
         });
         if let Err(err) = begun.await {
-            tracing::warn!(?err, "what was left of a backup stays");
+            tracing::warn!(?err, "what a killed engine left of a backup stays");
         }
+        drop(turn);
         // When, and whether the clock could be trusted.
         let mut looked: Option<(Instant, bool)> = None;
         loop {

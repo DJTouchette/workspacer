@@ -502,7 +502,8 @@ async fn no_kill_loses_or_doubles_a_chat() {
         }
     };
     let expire = async |engine: &Engine| {
-        assert_eq!(partials(&backups), 0, "a start leaves none");
+        let none = async |_: &Engine| partials(&backups) == 0;
+        engine.until("a start leaves no half backup", none).await;
         engine.keep(Some(200), Some(90), Some(&backups)).await;
     };
     let work = ("letting chats expire", kills, within / 2);
