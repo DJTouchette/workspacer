@@ -317,6 +317,12 @@ approval does. The hub keeps that as shared view state too, in
   A turn that failed, was cut off or needs a sign-in marks nothing: its row
   needs you by its own `lastTurn`, opened or not, until it goes on, is ended or
   archived. One the user stopped never needs you.
+- **A linked machine's sessions** are keyed `hub:<peer>/<id>`, from the rows
+  that machine's hub sends. Its own list has its own marks: opening a chat
+  clears the mark in the list it was opened from.
+  When events were lost (the link dropped) while a session worked there, the
+  hub reads that machine's list again, so the turn's end is not missed. A turn
+  this hub never heard of at work marks nothing, like a local one.
 - **Cleared by any client.** `sessionSeen.mark {sessionId}` (triage tier)
   removes the mark; `sessionSeen.get` (view tier) reads the document; every
   change publishes it whole as `sessionSeen.changed`.

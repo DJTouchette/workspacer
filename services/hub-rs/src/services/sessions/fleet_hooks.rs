@@ -218,6 +218,16 @@ pub(crate) trait WakeObserver: Send + Sync {
     ) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(async {})
     }
+    /// `author`, which the assistant of a linked machine started here, writes
+    /// to `to`. `false`: that is not that assistant.
+    fn tell_assistant<'a>(
+        &'a self,
+        _author: &'a str,
+        _to: &'a str,
+        _text: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
     /// `id` is about to be stopped, by the user or (`false`) by an agent.
     fn stopping(&self, _id: &str, _by_user: bool) {}
     /// `from` is over because its work goes on as the session of `row`.

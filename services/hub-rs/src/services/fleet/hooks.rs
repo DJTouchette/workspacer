@@ -128,6 +128,14 @@ impl WakeObserver for Wakes {
     ) -> futures_util::future::BoxFuture<'a, ()> {
         Box::pin(Wakes::report_leaving(self, id, switched))
     }
+    fn tell_assistant<'a>(
+        &'a self,
+        author: &'a str,
+        to: &'a str,
+        text: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
+        Box::pin(Wakes::tell_assistant(self, author, to, text))
+    }
     fn stopping(&self, id: &str, by_user: bool) {
         Wakes::stopping(self, id, by_user)
     }

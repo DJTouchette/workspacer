@@ -77,7 +77,11 @@ pub(in crate::ui) fn menu_surface(id: &'static str, p: Palette) -> Stateful<Div>
 
 /// The hairline between a menu's groups.
 pub(in crate::ui) fn menu_divider(p: Palette) -> Div {
-    div().my(px(MENU_GAP)).h(px(1.)).bg(rgb(p.border))
+    div()
+        .flex_shrink_0()
+        .my(px(MENU_GAP))
+        .h(px(1.))
+        .bg(rgb(p.border))
 }
 
 /// One menu row: icon and label, in the error colour when it ends
@@ -92,6 +96,7 @@ pub(in crate::ui) fn menu_row(
 ) -> Stateful<Div> {
     chrome::interactive_control(div().id(id), p, true)
         .debug_selector(move || selector.clone())
+        .flex_shrink_0()
         .px_2()
         .py(px(MENU_ROW_PAD))
         .rounded(px(p.control_radius))
@@ -124,13 +129,21 @@ pub(in crate::ui) fn menu_closer(
     }
 }
 
-/// The menu over a backdrop that closes it, anchored where it was opened.
+/// The menu over a backdrop that closes it, anchored where it was opened and
+/// kept inside the window: one too tall for it scrolls.
 pub(in crate::ui) fn menu_layer(
     id: &'static str,
     position: Point<Pixels>,
     list: Stateful<Div>,
     close: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &Window,
 ) -> AnyElement {
+    let margin = px(MENU_MARGIN);
+    // Around the window on Wayland, and outside what the anchor snaps to.
+    let edge = margin + window.client_inset().unwrap_or_default();
+    let list = list
+        .max_h(window.viewport_size().height - edge * 2.)
+        .overflow_y_scroll();
     let layer = div()
         .id(id)
         .absolute()
@@ -142,7 +155,7 @@ pub(in crate::ui) fn menu_layer(
             gpui::anchored()
                 .anchor(gpui::Corner::TopLeft)
                 .position(position)
-                .snap_to_window_with_margin(px(MENU_MARGIN))
+                .snap_to_window_with_margin(margin)
                 .child(list),
         );
     gpui::deferred(layer).with_priority(2).into_any_element()
@@ -229,7 +242,11 @@ impl Workspace {
     }
 
     /// The open session menu over everything, with a backdrop that closes it.
-    pub(in crate::ui) fn render_session_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::ui) fn render_session_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.session_menu.as_ref()?;
         let session = self
             .view
@@ -246,6 +263,8 @@ impl Workspace {
             .gap(px(MENU_GAP))
             .child(
                 div()
+                    .debug_selector(|| "session-menu-title".into())
+                    .flex_shrink_0()
                     .px_2()
                     .pt_1()
                     .pb(px(MENU_GAP))
@@ -280,6 +299,7 @@ impl Workspace {
             menu.position,
             list,
             close,
+            window,
         ))
     }
 
@@ -386,6 +406,33 @@ impl Workspace {
             Item::Archive | Item::Restore => self.archive_from_ui(id.as_str(), window, cx),
         }
         cx.notify();
+    }
+
+    /// A row's Stop or Continue that was refused, for a chat that is not the
+    /// open one: said in the sidebar, by the chat's name.
+    pub(in crate::ui) fn note_unopened_refusal(
+        &mut self,
+        view: &View,
+        receipt: &wks_native::controller::ActionReceipt,
+    ) {
+        let Some(error) = &receipt.error else {
+            return;
+        };
+        if !receipt.action.without_opening() || view.is_selected(receipt.session.as_str()) {
+            return;
+        }
+        let title = view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == receipt.session)
+            .map_or_else(|| "A session".into(), |s| self.session_title(s));
+        let wanted = match receipt.action {
+            Action::Stop => "stopped",
+            _ => "continued",
+        };
+        self.ui_bus
+            .say(format!("{title} was not {wanted}: {error}"));
     }
 
     pub(in crate::ui) fn open_from_menu(&mut self, id: &SessionId, cx: &mut Context<Self>) {

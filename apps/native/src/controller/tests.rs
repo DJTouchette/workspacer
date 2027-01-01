@@ -3665,9 +3665,8 @@ mod federation_tests {
         assert!(ctl.sessions.contains_key(&key));
         assert!(ctl.sessions.contains_key("local"));
         assert_eq!(
-            ctl.view.sessions.selected.as_ref().map(|id| id.as_str()),
-            Some("local"),
-            "this machine's session opens first"
+            ctl.view.sessions.selected, None,
+            "no chat opens by itself: one on screen counts as read"
         );
         // A stamped snapshot is a sign of life.
         ctl.event(stamped("studio", json!({"sessionId":"s1","label":"Back"})))
@@ -3676,6 +3675,22 @@ mod federation_tests {
         // A peers read that no longer lists the machine forgets its rows.
         assert!(ctl.peers_read(Ok(json!([]))));
         assert!(!ctl.sessions.contains_key(&key));
+    }
+
+    /// The chat that was open is gone: another is not opened in its place.
+    #[tokio::test]
+    async fn a_fleet_read_lets_go_of_a_session_without_a_row_and_opens_no_other() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let rows = || Ok(json!([{"sessionId":"a"},{"sessionId":"b"}]));
+        ctl.fleet_read(rows()).await;
+        ctl.select(Some("b".into())).await;
+        ctl.fleet_read(rows()).await;
+        assert_eq!(ctl.view.selected_id(), Some("b"), "stays");
+        ctl.follow_up(FollowUp::Forgotten("b".into())).await;
+        ctl.sessions.remove("b");
+        ctl.fleet_read(Ok(json!([{"sessionId":"a"}]))).await;
+        assert_eq!(ctl.view.selected_id(), None);
     }
 
     #[tokio::test]
