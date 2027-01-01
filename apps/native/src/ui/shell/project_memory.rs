@@ -53,17 +53,17 @@ impl Workspace {
             };
             return list.child(chrome::notice_line(text, tone, p));
         };
-        let list =
-            list.children(failure.map(|error| chrome::notice_line(error, chrome::Tone::Error, p)))
-                .children((!memory.problem.is_empty()).then(|| {
-                    div()
-                        .debug_selector(|| "notes-problem".into())
-                        .child(chrome::notice_line(
-                            memory.problem.clone(),
-                            chrome::Tone::Warning,
-                            p,
-                        ))
-                }));
+        let list = list
+            .children(failure.map(|error| chrome::notice_line(error, chrome::Tone::Error, p)))
+            .children((!memory.problem.is_empty()).then(|| {
+                div()
+                    .debug_selector(|| "notes-problem".into())
+                    .child(chrome::notice_line(
+                        memory.problem.clone(),
+                        chrome::Tone::Warning,
+                        p,
+                    ))
+            }));
         if memory.projects.is_empty() && memory.user.is_empty() {
             return list.child(
                 div()
