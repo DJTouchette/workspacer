@@ -38,7 +38,7 @@ fn turn(items: &[ConversationItem], over: bool) -> Turn {
 /// What becomes of `chat`: its items by where they were in it, `+` before new
 /// ones, and `|` where the turns that are over end.
 fn settled(chat: &[ConversationItem], turns: &[Turn]) -> String {
-    let (entries, over) = in_order(chat, turns);
+    let (entries, over, _) = in_order(chat, turns, (true, true));
     let mut shown: Vec<String> = entries
         .iter()
         .map(|entry| match entry {
@@ -191,4 +191,13 @@ fn old_output_that_was_removed_does_not_come_back_where_ids_repeat() {
     });
     let cut: Vec<_> = cut.collect();
     assert_eq!(settled(&cut, &[turn(&whole, false)]), "| 0 1 2 3 4");
+    // What came after that is whole.
+    let half = [&cut[..3], &whole[3..]].concat();
+    assert_eq!(settled(&half, &[turn(&whole, false)]), "| 0 1 2 3 4");
+    // The chat was never told of the first ones.
+    let late = [&cut[..1], &cut[3..]].concat();
+    assert_eq!(
+        settled(&late, &[turn(&whole, false)]),
+        "| 0 +call_0 +call_0 1 2"
+    );
 }

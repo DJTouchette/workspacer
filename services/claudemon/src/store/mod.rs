@@ -399,6 +399,10 @@ impl Db {
                     .get::<_, Option<String>>(17)?
                     .and_then(|raw| serde_json::from_str(&raw).ok())
                     .unwrap_or_default(),
+                may_be_anothers: history::may_be_anothers(
+                    r.get(18)?,
+                    r.get::<_, Option<String>>(8)?.as_deref(),
+                ),
                 earlier_transcripts: history::earlier_in(
                     r.get(18)?,
                     r.get::<_, Option<String>>(8)?.as_deref(),
@@ -671,6 +675,7 @@ pub struct RestoredSession {
     /// never carried a `transcript_path` — which is honestly unknown, not zero.
     pub transcript_path: Option<String>,
     pub earlier_transcripts: Vec<String>,
+    pub may_be_anothers: bool,
     /// The Claude account this session billed against, as recorded at spawn.
     /// `Some("")` is the DEFAULT account — a real answer. `None` is genuinely
     /// unknown: a row written before schema v8, or a session the daemon did

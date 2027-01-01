@@ -123,30 +123,33 @@ impl SessionStore {
     /// The terminal that `event` is of, where the hook does not say: an
     /// earlier engine launched it. Its last hook named this conversation, or
     /// it begins its next one: the last has just ended in the same folder, and
-    /// nothing else has.
+    /// nothing else has, also none that was begun by hand.
     fn terminal_of(&self, event: &HookEvent) -> Option<String> {
         if self.states.contains_key(&event.session_id) {
             return None;
         }
         let is_in = |row: &SessionState| {
             let id = crate::session::state::transcript_id(row.transcript_path.as_deref()?);
-            Some(id? == event.session_id && self.wrapper(&row.session_id).is_some())
+            let is_it = id? == event.session_id && !row.may_be_anothers;
+            Some(is_it && self.wrapper(&row.session_id).is_some())
         };
         if let [one] = &self.list_where(|row| is_in(row).unwrap_or(false))[..] {
             return Some(one.session_id.clone());
         }
         let source = event.payload.get("source").and_then(Value::as_str);
-        if event.event != "SessionStart" || !matches!(source, Some("clear" | "resume")) {
+        if event.event != "SessionStart" || source == Some("startup") {
             return None;
         }
         let cwd = event.cwd.as_ref()?;
+        let is_open = |row: &SessionState| self.wrapper(&row.session_id).is_some();
+        let just_now = OffsetDateTime::now_utc() - std::time::Duration::from_secs(10);
         let ended = self.list_where(|row| {
             row.cwd.as_ref() == Some(cwd)
                 && row.last_event.as_deref() == Some("SessionEnd")
-                && self.wrapper(&row.session_id).is_some()
+                && row.updated_at > just_now
         });
         match &ended[..] {
-            [one] => Some(one.session_id.clone()),
+            [one] if is_open(one) => Some(one.session_id.clone()),
             _ => None,
         }
     }

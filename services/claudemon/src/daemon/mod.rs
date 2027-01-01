@@ -224,6 +224,12 @@ async fn run_controlled(
     // (a driver removes its own on exit).
     tokio::task::spawn_blocking(crate::providers::codex_terminal_logs::sweep_stale);
 
+    if let Err(err) = db.list_transcripts() {
+        tracing::warn!(
+            ?err,
+            "looking where an earlier engine left its sessions failed"
+        );
+    }
     match db.load_recent_sessions(SESSION_HYDRATE_LIMIT) {
         Ok(sessions) if !sessions.is_empty() => {
             let count = sessions.len();
@@ -390,7 +396,12 @@ async fn run_controlled(
 
     // Same Host allowlist as the API router below — the hook port is an
     // unauthenticated write surface and was the one router that never got it.
-    let hook_app = hook::router_with_host(store.clone(), conv.clone(), Some(cfg.host.clone()));
+    let hook_app = hook::router_with_host(
+        store.clone(),
+        conv.clone(),
+        db.clone(),
+        Some(cfg.host.clone()),
+    );
     // Retained past the `store` move into ApiState so shutdown can kill the PTY
     // children the daemon spawned (they have no kill-on-drop).
     let store_for_shutdown = store.clone();
@@ -713,6 +724,14 @@ async fn reattach_shims(
         } else {
             crate::providers::reattach_session(store.clone(), conv.clone(), shim, companion)
         };
+        let in_doubt = store.get(&session_id).filter(|state| state.may_be_anothers);
+        if let Some(path) = in_doubt.and_then(|state| state.transcript_path) {
+            match db.went_on_itself(&session_id, &path) {
+                Ok(true) => store.is_in_its_own(&session_id),
+                Ok(false) => {}
+                Err(err) => tracing::warn!(?err, "looking where a terminal went on failed"),
+            }
+        }
         let limit = if crate::providers::must_answer(&provider, &transport) {
             ANSWER_LIMIT
         } else {

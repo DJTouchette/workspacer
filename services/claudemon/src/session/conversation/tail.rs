@@ -12,7 +12,7 @@ use crate::session::state::{Plan, SessionState, Transport};
 use crate::session::transcript::path_is_allowed;
 use crate::session::{SessionMode, SessionStore};
 
-use super::claude_file::ClaudeFile;
+use super::claude_file::{ClaudeFile, StillThere};
 use super::file::{for_each_line, record_id, Gain, Joining};
 use super::follow::ReadsAlong;
 use super::import::History;
@@ -339,6 +339,8 @@ pub(super) struct Tail {
     marking: ApiErrorMarking,
     joining: Joining,
     reading: ReadsAlong,
+    /// Read anew once it was up to its end.
+    there: StillThere,
     /// Folded TaskCreate/TaskUpdate state — the task-tool counterpart of the
     /// TodoWrite plan, carried across batches because task edits are
     /// incremental (unlike TodoWrite's full rewrites).
@@ -439,12 +441,23 @@ pub(super) async fn tail_one(
             format!("transcript path is outside every known transcript root: {path}"),
         ));
     }
+    let state = store.get(session_id);
+    let anothers = state.as_ref().filter(|state| !state.may_be_anothers);
+    let anothers = anothers.and_then(|state| state.anothers_transcript.clone());
+    let anothers = anothers.map(PathBuf::from);
+    // What is said there from now on is read once the session shows up in it.
+    let waits = state.as_ref().is_some_and(|state| state.may_be_anothers);
     // Claude writes it with the first thing that is said there.
     let len = tokio::fs::metadata(path).await.map(|file| file.len());
     // Those it is past: read to their end, or not to be read.
     let mut past = Vec::new();
     let mut at_end = None;
-    if let Some((_, mut tail)) = conv.tails.remove(session_id) {
+    let before = conv.tails.remove(session_id);
+    if let Some((_, mut tail)) = before.filter(|(_, tail)| Some(&tail.path) != anothers.as_ref()) {
+        if waits && tail.path == file && !tail.behind {
+            conv.tails.insert(session_id.to_owned(), tail);
+            return Ok(false);
+        }
         if !tail.reading.is_of(file) {
             tail.reading = conv.reads_along(session_id, file);
         }
@@ -491,7 +504,6 @@ pub(super) async fn tail_one(
             return Ok(false);
         }
     }
-    let state = store.get(session_id);
     // Who owns the agent-error marker for this session (see [`ApiErrorMarking`]).
     // A session the store has never heard of defaults to marking: the row's own
     // `isApiErrorMessage` says the turn genuinely failed, so a marker we did not
@@ -500,6 +512,8 @@ pub(super) async fn tail_one(
         Some(state) if state.transport == Transport::Stream => ApiErrorMarking::Driver,
         _ => ApiErrorMarking::Tailer,
     };
+    let its = state.iter().flat_map(|state| state.transcripts());
+    let its: Vec<_> = its.map(PathBuf::from).collect();
     let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
     let (owner, id, file) = (conv.clone(), session_id.to_owned(), file.to_owned());
     let current = file.clone();
@@ -508,6 +522,11 @@ pub(super) async fn tail_one(
         if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
+        }
+        if let Some(path) = anothers {
+            if let Err(err) = owner.leave(&id, &path, &its) {
+                tracing::warn!(session = %id, ?err, "a chat keeps what it has of another session");
+            }
         }
         let begin = |path: &Path| {
             let place = owner.saved_place(&id).unwrap_or_default();
@@ -548,6 +567,7 @@ pub(super) async fn tail_one(
             marking,
             joining,
             reading,
+            there: StillThere::default(),
             tasks: TaskFold::default(),
         })
     });
@@ -592,6 +612,7 @@ async fn read_on(
     current: &Path,
 ) -> std::io::Result<bool> {
     let first = tail.offset == 0;
+    let was_behind = tail.behind;
     let (mut tail, batch) = tokio::task::spawn_blocking(move || {
         let batch = tail.read();
         (tail, batch)
@@ -601,6 +622,11 @@ async fn read_on(
     let batch = batch?;
 
     let state = store.get(session_id);
+    let files = state.iter().flat_map(|state| state.transcripts());
+    let files: Vec<_> = files.map(PathBuf::from).collect();
+    if !was_behind || !tail.there.is_of(&files) {
+        tail.there = StillThere::of(files);
+    }
     // Resumed without its terminal meanwhile: the driver read the transcript.
     if tail.marking == ApiErrorMarking::Tailer
         && (state.as_ref()).is_some_and(|state| state.transport == Transport::Stream)
@@ -620,6 +646,7 @@ async fn read_on(
     let history = History {
         preambles: conv.launch_preambles(session_id).unwrap_or_default(),
         decisions: conv.known_decisions(session_id),
+        there: tail.there.clone(),
         ..History::default()
     };
     let seen = if tail.behind { 0 } else { tail.seen };

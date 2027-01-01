@@ -196,10 +196,17 @@ pub struct SessionState {
     #[serde(default)]
     pub transcript_path: Option<String>,
     /// The session's other transcripts, each once, in the order Claude left
-    /// them: after a `/clear` it goes on in another. Kept from the session's
-    /// own on, or not at all.
+    /// them: after a `/clear` it goes on in another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_transcripts: Vec<String>,
+    /// An engine that kept no such list left the session in the transcript
+    /// `transcript_path`, which may be another's.
+    #[serde(skip)]
+    pub may_be_anothers: bool,
+    /// That one, if something says that it is another session's: what the chat
+    /// has of it goes once the session is known to be in one of its own.
+    #[serde(skip)]
+    pub anothers_transcript: Option<String>,
     /// The Claude config root this session was SPAWNED with — the value of
     /// `CLAUDE_CONFIG_DIR` in its spawn env, or the daemon's own default when
     /// the spawn set none. Absolute and un-normalized; `None` means the daemon
@@ -490,6 +497,8 @@ impl SessionState {
             last_event: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
+            anothers_transcript: None,
             config_root: None,
             status_line: None,
             // The un-managed PTY path is always Claude, and old persisted
@@ -876,15 +885,27 @@ impl SessionState {
     pub fn goes_on_in(&mut self, path: &str) {
         let before = self.transcript_path.replace(path.to_owned());
         let now = transcript_id(path);
+        // What was not known for its own is left, or its Claude is in there.
+        let was_anothers = std::mem::take(&mut self.may_be_anothers);
+        self.anothers_transcript
+            .take_if(|path| transcript_id(path) == now);
         let Some(before) = before.filter(|before| transcript_id(before) != now) else {
             return;
         };
-        let begins = transcript_id(&before) == Some(&self.session_id);
-        if begins || !self.earlier_transcripts.is_empty() {
+        if !was_anothers {
             self.earlier_transcripts.push(before);
-            let all = std::mem::take(&mut self.earlier_transcripts);
-            self.earlier_transcripts = all_but(all, Some(path));
         }
+        let all = std::mem::take(&mut self.earlier_transcripts);
+        self.earlier_transcripts = all_but(all, Some(path));
+    }
+
+    /// Whether the session has been in the transcript at `path` all along, now
+    /// that a hook names that in the middle of its conversation: it is its
+    /// first, and no hook tells that it came back to it.
+    fn never_left(&self, path: &str) -> bool {
+        let first = self.earlier_transcripts.first();
+        self.may_be_anothers
+            && first.is_some_and(|first| transcript_id(first) == transcript_id(path))
     }
 
     /// All of its transcripts, as far as they are known, the one it is in last.
@@ -1053,6 +1074,9 @@ impl SessionState {
         // Every Claude Code hook carries `transcript_path` — capture it so the
         // transcript endpoint reads the right file regardless of id aliasing.
         if let Some(tp) = event.payload.get("transcript_path").and_then(Value::as_str) {
+            if event.event != "SessionStart" && self.never_left(tp) {
+                self.anothers_transcript = self.transcript_path.clone();
+            }
             self.goes_on_in(tp);
         }
 

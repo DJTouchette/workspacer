@@ -204,22 +204,17 @@ pub(super) fn trimmed(item: &Output) -> Option<String> {
     Some(Value::Object(body).to_string())
 }
 
-/// Whether `held` is what stays of a call or a result like `whole`.
-pub(super) fn is_cut_from(held: &ConversationItem, whole: &ConversationItem) -> bool {
-    use ConversationItem::{ToolResult, ToolUse};
-    match (held, whole) {
-        (ToolResult { content, .. }, ToolResult { .. }) => content == REMOVED,
-        (
-            ToolUse { name, input, .. },
-            ToolUse {
-                name: n, input: i, ..
-            },
-        ) if name == n => {
-            let mut cut = i.clone();
-            shorten(&mut cut) && cut == *input
+/// What stays of a call or a result when something is taken out of it.
+pub(super) fn cut(mut item: ConversationItem) -> Option<ConversationItem> {
+    let is_cut = match &mut item {
+        ConversationItem::ToolResult { content, .. } => {
+            *content = REMOVED.to_owned();
+            true
         }
+        ConversationItem::ToolUse { input, .. } => shorten(input),
         _ => false,
-    }
+    };
+    is_cut.then_some(item)
 }
 
 fn clear(body: &mut Map<String, Value>, key: &str) -> bool {

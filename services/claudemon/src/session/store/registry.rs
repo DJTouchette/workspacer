@@ -186,6 +186,7 @@ impl SessionStore {
                 // went blank across a restart.
                 st.transcript_path = s.transcript_path.clone();
                 st.earlier_transcripts = s.earlier_transcripts.clone();
+                st.may_be_anothers = s.may_be_anothers;
                 // The ACCOUNT this session billed against, as recorded at
                 // spawn. Restored rather than re-derived: re-deriving it from
                 // the transcript path is exactly the thing that merges two
@@ -388,8 +389,10 @@ impl SessionStore {
 
     /// Rebuild a reattached terminal agent's live state (mode, open picker,
     /// background subagents) from the hooks it fired under a previous engine,
-    /// oldest first. Its counters already came back with the row, so they are
-    /// kept as they are. The agent is running, so it never reads as stopped.
+    /// oldest first. Its counters and its transcripts already came back with
+    /// the row, so they are kept as they are: an earlier engine recorded hooks
+    /// of another Claude in the folder as its. The agent is running, so it
+    /// never reads as stopped.
     pub fn restore_hook_state(&self, session_id: &str, events: &[HookEvent]) {
         if events.is_empty() {
             return;
@@ -399,8 +402,18 @@ impl SessionStore {
                 return;
             };
             let (tool_calls, user_prompts) = (entry.tool_calls, entry.user_prompts);
+            let now = entry.transcript_path.clone();
+            let earlier = entry.earlier_transcripts.clone();
+            let may_be_anothers = entry.may_be_anothers;
+            let anothers = entry.anothers_transcript.clone();
             for event in events {
                 entry.apply(event);
+            }
+            if now.is_some() {
+                entry.transcript_path = now;
+                entry.earlier_transcripts = earlier;
+                entry.may_be_anothers = may_be_anothers;
+                entry.anothers_transcript = anothers;
             }
             entry.tool_calls = tool_calls;
             entry.user_prompts = user_prompts;
@@ -582,6 +595,20 @@ impl SessionStore {
             if entry.mode == SessionMode::Stopped {
                 entry.goes_on_in(path);
             }
+        }
+    }
+
+    /// The transcript the session may be in is its own.
+    pub fn is_in_its_own(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.may_be_anothers = false;
+        }
+    }
+
+    /// Something says that the transcript the session may be in is another's.
+    pub fn is_in_anothers(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.anothers_transcript = entry.transcript_path.clone();
         }
     }
 
@@ -1056,6 +1083,10 @@ impl SessionStore {
         }
     }
 
+    pub(crate) fn turn_fault(&self, session_id: &str) -> Option<String> {
+        self.states.get(session_id)?.turn.fault.clone()
+    }
+
     /// The tool call the running turn was refused and has not got past, or
     /// `None` once it has.
     pub(crate) fn note_turn_blocked(&self, session_id: &str, blocked: Option<String>) {
@@ -1114,6 +1145,7 @@ impl SessionStore {
             if entry.transcript_path.is_none() && !row.earlier_transcripts.is_empty() {
                 entry.transcript_path = row.transcript_path;
                 entry.earlier_transcripts = row.earlier_transcripts;
+                entry.may_be_anothers = row.may_be_anothers;
             }
         }
         self.raise_use(
