@@ -1053,6 +1053,7 @@ pub(super) async fn run_session(
     } else {
         reason
     };
+    crate::providers::unless_leaving().await;
     evidence.reason = reason;
     // Messages still waiting for a turn go to the rollout fallback as text,
     // their images as markers to the uploads; the daemon's copies go now.
