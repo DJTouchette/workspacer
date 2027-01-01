@@ -22,7 +22,8 @@
   is not lost on a busy machine.
 - After a restart of Workspacer, an OpenCode that answers late still shows the
   approval it waits for, and can be stopped, also when it hangs.
-  A message to it is in the chat at once.
+  A message to it is in the chat at once, after what the agent said before, and
+  a stop is for the messages it has not got yet too.
 - After a power cut, resuming a session no longer shows its last message twice
   and calls it not received.
 - Workspacer starts at once when another program keeps its saved chats busy.

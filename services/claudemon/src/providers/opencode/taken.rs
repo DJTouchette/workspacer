@@ -107,6 +107,11 @@ impl Taken {
         self.users.contains(id)
     }
 
+    /// Whether a text is told once it ends.
+    pub(super) fn awaits_an_end(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// What `event` brings that the chat lacks.
     pub(super) fn event(&mut self, event: &Value) -> Vec<AgentUpdate> {
         let Some(mut open) = self.open.take() else {

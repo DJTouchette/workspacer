@@ -69,7 +69,9 @@ Tool results, command output and every string in a tool's input are stored up to
 ## Numbers and epochs
 
 An item's id is the sequence it was first pushed at, and names it for good: a resumed
-chat counts on, and a taken-back message (`truncate_before_user`) leaves a hole. The
+chat counts on, and a taken-back message (`truncate_before_user`) leaves a hole,
+as does a message shown before what was said earlier is known, which is then put behind it
+(`before_message`: OpenCode after a restart). The
 epoch is still new for every log, also after a rewind (so a reader that counts must go by
 the sequence and not by the epoch alone), and clients reload on the `reset` delta that opening
 sends (the newest 5000 items). With no log, a chat is named by `idle_epoch`: a hash of

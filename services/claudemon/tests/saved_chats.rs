@@ -765,6 +765,69 @@ async fn an_opencode_that_hangs_half_way_is_stopped_all_the_same() {
     std::fs::remove_file(home.join("hangs")).unwrap();
 }
 
+/// An OpenCode in its first answer whose next engine gets no answer, with
+/// "please 2" sent to that engine.
+async fn sent_to_a_hanging_opencode(home: &Path, shim: &Path) -> Engine {
+    std::fs::write(home.join("hold"), "").unwrap();
+    std::fs::write(home.join("mute"), "").unwrap();
+    let engine = Engine::start(home, shim).await;
+    engine
+        .launch(("opencode", None), home, false, "please 1")
+        .await;
+    shows(&engine, "t1-a20 ").await;
+    engine.kill();
+    std::fs::write(home.join("hangs"), "").unwrap();
+    let engine = Engine::start(home, shim).await;
+    sends(&engine, "please 2").await;
+    shows(&engine, "please 2").await;
+    engine
+}
+
+/// What the chat missed, and the text that was being written, were said before
+/// what was sent meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_opencode_said_before_a_message_stands_before_it() {
+    for goes_on_first in [true, false] {
+        let Some((shim, tmp)) = agents() else { return };
+        let (home, agent) = (tmp.path(), ("opencode", None));
+        let engine = sent_to_a_hanging_opencode(home, &shim).await;
+        let files = match goes_on_first {
+            true => ["mute", "hangs", "hold"],
+            false => ["hangs", "mute", "hold"],
+        };
+        for file in files {
+            std::fs::remove_file(home.join(file)).unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let mut said = turn_of(agent, 1);
+        let mut next = turn_of(agent, 2);
+        said.insert(if goes_on_first { 3 } else { 2 }, next.remove(0));
+        said.extend(next);
+        comes_to(&engine, &said).await;
+        engine.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_is_for_what_waits_for_a_hanging_opencode_too() {
+    let Some((shim, tmp)) = agents() else { return };
+    let (home, agent) = (tmp.path(), ("opencode", None));
+    let engine = sent_to_a_hanging_opencode(home, &shim).await;
+    engine
+        .session("/signal", json!({ "signal": "SIGINT" }))
+        .await;
+    shows(&engine, "did not get the last message").await;
+    for file in ["mute", "hangs", "hold"] {
+        std::fs::remove_file(home.join(file)).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    engine.at_its_prompt().await;
+    let mut chat = engine.chat().await;
+    chat.retain(|item| item.1 != "please 2" && !item.1.contains("did not get"));
+    assert_eq!(chat, turn_of(agent, 1));
+    engine.stop().await;
+}
+
 /// It is as true at every resume, and the chat says it already.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_without_workspacers_tools_says_so_once_in_its_chat() {

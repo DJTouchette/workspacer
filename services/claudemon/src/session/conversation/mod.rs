@@ -918,15 +918,30 @@ impl ConversationStore {
     /// found (nothing changes otherwise). A saved chat is cut in the store too,
     /// and its numbers go on from where they were: they name its items for good.
     pub fn truncate_before_user(&self, session_id: &str, uuid: &str) -> bool {
-        let delta = {
-            let Some(mut log) = self.logs.get_mut(session_id) else {
-                return false;
-            };
-            let Some(kept) = items_before_user(&log.items, uuid) else {
-                return false;
-            };
-            log.items = kept;
-            let kept = log.items.len();
+        let at = |items: &[ConversationItem]| Some(items_before_user(items, uuid)?.len());
+        self.cut(session_id, at).is_some()
+    }
+
+    /// Say something before the user's message `message_id` that became known
+    /// only after it: `say` says it, and what was cut for that comes after it
+    /// again. At the end if the log has no such message.
+    pub(crate) fn before_message(&self, session_id: &str, message_id: &str, say: impl FnOnce()) {
+        let is_it = |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { message_id: Some(id), .. } if id == message_id);
+        let later = self.cut(session_id, |items| items.iter().position(is_it));
+        say();
+        self.push(session_id, later.unwrap_or_default());
+    }
+
+    /// Cut a log before the item `at` names. Returns what it loses.
+    fn cut(
+        &self,
+        session_id: &str,
+        at: impl FnOnce(&[ConversationItem]) -> Option<usize>,
+    ) -> Option<Vec<ConversationItem>> {
+        let (delta, lost) = {
+            let mut log = self.logs.get_mut(session_id)?;
+            let kept = at(&log.items)?;
+            let lost = log.items.split_off(kept);
             if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
                 log.item_seqs.truncate(kept);
                 log.item_ids.truncate(kept);
@@ -944,17 +959,18 @@ impl ConversationStore {
             }
             // The same count may come round again with different items.
             log.epoch = LogEpoch::default();
-            ConversationDelta {
+            let delta = ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
                 epoch: log.epoch.0,
                 reset: true,
                 items: log.items.clone(),
                 reactions: None,
-            }
+            };
+            (delta, lost)
         };
         let _ = self.tx.send(delta);
-        true
+        Some(lost)
     }
 
     /// Drop a session's accumulated conversation log. Called when a session ends

@@ -1195,6 +1195,9 @@ async fn run_session(
         answers();
     }
 
+    // The first message shown before the chat had all that was said earlier.
+    let mut ahead = None;
+    let mut dropped = false;
     let joined = {
         let running = record.oc_id.clone();
         let joining = async {
@@ -1217,7 +1220,7 @@ async fn run_session(
                 () = child.exited() => break Err(anyhow::anyhow!("it stopped")),
                 () = &mut slow, if !is_slow => {
                     is_slow = true;
-                    held.show(conv, session_id);
+                    ahead = ahead.or(held.show(conv, session_id).into_iter().next());
                     super::say(conv, session_id, super::still_starting("OpenCode"));
                 }
                 msg = rx.recv() => match msg {
@@ -1228,7 +1231,7 @@ async fn run_session(
                         // One that runs had time to say what the chat missed
                         // before any client was answered.
                         if earlier.is_none() || running.is_some() || is_slow {
-                            held.show(conv, session_id);
+                            ahead = ahead.or(held.show(conv, session_id).into_iter().next());
                         }
                         note_user_send(store, session_id, &mut cur_mode);
                     }
@@ -1244,6 +1247,8 @@ async fn run_session(
                     if let Some(oc_id) = &running {
                         abort(&client, &base, oc_id);
                     }
+                    ahead = ahead.or(held.show(conv, session_id).into_iter().next());
+                    dropped |= drop_waiting(conv, session_id, &mut outbox);
                 }
             }
         }
@@ -1370,7 +1375,12 @@ async fn run_session(
         }
         outbox.heard_all(&now.messages, running);
         let missed = taken.missed(&now.messages, now.busy);
-        take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        let nothing = missed.is_empty();
+        let take_in = || take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        match ahead.as_deref().filter(|_| !nothing) {
+            Some(first) => conv.before_message(session_id, first, take_in),
+            None => take_in(),
+        }
         for id in held.show(conv, session_id) {
             taken.sent(&id);
         }
@@ -1410,7 +1420,7 @@ async fn run_session(
             }
         }
     }
-    if running && was_working && !works && outbox.waiting().is_empty() {
+    if running && (was_working || dropped) && !works && outbox.waiting().is_empty() {
         let over = vec![AgentUpdate::Idle];
         apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
     }
@@ -1418,6 +1428,7 @@ async fn run_session(
         let _ = replayed.send(());
     }
 
+    ahead.take_if(|_| !taken.awaits_an_end());
     loop {
         let next = outbox.next();
         // Off the record first: what is on it was never sent.
@@ -1460,6 +1471,8 @@ async fn run_session(
                                 taken.event(&value)
                             }
                         };
+                        // The end of what was being written back then.
+                        let late = ahead.take_if(|_| !taken.awaits_an_end());
                         if let Some(answered) = answered_permission(&value) {
                             settle_permission(store, session_id, &mut cur_mode, &mut pending_perms, answered);
                         }
@@ -1475,7 +1488,11 @@ async fn run_session(
                                 reply_permission(&client, &base, &asked, true);
                             }
                         }
-                        apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                        let show = || apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                        match late {
+                            Some(first) => conv.before_message(session_id, &first, show),
+                            None => show(),
+                        }
                     }
                 }
                 Some(Err(err)) => {
@@ -1522,6 +1539,7 @@ async fn run_session(
             intr = irx.recv() => match intr {
                 Some(()) => {
                     abort(&client, &base, &oc_id);
+                    drop_waiting(conv, session_id, &mut outbox);
                 }
                 None => break,
             },
@@ -1568,6 +1586,17 @@ async fn run_session(
     child.stop();
     attach_pty.kill();
     Ok(())
+}
+
+/// A stop is meant for what waits to be sent, too. Returns whether anything
+/// did.
+fn drop_waiting(conv: &ConversationStore, session_id: &str, outbox: &mut Outbox) -> bool {
+    let notice = super::never_got("OpenCode", outbox.drop_waiting());
+    let dropped = notice.is_some();
+    notice
+        .into_iter()
+        .for_each(|notice| super::say(conv, session_id, notice));
+    dropped
 }
 
 fn may_not_have_got(count: usize) -> String {

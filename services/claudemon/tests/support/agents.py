@@ -26,7 +26,10 @@ def ms():
 
 
 def words(turn, part):
+    """Stops half way while there is a file `mute`."""
     for n in range(1, WORDS + 1):
+        while n > WORDS / 2 and os.path.exists(HOME + '/mute'):
+            time.sleep(0.02)
         yield 't%d-%s%d ' % (turn, part, n)
         time.sleep(0.01)
 
