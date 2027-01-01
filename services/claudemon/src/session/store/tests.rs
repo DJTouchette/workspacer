@@ -1420,6 +1420,9 @@ fn a_terminal_that_was_cleared_under_an_earlier_engine_is_known_by_its_transcrip
         ("SessionEnd", "a2", None),
         ("SessionStart", "a3", Some("clear")),
         ("UserPromptSubmit", "a3", None),
+        // A `/branch`.
+        ("SessionEnd", "a3", None),
+        ("SessionStart", "a4", Some("fork")),
     ] {
         assert_eq!(store.ingest(with_file(event, id, source)).session_id, "a");
     }

@@ -35,7 +35,11 @@ impl Transcript {
     /// Another file of the same folder, which begins with this one's rows.
     pub(in crate::session::conversation) fn copied(&self, name: &str) -> Self {
         let path = self.path.with_file_name(name);
-        std::fs::copy(&self.path, &path).unwrap();
+        // Each row names the conversation it is in.
+        let rows = std::fs::read_to_string(&self.path).unwrap();
+        let named = format!("{{\"sessionId\":\"{name}\",");
+        let rows = rows.lines().map(|row| row.replacen('{', &named, 1) + "\n");
+        std::fs::write(&path, rows.collect::<String>()).unwrap();
         Self {
             _dir: Scratch::new(),
             path,
@@ -455,6 +459,8 @@ fn a_second_error_in_a_turn_is_in_the_chat_wherever_the_engine_stopped() {
             let error = format!("⚠️ Error: {why}\n");
             let whole = ["> first> go on", &error, &error, &error].concat();
             assert_eq!(said(&conv, "s").concat(), whole, "{rewound} {reads}");
+            transcript.copied("branch.jsonl").import(&conv, "s");
+            assert_eq!(said(&conv, "s").concat(), whole, "{rewound} {reads}");
         }
     }
 }
@@ -719,8 +725,9 @@ fn a_transcript_that_was_moved_is_the_same_one() {
     let conv = chat();
     let transcript = Transcript::conversation();
     transcript.import(&conv, "s");
-    let moved = transcript.copied("moved.jsonl");
-    assert!(conv.is_up_to("s", &moved.path).unwrap());
+    let moved = transcript.path.with_file_name("moved.jsonl");
+    std::fs::rename(&transcript.path, &moved).unwrap();
+    assert!(conv.is_up_to("s", &moved).unwrap());
 }
 
 #[test]

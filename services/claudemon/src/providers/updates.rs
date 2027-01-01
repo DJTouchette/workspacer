@@ -640,7 +640,10 @@ fn apply_updates_current(
                 // a clear marker rather than a bespoke variant it would drop.
                 tracing::warn!(session = %session_id, error = %msg, "managed session error");
                 // Codex reports a failure by itself, then with the turn's end.
-                if items.is_empty() && conv.ends_in_error(session_id, msg) {
+                // The next turn can fail in the same words.
+                let is_told = *cur_mode != SessionMode::Input
+                    && store.turn_fault(session_id).as_ref() == Some(msg);
+                if is_told && items.is_empty() && conv.ends_in_error(session_id, msg) {
                     continue;
                 }
                 // The trailing newline is load-bearing, not cosmetic: the
