@@ -41,7 +41,7 @@ use super::codex_file::{has_more, Conversation, Others, Told};
 use super::decisions::time_of;
 use super::file::{
     hear_words, is_counted, record_id, rest_of, words_of, FilePlace, FileReader, Gain, Place,
-    READ_AS,
+    ReadAs,
 };
 use super::import::{History, PART_BYTES};
 use super::stored::{self, source_of};
@@ -176,7 +176,7 @@ impl ConversationStore {
         }
         let mut place = Place {
             settled_with,
-            read_as: if from == 0 { READ_AS } else { known.read_as },
+            read_as: if from == 0 { ReadAs::default() } else { known.read_as },
             tip: known.tip.filter(|_| from > 0),
             at: known.at.filter(|_| from > 0),
             lacks: known.lacks && from > 0 || settled.problem.is_some(),

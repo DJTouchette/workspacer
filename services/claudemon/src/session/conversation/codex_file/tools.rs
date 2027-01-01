@@ -682,7 +682,8 @@ fn output_text(output: &Value) -> (String, bool) {
                         (text, code != 0)
                     }
                     Some(said) => (said.text.to_owned(), false),
-                    None => (text.clone(), false),
+                    // It did not run: refused, say.
+                    None => (text.clone(), text.starts_with("exec_command failed for `")),
                 },
             }
         }

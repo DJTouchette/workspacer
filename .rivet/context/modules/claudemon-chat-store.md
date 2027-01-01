@@ -447,9 +447,10 @@ Easy to get wrong:
   older file has what the model asked for and was answered, which is converted; there a script is
   shown, since nothing else says what it did.
 - Before 0.160 the item of a command that paused has only what it said after that, live and in
-  the file, and the item of a refused one has nothing. What the model was answered has it all,
-  so the longer one counts where it ends in the other (`has_more`). The driver settles the chat
-  at the end of each turn with a command of such a Codex, and a saved result gets the rest.
+  the file, and the item of a refused one has nothing (live in 0.180, too). What the model
+  was answered has it all, so the longer one counts where it ends in the other (`has_more`). The
+  driver settles the chat at the end of each turn with a command of such a Codex or a refused
+  one, and a saved result gets the rest.
 - `file::READ_AS` counts up when more is read from a file than before: a chat that was settled
   under an earlier count is settled whole once more.
 - Going back: before 0.155 a `thread_rolled_back {num_turns}` in the same file. Since then a
@@ -471,7 +472,9 @@ Easy to get wrong:
   settled for what its own builds on. They go to a folder that goes afterwards, or at the next
   start after a crash. One that unpacks to more than 2 GB is refused, with the reason. A fork
   whose beginning is in one that cannot be unpacked has only its own words until it can: it is
-  told as failed, and tried again.
+  told as failed, and tried again. A whole chat does not hear of a turn that was taken back in
+  another terminal if its own rollout was compressed before anybody opened it: it has that once
+  the thread goes on.
 - Codex moves files to `archived_sessions/`. A subagent has a thread and a file of its own that
   names its parent (`source.subagent.thread_spawn`).
 

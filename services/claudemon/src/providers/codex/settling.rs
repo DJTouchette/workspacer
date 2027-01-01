@@ -94,9 +94,10 @@ impl Settling {
         let turn = params["turnId"].as_str().unwrap_or_default();
         let id = params["item"]["id"].as_str().unwrap_or_default();
         let (mut known, mut left) = (Vec::new(), Vec::new());
-        self.missed |= self.tells_ends
-            && method == "item/completed"
-            && params["item"]["type"] == "commandExecution";
+        // Nor of one that was refused, whatever its version, more than that.
+        self.missed |= method == "item/completed"
+            && params["item"]["type"] == "commandExecution"
+            && (self.tells_ends || params["item"]["status"] == "declined");
         for update in updates.drain(..) {
             let is_known = match &update {
                 AgentUpdate::ToolUse { id, .. } => self.told.begun.contains(&call_key(turn, id)),
@@ -193,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_of_an_older_codex_is_looked_up_in_the_rollout() {
+    fn a_command_that_codex_did_not_tell_all_of_is_looked_up_in_the_rollout() {
         let conv = ConversationStore::new();
         let over = json!({ "turnId": "t", "item": { "type": "commandExecution", "id": "c" } });
         for (agent, is_due) in [
@@ -212,6 +213,10 @@ mod tests {
             assert!(!settling.is_due(&conv, "s"));
             settling.known("item/completed", &over, &mut Vec::new());
             assert_eq!(settling.is_due(&conv, "s"), is_due, "{agent}");
+            let mut refused = over.clone();
+            refused["item"]["status"] = "declined".into();
+            settling.known("item/completed", &refused, &mut Vec::new());
+            assert!(settling.is_due(&conv, "s"), "{agent}");
         }
     }
 

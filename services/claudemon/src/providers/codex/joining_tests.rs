@@ -611,6 +611,8 @@ struct Session<'a> {
     /// Nobody runs the session in this engine.
     idle: Option<ConversationStore>,
     random: Random,
+    /// When the page and the poll read, which changes nothing of the rest.
+    reading: Random,
     /// What happens to the files.
     spoils: Random,
     /// What a driver is told next.
@@ -639,6 +641,7 @@ impl<'a> Session<'a> {
         Self {
             world,
             random: Random::new(world.kind.seed + 1_000_000 * (1 + key.len() as u64)),
+            reading: Random::new(world.kind.seed),
             spoils: Random::new(world.kind.seed + 1_000_000 * (100 + key.len() as u64)),
             key,
             lives: plan.lives.into(),
@@ -715,7 +718,7 @@ impl<'a> Session<'a> {
         if self.page_lacks.is_none() && (few || !chat.ends_with(&page)) {
             self.page_lacks = Some((page, chat));
         }
-        if self.random.percent(polls) {
+        if self.reading.percent(polls) {
             self.poll.asks(&engine.conv, &self.key);
         }
     }
@@ -909,7 +912,7 @@ impl<'a> Session<'a> {
         if let Some(engine) = self.engine.as_ref().filter(|_| self.random.percent(15)) {
             assert!(engine.conv.flush_chats(LONG));
         }
-        if self.random.percent(10) {
+        if self.reading.percent(10) {
             self.read_along(50);
         }
     }
@@ -1052,15 +1055,32 @@ impl<'a> Session<'a> {
         // that only the chat has, nor that a compaction is the same. And where the
         // calls are counted, nothing tells two with the same id apart.
         let Kind { spoils, ids, .. } = self.world.kind;
+        let times = |of: &Shown| {
+            let wanted = self.want.iter().filter(|want| want.item == *of).count();
+            (had.iter().filter(|item| *item == of).count(), wanted)
+        };
+        let is_twice = |of: &Shown| times(of).0 > times(of).1;
+        // A result stands before the second mark of a compaction, then.
+        let is_marked_twice = had.iter().any(|item| item.0 == "compaction" && is_twice(item));
         let is_again = |item: &Shown| {
-            let is_call = || ids != Ids::Own && item.0 == "call";
-            let may_be = spoils && (item.0 == "compaction" || is_call());
-            may_be && self.want.iter().any(|want| want.item == *item)
+            let may_be = match item.0 {
+                "compaction" => true,
+                "call" => ids != Ids::Own,
+                "result" => is_marked_twice,
+                _ => false,
+            };
+            spoils && may_be && self.want.iter().any(|want| want.item == *item)
+        };
+        // Another turn's call is there twice then, once in place of this one.
+        let is_taken_for = |want: &Want| {
+            let is_other = |item: &&Shown| (item.0, &item.1) == ("call", &want.item.1);
+            spoils && ids != Ids::Own && had.iter().filter(is_other).any(is_twice)
         };
         let may_lack = |want: &Want| {
             let is_its = |item: &&Shown| item.1 == want.item.1 && is_late(item);
             let is_result = || spoils && ids != Ids::Own && want.item.0 == "result";
             want.only_in_file && heard(want)
+                || want.item.0 == "call" && is_taken_for(want)
                 || (want.item.2.starts_with("aborted") || is_result())
                     && had.iter().any(|item| is_its(&item))
         };
