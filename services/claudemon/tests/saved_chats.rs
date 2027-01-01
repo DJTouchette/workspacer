@@ -2135,8 +2135,11 @@ async fn an_open_terminal_keeps_its_own_words_and_loses_anothers() {
         });
         has_asked(&engine, &wanted).await;
         other_says(&engine, "ask 14").await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(asks_in(&engine).await, wanted);
+        // Until it says something itself, it may be in there.
+        if !cleared_itself {
+            wanted.extend(["ask 14", "said 14"]);
+        }
+        has_asked(&engine, &wanted).await;
         sends(&engine, "ask 3").await;
         if !cleared_itself {
             wanted.truncate(2);
