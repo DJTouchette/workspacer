@@ -17,7 +17,7 @@ import json, os, shutil, signal, socket, subprocess, time, urllib.error, urllib.
 from websockets.sync.client import connect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-S = '/tmp/claude-0/s/925860408139/scratchpad'
+S = os.environ.get('COV_S', '/tmp')
 TREE = os.environ.get('COV_TREE', '/home/user/ws225')
 BIN = os.environ.get('COV_BIN', '/home/user/covbin/225')
 CLIS = os.environ.get('COV_CLIS', S + '/cli/node_modules/.bin')
