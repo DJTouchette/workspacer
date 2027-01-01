@@ -1982,6 +1982,8 @@ impl ControllerLoop {
 }
 
 #[cfg(test)]
+mod linked_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod unopened_tests;

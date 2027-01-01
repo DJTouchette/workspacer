@@ -120,7 +120,7 @@ impl ControllerLoop {
         for row in rows {
             if let Some(row) = federation::qualify_row(&host, row) {
                 listed.extend(crate::wire::dto::session_id(&row).map(SessionId::from));
-                self.upsert(&row);
+                self.upsert(&crate::wire::dto::session::whole_row(row));
             }
         }
         if let Some(seed) = seed {

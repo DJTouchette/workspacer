@@ -835,7 +835,7 @@ impl ControllerLoop {
                     self.sessions.insert(s.id.clone(), s);
                 }
                 for row in rows {
-                    self.upsert(&row);
+                    self.upsert(&crate::wire::dto::session::whole_row(row));
                 }
                 for (_, patch) in std::mem::take(&mut self.fleet_overlay) {
                     self.upsert_patch(&patch);
