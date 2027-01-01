@@ -75,7 +75,7 @@ pub(super) struct Saved {
     /// chat's oldest.
     pub(super) older: Option<u64>,
     /// Items from this id on are to be deleted from the store.
-    pub(super) cut: Option<u64>,
+    cut: Option<u64>,
     /// The same of a write that is under way.
     cutting: Option<u64>,
     /// Items that changed where they stand, by id: they are written again.

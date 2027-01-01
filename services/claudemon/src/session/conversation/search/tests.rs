@@ -530,6 +530,8 @@ fn what_was_taken_back_is_not_found_while_it_is_still_in_the_file() {
     open(&conv, "s");
     conv.push("s", vec![named("u1", "the walnut"), says("yes")]);
     conv.push("s", vec![named("u2", "the hazelnut")]);
+    // More than are shown of a chat.
+    conv.push("s", vec![says("a walnut, a walnut"); 2 * PER_CHAT]);
     index_all(&conv);
     let writer = conv.hold_writer();
     conv.truncate_before_user("s", "u2");

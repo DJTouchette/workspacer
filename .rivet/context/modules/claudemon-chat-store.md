@@ -560,9 +560,12 @@ last try, or after five minutes (`tries_again`). Rules:
   triggers and `seq` keep a search right without it, but nobody would index what is new.
 - What a subagent said in a turn that was taken back is still found: nothing says which turn
   began a subagent's chat.
-- What was taken back is in the file until the next write. Until then `search` leaves out what
-  is at or after `Saved::cut`. That chat shows three matches at most before those are left
-  out, so for the half second until the write an older one can be missing.
+- An item keeps its id, and none is ever put between two others: where a chat is put in order
+  (`turns.rs`, `amend.rs`) everything from there on is deleted and comes again with new ids. The
+  triggers do not see a new item below `search_chats.upto`. A list of matches that is still open
+  then names ids that are gone; the apps go by the time and the words instead.
+- What was taken back is in the file until the next write is through. Until then `search` and
+  every other read leave out what is at or after `Saved::cut()`.
 - Clearing or cutting a tool's output in place (`UPDATE items`) does not touch the index: the
   trigger looks at the kinds that are said.
 
