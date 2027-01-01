@@ -698,8 +698,8 @@ impl ControllerLoop {
     fn refuse_locally(&mut self, number: u64, session: SessionId, action: Action, error: String) {
         if !self.beside_the_open_chat(&session, &action) {
             self.view.shell.notice = error.clone();
+            self.send_notice = action.sent_text().is_some().then(|| session.clone());
         }
-        self.send_notice = action.sent_text().is_some().then(|| session.clone());
         self.view.sessions.push_receipt(ActionReceipt {
             number,
             session,
@@ -835,7 +835,7 @@ impl ControllerLoop {
                     self.sessions.insert(s.id.clone(), s);
                 }
                 for row in rows {
-                    self.upsert(&row);
+                    self.upsert(&crate::wire::dto::session::whole_row(row));
                 }
                 for (_, patch) in std::mem::take(&mut self.fleet_overlay) {
                     self.upsert_patch(&patch);

@@ -2215,7 +2215,9 @@ mod tests {
     async fn the_idle_memo_is_bounded() {
         let state = test_state();
         for i in 0..3000 {
-            state.conv.note_read(&format!("s-{i}"), "/nowhere".as_ref());
+            state
+                .conv
+                .note_read(&format!("s-{i}"), &["/nowhere".into()]);
         }
         assert!(state.conv.idle_memo_len() <= 1024);
     }

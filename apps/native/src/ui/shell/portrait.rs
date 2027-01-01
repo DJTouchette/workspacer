@@ -363,6 +363,14 @@ impl Workspace {
         true
     }
 
+    pub(in crate::ui) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not the one a flyout opened with, either.
+        self.layout.peek_query.clear();
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
     fn peek_context(&self) -> (Option<wks_native::kernel::SessionId>, Screen, bool) {
         (
             self.navigation_selected

@@ -316,6 +316,7 @@ impl Workspace {
 
     fn async_enabled(&self) -> bool {
         self.view.shell.connected
+            && self.away_notice().is_none()
             && !self.composer_held()
             && self.view.sessions.child.is_none()
             && self.async_questions.submitting.is_none()

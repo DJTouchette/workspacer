@@ -489,6 +489,7 @@ impl Workspace {
                     .debug_selector(move || format!("{id}-{ix}"))
                     .h(px(control::HEIGHT_SM))
                     .min_w(px(44.))
+                    .max_w_full()
                     .px_3()
                     .flex()
                     .items_center()
@@ -503,7 +504,7 @@ impl Workspace {
                         (true, false) => p.muted,
                     }))
                     .when(active, |d| d.bg(rgb(p.selected)))
-                    .child(label)
+                    .child(div().min_w_0().truncate().child(label))
                     .when(enabled, |d| {
                         d.cursor_pointer()
                             .hover(move |s| s.text_color(rgb(p.text)))

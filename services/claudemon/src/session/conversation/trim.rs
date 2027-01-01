@@ -12,6 +12,7 @@
 
 use serde_json::{Map, Value};
 
+use super::ConversationItem;
 use crate::store::chats::aging::Output;
 
 /// A string of a tool's input is short up to this many characters.
@@ -201,6 +202,24 @@ pub(super) fn trimmed(item: &Output) -> Option<String> {
     }
     body.insert(MARK.into(), Value::Bool(true));
     Some(Value::Object(body).to_string())
+}
+
+/// Whether `held` is what stays of a call or a result like `whole`.
+pub(super) fn is_cut_from(held: &ConversationItem, whole: &ConversationItem) -> bool {
+    use ConversationItem::{ToolResult, ToolUse};
+    match (held, whole) {
+        (ToolResult { content, .. }, ToolResult { .. }) => content == REMOVED,
+        (
+            ToolUse { name, input, .. },
+            ToolUse {
+                name: n, input: i, ..
+            },
+        ) if name == n => {
+            let mut cut = i.clone();
+            shorten(&mut cut) && cut == *input
+        }
+        _ => false,
+    }
 }
 
 fn clear(body: &mut Map<String, Value>, key: &str) -> bool {

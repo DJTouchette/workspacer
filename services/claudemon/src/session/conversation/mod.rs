@@ -29,6 +29,7 @@ mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
 mod trim;
+mod turns;
 
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use crate::store::chats::child_chat;
-pub use claude_file::{claude_says_anything, ClaudeFile};
+pub use claude_file::{by_last_words, claude_says_anything, ClaudeFile};
 pub use codex_file::{
     codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
     CodexTurns,
@@ -587,13 +588,14 @@ impl ConversationStore {
             .saved_place(session_id)
             .is_some_and(|place| place.file.is_some());
         let current = || {
-            let path = std::path::PathBuf::from(self.idle.path(session_id)?);
+            let paths = self.idle.paths(session_id)?;
+            let path = paths.last()?;
             // A Codex thread can go on in another file.
-            let thread = crate::providers::codex_rollout::thread_in(&path);
+            let thread = crate::providers::codex_rollout::thread_in(path);
             let goes_on = thread.is_none_or(|thread| {
-                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(&path)
+                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(path)
             });
-            Some(goes_on && self.is_up_to(session_id, &path).ok()?)
+            Some(goes_on && self.is_up_to_all(session_id, &paths))
         };
         (!read || current() == Some(true)).then_some(name)
     }
@@ -603,9 +605,10 @@ impl ConversationStore {
         self.idle.len()
     }
 
-    /// The saved chat of `session_id` has all of the file at `path`.
-    pub fn note_read(&self, session_id: &str, path: &std::path::Path) {
-        self.idle.note(session_id, &path.to_string_lossy());
+    /// The saved chat of `session_id` has all of the files at `paths`, the
+    /// one it is in last.
+    pub fn note_read(&self, session_id: &str, paths: &[std::path::PathBuf]) {
+        self.idle.note(session_id, paths);
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources
@@ -712,20 +715,20 @@ impl ConversationStore {
             .map(|l| (l.seq, l.first_seq(), l.items.clone()))
     }
 
-    /// Whether the end of the log holds the call `call`, or its `result`.
+    /// Whether the log holds the call `call`, or its `result`, since the last
+    /// turn that was over: with the next one a model's ids may start anew.
     pub fn has_call(&self, session_id: &str, call: &str, result: bool) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
-            log.items
-                .iter()
-                .rev()
-                .take(RECENT_SCAN)
-                .any(|item| match item {
-                    ConversationItem::ToolUse { id, .. } => !result && id == call,
-                    ConversationItem::ToolResult { tool_use_id, .. } => {
-                        result && tool_use_id == call
-                    }
-                    _ => false,
-                })
+            let cursor = log.saved.as_ref().and_then(|saved| saved.cursor.as_ref());
+            let over = cursor.and_then(|cursor| cursor.files.at);
+            let from = over.map_or(log.items.len().saturating_sub(RECENT_SCAN), |over| {
+                log.item_ids.partition_point(|id| *id <= over)
+            });
+            log.items[from..].iter().any(|item| match item {
+                ConversationItem::ToolUse { id, .. } => !result && id == call,
+                ConversationItem::ToolResult { tool_use_id, .. } => result && tool_use_id == call,
+                _ => false,
+            })
         })
     }
 

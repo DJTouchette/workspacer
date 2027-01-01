@@ -36,6 +36,19 @@ pub fn merge_session_row(session: &mut Session, row: &Value) {
     session.merge(row);
 }
 
+/// A `sessions.snapshots` row with the lists it left out as empty: that read
+/// says all there is of a session, unlike an event's patch, and the engine
+/// omits a list with nothing in it. Without this, a row merged into a session
+/// kept across the read would leave it the children it had before.
+pub fn whole_row(mut row: Value) -> Value {
+    if let Some(fields) = row.as_object_mut() {
+        for list in ["subagents", "workflows"] {
+            fields.entry(list).or_insert_with(|| Value::Array(vec![]));
+        }
+    }
+    row
+}
+
 /// The rows of a `sessions.snapshots` reply this hub owns, up to `limit`
 /// (a row a peer relayed names its `hub`); `None` unless an array.
 pub fn roster_rows(reply: Value, limit: usize) -> Option<Vec<Value>> {

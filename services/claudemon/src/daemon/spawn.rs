@@ -275,7 +275,7 @@ pub async fn handle(
             // for this session must not run beside it.
             store.warm.discard(Some(&source), None);
             restore_history_transcript(&db, &source).await;
-            if let Some(now) = claude_conversation(&store, &db, &source).await {
+            if let Some(now) = resumed_conversation(&store, &db, &source).await {
                 for arg in &mut payload.argv {
                     if *arg == source {
                         *arg = now.clone();
@@ -294,7 +294,8 @@ pub async fn handle(
         store.last_driver_over(&session_id).await;
         used_again(&conv, &session_id).await;
         let state = store.get(&session_id);
-        let _ = super::chat_import::bring_up_whole(&conv, &db, &session_id, state).await;
+        let provider = payload.rollout_provider.as_deref().unwrap_or_default();
+        super::chat_import::bring_up_to_go_on(&conv, &db, (&session_id, provider), state).await;
     }
     match store.engines.start_pty(
         &store,
@@ -939,8 +940,8 @@ async fn restore_history_transcript(db: &crate::store::Db, session_id: &str) {
 }
 
 /// The transcripts of the session `id` that went on in another after a
-/// `/clear`, the latest first, as far as they are there and say anything; none
-/// for any other session.
+/// `/clear`, the one it was in last first, as far as they are there and say
+/// anything; none for any other session.
 pub(crate) async fn claude_transcripts(
     store: &SessionStore,
     db: &crate::store::Db,
@@ -949,21 +950,38 @@ pub(crate) async fn claude_transcripts(
     let (known, db, id) = (store.get(id), db.clone(), id.to_owned());
     let found = tokio::task::spawn_blocking(move || {
         let known = match known.filter(|state| state.transcript_path.is_some()) {
-            Some(state) => Some((state.transcript_path, state.earlier_transcripts)),
-            None => (db.history_row(&id).ok().flatten())
-                .map(|row| (row.transcript_path, row.earlier_transcripts)),
+            Some(state) => Some((
+                state.transport,
+                state.transcript_path,
+                state.earlier_transcripts,
+            )),
+            None => (db.history_row(&id).ok().flatten()).map(|row| {
+                (
+                    crate::session::Transport::from(row.transport()),
+                    row.transcript_path,
+                    row.earlier_transcripts,
+                )
+            }),
         };
-        let (latest, earlier) = known.unwrap_or_default();
-        if earlier.is_empty() {
+        let Some((transport, latest, mut all)) = known.filter(|known| !known.2.is_empty()) else {
             return Vec::new();
-        }
-        let says = |path: &String| {
-            let path = std::path::Path::new(path);
+        };
+        all.extend(latest.clone());
+        let says = |path: &std::path::PathBuf| {
             crate::session::transcript::path_is_allowed(path)
                 && crate::session::conversation::claude_says_anything(path).unwrap_or(false)
         };
-        let all = latest.into_iter().chain(earlier.into_iter().rev());
-        all.filter(says).collect()
+        let all = all.into_iter().map(Into::into).filter(says);
+        let mut all: Vec<std::path::PathBuf> = all.collect();
+        crate::session::conversation::by_last_words(&mut all);
+        let path = |path: &std::path::PathBuf| path.to_string_lossy().into_owned();
+        let mut all: Vec<String> = all.iter().rev().map(path).collect();
+        // A terminal's hooks tell of a `/resume`. An older engine that drives
+        // one does not keep which it went on in: something was said there last.
+        if transport == crate::session::Transport::Pty {
+            all.sort_by_key(|path| Some(path) != latest.as_ref());
+        }
+        all
     });
     found.await.unwrap_or_default()
 }
@@ -975,9 +993,25 @@ pub(crate) async fn claude_conversation(
     id: &str,
 ) -> Option<String> {
     let transcripts = claude_transcripts(store, db, id).await;
-    let conversation = crate::session::state::transcript_id(transcripts.first()?)?;
+    conversation_in(transcripts.first()?, id)
+}
+
+fn conversation_in(transcript: &str, id: &str) -> Option<String> {
+    let conversation = crate::session::state::transcript_id(transcript)?;
     let other = conversation != id && crate::daemon::api::valid_session_id(conversation);
     other.then(|| conversation.to_owned())
+}
+
+/// [`claude_conversation`] of a session that is about to be resumed in it.
+async fn resumed_conversation(
+    store: &SessionStore,
+    db: &crate::store::Db,
+    id: &str,
+) -> Option<String> {
+    let latest = claude_transcripts(store, db, id).await.into_iter().next()?;
+    // An older engine may have gone on in one of the others.
+    store.resumes_in(id, &latest);
+    conversation_in(&latest, id)
 }
 
 /// The session a Claude PTY argv resumes: `--resume <id>` or `--resume=<id>`.
@@ -1097,7 +1131,7 @@ pub async fn handle_managed(
     if let Some(source) = (payload.resume.as_deref())
         .filter(|_| payload.provider == Provider::Claude && !payload.fork)
     {
-        payload.conversation = claude_conversation(&store, &db, source).await;
+        payload.conversation = resumed_conversation(&store, &db, source).await;
     }
     if let Some(outside) = payload
         .outside
@@ -1198,11 +1232,8 @@ pub async fn handle_managed(
             });
             let state = Some(state);
             used_again(&conv, &session_id).await;
-            if let Err(why) =
-                super::chat_import::bring_up_whole(&conv, &db, &session_id, state).await
-            {
-                tracing::warn!(%session_id, %why, "a session goes on without all of its history");
-            }
+            let chat = (session_id.as_str(), payload.provider.as_str());
+            super::chat_import::bring_up_to_go_on(&conv, &db, chat, state).await;
         }
         let (conv, id) = (conv.clone(), session_id.clone());
         payload.saved_chat = tokio::task::spawn_blocking(move || conv.load_chat(&id))

@@ -399,10 +399,10 @@ impl Db {
                     .get::<_, Option<String>>(17)?
                     .and_then(|raw| serde_json::from_str(&raw).ok())
                     .unwrap_or_default(),
-                earlier_transcripts: r
-                    .get::<_, Option<String>>(18)?
-                    .and_then(|raw| serde_json::from_str(&raw).ok())
-                    .unwrap_or_default(),
+                earlier_transcripts: history::earlier_in(
+                    r.get(18)?,
+                    r.get::<_, Option<String>>(8)?.as_deref(),
+                ),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
