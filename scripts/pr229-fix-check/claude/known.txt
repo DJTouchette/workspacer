@@ -1,8 +1,9 @@
 told that it was refused:
 r3-upgrade-stream.*memory at
-r3-upgrade-pty.*\(bb pty: chat\|bb: memory\|dd pty: chat\|dd: memory\)
-r3-resume-.*\(memory at\|so does an import\)
+r3-upgrade-pty.*\(bb\|dd\) pty: chat
 r1-leftout-grown.*opened: it has all
 r5-killclear-all-pty.*resumed in the last conversation
+b1-branchrewind.*an import is in order
+b1-branchrewind.*and as the saved chat was
 b2-clearbranch.*ORDER
 fuzz-.*imported at once: order

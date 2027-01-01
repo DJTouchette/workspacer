@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """A terminal: two subagents in the background, started by one message. The answer to each one's report fails (API error
 400), with a clean restart of the engine in between, or after both. Claude's file has two errors after one message. Does
-the chat?   error_twice.py [once]   once: no restart in between"""
+the chat?   error_twice.py [once] [stream]   once: no restart in between; stream: in the app"""
 from clib_here import *
-once = 'once' in sys.argv; rig = CRig('errtwice-%s-%s' % (once, BUILD)); H = os.path.dirname(os.path.abspath(__file__))
+once = 'once' in sys.argv; T = 'stream' if 'stream' in sys.argv else 'pty'; rig = CRig('errtwice-%s-%s-%s' % (T, once, BUILD)); H = os.path.dirname(os.path.abspath(__file__))
 src = '''plain_mix = decide
 def decide(body, path):
     h = turns(body, path); last = h[-1][1] if h else ''
@@ -14,10 +14,10 @@ def decide(body, path):
 Server(('127.0.0.1', port), Model).serve_forever()
 '''
 model = open(H + '/mix_model.py').read(); open(rig.root + '/model.py', 'w').write(model[:model.rindex('Server((')] + src); rig.fake = subprocess.Popen(['python3', rig.root + '/model.py', str(rig.model), rig.log])
-kid = lambda n, s: ['Agent', {'description': 'kid%d' % n, 'prompt': 'TOOL sleep %d\nSAY kid%d' % (s, n), 'subagent_type': 'general-purpose'}]
-def see(): return [('E' if 'API Error' in str(t) else {'user_message': 'U:', 'assistant_text': 'A:', 'tool_use': 'C:', 'tool_result': 'R:'}.get(k, k + ':') + ' '.join(str(t).split())[:20]) for k, t in rig.chat(id)]
+kid = lambda n, s: ['Agent', {'description': 'kid%d' % n, 'prompt': 'TOOL sleep %d\nSAY kid%d' % (s, n), 'subagent_type': 'general-purpose', 'run_in_background': True}]
+def see(): return [x for k, t in rig.chat(id) for x in (['E'] * str(t).count('API Error') if 'API Error' in str(t) else [{'user_message': 'U:', 'assistant_text': 'A:', 'tool_use': 'C:', 'tool_result': 'R:'}.get(k, k + ':') + ' '.join(str(t).split())[:20]])]
 try:
-    rig.start(); id = rig.launch('claude', 'one\nSAY said-one', transport='pty'); rig.has(id, 'said-one'); rig.settled(id)
+    rig.start(); id = rig.launch('claude', 'one\nSAY said-one', transport=T); rig.has(id, 'said-one'); rig.settled(id)
     rig.say(id, 'two\nPAR %s\nSAY said-two' % json.dumps([kid(1, 2), kid(2, 14)])); rig.has(id, 'said-two', 20); print('asked', see(), flush=True)
     ok = until(lambda: 'E' in see(), 15); print('first ', ok, see(), flush=True)
     time.sleep(1)

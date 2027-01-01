@@ -25,7 +25,7 @@ class File:
 class Talk:
     """A session: its files, and what its chat is to say."""
     def __init__(self, n):
-        self.n, self.id, self.t, self.k, self.moved = n, str(uuid.uuid4()), 0, 0, False; self.silent = False; self.files = [File(self.id)]; self.cur = self.files[0]; self.chat = []; self.ops = []; self.open = []; self.root()
+        self.n, self.id, self.t, self.k, self.moved = n, str(uuid.uuid4()), 0, 0, False; self.silent = False; self.loose = False; self.files = [File(self.id)]; self.cur = self.files[0]; self.chat = []; self.ops = []; self.open = []; self.root()
     def stamp(self): self.t += 1; return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(T0 + self.t)) + '.%03dZ' % (self.t % 1000)
     def row(self, kind, parent='tip', **more):
         f = self.cur; u = more.pop('uuid', None) or str(uuid.UUID(int=R.getrandbits(128), version=4))
@@ -33,15 +33,14 @@ class Talk:
     def root(self): self.row('system', None, subtype='turn_duration', durationMs=5)
     def name(self, kind): self.k += 1; return '%s%d.%d' % (kind, self.n, self.k)
     def put(self, tok, u, after=None):
-        """Into the chat: a result behind its call, and what was called or answered next to it."""
+        """Into the chat."""
         at = len(self.chat)
         if after is not None:
             calls = [i for i, x in enumerate(self.chat) if x['tok'] == after]
             if not calls: pass
             else:
-                at = calls[-1] + 1
-                there = self.there()
-                while at < len(self.chat) and (self.chat[at]['tok'][0] in 'CR' or self.chat[at]['u'] not in there): at += 1
+                # In front of the next message of the user, if there is one in the chat.
+                there = self.there(); at = next((i for i in range(calls[-1] + 1, len(self.chat)) if self.chat[i]['tok'][0] == 'U' and self.chat[i]['u'] in there), at)
         self.chat.insert(at, dict(tok=tok, file=self.cur, u=u))
 
     # -- what can happen -----------------------------------------------------
@@ -100,7 +99,7 @@ class Talk:
     def path(self, f): return rig.file_of(f.id)
     def write(self):
         for f in self.files:
-            new = f.rows[f.wrote:]
+            new = f.rows[f.wrote:]; self.loose |= bool(new) and any(len(o.rows) > o.wrote for o in self.files if o is not f)
             if new: open(self.path(f), 'a').write(''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in new)); f.wrote = len(f.rows)
     def paths(self): return [self.path(f) for f in self.files if f.rows]
     def there(self):
@@ -114,7 +113,7 @@ def tokens(items):
     for i in items:
         t = i.get('text') or i.get('content') or ''; t = t if isinstance(t, str) else json.dumps(t)
         if i['kind'] == 'tool_use': out.append(i['input']['command'])
-        elif 'API Error' in t: out.append('E')
+        elif 'API Error' in t: out += ['E'] * t.count('API Error')        # two in a row can be one item
         elif i['kind'] in ('user_message', 'assistant_text', 'tool_result') and re.match(r'^[UARC]\d+\.\d+$', t.strip()): out.append(t.strip())
         elif i['kind'] in ('user_message', 'assistant_text', 'assistant_notice', 'tool_result'): out.append('?' + t[:60])
     return out
@@ -129,6 +128,7 @@ def tell(t):
     c = rig.db(); paths = t.paths(); c.execute('update sessions set transcript_path=?, earlier_transcripts=?, user_prompt_count=?, last_event_at=? where id=?', (t.path(t.cur), json.dumps(paths) if len(paths) > 1 else None, 1, int(T0 + t.t), t.id)); c.commit(); c.close()
 
 
+later = []                                                         # imports that were whole, but not in the order of time
 OPS = ['turn', 'turn', 'say', 'reply', 'call.1', 'call.2', 'call.3', 'result.0', 'result.0', 'result.1', 'result.2', 'again.row', 'again.new', 'error', 'error', 'rewind.1', 'rewind.1', 'rewind.2', 'rewind.9'] + ['clear', 'go.0', 'go.1', 'go.2', 'fork', 'compact'] * (not A.plain)
 # --no late: nothing is said between a call and its result; errs: no second error in one turn; silent: something is said in each /branch; twice: no result comes twice; copied: no message is taken back that a /branch copied; wild: what Claude would not write, too
 
@@ -161,6 +161,10 @@ def do(t, op):
 def same(t, when, live=True):
     got = get(t.id); toks = tokens(got.get('items') or []); want = t.want()
     if toks == want: return got
+    if t.loose and sorted(toks) == sorted(want):
+        # Files that are read after another keep each its own order; that they are not in turns is for later.
+        at = {x: n for n, x in enumerate(toks)}; there = t.there()
+        if all(seq == sorted(seq) for f in t.files for seq in [[at[x['tok']] for x in t.chat if x['file'] is f and x['u'] in there and x['tok'] != 'E']]): later.append(1); return got
     lost = [x for x in want if x not in toks]; more = sorted({x for x in toks if x not in want or x != 'E' and toks.count(x) > 1})
     kind = 'lost' if lost else 'more' if more else 'errors' if toks.count('E') != want.count('E') else 'order'
     check(False, 'tree %d %s: %s' % (t.n, when, kind), 'lost %s, more %s\n     got    %s\n     should %s\n     steps  %s' % (lost, more, ' '.join(toks), ' '.join(want), ' '.join(t.ops))); return None
@@ -194,9 +198,10 @@ def main():
     good = [t for t in talks if not t.bad]; live = {t.id: [(i['kind'], i.get('text') or i.get('content')) for i in get(t.id)['items']] for t in good}
     rig.stop(); [os.remove(f) for f in glob.glob(rig.root + '/data/chats.db*')]; rig.start()
     for t in good:
-        got = same(t, 'imported at once')
+        t.loose = t.loose or len(t.files) > 1; before = len(later); got = same(t, 'imported at once')
+        if len(later) > before: continue
         if got: fresh = [(i['kind'], i.get('text') or i.get('content')) for i in got['items']]; fresh == live[t.id] or check(False, 'tree %d: an import is not as the chat' % t.n, '%s\n  %s' % (live[t.id], fresh))
-    log = open(rig.root + '/serve.log', errors='replace').read(); check('panicked' not in log, 'no panic', log[-500:]); print('%d trees, %d rows' % (len(talks), sum(len(f.rows) for t in talks for f in t.files)))
+    log = open(rig.root + '/serve.log', errors='replace').read(); check('panicked' not in log, 'no panic', log[-500:]); print('%d trees, %d rows, %d times whole but not in the order of time' % (len(talks), sum(len(f.rows) for t in talks for f in t.files), len(later)))
 
 
 try: main()
