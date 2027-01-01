@@ -4427,20 +4427,16 @@ async fn closing_the_assistant_reads_the_roster_again() {
     let mut ctl = ControllerLoop::new(Backend::connect(config).0);
     ctl.event(Event::Connected).await;
     ctl.fleet_pending = false;
+    let juno = json!({"sessionId": "look", "mode": "input", "lookout": true});
+    ctl.upsert(&juno);
+    ctl.select(Some("look".into())).await;
     for (result, read) in [(Err(anyhow::anyhow!("no")), false), (Ok(json!({})), true)] {
         ctl.request(CloseLookout);
         let number = ctl.view.status("lookout-close").unwrap().number;
-        ctl.event(Event::Data {
-            topic: crate::kernel::events::SESSIONS_SNAPSHOT.into(),
-            data: json!({"sessionId": "juno", "mode": "input", "lookout": true}),
-            hub: None,
-        })
-        .await;
-        ctl.view.sessions.selected = Some("juno".into());
         let done = Completion::Request(ctl.epoch, number, CloseLookout.into(), result);
         ctl.complete(done).await;
         assert_eq!(ctl.fleet_pending, read);
-        // Open, it would keep its row.
+        // Left open, its row would be kept.
         assert_eq!(ctl.view.sessions.selected.is_none(), read);
     }
 }

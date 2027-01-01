@@ -1327,9 +1327,14 @@ impl ControllerLoop {
             FollowUp::PeersChanged => self.fetch_peers(),
             FollowUp::MovesChanged => self.read_moves(),
             FollowUp::LookoutClosed => {
-                // A read keeps the open chat's row, and this one is over.
+                // A read of the roster keeps the open chat whatever it says,
+                // and this one takes no message any more.
                 let open = self.view.sessions.selected.as_ref();
-                if open.is_some_and(|id| self.sessions.get(id).is_some_and(|s| s.lookout)) {
+                let gone = open.and_then(|id| self.sessions.get(id)).is_some_and(|s| {
+                    let here = crate::topology::federation::host_of(s.id.as_str()).is_none();
+                    s.lookout && here && !s.stopped()
+                });
+                if gone {
                     self.select(None).await;
                 }
                 self.fetch_fleet_fresh();
