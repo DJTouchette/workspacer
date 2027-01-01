@@ -20,7 +20,8 @@
 //! Going back: an older Codex writes how many turns were dropped
 //! (`thread_rolled_back`). Since 0.155 the thread goes on in a new file, which
 //! names the part of the earlier one it builds on (`history_base`), or nothing
-//! if it went back to its start. A fork does the same.
+//! if it went back to its start. A fork does the same. [`Conversation`] puts
+//! all of them one behind the other, with what was left behind.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,12 +34,13 @@ use serde_json::Value;
 use workspacer_kernel::user_request::is_only_tags;
 
 use super::file::{for_each_line, record_id, FileReader, Record, TakenBack};
-use super::import::{PART_BYTES, PART_ITEMS};
-use super::turns::{Turn, Turns};
+use super::import::PART_BYTES;
+use super::turns::Turn;
 use super::ConversationItem;
 use crate::providers::codex::{async_questions, proposed_plan};
 use crate::providers::codex_rollout::{not_unpacked, rollout_by_id, rollouts_of_thread};
-use tools::{as_sent, shown, tool, Tools, ENDED, STARTED, TOOLS};
+use tools::{as_sent, shown, tool, ItemSays, Tools, ENDED, STARTED, TOOLS};
+pub use tools::{call_key, Told};
 
 /// The record that ends `turn`, by which the last one a driver heard and the
 /// last one a fork keeps are found in a file.
@@ -48,6 +50,8 @@ pub fn turn_end(turn: &str) -> String {
 
 #[derive(Deserialize)]
 struct Line<'a> {
+    #[serde(borrow, default)]
+    timestamp: Option<Cow<'a, str>>,
     #[serde(rename = "type", borrow, default)]
     kind: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
@@ -107,6 +111,7 @@ enum Review {
 }
 
 /// What a line has for the chat.
+#[derive(Clone)]
 enum Says {
     /// A message or a thought, with its id, and whether a driver would have
     /// heard it under another ([`Record::unnamed`]).
@@ -121,11 +126,10 @@ enum Says {
     /// yet.
     Item(bool),
     Compacted,
-    Began(Option<Base>),
 }
 
 /// What a line comes to.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Step {
     id: Option<u64>,
     says: Option<Says>,
@@ -149,13 +153,12 @@ struct Sent {
     back: TakenBack,
 }
 
-/// A rollout that another one builds on, and how much of it it keeps.
-struct Part {
-    path: PathBuf,
-    file: CodexFile,
-    kept: u64,
-    /// How far it was read.
-    at: u64,
+/// Turns that were dropped again, from the end of their first line up to that
+/// of the record that dropped them, and when that was.
+struct Gone {
+    from: u64,
+    to: u64,
+    at: Option<String>,
 }
 
 #[derive(Default)]
@@ -185,9 +188,12 @@ pub struct CodexFile {
     sent: Vec<Sent>,
     /// The turns, and where each one's first line ends.
     turns: Vec<(String, u64)>,
-    /// Turns dropped again, from the end of their first line up to that of
-    /// the record that dropped them. A later one ends later too.
-    gone: Vec<(u64, u64)>,
+    /// Where the first line ends of each turn there ever was, and its time.
+    begins: Vec<(u64, Option<String>)>,
+    /// A later one ends later too.
+    gone: Vec<Gone>,
+    /// It has the end of a call that one of its earlier files begins.
+    ends_others: bool,
     /// What the lines looked over come to, by where they end.
     steps: HashMap<u64, Step>,
     /// Up to where the file was looked over.
@@ -211,22 +217,41 @@ impl CodexFile {
         let Some((row, payload)) = parse(line) else {
             return Step::default();
         };
+        let (begun, gone) = (self.begins.len(), self.gone.len());
+        let step = self.say_step(row.kind.as_deref().unwrap_or_default(), payload, end);
+        let at = || row.timestamp.as_deref().map(str::to_owned);
+        if self.begins.len() > begun {
+            self.begins.last_mut().expect("one more").1 = at();
+        }
+        if step.back.is_some() && self.gone.len() <= gone + 1 {
+            self.gone.last_mut().expect("what was dropped").at = at();
+        }
+        step
+    }
+
+    fn say_step(&mut self, row: &str, payload: Payload<'_>, end: u64) -> Step {
         let kind = payload.kind.as_deref().unwrap_or_default();
-        match (row.kind.as_deref().unwrap_or_default(), kind) {
+        match (row, kind) {
             // A copied history has its original's too.
             ("session_meta", _) if self.thread.is_empty() => {
                 self.thread = payload.id.as_deref().unwrap_or_default().to_owned();
-                if self.alone {
-                    return Step::default();
+                if let Some(base) = payload.history_base.filter(|_| !self.alone) {
+                    self.tools = calls_before(&base);
                 }
-                Says::Began(payload.history_base).into()
+                Step::default()
             }
-            ("compacted", _) => Says::Compacted.into(),
+            ("compacted", _) => {
+                if !self.tools.has_items {
+                    self.tools.told.compacted(&self.turn, None);
+                }
+                Says::Compacted.into()
+            }
             ("event_msg", _) => {
                 if !std::mem::replace(&mut self.has_events, true) {
                     // The events name them from the start.
                     self.untold.clear();
                     self.sent.clear();
+                    self.begins.clear();
                     self.counted = 0;
                 }
                 self.event(payload, end)
@@ -239,7 +264,8 @@ impl CodexFile {
                 let namespace = payload.namespace.as_deref().unwrap_or_default();
                 let arguments = payload.arguments.map_or("null", RawValue::get);
                 let arguments: String = serde_json::from_str(arguments).unwrap_or_default();
-                match self.tools.call(id, name, namespace, &arguments) {
+                let call = (self.turn.as_str(), id);
+                match self.tools.call(call, name, namespace, &arguments) {
                     true => Says::Tool.into(),
                     false => Step::default(),
                 }
@@ -247,7 +273,7 @@ impl CodexFile {
             ("response_item", "function_call_output" | "custom_tool_call_output") => {
                 let call = payload.call_id.as_deref().unwrap_or_default();
                 let output = payload.output.map_or("null", RawValue::get);
-                match self.tools.output(call, output) {
+                match self.tools.output((&self.turn, call), output, end) {
                     Ok(Some(item)) => Says::Went(vec![item]).into(),
                     Ok(None) => Says::Tool.into(),
                     Err(()) => Step::default(),
@@ -263,6 +289,7 @@ impl CodexFile {
                 self.turn = payload.turn_id.unwrap_or_default().into_owned();
                 (self.turn_from, self.unnamed) = (end, 0);
                 self.turns.push((self.turn.clone(), end));
+                self.begins.push((end, None));
                 self.says_turns = true;
                 self.replies.clear();
                 if self.review == Review::Answered {
@@ -299,6 +326,9 @@ impl CodexFile {
                         self.review = Review::Asked;
                     }
                     self.tools.has_items = false;
+                    if let Some(text) = payload.message.filter(|_| payload.client_id.is_none()) {
+                        self.tools.told.sent(&self.turn, &text);
+                    }
                     self.user(payload.client_id, None, end).into()
                 }
             },
@@ -318,7 +348,26 @@ impl CodexFile {
                     }
                     Some("AgentMessage" | "Plan") => self.words(item.id).into(),
                     Some(kind) if TOOLS.contains(&kind) => {
-                        Says::Item(self.tools.item(item.id.as_deref().unwrap_or_default())).into()
+                        let turn = payload.turn_id.as_deref().unwrap_or(&self.turn);
+                        let id = item.id.as_deref().unwrap_or_default();
+                        let is_here = self.turns.iter().rev().any(|(known, _)| known == turn);
+                        self.ends_others |= !is_here && !self.tools.knows(turn, id);
+                        match self.tools.item(turn, id) {
+                            ItemSays::All => Says::Item(true).into(),
+                            ItemSays::Result => Says::Item(false).into(),
+                            // Where that was read before, it is in the chat.
+                            ItemSays::Instead(line) => match self.steps.remove(&line) {
+                                Some(_) => Says::Item(false).into(),
+                                None => Step::default(),
+                            },
+                            ItemSays::Nothing => Step::default(),
+                        }
+                    }
+                    Some("ContextCompaction") => {
+                        let turn = payload.turn_id.as_deref().unwrap_or(&self.turn);
+                        let id = item.id.as_deref().unwrap_or_default();
+                        self.tools.told.compacted(turn, Some(id));
+                        Step::default()
                     }
                     _ => Step::default(),
                 }
@@ -404,8 +453,9 @@ impl CodexFile {
             self.counted += 1;
             self.turn = self.counted.to_string();
             (self.turn_from, self.unnamed) = (end, 0);
+            self.begins.push((end, None));
         }
-        let unnamed = client_id.is_none();
+        let unnamed = client_id.is_none() && id.is_none();
         let (uuid, _) = self.name(client_id.or(id));
         self.sent.push(Sent {
             turn: self.turn.clone(),
@@ -413,6 +463,7 @@ impl CodexFile {
             back: TakenBack {
                 uuid: uuid.clone(),
                 at: None,
+                with: None,
             },
         });
         Says::Words(uuid, unnamed)
@@ -428,325 +479,33 @@ impl CodexFile {
             first = self.sent.drain(kept..).next();
         }
         let first = first?;
-        let gone = self.gone.partition_point(|(from, _)| *from < first.from);
+        let gone = self.gone.partition_point(|gone| gone.from < first.from);
         self.gone.truncate(gone);
-        self.gone.push((first.from, end));
+        self.gone.push(Gone {
+            from: first.from,
+            to: end,
+            at: None,
+        });
         let turns = self.turns.partition_point(|(_, from)| *from < first.from);
         self.turns.truncate(turns);
         Some(first.back)
     }
 
-    /// What the thread left behind as it went on in this file, which begins
-    /// with `line` and builds on `parts`: of the conversation as each of its
-    /// earlier files has it, the first message that is not in this one. The
-    /// chat is as far as one of them, and the part this one builds on can be
-    /// another thread's, which this one was forked from.
-    fn left_behind(&self, line: &[u8], parts: &[Part]) -> Vec<TakenBack> {
-        let kept = parts.iter().flat_map(|part| {
-            let sent = part.file.sent.iter();
-            sent.take_while(|sent| sent.from <= part.kept)
-        });
-        let kept: HashSet<&str> = kept.map(|sent| sent.back.uuid.as_str()).collect();
-        let mut left: Vec<TakenBack> = Vec::new();
-        let mut known = Outlines::default();
-        for path in rollouts_of_thread(&self.thread) {
-            let mut is_this = false;
-            let read = for_each_line(&path, 0, u64::MAX, |first, _| {
-                is_this = first.trim_ascii_end() == line.trim_ascii_end();
-                false
-            });
-            if is_this {
-                break;
-            }
-            let Some(before) = read.ok().and_then(|_| Outline::read(&path)) else {
-                continue;
-            };
-            let first = known.first(Rc::new(before), |uuid| !kept.contains(uuid));
-            left.extend(first.filter(|first| !left.contains(first)));
-        }
-        left
+    /// When the turn of the line that ends at `end` was dropped, if it was.
+    fn gone(&self, end: u64) -> Option<&Gone> {
+        let gone = self.gone.partition_point(|gone| gone.from <= end);
+        self.gone[..gone].last().filter(|gone| end < gone.to)
     }
 
-    /// The rollouts this one builds on, the oldest first. One that is gone is
-    /// left out with those before it. One that is there and cannot be read is
-    /// an error, as it may be read another time.
-    fn parts(&self, base: Base) -> std::io::Result<Vec<Part>> {
-        let mut parts: Vec<Part> = Vec::new();
-        let mut next = Some(base);
-        while let Some(base) = next.take() {
-            let path = rollout_by_id(&base.thread_id);
-            let unread = path.is_none().then(|| not_unpacked(&base.thread_id));
-            if let Some(why) = unread.flatten() {
-                let why = format!("the conversation it was forked from: {why}");
-                return Err(std::io::Error::other(why));
-            }
-            let Some(path) = path.filter(|path| parts.iter().all(|part| part.path != *path)) else {
-                tracing::warn!(rollout = %base.thread_id, "the start of a Codex conversation is not there");
-                break;
-            };
-            let (file, before) = look_over(&path)?;
-            next = before;
-            parts.push(Part {
-                path,
-                file,
-                kept: base.end_byte_offset,
-                at: 0,
-            });
-        }
-        parts.reverse();
-        Ok(parts)
-    }
-}
-
-/// What a rollout has of the user's, and builds on.
-struct Outline {
-    sent: Vec<Sent>,
-    base: Option<Base>,
-}
-
-impl Outline {
-    fn read(path: &Path) -> Option<Self> {
-        let (file, base) = look_over(path).ok()?;
-        Some(Self {
-            sent: file.sent,
-            base,
-        })
-    }
-}
-
-/// The ones read so far, by the ids they are named by.
-#[derive(Default)]
-struct Outlines(HashMap<String, Option<Rc<Outline>>>);
-
-impl Outlines {
-    /// The first message, of the conversation that ends with `last`, that
-    /// `is_it`.
-    fn first(&mut self, last: Rc<Outline>, is_it: impl Fn(&str) -> bool) -> Option<TakenBack> {
-        let (mut first, mut named) = (None, HashSet::new());
-        let (mut next, mut kept) = (Some(last), u64::MAX);
-        while let Some(part) = next.take() {
-            let mut sent = part.sent.iter().take_while(|sent| sent.from <= kept);
-            first = sent
-                .find(|sent| is_it(&sent.back.uuid))
-                .map(|sent| sent.back.clone())
-                .or(first);
-            let Some(base) = part
-                .base
-                .as_ref()
-                .filter(|base| named.insert(base.thread_id.clone()))
-            else {
-                break;
-            };
-            kept = base.end_byte_offset;
-            let known = self.0.entry(base.thread_id.clone());
-            let read = || Some(Rc::new(Outline::read(&rollout_by_id(&base.thread_id)?)?));
-            next = known.or_insert_with(read).clone();
-        }
-        first
-    }
-}
-
-/// What is said in it, a part at a time.
-impl Iterator for Part {
-    type Item = std::io::Result<Vec<Record>>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (from, mut records, mut items) = (self.at, Vec::new(), 0);
-        let read = for_each_line(&self.path, from, self.kept, |line, end| {
-            let record = self.file.read(line, end);
-            items += record.items.len();
-            if record.id.is_some() || !record.items.is_empty() {
-                records.push(record);
-            }
-            items < PART_ITEMS && end < from + PART_BYTES
-        });
-        match read {
-            Ok(end) => self.at = end,
-            Err(err) => return Some(Err(err)),
-        }
-        (self.at > from).then_some(Ok(records))
-    }
-}
-
-impl Part {
-    /// Where what comes after the end `tip` of a turn begins, if it is here.
-    fn after(&self, tip: u64) -> Option<u64> {
-        let ends = self.file.steps.iter();
-        let ends = ends.filter(|(end, step)| step.id == Some(tip) && **end <= self.kept);
-        let Some(end) = ends.map(|(end, _)| *end).max() else {
-            return self.after_unended(tip);
-        };
-        // That turn was dropped: what goes on does so behind the record of it.
-        let mut gone = self.file.gone.iter();
-        let gone = gone.find(|(from, to)| (*from..*to).contains(&end));
-        Some(gone.map_or(end, |(_, to)| *to))
-    }
-
-    /// The same for a turn that a driver heard end, while Codex was killed
-    /// before it wrote so.
-    fn after_unended(&self, tip: u64) -> Option<u64> {
-        let turns = self.file.turns.iter();
-        let mut turns = turns.take_while(|(_, from)| *from <= self.kept);
-        turns.find(|(turn, _)| record_id(&turn_end(turn)) == tip)?;
-        Some(turns.next().map_or(self.kept, |(_, from)| *from))
-    }
-
-    /// Read on up to where `turn` ends, or the next one begins. `false` when
-    /// that was the end of this.
-    fn read_turn(&mut self, turn: &mut Turn) -> std::io::Result<bool> {
-        let (file, from) = (&mut self.file, self.at);
-        self.at = for_each_line(&self.path, from, self.kept, |line, end| {
-            let record = file.read(line, end);
-            let items = record.items.into_iter();
-            turn.items.extend(items.map(|item| (item, record.unnamed)));
-            turn.took_back.extend(record.took_back);
-            turn.over = record.id;
-            let begins = file.turns.binary_search_by_key(&end, |(_, from)| *from);
-            turn.over.is_none() && (begins.is_err() || turn.items.is_empty())
-        })?;
-        Ok((from + 1..self.kept).contains(&self.at))
-    }
-}
-
-/// The turns of a conversation from one on.
-struct TurnsAfter {
-    /// What the thread left behind before them.
-    took_back: Vec<TakenBack>,
-    /// The rollouts they are in. The last is the conversation's own.
-    parts: VecDeque<Part>,
-    end: u64,
-}
-
-impl Turns for TurnsAfter {
-    fn next(&mut self) -> std::io::Result<Option<Turn>> {
-        let mut turn = Turn {
-            took_back: std::mem::take(&mut self.took_back),
-            ..Turn::default()
-        };
-        loop {
-            let last = self.parts.len() == 1;
-            let Some(part) = self.parts.front_mut() else {
-                return Ok((!turn.is_nothing()).then_some(turn));
-            };
-            let goes_on = part.read_turn(&mut turn)?;
-            if last {
-                self.end = part.at;
-                turn.end = Some(self.end);
-            }
-            if !goes_on {
-                self.parts.pop_front();
-            }
-            if !turn.is_nothing() {
-                return Ok(Some(turn));
-            }
-        }
-    }
-
-    fn end(&self) -> u64 {
-        self.end
-    }
-}
-
-impl FileReader for CodexFile {
-    fn look_over(&mut self, line: &[u8], end: u64) -> Option<u64> {
-        let step = self.step(line, end);
-        let id = step.id;
-        if id.is_some() || step.says.is_some() || step.back.is_some() {
-            self.steps.insert(end, step);
-        }
-        self.seen = end;
-        id
-    }
-
-    fn looked_over(&mut self) {
-        self.looked_over = true;
-        let untold = std::mem::take(&mut self.untold);
-        let untold = untold.into_iter().map(|(end, says)| (end, says.into()));
-        self.steps.extend(untold);
-    }
-
-    fn names_turns(&self) -> bool {
-        true
-    }
-
-    fn turns_after(
-        &self,
-        path: &Path,
-        tip: Option<u64>,
-    ) -> std::io::Result<Option<Box<dyn Turns>>> {
-        // Of a subagent's chat no driver hears.
-        if self.alone {
-            return Ok(None);
-        }
-        let (file, base) = look_over(path)?;
-        let (kept, says_turns) = (file.seen, file.says_turns);
-        let mut own = Part {
-            path: path.to_owned(),
-            file,
-            kept,
-            at: 0,
-        };
-        let (mut parts, mut took_back) = (Vec::new(), Vec::new());
-        if let Some(from) = tip.and_then(|tip| own.after(tip)) {
-            own.at = from;
-        } else {
-            if let Some(base) = base {
-                parts = own.file.parts(base)?;
-            }
-            for_each_line(path, 0, kept, |line, _| {
-                took_back = own.file.left_behind(line, &parts);
-                false
-            })?;
-            if let Some(tip) = tip {
-                let found = parts.iter().enumerate().rev();
-                let found = found.filter_map(|(nth, part)| Some((nth, part.after(tip)?)));
-                let Some((nth, from)) = found.take(1).next() else {
-                    return Ok(None);
-                };
-                parts.drain(..nth);
-                parts[0].at = from;
-            } else if !says_turns {
-                return Ok(None);
-            }
-        }
-        parts.push(own);
-        Ok(Some(Box::new(TurnsAfter {
-            took_back,
-            end: 0,
-            parts: parts.into(),
-        })))
-    }
-
-    fn read(&mut self, line: &[u8], end: u64) -> Record {
-        let step = if end <= self.seen {
-            self.steps.remove(&end).unwrap_or_default()
-        } else {
-            self.step(line, end)
-        };
+    /// What `line` says as `step`.
+    fn say(&self, step: Step, line: &[u8]) -> Record {
         let mut record = Record {
             id: step.id,
-            took_back: step.back.into_iter().collect(),
             ..Record::default()
         };
-        let gone = self.gone.partition_point(|(from, _)| *from <= end);
-        let gone = self.gone[..gone].last().is_some_and(|(_, to)| end < *to);
-        let Some(says) = step.says.filter(|_| !gone) else {
+        let Some(says) = step.says else {
             return record;
         };
-        if let Says::Began(base) = says {
-            let parts = match base.map(|base| self.parts(base)).transpose() {
-                Ok(parts) => parts.unwrap_or_default(),
-                Err(err) => {
-                    record.rest = Some(Box::new(std::iter::once(Err(err))));
-                    return record;
-                }
-            };
-            record.took_back = self.left_behind(line, &parts);
-            if !parts.is_empty() {
-                record.rest = Some(Box::new(parts.into_iter().flatten()));
-            }
-            return record;
-        }
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
             return record;
         };
@@ -785,10 +544,425 @@ impl FileReader for CodexFile {
                 post_tokens: None,
                 timestamp: at,
             }),
-            Says::Began(_) => None,
         };
         record.items.extend(item);
         record
+    }
+}
+
+/// How a rollout begins.
+#[derive(Default)]
+struct Opening {
+    line: Vec<u8>,
+    thread: String,
+    at: Option<String>,
+    base: Option<Base>,
+}
+
+impl Opening {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let mut it = Self::default();
+        for_each_line(path, 0, u64::MAX, |line, _| {
+            let Some((row, payload)) = parse(line) else {
+                return true;
+            };
+            if row.kind.as_deref() != Some("session_meta") {
+                return true;
+            }
+            it = Self {
+                line: line.trim_ascii_end().to_owned(),
+                thread: payload.id.unwrap_or_default().into_owned(),
+                at: row.timestamp.map(Cow::into_owned),
+                base: payload.history_base,
+            };
+            false
+        })?;
+        Ok(it)
+    }
+}
+
+/// The rollouts of a conversation, the oldest first, with how much of each is
+/// in it.
+type Chain = Vec<(PathBuf, u64)>;
+
+/// The rollouts looked up so far, by the ids they are named by.
+#[derive(Default)]
+struct Rollouts {
+    known: HashMap<String, Option<Rc<(PathBuf, Opening)>>>,
+    /// The files of each thread, the oldest first.
+    of_threads: HashMap<String, Rc<Vec<(PathBuf, Opening)>>>,
+}
+
+impl Rollouts {
+    /// The rollout `id`, or why it is there and cannot be read.
+    fn find(&mut self, id: &str) -> Result<Option<Rc<(PathBuf, Opening)>>, String> {
+        if let Some(known) = self.known.get(id) {
+            return Ok(known.clone());
+        }
+        let found = match rollout_by_id(id) {
+            Some(path) => match Opening::read(&path) {
+                Ok(opening) => Some(Rc::new((path, opening))),
+                Err(err) => return Err(err.to_string()),
+            },
+            None => match not_unpacked(id) {
+                Some(why) => return Err(why),
+                None => None,
+            },
+        };
+        self.known.insert(id.to_owned(), found.clone());
+        Ok(found)
+    }
+
+    /// What the rollout at `path` builds on, and itself; and why there may be
+    /// more before that. One that is gone is left out with those before it.
+    fn chain(&mut self, path: &Path, base: Option<&Base>) -> (Chain, Option<String>) {
+        let mut chain = vec![(path.to_owned(), u64::MAX)];
+        let (mut next, mut problem) = (base.cloned(), None);
+        while let Some(base) = next.take() {
+            let found = self.find(&base.thread_id);
+            let Some(found) = found.unwrap_or_else(|why| {
+                problem = Some(format!("the conversation it was forked from: {why}"));
+                None
+            }) else {
+                if problem.is_none() {
+                    tracing::warn!(rollout = %base.thread_id, "the start of a Codex conversation is not there");
+                }
+                break;
+            };
+            let (path, opening) = &*found;
+            if chain.iter().any(|(known, _)| known == path) {
+                break;
+            }
+            next.clone_from(&opening.base);
+            chain.push((path.clone(), base.end_byte_offset));
+        }
+        chain.reverse();
+        (chain, problem)
+    }
+
+    fn of_thread(&mut self, thread: &str) -> Rc<Vec<(PathBuf, Opening)>> {
+        let files = self.of_threads.entry(thread.to_owned());
+        let files = files.or_insert_with(|| {
+            let all = rollouts_of_thread(thread).into_iter();
+            Rc::new(
+                all.filter_map(|path| Some((path.clone(), Opening::read(&path).ok()?)))
+                    .collect(),
+            )
+        });
+        files.clone()
+    }
+
+    /// Add to `all` what the thread of the rollout that begins with `opening`
+    /// had before it went on in that, and what those rollouts build on, whose
+    /// threads may have gone back before too. `seen`: the ones looked at.
+    fn had_before(&mut self, opening: &Opening, seen: &mut HashSet<PathBuf>, all: &mut Chain) {
+        if opening.thread.is_empty() {
+            return;
+        }
+        for (earlier, its) in self.of_thread(&opening.thread).iter() {
+            if its.line == opening.line {
+                break;
+            }
+            if !seen.insert(earlier.clone()) {
+                continue;
+            }
+            for (path, until) in self.chain(earlier, its.base.as_ref()).0 {
+                if let Some(opening) = (path != *earlier)
+                    .then(|| Opening::read(&path).ok())
+                    .flatten()
+                {
+                    self.had_before(&opening, seen, all);
+                }
+                all.push((path, until));
+            }
+        }
+    }
+}
+
+/// The calls of the conversation before a rollout that builds on `base`.
+fn calls_before(base: &Base) -> Tools {
+    let mut tools = Tools::default();
+    let mut rollouts = Rollouts::default();
+    let Ok(Some(last)) = rollouts.find(&base.thread_id) else {
+        return tools;
+    };
+    let (mut chain, _) = rollouts.chain(&last.0, last.1.base.as_ref());
+    if let Some(last) = chain.last_mut() {
+        last.1 = base.end_byte_offset;
+    }
+    for (path, kept) in chain {
+        match look_over(&path, tools.clone(), kept, kept) {
+            Ok((_, known)) => tools = known,
+            Err(err) => {
+                tracing::warn!(?err, rollout = %path.display(), "the start of a Codex conversation could not be read");
+            }
+        }
+    }
+    tools
+}
+
+/// A rollout of a [`Conversation`].
+struct Part {
+    path: PathBuf,
+    file: CodexFile,
+    /// The conversation has it up to here...
+    kept: u64,
+    /// ...and had it up to here.
+    until: u64,
+    /// When it left the rest of that.
+    left_at: Option<String>,
+    /// How far it was read.
+    at: u64,
+}
+
+impl Part {
+    /// Where the end `tip` of a turn is that the conversation has.
+    fn end_of(&self, tip: u64) -> Option<u64> {
+        let ends = self.file.steps.iter();
+        let ends = ends.filter(|(end, step)| step.id == Some(tip) && **end <= self.kept);
+        let ends = ends.filter(|(end, _)| self.file.gone(**end).is_none());
+        ends.map(|(end, _)| *end).max()
+    }
+
+    /// Read on in `turn`, for `most` items or so. `false` when that was the end
+    /// of this and the turn can go on in the next one.
+    fn read(&mut self, turn: &mut Turn, most: usize) -> std::io::Result<bool> {
+        let left_at = &self.left_at;
+        let (file, kept, from) = (&self.file, self.kept, self.at);
+        let (mut at, mut is_all) = (from, false);
+        for_each_line(&self.path, from, self.until, |line, end| {
+            let dropped = file.gone(end).map(|gone| gone.at.clone());
+            let dropped = dropped.or((end > kept).then(|| left_at.clone()));
+            let begins = file.begins.binary_search_by_key(&end, |(from, _)| *from);
+            if !turn.is_nothing() && (begins.is_ok() || dropped.is_some() != turn.gone.is_some()) {
+                is_all = true;
+                return false;
+            }
+            at = end;
+            turn.gone = dropped;
+            if let Ok(begins) = begins {
+                turn.begun = true;
+                turn.at = file.begins[begins].1.as_deref().and_then(time_in);
+            }
+            let step = file.steps.get(&end).cloned().unwrap_or_default();
+            let record = file.say(step, line);
+            let items = record.items.into_iter();
+            turn.items.extend(items.map(|item| (item, record.unnamed)));
+            turn.over = record.id;
+            is_all = turn.over.is_some() || turn.items.len() >= most || {
+                most < usize::MAX && !turn.items.is_empty() && end >= from + PART_BYTES
+            };
+            !is_all
+        })?;
+        self.at = at;
+        Ok(is_all)
+    }
+}
+
+/// A thread's conversation as its rollouts have it, and what of each was left
+/// behind as the thread went back, at its place.
+pub struct Conversation {
+    parts: Vec<Part>,
+    /// Which one is read now.
+    nth: usize,
+    /// Why it may have begun earlier than this does.
+    pub(super) problem: Option<String>,
+    /// It begins behind the turn that was asked for.
+    pub(super) is_behind: bool,
+}
+
+impl Conversation {
+    /// That of the rollout at `path`: what comes after the end `tip` of a turn,
+    /// if that is in it, or else all.
+    pub(super) fn of(path: &Path, tip: Option<u64>) -> std::io::Result<Self> {
+        if let Some(tip) = tip {
+            // Usually it is in the last one, and nothing was left since.
+            let (file, _) = look_over(path, Tools::default(), u64::MAX, u64::MAX)?;
+            let mut own = Part::new(path, file, u64::MAX);
+            if let Some(at) = own.end_of(tip).filter(|_| !own.file.ends_others) {
+                own.at = at;
+                return Ok(Self {
+                    parts: vec![own],
+                    nth: 0,
+                    problem: None,
+                    is_behind: true,
+                });
+            }
+        }
+        let mut it = Self::whole(path)?;
+        let ends = it.parts.iter().enumerate().rev();
+        let end = tip.and_then(|tip| {
+            let mut ends = ends.filter_map(|(nth, part)| Some((nth, part.end_of(tip)?)));
+            ends.next()
+        });
+        if let Some((nth, at)) = end {
+            (it.nth, it.parts[nth].at, it.is_behind) = (nth, at, true);
+        }
+        Ok(it)
+    }
+
+    fn whole(path: &Path) -> std::io::Result<Self> {
+        let opening = Opening::read(path)?;
+        let mut rollouts = Rollouts::default();
+        let (chain, problem) = rollouts.chain(path, opening.base.as_ref());
+        // With what their threads had before they went back.
+        let mut all: Vec<(PathBuf, u64, Option<String>)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (path, kept) in chain.iter().rev() {
+            let opening = Opening::read(path)?;
+            let mut had = Chain::new();
+            rollouts.had_before(&opening, &mut seen, &mut had);
+            let mut of_it = Vec::<(PathBuf, u64, Option<String>)>::new();
+            for (path, until) in had.into_iter().chain([(path.clone(), *kept)]) {
+                match of_it.iter_mut().find(|(known, ..)| *known == path) {
+                    Some((_, known, _)) => *known = until.max(*known),
+                    None => of_it.push((path, until, opening.at.clone())),
+                }
+            }
+            // One that a later thread builds on has more of it than that.
+            for (path, until, left_at) in of_it.into_iter().rev() {
+                match all.iter_mut().find(|(known, ..)| *known == path) {
+                    Some((_, known, _)) => *known = until.max(*known),
+                    None => all.push((path, until, left_at)),
+                }
+            }
+        }
+        all.reverse();
+        let (mut parts, mut tools) = (Vec::new(), Tools::default());
+        for (path, until, left_at) in all {
+            let kept = chain.iter().find(|(kept, _)| *kept == path);
+            let kept = kept.map_or(0, |(_, kept)| *kept);
+            match look_over(&path, tools.clone(), kept, until) {
+                Ok((file, known)) => {
+                    if kept > 0 {
+                        tools = known;
+                    }
+                    parts.push(Part {
+                        left_at,
+                        ..Part::new(&path, file, kept)
+                    });
+                }
+                Err(err) if kept > 0 => return Err(err),
+                Err(err) => {
+                    tracing::warn!(?err, rollout = %path.display(), "what a Codex thread left behind could not be read");
+                }
+            }
+        }
+        Ok(Self {
+            parts,
+            nth: 0,
+            problem,
+            is_behind: false,
+        })
+    }
+
+    /// The next turn, or `most` items or so of it.
+    pub(super) fn next(&mut self, most: usize) -> std::io::Result<Option<Turn>> {
+        let mut turn = Turn::default();
+        while let Some(part) = self.parts.get_mut(self.nth) {
+            if part.read(&mut turn, most)? {
+                break;
+            }
+            if self.nth + 1 == self.parts.len() {
+                break;
+            }
+            self.nth += 1;
+        }
+        Ok((!turn.is_nothing()).then_some(turn))
+    }
+
+    /// Where it is, and back to there.
+    pub(super) fn place(&self) -> (usize, u64) {
+        let part = self.parts.get(self.nth);
+        (self.nth, part.map_or(0, |part| part.at))
+    }
+
+    pub(super) fn go_to(&mut self, (nth, at): (usize, u64)) {
+        self.nth = nth;
+        for part in &mut self.parts[nth..] {
+            part.at = 0;
+        }
+        self.parts[nth].at = at;
+    }
+
+    /// How far its own rollout was read.
+    pub(super) fn end(&self) -> u64 {
+        let own = self.parts.last();
+        let own = own.filter(|_| self.nth + 1 == self.parts.len());
+        own.map_or(0, |own| own.at)
+    }
+
+    /// The end of the turn `tip` in its own rollout.
+    pub(super) fn own_end_of(&self, tip: u64) -> Option<u64> {
+        self.parts.last()?.end_of(tip)
+    }
+
+    pub(super) fn told(&self) -> Told {
+        let mut told = Told::default();
+        for part in &self.parts {
+            told.add(&part.file.tools.told);
+        }
+        told
+    }
+}
+
+impl Part {
+    fn new(path: &Path, file: CodexFile, kept: u64) -> Self {
+        Self {
+            path: path.to_owned(),
+            kept: kept.min(file.seen),
+            until: file.seen,
+            left_at: None,
+            file,
+            at: 0,
+        }
+    }
+}
+
+impl FileReader for CodexFile {
+    fn look_over(&mut self, line: &[u8], end: u64) -> Option<u64> {
+        let step = self.step(line, end);
+        let id = step.id;
+        if id.is_some() || step.says.is_some() || step.back.is_some() {
+            self.steps.insert(end, step);
+        }
+        self.seen = end;
+        id
+    }
+
+    fn looked_over(&mut self) {
+        self.looked_over = true;
+        let untold = std::mem::take(&mut self.untold);
+        let untold = untold.into_iter().map(|(end, says)| (end, says.into()));
+        self.steps.extend(untold);
+    }
+
+    fn names_turns(&self) -> bool {
+        true
+    }
+
+    fn conversation(&self, path: &Path, tip: Option<u64>) -> std::io::Result<Option<Conversation>> {
+        // Of a subagent's chat no driver hears.
+        match self.alone {
+            true => Ok(None),
+            false => Conversation::of(path, tip).map(Some),
+        }
+    }
+
+    fn read(&mut self, line: &[u8], end: u64) -> Record {
+        let step = if end <= self.seen {
+            self.steps.remove(&end).unwrap_or_default()
+        } else {
+            self.step(line, end)
+        };
+        let took_back = step.back.clone().into_iter().collect();
+        let gone = self.gone(end).is_some();
+        let says = step.says.filter(|_| !gone);
+        let record = self.say(Step { says, ..step }, line);
+        Record {
+            took_back,
+            ..record
+        }
     }
 }
 
@@ -799,25 +973,41 @@ fn parse(line: &[u8]) -> Option<(Line<'_>, Payload<'_>)> {
     Some((row, payload))
 }
 
-/// The rollout at `path`, looked over, and what it builds on.
-fn look_over(path: &Path) -> std::io::Result<(CodexFile, Option<Base>)> {
-    let (mut file, mut base) = (CodexFile::new(true), None);
-    let len = std::fs::metadata(path)?.len();
+/// The rollout at `path`, looked over up to the byte `until`, and its calls at
+/// the byte `kept`. `tools`: those before it.
+fn look_over(
+    path: &Path,
+    tools: Tools,
+    kept: u64,
+    until: u64,
+) -> std::io::Result<(CodexFile, Tools)> {
+    let mut file = CodexFile {
+        tools,
+        ..CodexFile::new(true)
+    };
+    let mut known = None;
+    let len = std::fs::metadata(path)?.len().min(until);
     for_each_line(path, 0, len, |line, end| {
-        if file.thread.is_empty() {
-            base = parse(line).and_then(|(_, payload)| payload.history_base);
+        if end > kept && known.is_none() {
+            known = Some(file.tools.clone());
         }
         file.look_over(line, end);
         true
     })?;
     file.looked_over();
-    Ok((file, base))
+    let known = known.unwrap_or_else(|| file.tools.clone());
+    Ok((file, known))
+}
+
+pub(super) fn time_in(at: &str) -> Option<time::OffsetDateTime> {
+    let format = &time::format_description::well_known::Rfc3339;
+    time::OffsetDateTime::parse(at, format).ok()
 }
 
 /// Whether anything is said in the rollout at `path` (blocking).
 pub fn codex_says_anything(path: &Path) -> std::io::Result<bool> {
-    let (mut file, base) = look_over(path)?;
-    let mut says = base.is_some();
+    let mut says = Opening::read(path)?.base.is_some();
+    let (mut file, _) = look_over(path, Tools::default(), u64::MAX, u64::MAX)?;
     for_each_line(path, 0, file.seen, |line, end| {
         says = says || !file.read(line, end).items.is_empty();
         !says
@@ -836,17 +1026,15 @@ pub struct CodexTurns {
 
 /// The turns of the thread whose rollout is at `path` (blocking).
 pub fn codex_turns(path: &Path) -> std::io::Result<CodexTurns> {
-    let (file, base) = look_over(path)?;
-    let parts = base.map(|base| file.parts(base)).transpose()?;
-    let mut parts = parts.unwrap_or_default();
-    parts.push(Part {
-        path: path.to_owned(),
-        kept: file.seen,
-        at: 0,
-        file,
-    });
+    let opening = Opening::read(path)?;
+    let (chain, problem) = Rollouts::default().chain(path, opening.base.as_ref());
+    if let Some(problem) = problem {
+        return Err(std::io::Error::other(problem));
+    }
     let mut found = CodexTurns::default();
-    for part in parts {
+    for (path, kept) in chain {
+        let (file, _) = look_over(&path, Tools::default(), kept, kept)?;
+        let part = Part::new(&path, file, kept);
         let kept = |from: u64| from <= part.kept;
         let turns = part.file.turns.iter().filter(|(_, from)| kept(*from));
         found.turns.extend(turns.map(|(turn, _)| turn.clone()));

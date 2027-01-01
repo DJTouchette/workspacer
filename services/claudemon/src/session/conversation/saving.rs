@@ -14,7 +14,7 @@
 //! - [`ConversationStore::forget`] frees the log once it is on disk. Until
 //!   then, and as long as the disk refuses, the chat is read from memory.
 //! - A log lets go of its oldest items only when they are on disk, up to
-//!   [`MAX_UNSAVED_ITEMS`].
+//!   [`Most::unsaved`].
 //! - Reads ([`ConversationStore::snapshot_window`],
 //!   [`ConversationStore::whole_chat`]) go on into the store where the log
 //!   ends, and use only the store for a session with no log.
@@ -36,7 +36,7 @@ use super::search::Index;
 use super::source::Cursor;
 use super::{
     stored, ConversationDelta, ConversationItem, ConversationStore, ConversationWindow, LogEpoch,
-    TailLog, MAX_CONVERSATION_ITEMS,
+    Most, TailLog, MAX_CONVERSATION_ITEMS,
 };
 use crate::providers::adapter::managed_adapter;
 use crate::session::summary_source::{project, SummarySource};
@@ -54,9 +54,6 @@ const WRITE_EVERY: Duration = Duration::from_millis(400);
 const RETRY_AT_MOST: Duration = Duration::from_secs(30);
 /// This many unwritten items in one log are written at once.
 const WRITE_NOW_ITEMS: usize = 1000;
-/// What a log holds at most while nothing can be written: beyond it, the
-/// oldest unsaved items are lost.
-pub(super) const MAX_UNSAVED_ITEMS: usize = 4 * MAX_CONVERSATION_ITEMS;
 /// The first pause before a delete that is not finished is tried again; it
 /// doubles up to [`RETRY_AT_MOST`].
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
@@ -85,6 +82,10 @@ pub(super) struct Saved {
     queued: bool,
     /// The session ended: the log goes once it is written.
     pub(super) ended: bool,
+    /// Until everything up to this sequence is in the store, nothing of the log
+    /// goes unsaved: it has what the store had, which is written anew, or a long
+    /// turn that came at once.
+    pub(super) holds_until: u64,
     /// Items were let go of unsaved, which was logged once.
     pub(super) lost: bool,
     /// A record of the source is being taken in: the log is not written until
@@ -119,12 +120,15 @@ const DAMAGED: &str = "a chat can no longer be saved: the file with the saved ch
 impl Saved {
     /// How many of the `overflow` oldest items may go, and whether that loses
     /// any.
-    pub(super) fn evictable(&mut self, overflow: usize, seqs: &[u64]) -> (usize, bool) {
+    pub(super) fn evictable(&mut self, overflow: usize, seqs: &[u64], most: Most) -> (usize, bool) {
         if overflow == 0 {
             return (0, false);
         }
         let on_disk = seqs.partition_point(|seq| *seq <= self.seq);
-        let must = seqs.len().saturating_sub(MAX_UNSAVED_ITEMS);
+        let must = match self.seq < self.holds_until {
+            true => 0,
+            false => seqs.len().saturating_sub(most.unsaved()),
+        };
         let go = overflow.min(on_disk.max(must));
         if on_disk > 0 && go > 0 {
             self.older.get_or_insert(seqs[0]);
@@ -132,7 +136,7 @@ impl Saved {
         let loses = go > on_disk;
         if loses && !std::mem::replace(&mut self.lost, true) {
             tracing::error!(
-                kept = MAX_UNSAVED_ITEMS,
+                kept = most.unsaved(),
                 "a chat that cannot be saved has grown too long to hold: its oldest messages are lost"
             );
         }
@@ -149,11 +153,11 @@ impl Saved {
     }
 
     /// This many of the newest items are held.
-    pub(super) fn keeps(&self) -> usize {
+    pub(super) fn keeps(&self, most: Most) -> usize {
         if self.importing {
-            super::file::LAST_WORDS
+            most.0.min(super::file::LAST_WORDS)
         } else {
-            MAX_CONVERSATION_ITEMS
+            most.0
         }
     }
 
@@ -936,7 +940,7 @@ impl ConversationStore {
                 return true;
             };
             let written = log.item_seqs.partition_point(|seq| *seq <= saved.seq);
-            log.item_seqs.len() - written < MAX_UNSAVED_ITEMS / 2
+            log.item_seqs.len() - written < log.most.unsaved() / 2
         })
     }
 
@@ -985,7 +989,7 @@ impl ConversationStore {
     /// Read the end of `session_id`'s saved chat for [`Self::open_chat`]
     /// (blocking). `None` when it has none.
     pub fn load_chat(&self, session_id: &str) -> Option<SavedChat> {
-        self.load_end(session_id, MAX_CONVERSATION_ITEMS)
+        self.load_end(session_id, self.most.0)
     }
 
     /// The same with only the last `limit` items.
@@ -1085,6 +1089,7 @@ impl ConversationStore {
             if !held {
                 *log = self.log_to_append_to(session_id);
             }
+            log.most = self.most;
             log.opened = true;
             log.sealed = true;
             log.epoch = LogEpoch::default();
@@ -1102,7 +1107,7 @@ impl ConversationStore {
             // an import.
             let loaded = chat.as_ref().map(|chat| chat.head);
             let chat = if saver.head(session_id) != loaded {
-                self.read_end(session_id, saved.keeps())
+                self.read_end(session_id, saved.keeps(log.most))
             } else {
                 chat
             };
@@ -1194,9 +1199,13 @@ impl ConversationStore {
     pub(super) fn log_to_append_to(&self, session_id: &str) -> TailLog {
         let head = self.saver().and_then(|saver| saver.head(session_id));
         let Some(head) = head else {
-            return TailLog::default();
+            return TailLog {
+                most: self.most,
+                ..TailLog::default()
+            };
         };
         TailLog {
+            most: self.most,
             seq: head.seq,
             opened: true,
             sealed: true,

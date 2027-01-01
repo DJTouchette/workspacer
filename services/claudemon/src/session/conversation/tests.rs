@@ -1748,27 +1748,6 @@ fn assistant(text: &str) -> ConversationItem {
     }
 }
 
-#[test]
-fn a_boundary_counts_once_per_turn() {
-    let conv = ConversationStore::new();
-    assert!(!conv.compacted_this_turn("s"));
-    conv.push("s", vec![user_with("u1", "go")]);
-    assert!(!conv.compacted_this_turn("s"));
-    conv.push(
-        "s",
-        vec![ConversationItem::Compaction {
-            trigger: None,
-            pre_tokens: None,
-            post_tokens: None,
-            timestamp: None,
-        }],
-    );
-    conv.push("s", vec![assistant("done")]);
-    assert!(conv.compacted_this_turn("s"));
-    conv.push("s", vec![user_with("u2", "again")]);
-    assert!(!conv.compacted_this_turn("s"), "a new user turn resets it");
-}
-
 /// A revert cuts the log before the dropped turn's user message and
 /// tells every client to adopt the cut log wholesale.
 #[test]

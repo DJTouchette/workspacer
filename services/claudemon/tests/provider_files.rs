@@ -154,6 +154,10 @@ const READERS: &[(&str, &str)] = &[
         "services/claudemon/src/store/history.rs",
         "keeps our copy of the file, and where the file is",
     ),
+    (
+        "services/claudemon/src/store/mixed_up.rs",
+        "where an earlier engine left the file of a session that was cleared",
+    ),
     // What goes on in a running session, which only the provider's files say.
     (
         "services/claudemon/src/providers/codex/refusals.rs",

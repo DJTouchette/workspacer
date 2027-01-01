@@ -68,13 +68,10 @@ pub enum AgentUpdate {
     Compacting(bool),
     /// A compaction boundary: a [`ConversationItem::Compaction`] item, the
     /// row's `compaction_count`/`last_compact_at`, and `compacting` cleared.
-    /// `legacy` marks a provider's deprecated duplicate report (Codex's
-    /// `thread/compacted`), dropped when this turn already has a boundary.
     Compacted {
         trigger: Option<String>,
         pre_tokens: Option<u64>,
         post_tokens: Option<u64>,
-        legacy: bool,
     },
     /// The agent entered (`Some(duration_ms)`) or left (`None`) a timed wait
     /// inside its turn — Codex Persistent mode's `sleep` tool, which the
@@ -712,22 +709,14 @@ fn apply_updates_current(
                 trigger,
                 pre_tokens,
                 post_tokens,
-                legacy,
             } => {
-                let duplicate = *legacy
-                    && (items
-                        .iter()
-                        .any(|i| matches!(i, ConversationItem::Compaction { .. }))
-                        || conv.compacted_this_turn(session_id));
-                if !duplicate {
-                    items.push(ConversationItem::Compaction {
-                        trigger: trigger.clone(),
-                        pre_tokens: *pre_tokens,
-                        post_tokens: *post_tokens,
-                        timestamp: now_rfc3339(),
-                    });
-                    compaction = Some(Compaction::Boundary);
-                }
+                items.push(ConversationItem::Compaction {
+                    trigger: trigger.clone(),
+                    pre_tokens: *pre_tokens,
+                    post_tokens: *post_tokens,
+                    timestamp: now_rfc3339(),
+                });
+                compaction = Some(Compaction::Boundary);
             }
             AgentUpdate::AssistantText(_)
             | AgentUpdate::AssistantQuestions { .. }

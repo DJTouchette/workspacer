@@ -82,8 +82,9 @@ pub(crate) fn search_differs(conv: &ConversationStore, key: &str) -> Option<Stri
             }
             let there = { all.iter() }.filter(|(_, text)| words.all_in(&fold(text)));
             let there: Vec<u64> = there.map(|(id, _)| *id).collect();
-            let found = conv.search(&words, None, 30, &Stop::default()).unwrap();
-            let hits: Vec<u64> = found.hits.iter().map(|hit| hit.item).collect();
+            let found = conv.search(&words, None, 1000, &Stop::default()).unwrap();
+            let hits = found.hits.iter().filter(|hit| hit.session_id == key);
+            let hits: Vec<u64> = hits.map(|hit| hit.item).collect();
             let is_right = hits.iter().all(|id| there.contains(id))
                 // More for the moment that some are only in memory.
                 && hits.len() >= there.len().min(PER_CHAT)

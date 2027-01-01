@@ -10,6 +10,7 @@ pub mod chats;
 mod compact;
 mod forgotten;
 pub mod history;
+mod mixed_up;
 pub mod schema;
 
 pub(crate) use compact::{HookTrim, HOOKS_KEPT_SECS};
