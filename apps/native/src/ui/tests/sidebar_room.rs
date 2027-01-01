@@ -122,3 +122,35 @@ fn splits_leave_the_sessions_room(cx: &mut TestAppContext) {
     assert!(f.drawn("split-rail-more"));
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// In a low window the overload card leaves its agents to the Hosts page.
+#[gpui::test]
+fn the_overload_card_is_short_in_a_low_window(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    let uses = |id: &str| {
+        serde_json::json!({"sessionId": id, "cpuPct": 60.0, "memoryMb": 6200, "processes": 14,
+            "programs": [{"name": "rustc", "count": 8}]})
+    };
+    let sample = serde_json::json!({"host": "studio", "sampledAt": 1,
+        "cpu": {"cores": 8, "usagePct": 99.0, "usageAvgPct": 97.0},
+        "memory": {"totalMb": 32000, "availableMb": 9000},
+        "overload": {"since": 5, "causes": ["cpu"]},
+        "sessions": {"live": 2, "working": 2, "uses": {"cpuPct": 84.0, "memoryMb": 9100},
+            "heaviest": [uses("a"), uses("b")]}});
+    view.topology
+        .note_overload("hosts.resources", None, &sample);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    show(&workspace, &mut visual, view.clone());
+    assert!(visual.debug_bounds("overload-agent-0").is_some());
+
+    visual.simulate_resize(size(px(820.), px(560.)));
+    show(&workspace, &mut visual, view);
+    assert!(visual.debug_bounds("overload-agent-0").is_none());
+    for selector in ["overload-banner", "overload-hosts", "overload-dismiss"] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    let second = visual.debug_bounds("sidebar-session-1").unwrap();
+    let footer = visual.debug_bounds("nav-menu").unwrap();
+    assert!(second.bottom() < footer.top(), "{second:?} {footer:?}");
+}
