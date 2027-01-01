@@ -584,8 +584,11 @@ read _; echo '{"jsonrpc":"2.0","id":2,"result":{}}'; read _"#,
         test(wrapper, "/".into()).await.unwrap_err();
         let pid = std::fs::read_to_string(left).unwrap();
         let stat = format!("/proc/{}/stat", pid.trim());
-        // Killed, and until something reaps it a zombie.
-        let runs = || std::fs::read_to_string(&stat).is_ok_and(|stat| !stat.contains(") Z "));
+        // Killed, and until something has reaped it a zombie (Z), then dead (X).
+        let runs = || {
+            let stat = std::fs::read_to_string(&stat);
+            stat.is_ok_and(|stat| !stat.contains(") Z ") && !stat.contains(") X "))
+        };
         for _ in 0..100 {
             if !runs() {
                 break;
