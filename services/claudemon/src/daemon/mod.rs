@@ -749,7 +749,8 @@ async fn reattach_shims(
         } else if let Some(state) = state.filter(|state| state.provider.is_claude()) {
             let its: Vec<_> = state.transcripts().cloned().collect();
             match db.was_put_in(&session_id, &its) {
-                Ok(Some(path)) => store.leaves_anothers(&session_id, path),
+                Ok(Some((path, true))) => store.leaves_anothers(&session_id, path),
+                Ok(Some((path, false))) => store.was_put_in(&session_id, path),
                 Ok(None) => {}
                 Err(err) => tracing::warn!(?err, "looking where a terminal was put failed"),
             }

@@ -187,6 +187,9 @@ pub struct SessionStore {
     /// The generation of each session whose driver has put its last word into
     /// the chat, see [`SessionStore::said_last_words`].
     last_words: Arc<DashMap<String, u64>>,
+    /// Who was put in a conversation that may be another's, and its
+    /// transcript: see [`SessionStore::was_put_in`].
+    put_in: Arc<DashMap<String, (String, String)>>,
     /// The generation of each session whose driver winds down and may still
     /// add to the chat, see [`SessionStore::is_ending`].
     ending: Arc<DashMap<String, u64>>,
@@ -258,6 +261,7 @@ impl SessionStore {
             client_input_at: Arc::new(DashMap::new()),
             generations: Arc::new(DashMap::new()),
             last_words: Arc::new(DashMap::new()),
+            put_in: Arc::new(DashMap::new()),
             ending: Arc::new(DashMap::new()),
             context_telemetry_epochs: Arc::new(AtomicU64::new(context_epoch_seed())),
             status_publishes: Arc::new(DashSet::new()),

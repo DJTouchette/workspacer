@@ -2495,7 +2495,12 @@ async fn a_terminal_that_may_be_in_anothers_transcript_goes_on_in_its_first() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_terminal_keeps_its_own_words_and_loses_anothers() {
     const OTHER: &str = "0a1b2c3d-0000-4000-8000-0000000000c2";
-    for (cleared_itself, cut_off) in [(false, false), (false, true), (true, false)] {
+    for (cleared_itself, cut_off, is_silent) in [
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+    ] {
         let Some((shim, tmp)) = agents() else { return };
         let home = tmp.path();
         let engine = Engine::start(home, &shim).await;
@@ -2543,9 +2548,9 @@ async fn an_open_terminal_keeps_its_own_words_and_loses_anothers() {
             )
             .unwrap();
             db.execute(
-                "UPDATE events SET session_id = ?1 WHERE event_type = 'SessionStart'
+                "UPDATE events SET session_id = ?1 WHERE (?3 OR event_type = 'SessionStart')
                     AND json_extract(payload_json, '$.transcript_path') = ?2",
-                [SESSION, &cleared],
+                rusqlite::params![SESSION, &cleared, is_silent],
             )
             .unwrap();
         }
@@ -2558,9 +2563,11 @@ async fn an_open_terminal_keeps_its_own_words_and_loses_anothers() {
             false => ["ask 13", "said 13"],
         });
         has_asked(&engine, &wanted).await;
-        other_says(&engine, "ask 14").await;
+        if !is_silent {
+            other_says(&engine, "ask 14").await;
+        }
         // Until it says something itself, it may be in there.
-        if !cleared_itself {
+        if !cleared_itself && !is_silent {
             wanted.extend(["ask 14", "said 14"]);
         }
         has_asked(&engine, &wanted).await;
@@ -2589,6 +2596,13 @@ async fn an_open_terminal_keeps_its_own_words_and_loses_anothers() {
             .unwrap();
             drop(db);
             engine = Engine::start(home, &shim).await;
+            if is_silent {
+                // Nothing tells yet whose those are.
+                has_asked(&engine, &wanted).await;
+                // The user types there: the last that is on record is its end.
+                let keys = json!({ "text": "\x1b[200~ask 14\x1b[201~\r", "newline": false });
+                engine.post(&format!("/sessions/{OTHER}/input"), keys).await;
+            }
             has_asked(&engine, &wanted[..2]).await;
         }
         sends(&engine, "ask 3").await;

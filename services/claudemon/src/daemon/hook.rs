@@ -196,6 +196,12 @@ async fn process(
     // for everything below (gate lookup, park_decision).
     let state = store.ingest(event);
     let session_id = state.session_id.clone();
+    if let Some(path) = payload_snapshot
+        .get("transcript_path")
+        .and_then(Value::as_str)
+    {
+        store.is_named_by(&session_id, path);
+    }
 
     // Park PreToolUse responses if the session has the gate enabled. Claude
     // Code reads our stdout for the decision and uses it to allow/block the

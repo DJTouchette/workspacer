@@ -620,6 +620,27 @@ impl SessionStore {
         }
     }
 
+    /// An earlier engine had put the session in the transcript at `path`, and
+    /// nothing says yet whose it is.
+    pub fn was_put_in(&self, session_id: &str, path: String) {
+        if let Some(conversation) = crate::session::state::transcript_id(&path) {
+            let conversation = conversation.to_owned();
+            self.put_in
+                .insert(conversation, (session_id.to_owned(), path));
+        }
+    }
+
+    /// A hook of the session names the transcript at `path`: who was put in it
+    /// leaves.
+    pub fn is_named_by(&self, session_id: &str, path: &str) {
+        let is_anothers = |_: &String, (put, _): &(String, String)| put != session_id;
+        let named = crate::session::state::transcript_id(path);
+        let put = named.and_then(|named| self.put_in.remove_if(named, is_anothers));
+        if let Some((_, (session_id, path))) = put {
+            self.leaves_anothers(&session_id, path);
+        }
+    }
+
     /// The session goes on on the account of config root key `root`, from the
     /// copy of its transcript at `path`.
     pub fn set_account(&self, session_id: &str, root: &str, path: &str) {
