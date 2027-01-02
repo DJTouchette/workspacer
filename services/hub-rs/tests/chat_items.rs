@@ -215,6 +215,12 @@ async fn check(backend: &Backend, project: &Path) {
 
     // A session that goes on from another is not started from the chat.
     call("sessions.close", json!({"sessionId": mine})).await;
+    until("it has stopped", async || {
+        let row = client.call("sessions.snapshot", json!({"sessionId": mine}));
+        let row = row.await;
+        row.is_ok_and(|row| row["mode"] == "stopped" || row["status"] == "ended")
+    })
+    .await;
     let on = json!({"parentSessionId": id, "continuesFrom": mine, "message": "go on"});
     start(on).await.unwrap();
     // Nor is one that is resumed, whatever it names.
