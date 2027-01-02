@@ -1241,6 +1241,45 @@ async fn a_codex_alone_at_work_reads_so_from_the_first_answer_of_the_next_engine
     at_work_through_a_restart(CODEX_ALONE).await;
 }
 
+/// What Codex says with nobody connected is in its rollout once its turn is
+/// over: it is not stopped before, and the chat has all of it.
+async fn a_turn_goes_on_without_its_connection(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let hold = home.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    shows(&engine, "call_1 shell").await;
+    std::fs::write(home.join("drops"), "").unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    engine
+        .until("it stops", async |e| e.mode().await == "stopped")
+        .await;
+    let mut chat = engine.chat().await;
+    let notice = chat.pop().unwrap();
+    assert!(notice.1.contains("closed its connection"), "{notice:?}");
+    assert_eq!(chat, turn_of(agent, 1));
+
+    engine.launch(agent, home, true, "please 2").await;
+    shows(&engine, "call_2 out-2").await;
+    engine.at_its_prompt().await;
+    let mut chat = engine.chat().await;
+    chat.retain(|item| *item != notice);
+    assert_eq!(chat, [turn_of(agent, 1), turn_of(agent, 2)].concat());
+    engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_that_drops_the_connection_ends_its_turn() {
+    a_turn_goes_on_without_its_connection(CODEX).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_terminal_that_drops_the_connection_ends_its_turn() {
+    a_turn_goes_on_without_its_connection(CODEX_TERMINAL).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_chat_is_saved_once_through_kills_and_a_resume() {
     a_whole_life(CLAUDE).await;

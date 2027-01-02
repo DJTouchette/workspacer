@@ -31,6 +31,7 @@
 mod adapter;
 mod client;
 mod extras;
+mod hearing;
 #[cfg(test)]
 mod joining_tests;
 mod messages;

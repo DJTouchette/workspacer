@@ -560,6 +560,36 @@ fn going_back_to_the_first_message_empties_the_chat_though_the_new_file_names_no
     assert_eq!(catches_up(&conv, &second), ["> three"]);
 }
 
+/// What its driver heard it knows; then the thread's newest file is away as the
+/// chat is opened, and back as it was.
+#[test]
+fn a_turn_taken_back_goes_again_once_the_file_that_says_so_is_back() {
+    let thread = Thread::new();
+    let kept = Thread::begins(1, serde_json::Value::Null) + &Thread::says(1, "one");
+    let first = thread.write(1, false, &kept);
+    let conv = chat();
+    hears(&conv, &first, 1);
+    thread.write(1, false, &(kept.clone() + &Thread::says(2, "two")));
+    let base = json!({ "thread_id": Thread::ID, "end_byte_offset": kept.len() });
+    let newest = thread.write(3, true, &Thread::begins(3, base));
+    assert!(conv.flush_chats(LONG));
+    conv.forget("s");
+    let imports = |path: &Path| {
+        let history = History::default();
+        if !conv.is_up_to("s", path).unwrap() {
+            conv.import_chat("s", "codex", path, reader, &history)
+                .unwrap();
+        }
+        said(&conv)
+    };
+    assert_eq!(imports(&newest), ["> one"]);
+    let away = newest.with_extension("away");
+    std::fs::rename(&newest, &away).unwrap();
+    imports(&first);
+    std::fs::rename(&away, &newest).unwrap();
+    assert_eq!(imports(&newest), ["> one"]);
+}
+
 /// Each time a thread goes back, its new file begins with the same settings.
 #[test]
 fn going_back_again_is_seen_in_a_file_that_begins_like_the_one_before() {

@@ -634,7 +634,8 @@ pub(super) struct Others {
 impl Others {
     /// Whether all rollouts stand as they did, for the one at `path` (blocking).
     pub(super) fn are_as_they_were(&self, path: &Path) -> bool {
-        self.lacks_at.is_none_or(|own| own == stamp(path)) && stand(path, &self.ids).0 == self.were
+        self.lacks_at.is_none_or(|own| own == stamp(path))
+            && Stands::of(path, &self.ids).others == self.were
     }
 
     /// [`Conversation::is_whole`] of when they were read.
@@ -657,24 +658,107 @@ fn stamp(path: &Path) -> u64 {
     })
 }
 
-/// How the rollouts stand that are named by `ids`, without the one at `path`,
-/// and the names of those that are compressed.
-fn stand(path: &Path, ids: &[String]) -> (u64, Vec<PathBuf>) {
-    let name = |path: &Path| path.file_name().map(PathBuf::from);
-    let (mut all, mut packed) = (Vec::new(), Vec::new());
-    for other in rollouts_named(ids) {
-        if name(&other) == name(path) {
-            continue;
+/// How the rollouts of a conversation stand.
+struct Stands {
+    /// Those but its own.
+    others: u64,
+    own: u64,
+    /// The names of them all, and of those that are compressed.
+    names: Vec<PathBuf>,
+    packed: Vec<PathBuf>,
+}
+
+impl Stands {
+    /// Those named by `ids`, for the one at `path`.
+    fn of(path: &Path, ids: &[String]) -> Self {
+        let name = |path: &Path| path.file_name().map(PathBuf::from);
+        let (mut all, mut names, mut packed) = (Vec::new(), Vec::new(), Vec::new());
+        for other in rollouts_named(ids) {
+            if name(&other) == name(path) {
+                continue;
+            }
+            all.push((name(&other), stamp(&other)));
+            match other.extension().is_some_and(|ext| ext == "zst") {
+                true => packed.extend(name(&other.with_extension(""))),
+                false => names.extend(name(&other)),
+            }
         }
-        all.push((name(&other), stamp(&other)));
-        if other.extension().is_some_and(|ext| ext == "zst") {
-            packed.extend(name(&other.with_extension("")));
+        // One that Codex moved to another folder is the same.
+        all.sort();
+        all.dedup();
+        Self {
+            others: record_id(&format!("{all:?}")),
+            own: stamp(path),
+            names,
+            packed,
         }
     }
-    // One that Codex moved to another folder is the same.
-    all.sort();
-    all.dedup();
-    (record_id(&format!("{all:?}")), packed)
+
+    fn has_more_than(&self, found: &Found) -> bool {
+        self.names.iter().any(|name| !found.names.contains(name))
+    }
+}
+
+/// What a search came to for the conversation of a rollout.
+struct Found {
+    /// Its own is the last.
+    chain: Chain,
+    /// With what their threads had before they went back: how much of each,
+    /// and its [`Part::left_at`].
+    all: Vec<(PathBuf, u64, Option<String>)>,
+    /// Why not all of it could be read.
+    problem: Option<String>,
+    /// [`Rollouts::ids`], and the names of the files that were there.
+    ids: Vec<String>,
+    names: HashSet<PathBuf>,
+    /// Some of it is missing.
+    lacks: bool,
+}
+
+impl Found {
+    fn of(path: &Path) -> std::io::Result<Self> {
+        let mut rollouts = Rollouts::default();
+        let opening = rollouts.open(path)?;
+        let (chain, problem) = rollouts.chain(path, opening.base.as_ref());
+        let mut all: Vec<(PathBuf, u64, Option<String>)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (path, kept) in chain.iter().rev() {
+            let opening = rollouts.open(path)?;
+            let mut had = Chain::new();
+            rollouts.had_before(&opening, &mut seen, &mut had);
+            let mut of_it = Vec::<(PathBuf, u64, Option<String>)>::new();
+            for (path, until) in had.into_iter().chain([(path.clone(), *kept)]) {
+                match of_it.iter_mut().find(|(known, ..)| *known == path) {
+                    Some((_, known, _)) => *known = until.max(*known),
+                    None => of_it.push((path, until, opening.at.clone())),
+                }
+            }
+            // One that a later thread builds on has more of it than that.
+            for (path, until, left_at) in of_it.into_iter().rev() {
+                match all.iter_mut().find(|(known, ..)| *known == path) {
+                    Some((_, known, _)) => *known = until.max(*known),
+                    None => all.push((path, until, left_at)),
+                }
+            }
+        }
+        all.reverse();
+        let of_threads = rollouts.of_threads.values().flat_map(|files| files.iter());
+        let files = rollouts.known.values().flatten().map(|file| &**file);
+        let names = of_threads
+            .chain(files)
+            .filter_map(|(path, _)| path.file_name());
+        let names = names.map(PathBuf::from).collect();
+        let mut ids: Vec<String> = rollouts.ids.into_iter().collect();
+        ids.sort();
+        Ok(Self {
+            chain,
+            all,
+            lacks: rollouts.lacks || problem.is_some(),
+            problem,
+            ids,
+            names,
+        })
+    }
 }
 
 impl Rollouts {
@@ -911,37 +995,27 @@ impl Conversation {
     }
 
     fn whole(path: &Path) -> std::io::Result<Self> {
-        let mut rollouts = Rollouts::default();
-        let opening = rollouts.open(path)?;
-        let (chain, problem) = rollouts.chain(path, opening.base.as_ref());
-        // With what their threads had before they went back.
-        let mut all: Vec<(PathBuf, u64, Option<String>)> = Vec::new();
-        let mut seen = HashSet::new();
-        for (path, kept) in chain.iter().rev() {
-            let opening = rollouts.open(path)?;
-            let mut had = Chain::new();
-            rollouts.had_before(&opening, &mut seen, &mut had);
-            let mut of_it = Vec::<(PathBuf, u64, Option<String>)>::new();
-            for (path, until) in had.into_iter().chain([(path.clone(), *kept)]) {
-                match of_it.iter_mut().find(|(known, ..)| *known == path) {
-                    Some((_, known, _)) => *known = until.max(*known),
-                    None => of_it.push((path, until, opening.at.clone())),
-                }
+        let mut found = Found::of(path)?;
+        let mut stands = Stands::of(path, &found.ids);
+        // What was away for the search may be back: as they stand now, nothing
+        // would tell the next one that it was missed.
+        while found.lacks || stands.has_more_than(&found) {
+            let ids = std::mem::replace(&mut found, Found::of(path)?).ids;
+            if found.ids == ids {
+                break;
             }
-            // One that a later thread builds on has more of it than that.
-            for (path, until, left_at) in of_it.into_iter().rev() {
-                match all.iter_mut().find(|(known, ..)| *known == path) {
-                    Some((_, known, _)) => *known = until.max(*known),
-                    None => all.push((path, until, left_at)),
-                }
-            }
+            stands = Stands::of(path, &found.ids);
         }
-        all.reverse();
-        let mut ids: Vec<String> = std::mem::take(&mut rollouts.ids).into_iter().collect();
-        ids.sort();
-        let ((were, packed), own) = (stand(path, &ids), stamp(path));
+        let Found {
+            chain,
+            all,
+            problem,
+            ids,
+            lacks,
+            ..
+        } = found;
         let is_read = |name: &PathBuf| all.iter().any(|(path, ..)| path.ends_with(name));
-        let mut is_whole = !rollouts.lacks && problem.is_none() && packed.iter().all(is_read);
+        let mut is_whole = !lacks && stands.packed.iter().all(is_read);
         let (mut parts, mut tools) = (Vec::new(), Tools::default());
         for (path, until, left_at) in all {
             let kept = chain.iter().find(|(kept, _)| *kept == path);
@@ -960,6 +1034,10 @@ impl Conversation {
                 Err(err) if kept > 0 => return Err(err),
                 Err(err) => {
                     is_whole = false;
+                    if err.kind() == std::io::ErrorKind::NotFound {
+                        // It may come back as it was.
+                        stands.others = 0;
+                    }
                     tracing::warn!(?err, rollout = %path.display(), "what a Codex thread left behind could not be read");
                 }
             }
@@ -971,8 +1049,8 @@ impl Conversation {
             is_whole,
             others: Some(Others {
                 ids,
-                were,
-                lacks_at: (!is_whole).then_some(own),
+                were: stands.others,
+                lacks_at: (!is_whole).then_some(stands.own),
             }),
             is_behind: false,
         })

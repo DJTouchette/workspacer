@@ -858,6 +858,14 @@ def codex_server():
     clients, telling, threads, work_to_do = [], threading.Lock(), {}, queue.Queue()
 
     def tell(method, params):
+        if os.path.exists(HOME + '/drops'):
+            # Codex drops a client that reads too slowly, and goes on.
+            os.remove(HOME + '/drops')
+            with telling:
+                for client in clients:
+                    client.shutdown(socket.SHUT_RDWR)
+                clients.clear()
+            time.sleep(4)
         with telling:
             for client in list(clients):
                 try:
