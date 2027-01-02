@@ -629,6 +629,12 @@ fn live_provider_status_projects_to_camel_case_and_stays_absent_when_unreported(
     ] {
         assert!(row.get(moved).is_none(), "{moved} is not duplicated");
     }
+    // The agents of its workflow runs, which are none of its subagents.
+    let run = json!([{"id":"a1","status":"running","workflowRun":"wf_1"}]);
+    let row = compat(json!({"session_id":"s1","subagents":[],"workflow_agents":run}));
+    assert_eq!(row["workflowAgents"], run);
+    assert_eq!(row["subagents"], json!([]));
+    assert!(row.get("workflow_agents").is_none());
     let bare = compat(json!({"session_id":"s1"}));
     for key in [
         "messageReceipts",

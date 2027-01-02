@@ -3160,6 +3160,143 @@ async fn a_claude_terminal_keeps_its_subagents_chats_through_a_clear() {
     subagents_through_a_clear(TERMINAL).await;
 }
 
+/// The agents of a workflow run work on beside their session's turns, and are
+/// none of its own subagents.
+async fn agents_of_a_workflow_run(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let in_run = async |engine: &Engine, all: &[(&str, &str, &[&str])]| {
+        let wanted: Vec<_> = { all.iter() }
+            .map(|(id, status, _)| json!([id, status]))
+            .collect();
+        let listed = async |e: &Engine| {
+            let mut row = e.get(&format!("/sessions/{SESSION}")).await;
+            let rows = row["workflow_agents"].take();
+            let mut rows = rows.as_array().cloned().unwrap_or_default();
+            rows.sort_by_key(|row| row["id"].as_str().map(str::to_owned));
+            rows
+        };
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let rows = listed(engine).await;
+            let is: Vec<_> = { rows.iter() }
+                .map(|row| json!([row["id"], row["status"]]))
+                .collect();
+            if is == wanted {
+                for row in rows {
+                    let id = row["id"].as_str().unwrap();
+                    assert_eq!(row["workflowRun"], format!("wf_{}-run", &id[1..2]));
+                    assert_eq!(row["workflowPhase"], "Look");
+                    assert_eq!(row["description"], format!("look:{}", &id[2..]));
+                    assert_eq!(row["completedAt"].is_null(), row["status"] == "running");
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "{is:?} is not {wanted:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for (id, _, chat) in all {
+            let has = async |e: &Engine| {
+                let read = e.chat_of(&format!("{SESSION}/subagents/{id}")).await;
+                read.iter()
+                    .map(|(_, text)| text.as_str())
+                    .eq(chat.iter().copied())
+            };
+            engine.until(&format!("the chat of {id}"), has).await;
+        }
+        let row = engine.get(&format!("/sessions/{SESSION}")).await;
+        assert!(row["subagents"].is_null(), "{}", row["subagents"]);
+    };
+    const A: &[&str] = &["look a", "call_1 StructuredOutput"];
+    const B: &[&str] = &["look b", "first b"];
+    const MORE_OF_B: &[&str] = &["look b", "first b", "go on"];
+    const ALL_OF_B: &[&str] = &["look b", "first b", "go on", "then b"];
+
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "ask 1").await;
+    shows(&engine, "said 1").await;
+    engine.at_its_prompt().await;
+    std::fs::write(home.join("hold"), "").unwrap();
+    sends(&engine, "ask 2 flow").await;
+    shows(&engine, "said 2").await;
+    let at_work = [("f2a", "complete", A), ("f2b", "running", B)];
+    in_run(&engine, &at_work).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    in_run(&engine, &at_work).await;
+
+    // Its session ends under it.
+    engine.stop().await;
+    in_run(&engine, &[("f2a", "complete", A), ("f2b", "complete", B)]).await;
+    engine.kill();
+
+    // One that no engine ever saw.
+    let transcript = transcript(home);
+    let runs = transcript.with_extension("").join("subagents/workflows");
+    std::fs::create_dir(runs.join("wf_4-run")).unwrap();
+    for end in [".jsonl", ".meta.json"] {
+        let from = runs.join("wf_2-run/agent-f2b").display().to_string() + end;
+        let to = runs.join("wf_4-run/agent-f4b").display().to_string() + end;
+        std::fs::copy(from, to).unwrap();
+    }
+    let engine = Engine::start(home, &shim).await;
+    engine.chat().await;
+    let cut = [
+        ("f2a", "complete", A),
+        ("f2b", "complete", B),
+        ("f4b", "complete", B),
+    ];
+    in_run(&engine, &cut).await;
+
+    // The run is resumed with its session, and goes on in its files.
+    engine.launch(agent, home, true, "ask 3 reflow 2").await;
+    shows(&engine, "said 3").await;
+    in_run(
+        &engine,
+        &[
+            ("f2a", "complete", A),
+            ("f2b", "running", MORE_OF_B),
+            ("f4b", "complete", B),
+        ],
+    )
+    .await;
+    std::fs::remove_file(home.join("hold")).unwrap();
+    let done = [
+        ("f2a", "complete", A),
+        ("f2b", "complete", ALL_OF_B),
+        ("f4b", "complete", B),
+    ];
+    in_run(&engine, &done).await;
+    engine.stop().await;
+    in_run(&engine, &done).await;
+    engine.kill();
+
+    // Claude deletes its files after a month.
+    std::fs::remove_dir_all(home.join(".claude/projects")).unwrap();
+    let engine = Engine::start(home, &shim).await;
+    in_run(&engine, &done).await;
+    assert!(in_the_files(home, "then b"));
+    engine.session("/forget", json!({})).await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    for id in ["f2a", "f2b", "f4b"] {
+        let chat = engine.chat_of(&format!("{SESSION}/subagents/{id}")).await;
+        assert!(chat.is_empty(), "{chat:?}");
+    }
+    assert!(!in_the_files(home, "then b"));
+    engine.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_keeps_the_chats_of_a_workflow_runs_agents() {
+    agents_of_a_workflow_run(CLAUDE).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_keeps_the_chats_of_a_workflow_runs_agents() {
+    agents_of_a_workflow_run(TERMINAL).await;
+}
+
 /// A fork has what its source had up to there, once, and is on its own then.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_fork_begins_with_the_part_of_its_source() {

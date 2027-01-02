@@ -269,6 +269,19 @@ pub(crate) fn all() -> Vec<Case> {
         s.last_compact_at = Some(T0 + 30);
         s.compaction_count = 2;
         s.background_tasks = 2;
+        s.subagents = serde_json::from_value(json!([
+            {
+                "id": "a1", "type": "Explore", "status": "running",
+                "startedAt": 1_790_000_010_000i64, "toolUseId": "toolu_2"
+            },
+            {
+                "id": "a2", "type": "workflow-subagent", "status": "complete",
+                "startedAt": 1_790_000_011_000i64, "completedAt": 1_790_000_012_000i64,
+                "description": "review:api", "workflowRun": "wf_1a2b3c4d-5e6",
+                "workflowPhase": "Review"
+            }
+        ]))
+        .unwrap();
         s.background_task_list = serde_json::from_value(json!([
             {
                 "id": "task-1", "taskType": "local_bash", "status": "running",

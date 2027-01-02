@@ -75,6 +75,7 @@ pub use saving::{Deleted, SavedChat, WholeChat};
 pub(crate) use search::tests::{index_all_for_good, search_differs};
 pub(crate) use search::{said, Found, Hit, Place, Stop};
 pub use source::Step;
+pub(crate) use tail::list_children;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
 pub use turns::{Settled, MISSING};
@@ -644,6 +645,8 @@ pub struct ConversationStore {
     /// When each session's sub-agent transcripts were last looked over for
     /// their cards.
     children_scanned: Arc<DashMap<String, std::time::Instant>>,
+    /// Sessions at rest whose children were looked for since the engine began.
+    children_listed: Arc<DashMap<String, ()>>,
     /// Sessions whose chat is being imported: one import at a time each.
     imports: import::Holds,
     all_imports: Arc<import::All>,
@@ -693,6 +696,7 @@ impl ConversationStore {
             reading: Default::default(),
             tails: Arc::new(DashMap::new()),
             children_scanned: Arc::new(DashMap::new()),
+            children_listed: Arc::new(DashMap::new()),
             imports: Default::default(),
             all_imports: Default::default(),
             keeper: Default::default(),

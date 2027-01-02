@@ -787,6 +787,7 @@ async fn reattach_shims(
         match reattached {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, %transport, "reattaching to a running agent");
+                store.is_still_running(&session_id);
                 replays.push((limit, replaying(replayed, replay)));
             }
             None => tracing::warn!(

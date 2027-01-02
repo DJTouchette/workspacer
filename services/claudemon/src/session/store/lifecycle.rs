@@ -3,7 +3,9 @@
 //! provider status, and idle shutdown.
 
 use super::*;
+use crate::session::claude_subagents::{is_full, MAX_CHILDREN};
 use crate::session::codex_controls::{CodexGoal, WindowsSandboxStatus};
+use std::collections::HashSet;
 
 /// A host's live idle-shutdown threshold; `None` = off.
 pub type IdleShutdownSource = Arc<dyn Fn() -> Option<std::time::Duration> + Send + Sync + 'static>;
@@ -798,20 +800,16 @@ impl SessionStore {
                     }
                 }
             } else {
+                let agent_type = update.agent_type.as_deref().unwrap_or("codex");
                 entry.subagents.push(SubagentInfo {
-                    id: update.id,
-                    agent_type: update.agent_type.unwrap_or_else(|| "codex".to_string()),
                     status: update.status,
-                    started_at: now,
                     completed_at: (update.status == SubagentStatus::Complete).then_some(now),
                     description: update.description,
                     tool_use_id: update.tool_use_id,
                     model: update.model,
                     last_tool_name: update.last_tool_name,
                     last_tool_summary: update.last_tool_summary,
-                    tokens: None,
-                    cost_usd: None,
-                    tool_calls: None,
+                    ..SubagentInfo::new(&update.id, agent_type, now)
                 });
             }
             entry.background_tasks = entry.managed_background_count();
@@ -843,6 +841,7 @@ impl SessionStore {
             return;
         }
         let previous = state.subagents.clone();
+        let found: HashSet<String> = subagents.iter().map(|s| s.id.clone()).collect();
         state.transcript_path.get_or_insert_with(|| path.to_owned());
         for mut subagent in subagents {
             if let Some(existing) = state.subagents.iter_mut().find(|s| s.id == subagent.id) {
@@ -852,11 +851,14 @@ impl SessionStore {
                     existing.tokens = subagent.tokens.or(existing.tokens);
                     existing.cost_usd = subagent.cost_usd.or(existing.cost_usd);
                     existing.tool_calls = subagent.tool_calls.or(existing.tool_calls);
+                    existing.workflow_run = subagent.workflow_run;
+                    existing.workflow_phase = subagent.workflow_phase;
                     continue;
                 }
                 // A stop/anchor hook may have arrived while the artifact reader
                 // awaited IO. Its direct evidence must survive this older scan.
-                if existing.status == crate::session::state::SubagentStatus::Complete {
+                // An agent of a workflow run goes on when that is resumed.
+                if existing.status == SubagentStatus::Complete && subagent.workflow_run.is_none() {
                     subagent.status = existing.status;
                     subagent.completed_at = existing.completed_at.or(subagent.completed_at);
                 }
@@ -866,9 +868,17 @@ impl SessionStore {
                     subagent.agent_type = existing.agent_type.clone();
                 }
                 *existing = subagent;
-            } else if state.subagents.len() < 128 {
+            } else if subagent.workflow_run.is_some() || !is_full(&state) {
                 state.subagents.push(subagent);
             }
+        }
+        // The agents of runs: those this look found, which wrote last.
+        let of_runs = |state: &SessionState| {
+            let of_runs = state.subagents.iter().filter(|s| s.workflow_run.is_some());
+            of_runs.count()
+        };
+        if of_runs(&state) > MAX_CHILDREN {
+            (state.subagents).retain(|s| s.workflow_run.is_none() || found.contains(&s.id));
         }
         if previous != state.subagents {
             let snapshot = state.clone();

@@ -719,6 +719,9 @@ pub(super) async fn get_conversation(
     // A page or a first read: a log may name a message otherwise than the one
     // it was reacted to in.
     if q.since.is_none() {
+        if let Some(state) = store.get(&id) {
+            crate::session::conversation::list_children(&store, &conv, state);
+        }
         settle_reactions(&conv, &db, &id).await;
     }
     let limit = q.limit.filter(|limit| *limit > 0);

@@ -202,6 +202,10 @@ const READERS: &[(&str, &str)] = &[
         "progress of Claude's workflow runs",
     ),
     ("apps/tui/src/runs.rs", "progress of Claude's workflow runs"),
+    (
+        "services/claudemon/src/session/claude_workflows.rs",
+        "which agents of Claude's workflow runs are at work",
+    ),
     // Usage.
     (
         "services/claudemon/src/daemon/api/ask_fork.rs",

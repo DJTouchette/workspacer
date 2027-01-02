@@ -56,6 +56,11 @@
     "stop_reason": { "type": "string", "description": "Only \"idle\" today: idle shutdown, resumes on the next message." },
     "plan": { "$ref": "#/$defs/plan" },
     "subagents": { "type": "array", "items": { "$ref": "#/$defs/subagent" } },
+    "workflow_agents": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/subagent" },
+      "description": "The agents of the session's Claude workflow runs, each with its workflowRun; the newest when there are many. Not its own subagents, but their chats are read the same way."
+    },
     "compacting": { "type": "boolean" },
     "last_compact_at": { "type": "integer", "description": "Unix seconds." },
     "compaction_count": { "type": "integer", "minimum": 0 },
@@ -297,7 +302,9 @@
         "lastToolSummary": { "type": "string" },
         "tokens": { "type": "integer" },
         "costUSD": { "type": "number" },
-        "toolCalls": { "type": "integer" }
+        "toolCalls": { "type": "integer" },
+        "workflowRun": { "type": "string", "description": "The workflow run it is an agent of (wf_...). Only in workflow_agents." },
+        "workflowPhase": { "type": "string", "description": "The title of its phase in that run." }
       }
     },
     "backgroundTask": {

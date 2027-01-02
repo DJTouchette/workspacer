@@ -460,19 +460,10 @@ pub fn scan_session_in(
                     if !subagents.iter().any(|s| s.id == child_id) && subagents.len() < MAX_CHILDREN
                     {
                         subagents.push(SubagentInfo {
-                            id: child_id.clone(),
-                            agent_type: clip(&agent_type, 256),
-                            status: SubagentStatus::Running,
-                            started_at: step_ts,
-                            completed_at: None,
                             description: description.clone(),
                             tool_use_id: tool_use_id.clone(),
                             model: meta.model.clone(),
-                            last_tool_name: None,
-                            last_tool_summary: None,
-                            tokens: None,
-                            cost_usd: None,
-                            tool_calls: None,
+                            ..SubagentInfo::new(&child_id, &clip(&agent_type, 256), step_ts)
                         });
                     }
                     if !tasks.iter().any(|t| t.id == child_id) {
@@ -924,21 +915,7 @@ mod tests {
         let mut state = SessionState::new("s1".into(), None);
         state.provider = "antigravity".into();
         let snap = ArtifactSnapshot {
-            subagents: vec![SubagentInfo {
-                id: "child-1".into(),
-                agent_type: "Researcher".into(),
-                status: SubagentStatus::Running,
-                started_at: 1000,
-                completed_at: None,
-                description: None,
-                tool_use_id: None,
-                model: None,
-                last_tool_name: None,
-                last_tool_summary: None,
-                tokens: None,
-                cost_usd: None,
-                tool_calls: None,
-            }],
+            subagents: vec![SubagentInfo::new("child-1", "Researcher", 1000)],
             tasks: vec![
                 {
                     let mut t = BackgroundTask::new("child-1", "local_agent", 1000);

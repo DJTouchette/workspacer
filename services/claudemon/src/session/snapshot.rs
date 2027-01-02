@@ -88,8 +88,12 @@ pub struct SessionSnapshot<'a> {
     pub stop_reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<&'a Plan>,
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    pub subagents: &'a [SubagentInfo],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<&'a SubagentInfo>,
+    /// The agents of its Claude workflow runs, which no client is to take for
+    /// its own subagents. Their chats open the same way.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub workflow_agents: Vec<&'a SubagentInfo>,
     pub compacting: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_compact_at: Option<i64>,
@@ -160,6 +164,8 @@ impl<'a> SessionSnapshot<'a> {
     /// `resolved_context_window` and `prompt_cache`. The fold itself is only
     /// published by [`Self::with_usage`].
     pub fn from_state(state: &'a SessionState, usage: Option<&Usage>) -> Self {
+        let (workflow_agents, subagents) = { state.subagents.iter() }
+            .partition(|child: &&SubagentInfo| child.workflow_run.is_some());
         Self {
             execution_engine: state.execution_engine.as_ref(),
             session_id: SessionId::from(&state.session_id),
@@ -181,7 +187,8 @@ impl<'a> SessionSnapshot<'a> {
             permission_mode: state.permission_mode.as_deref(),
             stop_reason: state.stop_reason.as_deref(),
             plan: state.plan.as_ref(),
-            subagents: &state.subagents,
+            subagents,
+            workflow_agents,
             compacting: state.compacting,
             last_compact_at: state.last_compact_at,
             compaction_count: state.compaction_count,
@@ -274,6 +281,7 @@ mod tests {
             "conversation_on_record",
             "looked_at",
             "live_subagents",
+            "cut_off_agents",
             "parent_turn_ended",
             "heard_at",
             "model_selection_epoch",
