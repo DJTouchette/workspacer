@@ -895,6 +895,74 @@ pub enum Part {
         /// per-turn changed-files view.
         changed: Option<ChangedFile>,
     },
+    /// What was made or attached beside what is said: a board, a pull request.
+    Item(ItemLine),
+}
+
+/// The one line of a board, pull request, ticket or agent of the chat. All of
+/// it is plain text: agents and other sites write the titles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemLine {
+    /// What it is, short enough to survive a narrow pane: `board v2`.
+    pub what: String,
+    /// Empty when nobody gave one.
+    pub title: String,
+    /// Its web address, for the terminal to link.
+    pub url: Option<String>,
+}
+
+impl ItemLine {
+    /// `None` for every other kind, and for a pull request or ticket that was
+    /// only mentioned.
+    fn of(item: &Value) -> Option<Self> {
+        let text = |key: &str| crate::alerts::plain(item[key].as_str().unwrap_or_default());
+        let named = |key: &str| Some(text(key)).filter(|name| !name.is_empty());
+        let action = || match item["action"].as_str() {
+            Some(action @ ("created" | "attached")) => Some(action),
+            _ => None,
+        };
+        let (what, title) = match item["kind"].as_str()? {
+            "board" => {
+                let revision = item["revision"].as_u64().map(|n| format!(" v{n}"));
+                let what = format!("board{}", revision.unwrap_or_default());
+                (what, text("title"))
+            }
+            "pull_request" => {
+                let (repo, number) = (named("repo")?, item["number"].as_u64()?);
+                let what = format!("pull request {} · {repo}#{number}", action()?);
+                (what, text("title"))
+            }
+            "ticket" => {
+                let what = format!("ticket {} · {}", action()?, named("key")?);
+                (what, text("title"))
+            }
+            "agent" => {
+                let what = format!("{} agent", text("provider"));
+                (what.trim_start().to_owned(), text("label"))
+            }
+            _ => return None,
+        };
+        let url = item["link"]["target"].as_str().filter(|url| {
+            item["link"]["open"] == "url"
+                && (url.starts_with("https://") || url.starts_with("http://"))
+                // Cleaned it would be another address.
+                && !url.contains(' ')
+                && crate::alerts::plain(url) == **url
+        });
+        Some(Self {
+            what,
+            title,
+            url: url.map(str::to_owned),
+        })
+    }
+
+    /// One thing told twice, after a reconnect say, has one key. A new
+    /// revision of a board and a stronger action are told for themselves.
+    fn key(item: &Value) -> Option<String> {
+        let id = item["id"].as_str().filter(|id| !id.is_empty())?;
+        let (kind, revision, action) = (&item["kind"], &item["revision"], &item["action"]);
+        Some(format!("{kind} {revision} {action} {id}"))
+    }
 }
 
 /// A message in the turns: a part, and the bytes of its text that are the
@@ -1018,6 +1086,13 @@ pub struct ConvFold {
     turns: Vec<Turn>,
     /// The open assistant text run, untrimmed and uncommitted.
     pending: String,
+    /// The `message_id` of the newest text in `pending`.
+    pending_id: Option<String>,
+    /// Items that came while `pending` was open. They go right behind it: a
+    /// message is not over between two pieces of it.
+    held: Vec<ItemLine>,
+    /// [`ItemLine::key`] of every one shown.
+    seen_items: HashSet<String>,
     /// tool_use id → (turn index, part index), so a later result can attach.
     tool_loc: HashMap<String, (usize, usize)>,
     /// Every tool_use id seen — a second occurrence is always a replay.
@@ -1057,6 +1132,9 @@ impl ConvFold {
             stream,
             turns: Vec::new(),
             pending: String::new(),
+            pending_id: None,
+            held: Vec::new(),
+            seen_items: HashSet::new(),
             tool_loc: HashMap::new(),
             seen_tool_ids: HashSet::new(),
             seq: 0,
@@ -1127,6 +1205,12 @@ impl ConvFold {
         (!t.is_empty()).then_some(t)
     }
 
+    /// The items that wait for the end of [`Self::pending_text`], to be drawn
+    /// behind it: nothing may ever come to close it.
+    pub fn held_items(&self) -> &[ItemLine] {
+        &self.held
+    }
+
     /// Every file the session has changed, most recently touched first, with
     /// each file's edits summed across turns.
     ///
@@ -1194,9 +1278,14 @@ impl ConvFold {
         let items = snapshot["items"].as_array()?.get(..=at)?;
         let mut until = Self::new(self.stream);
         until.apply_items(items);
+        // A piece of a message has what came before it in the chat behind it.
+        let behind = match ItemLine::of(&items[at]) {
+            Some(_) => 0,
+            None => until.held.len(),
+        };
         until.flush_text();
         let turn = until.turns.len().checked_sub(1)?;
-        let part = until.turns[turn].parts.len().checked_sub(1)?;
+        let part = until.turns[turn].parts.len().checked_sub(1 + behind)?;
         let Part::Text(text) = &until.turns[turn].parts[part] else {
             return None;
         };
@@ -1241,6 +1330,9 @@ impl ConvFold {
         self.commits += 1;
         self.turns.clear();
         self.pending.clear();
+        self.pending_id = None;
+        self.held.clear();
+        self.seen_items.clear();
         self.tool_loc.clear();
         self.seen_tool_ids.clear();
         self.seq = 0;
@@ -1269,7 +1361,8 @@ impl ConvFold {
         (ti, self.turns[ti].parts.len() - 1)
     }
 
-    /// Commit the open text run as one part, trimmed exactly once.
+    /// Commit the open text run as one part, trimmed exactly once, and what
+    /// waited for its end behind it.
     fn flush_text(&mut self) {
         if self.pending.is_empty() {
             return;
@@ -1278,6 +1371,9 @@ impl ConvFold {
         let text = text.trim();
         if !text.is_empty() {
             self.push(Role::Assistant, Part::Text(text.to_string()));
+        }
+        for item in std::mem::take(&mut self.held) {
+            self.push(Role::Assistant, Part::Item(item));
         }
     }
 
@@ -1305,9 +1401,13 @@ impl ConvFold {
                     let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
                     // An error is a part of its own.
                     let is_error = item.get("error").is_some_and(Value::is_object);
-                    if is_error {
+                    let id = item.get("message_id").and_then(Value::as_str);
+                    // What is held belongs between two messages.
+                    let is_next = !self.held.is_empty() && id != self.pending_id.as_deref();
+                    if is_error || is_next {
                         self.flush_text();
                     }
+                    self.pending_id = id.map(str::to_owned);
                     if self.stream {
                         // Never trim or drop a fragment — whitespace-only tokens
                         // are the joining glue between words.
@@ -1488,7 +1588,19 @@ impl ConvFold {
                 }
                 // What an agent made or touched, and kinds of a later version:
                 // one can come between two pieces of a message.
-                _ => {}
+                _ => {
+                    let Some(line) = ItemLine::of(item) else {
+                        continue;
+                    };
+                    if ItemLine::key(item).is_some_and(|key| !self.seen_items.insert(key)) {
+                        continue;
+                    }
+                    if self.pending.is_empty() {
+                        self.push(Role::Assistant, Part::Item(line));
+                    } else {
+                        self.held.push(line);
+                    }
+                }
             }
         }
     }
@@ -1904,55 +2016,105 @@ mod tests {
         serde_json::json!({ "kind": "assistant_text", "text": text })
     }
 
+    fn item_cases() -> Value {
+        let cases = include_str!("../../../contracts/schemas/chat-item-cases.json");
+        serde_json::from_str(cases).unwrap()
+    }
+
+    /// The `item` of each case of a linked kind (board to agent).
+    fn linked_cases() -> Vec<Value> {
+        let cases = item_cases();
+        let items = cases["cases"].as_array().unwrap().iter();
+        let items = items.map(|case| case["item"].clone());
+        items.filter(|item| item["link"].is_object()).collect()
+    }
+
+    fn with(mut item: Value, key: &str, value: Value) -> Value {
+        item[key] = value;
+        item
+    }
+
+    /// Each item in a frame of its own, as a stream brings them.
+    fn fold_of(stream: bool, items: &[Value]) -> ConvFold {
+        let mut fold = ConvFold::new(stream);
+        for (nth, item) in items.iter().enumerate() {
+            assert!(fold.apply_delta(nth as u64 + 1, false, std::slice::from_ref(item)));
+        }
+        fold
+    }
+
+    /// The parts in order, and what is not committed yet: `you: Go`,
+    /// `text`, `<board v2>`.
+    fn told(fold: &ConvFold) -> Vec<String> {
+        let parts = fold.turns().iter().flat_map(|turn| {
+            turn.parts.iter().map(|part| match part {
+                Part::Text(text) if turn.role == Role::User => format!("you: {text}"),
+                Part::Text(text) => text.clone(),
+                Part::Item(item) => format!("<{}>", item.what),
+                Part::Tool { name, .. } => format!("[{name}]"),
+            })
+        });
+        let held = fold.held_items().iter();
+        parts
+            .chain(fold.pending_text().map(str::to_owned))
+            .chain(held.map(|item| format!("<{}>", item.what)))
+            .collect()
+    }
+
     /// What an agent made or touched, and kinds of a later version, come
-    /// anywhere: `contracts/schemas/chat-item-cases.json`.
+    /// anywhere: `contracts/schemas/chat-item-cases.json`. What was said stays
+    /// the same, and where there is a line for it, there is one.
     #[test]
     fn nothing_beside_what_is_said_changes_it() {
-        let cases = include_str!("../../../contracts/schemas/chat-item-cases.json");
-        let cases: Value = serde_json::from_str(cases).unwrap();
+        let cases = item_cases();
         let all = |key: &str| cases[key].as_array().unwrap().clone();
-        let items = all("cases").into_iter().map(|case| case["item"].clone());
-        let mut beside: Vec<Value> = items.filter(|item| item["link"].is_object()).collect();
+        let mut beside = linked_cases();
+        let mentioned = beside.iter().filter(|item| item["action"].is_string());
+        let mentioned: Vec<_> = mentioned
+            .map(|item| with(item.clone(), "action", "mentioned".into()))
+            .collect();
+        beside.extend(mentioned);
         beside.extend(all("unknown"));
         assert!(beside.len() > 5);
-        let fold = |stream: bool, items: &[Value]| {
-            let mut fold = ConvFold::new(stream);
-            for (nth, item) in items.iter().enumerate() {
-                assert!(fold.apply_delta(nth as u64 + 1, false, std::slice::from_ref(item)));
-            }
-            fold.flush_text();
-            fold.turns
-        };
+        let is_line = |part: &String| part.starts_with('<');
         for stream in all("streams") {
             let items = stream["items"].as_array().unwrap();
             let is_beside = |item: &&Value| item["kind"] == "*";
             let plain: Vec<_> = items.iter().filter(|i| !is_beside(i)).cloned().collect();
             for streams in [true, false] {
-                let plain = fold(streams, &plain);
+                let plain = told(&fold_of(streams, &plain));
                 for beside in &beside {
+                    let about = format!("{} {beside}", stream["name"]);
                     let with = items.iter().map(|i| if is_beside(&i) { beside } else { i });
-                    let with = fold(streams, &with.cloned().collect::<Vec<_>>());
+                    let with = fold_of(streams, &with.cloned().collect::<Vec<_>>());
+                    let live = told(&with);
+                    let (lines, said): (Vec<_>, Vec<_>) = live.iter().cloned().partition(is_line);
+                    // Two messages are joined unless an item is between them.
                     assert_eq!(
-                        format!("{with:?}"),
-                        format!("{plain:?}"),
-                        "{} {}",
-                        stream["name"],
-                        beside["kind"]
+                        said.concat().replace("\n\n", ""),
+                        plain.concat().replace("\n\n", ""),
+                        "{about}"
                     );
+                    let placed = items.iter().filter(is_beside).count();
+                    let drawn = ItemLine::of(beside).is_some();
+                    assert_eq!(lines.len(), placed * usize::from(drawn), "{about}");
+                    // All of it reads the same once the message is over.
+                    let mut over = with;
+                    over.flush_text();
+                    assert_eq!(told(&over), live, "{about}");
                 }
                 if streams {
-                    let texts = plain
-                        .iter()
-                        .flat_map(|turn| &turn.parts)
-                        .map(|part| match part {
-                            Part::Text(text) => text.as_str(),
-                            part => panic!("{part:?}"),
-                        });
                     let said = stream["says"].as_array().unwrap().iter();
-                    let said = said.map(|said| said["text"].as_str().unwrap().trim());
+                    let said = said.map(|said| {
+                        let text = said["text"].as_str().unwrap().trim();
+                        match said["by"].as_str() {
+                            Some("user") => format!("you: {text}"),
+                            _ => text.to_owned(),
+                        }
+                    });
                     // This app joins messages that follow each other.
                     if stream["name"] != "between two messages" {
-                        assert_eq!(texts.collect::<Vec<_>>(), said.collect::<Vec<_>>());
+                        assert_eq!(plain, said.collect::<Vec<_>>());
                     }
                 }
             }
@@ -1962,8 +2124,197 @@ mod tests {
             .map(|case| &case["item"])
             .chain(&all("unknownFields"))
         {
-            fold(true, std::slice::from_ref(item));
+            fold_of(true, std::slice::from_ref(item));
         }
+    }
+
+    #[test]
+    fn every_linked_kind_has_its_line_or_none() {
+        let lines = linked_cases().into_iter().map(|item| {
+            let line = ItemLine::of(&item)?;
+            Some((line.what, line.title, line.url))
+        });
+        let line = |what: &str, title: &str, url: Option<&str>| {
+            Some((what.to_owned(), title.to_owned(), url.map(str::to_owned)))
+        };
+        let pull = Some("https://github.com/o/r/pull/12");
+        let ticket = Some("https://acme.atlassian.net/browse/PROJ-7");
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            [
+                line("board v2", "Load test", None),
+                line("board v2", "Load test", None),
+                line("pull request created · o/r#12", "Faster start", pull),
+                line("pull request created · o/r#12", "", pull),
+                line("ticket attached · PROJ-7", "Slow start", ticket),
+                line("ticket attached · PROJ-7", "", ticket),
+                // The chat says nothing of files.
+                None,
+                None,
+                line("codex agent", "Review", None),
+                line("codex agent", "Review", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mention_or_an_action_of_a_later_version_has_no_line() {
+        for item in linked_cases() {
+            if !item["action"].is_string() {
+                continue;
+            }
+            for action in ["mentioned".into(), "sniffed".into(), Value::Null, 7.into()] {
+                let item = with(item.clone(), "action", action);
+                assert_eq!(ItemLine::of(&item), None, "{item}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_goes_behind_the_message_it_came_in() {
+        let said = |text: &str, id: &str| with(frag(text), "message_id", id.into());
+        let board = linked_cases()[0].clone();
+        let agent = linked_cases().pop().unwrap();
+        let go = serde_json::json!({ "kind": "user_message", "text": "Go" });
+        let tool = serde_json::json!({ "kind": "tool_use", "id": "t1", "name": "Bash" });
+
+        let mut items = vec![
+            go,
+            said("Hel", "m1"),
+            board.clone(),
+            agent,
+            said("lo", "m1"),
+        ];
+        let mut fold = fold_of(true, &items);
+        let whole = ["you: Go", "Hello", "<board v2>", "<codex agent>"];
+        assert_eq!(told(&fold), whole);
+        assert_eq!(
+            fold.pending_text(),
+            Some("Hello"),
+            "and the message is open"
+        );
+        assert_eq!(fold.turns().len(), 1, "nothing goes on the user's turn");
+
+        // Whatever is next, they are in front of it.
+        for (next, reads) in [(said("Two", "m2"), "Two"), (tool, "[Bash]")] {
+            items.truncate(5);
+            items.push(next);
+            let read = told(&fold_of(true, &items));
+            assert_eq!(read[..4], whole);
+            assert_eq!(read[4..], [reads]);
+        }
+
+        // A reset begins anew, with what waited as well.
+        let commits = fold.commits();
+        assert!(fold.apply_delta(2, true, &[said("Hi", "m1"), board.clone()]));
+        assert_eq!(told(&fold), ["Hi", "<board v2>"]);
+        assert!(fold.commits() > commits);
+    }
+
+    #[test]
+    fn an_item_with_nothing_said_goes_in_at_once() {
+        let go = serde_json::json!({ "kind": "user_message", "text": "Go" });
+        let mut fold = fold_of(true, &[go]);
+        let commits = fold.commits();
+        assert!(fold.apply_delta(2, false, &linked_cases()[..1]));
+        assert!(fold.commits() > commits, "the lines are drawn again");
+        let roles: Vec<Role> = fold.turns().iter().map(|turn| turn.role).collect();
+        assert_eq!(roles, [Role::User, Role::Assistant]);
+    }
+
+    #[test]
+    fn an_item_told_again_is_one_line() {
+        let (board, pull) = (linked_cases()[0].clone(), linked_cases()[2].clone());
+        let attached = with(pull.clone(), "action", "attached".into());
+        let items = [
+            board.clone(),
+            board.clone(),
+            with(board.clone(), "revision", 3.into()),
+            attached,
+            pull.clone(),
+            pull,
+            frag("Hm"),
+            board,
+        ];
+        assert_eq!(
+            told(&fold_of(true, &items)),
+            [
+                "<board v2>",
+                "<board v3>",
+                "<pull request attached · o/r#12>",
+                "<pull request created · o/r#12>",
+                "Hm"
+            ]
+        );
+    }
+
+    /// Titles are written by agents and by other sites.
+    #[test]
+    fn nothing_in_an_item_reaches_the_terminal_as_more_than_text() {
+        let evil = "a\u{1b}]8;;http://x\u{7}b\r\nc\u{9b}2J\u{202e}d\u{2028}e";
+        for item in linked_cases() {
+            let mut item = item;
+            for key in ["title", "label", "provider", "repo", "key"] {
+                item[key] = evil.into();
+            }
+            item["link"]["open"] = "url".into();
+            for target in [
+                "https://x.dev/\u{1b}[2J",
+                "https://x.dev/a b",
+                "javascript:alert(1)",
+                "file:///etc/passwd",
+            ] {
+                item["link"]["target"] = target.into();
+                let Some(line) = ItemLine::of(&item) else {
+                    continue;
+                };
+                let all = format!("{}{}", line.what, line.title);
+                assert!(!all.contains(|c: char| c.is_control()), "{all:?}");
+                assert!(!all.contains(['\u{202e}', '\u{2028}']), "{all:?}");
+                assert_eq!(line.url, None, "{target:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_item_is_passed_over() {
+        let odd = [Value::Null, 7.into(), "x".into(), serde_json::json!([{}])];
+        for item in linked_cases() {
+            let fields: Vec<String> = item.as_object().unwrap().keys().cloned().collect();
+            for key in fields {
+                for odd in &odd {
+                    let items = [frag("a"), with(item.clone(), &key, odd.clone()), frag("b")];
+                    assert_eq!(told(&fold_of(true, &items))[0], "ab");
+                }
+            }
+            let bare = serde_json::json!({ "kind": item["kind"] });
+            fold_of(true, &[bare, Value::Null, "x".into()]);
+        }
+    }
+
+    #[test]
+    fn a_message_is_found_with_items_in_and_behind_it() {
+        let said = |text: &str, id: &str| with(frag(text), "message_id", id.into());
+        let (board, file) = (linked_cases()[0].clone(), linked_cases()[6].clone());
+        let snapshot = serde_json::json!({
+            "item_ids": [4, 5, 6, 7, 8],
+            "items": [said("Hel", "m1"), board, file, said("lo", "m1"), said("Two", "m2")],
+        });
+        let mut fold = ConvFold::new(true);
+        fold.adopt_snapshot(&snapshot);
+        assert_eq!(told(&fold), ["Hello", "<board v2>", "Two"]);
+        let place = |id| fold.place_in(&snapshot, id);
+        let at = |part, text| {
+            Some(Place {
+                turn: 0,
+                part,
+                text,
+            })
+        };
+        assert_eq!(place(4), at(0, 0..3));
+        assert_eq!(place(7), at(0, 3..5));
+        assert_eq!(place(8), at(2, 0..3));
+        assert_eq!(place(5), None, "a line is no text");
     }
 
     /// The point of the fold being stateful: a token arrives, the open message

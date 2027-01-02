@@ -870,6 +870,89 @@ fn older_history_arriving_keeps_the_view_on_the_same_lines() {
     assert!(!after.iter().any(|row| row.contains("earlier messages")));
 }
 
+/// What an agent makes has a line behind what it was saying, while it is
+/// saying it, at the end of the chat, and between its tool calls.
+#[test]
+fn an_item_has_a_line_in_the_chat() {
+    let cases = include_str!("../../../contracts/schemas/chat-item-cases.json");
+    let cases: serde_json::Value = serde_json::from_str(cases).unwrap();
+    let case = |name: &str| {
+        let mut all = cases["cases"].as_array().unwrap().iter();
+        all.find(|case| case["name"] == name).unwrap()["item"].clone()
+    };
+    let said = |text: &str| serde_json::json!({ "kind": "assistant_text", "text": text, "message_id": "m1" });
+    let call = |id: &str| serde_json::json!({ "kind": "tool_use", "id": id, "name": "Read" });
+    let go = serde_json::json!({ "kind": "user_message", "text": "Go" });
+    let mut app = test_app();
+    app.all_agents = vec![serde_json::from_value(serde_json::json!({
+        "session_id": "s1", "mode": "responding", "transport": "stream", "provider": "claude",
+    }))
+    .unwrap()];
+    app.agents = app.all_agents.clone();
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    app.workspaces.insert(
+        "s1".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "s1".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    // The transcript's rows: right of the sidebar, without its border.
+    let mut chat = |items: &[serde_json::Value], w: u16| -> Vec<String> {
+        app.seed_fold("s1", &serde_json::json!({ "items": items }));
+        let inside = rows(&mut app, w, H).into_iter().skip(3);
+        let inside = inside.map(|row| row.chars().skip(35).collect::<String>());
+        let inside = inside.map(|row| row.trim_end_matches([' ', '│']).to_owned());
+        inside.take_while(|row| !row.contains('─')).collect()
+    };
+    let shown = |rows: Vec<String>| -> Vec<String> {
+        rows.into_iter().filter(|row| !row.is_empty()).collect()
+    };
+
+    let mut items = vec![go.clone(), said("Hel"), case("board"), said("lo")];
+    items.extend(["pull_request", "ticket", "file", "agent"].map(case));
+    let live = shown(chat(&items, 140));
+    assert_eq!(
+        live,
+        [
+            "▍ you",
+            "Go",
+            "▍ claude",
+            "Hello",
+            "◆ board v2 · Load test",
+            "◆ pull request created · o/r#12 · Faster start · https://github.com/o/r/pull/12",
+            "◆ ticket attached · PROJ-7 · Slow start · https://acme.atlassian.net/browse/PROJ-7",
+            "◆ codex agent · Review",
+        ]
+    );
+    // One line each in a narrow pane too.
+    let narrow = shown(chat(&items, 80));
+    assert_eq!(narrow.len(), live.len(), "{narrow:#?}");
+    assert_eq!(narrow[5], "◆ pull request created · o/r#12 · Faster st…");
+
+    // Closed, it looks the same.
+    items.push(serde_json::json!({ "kind": "reasoning", "item_id": "r1", "text": "hm" }));
+    assert_eq!(shown(chat(&items, 140)), live);
+
+    // Runs of calls stay folded around one.
+    let items = [go, call("t1"), call("t2"), case("board"), call("t3")];
+    assert_eq!(
+        shown(chat(&items, 140)),
+        [
+            "▍ you",
+            "Go",
+            "⚙ 2 tool calls · Read ×2",
+            "◆ board v2 · Load test",
+            "⚙ Read"
+        ]
+    );
+}
+
 /// Coming back to a chat whose fold has not changed reuses the lines wrapped
 /// for it the last time it was shown.
 #[test]
