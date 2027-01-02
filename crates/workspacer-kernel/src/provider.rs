@@ -63,14 +63,7 @@ impl Provider {
     /// The hub can resume a stopped session of this provider: the built-ins
     /// it launches, and ACP agents (it relaunches the recorded agent).
     pub fn resumable(&self) -> bool {
-        matches!(
-            self,
-            Provider::Claude
-                | Provider::Codex
-                | Provider::Copilot
-                | Provider::Antigravity
-                | Provider::Acp
-        )
+        !matches!(self, Provider::Unknown(_))
     }
 
     /// What the empty chat of a stopped session says. Claude and Codex keep

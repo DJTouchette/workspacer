@@ -859,11 +859,12 @@ done
         // Publish the first complete invocation without letting that fallback
         // replace the native argv this fixture is supposed to observe. A
         // `--version` probe (the Claude stream driver asks before it launches)
-        // is not a launch and records nothing.
+        // is not a launch and records nothing; nor is the question what
+        // OpenCode's config is.
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\nrecord='{0}'.$$.part\nprintf '%s\\n' \"$@\" > \"$record\"\nln \"$record\" '{0}' 2>/dev/null\nrm -f \"$record\"\nexit 1\n",
+                "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\n[ \"$1\" = debug ] && echo {{}} && exit\nrecord='{0}'.$$.part\nprintf '%s\\n' \"$@\" > \"$record\"\nln \"$record\" '{0}' 2>/dev/null\nrm -f \"$record\"\nexit 1\n",
                 out.display()
             ),
         )

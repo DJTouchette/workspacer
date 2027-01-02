@@ -378,20 +378,9 @@ fn normalize_manager(config: &mut Value, source: &Value, strict: bool) -> Result
     Ok(())
 }
 
-/// Harnesses that can be the Lookout: every spawnable built-in Provider. Not
-/// Pi, which has no MCP bridge for the Lookout's tools, nor OpenCode, whose
-/// adapter does not work with current versions.
-pub const LOOKOUT_PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "copilot"];
-/// Harnesses that can write the Lookout's turn summaries (the one-shot
-/// title adapters, Pi included).
-pub const LOOKOUT_SUMMARY_PROVIDERS: &[&str] = &[
-    "claude",
-    "codex",
-    "antigravity",
-    "copilot",
-    "opencode",
-    "pi",
-];
+/// Harnesses that can be the Lookout, and that can write its turn summaries:
+/// every built-in Provider.
+pub const LOOKOUT_PROVIDERS: &[&str] = crate::model_selection::PROVIDERS;
 
 /// The assistant's display name when none is configured
 /// (`agents.lookout.name`). "Lookout" stays the role's internal name; this
@@ -654,7 +643,7 @@ fn normalize_lookout(
     for (key, allowed) in [
         ("provider", Some(LOOKOUT_PROVIDERS)),
         ("model", None),
-        ("summaryProvider", Some(LOOKOUT_SUMMARY_PROVIDERS)),
+        ("summaryProvider", Some(LOOKOUT_PROVIDERS)),
         ("summaryModel", None),
     ] {
         if source.get(key) == Some(&Value::Null) {

@@ -5,7 +5,8 @@ pub use claudemon::session::windows::*;
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
-const PROVIDERS: &[&str] = &[
+/// Every built-in provider.
+pub(crate) const PROVIDERS: &[&str] = &[
     "claude",
     "codex",
     "antigravity",

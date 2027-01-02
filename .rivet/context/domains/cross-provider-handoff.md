@@ -32,8 +32,7 @@ Fleet Manager journal/task/worker ownership. See
 for that separate transaction.
 
 Provider-neutral history does not imply every legacy adapter is a valid launch
-target. Workspacer admits Claude, Codex, OpenCode and Copilot; normal launchers
-reject Pi even though raw daemon code retains it. A persisted path must be
+target. Workspacer admits every built-in provider and a configured ACP agent. A persisted path must be
 readable on the successor's host; returning a path is not a cross-host file copy.
 
 ## Mechanical brief

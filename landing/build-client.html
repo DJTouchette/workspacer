@@ -154,7 +154,7 @@ curl -s http://127.0.0.1:7891/sessions | jq</code></pre>
   "raw": { … } }</code></pre>
 <p>Settle the first with <a href="#rest"><code>/approve</code></a> and the second with <a href="#rest"><code>/answer</code></a>. <code>raw</code> holds the request's details, and two of its fields matter to every client: <code>raw.pending_id</code> names the card on screen, and <code>raw.always_options</code>, when present, lists the "always allow" grants this request offers.</p>
 <h3>Provider and transport</h3>
-<p><code>provider</code> is the agent behind the session: <code>claude</code>, <code>codex</code>, <code>antigravity</code>, <code>copilot</code>, or <code>acp</code> for any agent that speaks the Agent Client Protocol. The engine also knows <code>opencode</code> and <code>pi</code>, but the hub refuses to launch either: the OpenCode adapter does not work with current OpenCode versions, and Pi cannot receive the Workspacer tools.</p>
+<p><code>provider</code> is the agent behind the session: <code>claude</code>, <code>codex</code>, <code>antigravity</code>, <code>copilot</code>, <code>opencode</code>, <code>pi</code>, or <code>acp</code> for any agent that speaks the Agent Client Protocol.</p>
 <p><code>transport</code> is how it runs. <code>pty</code> means a real terminal you can stream bytes from. <code>stream</code> means no terminal, so do not offer one. Base that choice on <code>transport</code> and leave <code>provider</code> out of it: Claude and Codex run both ways.</p>
     </section>
 

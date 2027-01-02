@@ -156,8 +156,8 @@ does not prove it negotiated the same version or connected to the same facade.
 When a healthy facade is available for injection, supported Workspacer-spawned
 agents receive its ambient operator tool surface and every enabled plugin tool. `toolScope`, `pluginTools`, profile-grant
 and yolo-grant fields remain accepted only for mixed-version compatibility and
-do not narrow or widen that surface. Pi is not admitted because its CLI has no
-MCP bridge.
+do not narrow or widen that surface. Pi has no MCP flag:
+it gets the facade through a generated extension (`claudemon-providers.md`).
 
 Each session still receives a unique bearer (`session:<id>`) in `tokens.json`:
 an Authorization header for Claude or `?t=` for URL-only clients. The bearer is
@@ -243,6 +243,6 @@ The app's `@` menu offers sessions by these rules (`apps/native/src/workspace/se
 - A session's own credential may call `get_conversation` with `hub: <peer>`, one hop.
   What a linked hub is itself linked to is not known here.
 - A stopped session reads back whatever its provider, from its saved chat.
-- Pi gets no facade and the hub starts no OpenCode. A session whose tools must ask
-  (`settings.toolsAsk`) gets one only on Claude and Codex. An ACP agent gets the tools only when
+- A session whose tools must ask (`settings.toolsAsk`) gets a facade only on
+  Claude and Codex. An ACP agent gets the tools only when
   it says it takes HTTP MCP servers; the engine logs that and no row reports it.

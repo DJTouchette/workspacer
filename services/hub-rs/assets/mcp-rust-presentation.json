@@ -28,13 +28,19 @@
       "tool": "spawn_agent",
       "pointer": "/description",
       "before": "(Claude, Codex, Copilot, or OpenCode)",
-      "after": "(Claude, Codex, Antigravity, Copilot, OpenCode, or an ACP agent configured under acp.agents)"
+      "after": "(Claude, Codex, Antigravity, Copilot, OpenCode, Pi, or an ACP agent configured under acp.agents)"
+    },
+    {
+      "tool": "spawn_agent",
+      "pointer": "/description",
+      "before": "automatically. Pi is unavailable because it has no MCP bridge.",
+      "after": "automatically."
     },
     {
       "tool": "spawn_agent",
       "pointer": "/inputSchema/properties/provider/description",
-      "before": "claude (default), codex, copilot, or opencode.",
-      "after": "claude (default), codex, antigravity, copilot, opencode, or acp (an agent configured under acp.agents, named by acpAgent)."
+      "before": "claude (default), codex, copilot, or opencode. Pi is rejected because its CLI has no MCP bridge for the required Workspacer tools",
+      "after": "claude (default), codex, antigravity, copilot, opencode, pi, or acp (an agent configured under acp.agents, named by acpAgent)"
     },
     {
       "tool": "spawn_agent",
@@ -100,7 +106,7 @@
     {
       "topic": "spawn",
       "before": "Every supported spawned agent receives the full Workspacer operator surface\n  and every enabled plugin tool automatically, including recursively spawned\n  children. Pi is refused because it has no MCP bridge.",
-      "after": "Every supported spawned agent (claude, codex, antigravity, copilot, opencode)\n  receives the full Workspacer operator surface and every enabled plugin tool\n  automatically, including recursively spawned children. Antigravity runs via\n  the agy CLI over stream ACP (supports model, effort, and skipPermissions;\n  omit transport and contextWindow). Pi is refused because it has no MCP bridge."
+      "after": "Every supported spawned agent (claude, codex, antigravity, copilot, opencode,\n  pi) receives the full Workspacer operator surface and every enabled plugin tool\n  automatically, including recursively spawned children. Antigravity runs via\n  the agy CLI over stream ACP (supports model, effort, and skipPermissions;\n  omit transport and contextWindow)."
     },
     {
       "topic": "spawn",

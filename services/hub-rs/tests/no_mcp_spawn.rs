@@ -215,7 +215,7 @@ async fn run(root: PathBuf) {
         client
             .call(
                 "launch.spawn",
-                json!({"cwd":project,"provider":"pi","message":"must refuse"})
+                json!({"cwd":project,"provider":"gemini","message":"must refuse"})
             )
             .await
             .is_err()

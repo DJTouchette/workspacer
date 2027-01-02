@@ -369,7 +369,9 @@ the owner's alone: `config::redact_host_secrets` (in the `config.get`,
 returns for the same agent id. No other config section holds env values
 (profiles name a token's variable only). The native app defaults ACP launches
 to Ask (`Settings::default_access`).
-Pi stays refused: it has no MCP bridge and its ACP wrapper lacks `mcpServers`.
+Every built-in provider starts (`spawn_plan::can_start`). OpenCode and Pi run
+everything unless told otherwise, so a launch that is to ask brings the asking
+with it: see `modules/claudemon-providers.md`, "What OpenCode and Pi are given".
 
 ## Claude launch profiles (native)
 

@@ -927,7 +927,8 @@ pub struct SpawnManagedPayload {
 /// Why a `require_resume` spawn cannot rejoin its conversation, checked
 /// before anything starts: it is not a plain resume, or the provider keeps
 /// no record of the conversation to rejoin, or cannot resume at all. Claude
-/// needs no check here: its CLI refuses an unknown `--resume` id itself.
+/// needs no check here: its CLI refuses an unknown `--resume` id itself. Nor
+/// does OpenCode: its driver asks the server.
 pub(crate) fn strict_resume_problem(payload: &SpawnManagedPayload) -> Option<String> {
     if !payload.require_resume {
         return None;
@@ -937,7 +938,8 @@ pub(crate) fn strict_resume_problem(payload: &SpawnManagedPayload) -> Option<Str
     };
     use crate::providers::acp::sidecar::Sidecar;
     let recorded = match &payload.provider {
-        Provider::Claude => true,
+        Provider::Claude | Provider::OpenCode => true,
+        Provider::Pi => crate::providers::pi::remembers(source, &payload.cwd),
         Provider::Codex => crate::providers::codex_rollout::thread_for(source).is_some(),
         Provider::Copilot => crate::providers::copilot::remembers(source, &payload.env),
         Provider::Antigravity => Sidecar::antigravity().lookup(source).is_some(),
@@ -2366,7 +2368,7 @@ mod tests {
             }
             serde_json::from_value(body).unwrap()
         };
-        for provider in ["codex", "copilot", "antigravity"] {
+        for provider in ["codex", "copilot", "antigravity", "pi"] {
             let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
             assert!(
                 problem.contains("cannot be resumed"),
@@ -2383,12 +2385,9 @@ mod tests {
             .contains("cannot be resumed"));
         // No agent: no record to find.
         assert!(strict_resume_problem(&payload("acp", json!({}))).is_some());
-        for provider in ["opencode", "pi"] {
-            let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
-            assert!(problem.contains("cannot resume"), "{provider}: {problem}");
-        }
-        // Claude's CLI refuses an unknown id itself.
+        // Claude's CLI refuses an unknown id itself, OpenCode's driver does.
         assert!(strict_resume_problem(&payload("claude", json!({}))).is_none());
+        assert!(strict_resume_problem(&payload("opencode", json!({}))).is_none());
         // A fork or a fresh launch is no required resume.
         assert!(strict_resume_problem(&payload("claude", json!({"fork": true}))).is_some());
         let mut fresh = payload("codex", json!({}));

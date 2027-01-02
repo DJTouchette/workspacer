@@ -32,7 +32,7 @@
 - [Building from source](build.html#building): what is in the repository, the make targets, the `workspacer` command, the terminal client, tests and packages.
 - [Architecture](build.html#architecture): the hub, the session engine, the `wks-shim` helper that keeps agents running through an app crash or update, and the clients; three ways to run them; ports, the hub bus and tokens.
 - [Agents from the command line](build.html#cli): how `workspacer run` and the background hub work inside: which hub is used, child sessions, approvals.
-- [How agents are driven](build.html#providers): Claude Code, Codex, Antigravity, other ACP agents and Copilot; stream or terminal; the tools and skills every agent is given. OpenCode and Pi are refused.
+- [How agents are driven](build.html#providers): Claude Code, Codex, Antigravity, Copilot, OpenCode, Pi and other ACP agents; stream or terminal; the tools and skills every agent is given.
 - [The MCP facade](build.html#mcp): the hub's methods as MCP tools, connecting your own client with a token, and what a request with no token gets.
 - [Linked hubs](build.html#federation): one hub showing another's sessions: `peers.json`, the events that travel, `hub:<peer>/<method>` calls.
 

@@ -167,5 +167,5 @@ reports it in US dollars.
 
 ## Pi
 
-Pi stays refused for Workspacer spawns. It has no MCP bridge, and its ACP
-wrapper does not take `mcpServers`, so it cannot receive Workspacer's tools.
+Use the built-in provider `pi`, not Pi's ACP wrapper: the wrapper does not take
+`mcpServers`, so an agent behind it does not get Workspacer's tools.

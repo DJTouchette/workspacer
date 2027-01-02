@@ -106,13 +106,13 @@ fn claude_takes_the_role_plugin_by_plugin_dir_and_codex_by_skill_roots() {
 }
 
 #[test]
-fn pointer_harnesses_get_each_file_and_pi_gets_nothing() {
+fn pointer_harnesses_get_each_file() {
     let cwd = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let skills = bundle_root(home.path())
         .join(ORDINARY_PLUGIN)
         .join("skills");
-    for provider in ["copilot", "opencode"] {
+    for provider in ["copilot", "opencode", "pi"] {
         let launch = prepare_skills(provider, cwd.path(), home.path(), false);
         assert!(launch.args.is_empty() && launch.skill_roots.is_empty());
         for name in [
@@ -128,9 +128,6 @@ fn pointer_harnesses_get_each_file_and_pi_gets_nothing() {
             );
         }
     }
-    let pi = launch("pi", "pi", cwd.path(), home.path(), false);
-    assert_eq!(pi.skills, Default::default());
-    assert!(!pi.text.contains("skills"));
 }
 
 #[test]
@@ -341,14 +338,8 @@ fn every_provider_and_role_gets_the_users_skills() {
             );
         }
     }
-    // Pi gets only the user's skills, as one skills line.
-    let pi = launch("pi", "pi", cwd.path(), home.path(), false);
-    assert!(
-        pi.text
-            .contains("\nWorkspacer provides these skills: the user's own skills: read ")
-    );
     // The skills line stays one line, and the launch block's last.
-    for provider in ["claude", "codex", "copilot"] {
+    for provider in ["claude", "codex", "copilot", "pi"] {
         let text = launch("one", provider, cwd.path(), home.path(), false).text;
         let last = text.lines().last().unwrap();
         assert!(last.starts_with("Workspacer "), "{provider}");

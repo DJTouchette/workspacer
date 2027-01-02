@@ -11,7 +11,7 @@ import { sendUnknown } from '../actions.js';
 
 const hidden = new Set();   // "sessionId@what" put away on this phone
 const busy = new Map();     // sessionId -> what is under way there
-const RESUMABLE = ['claude', 'codex', 'copilot', 'antigravity', 'acp'];
+const RESUMABLE = ['claude', 'codex', 'copilot', 'antigravity', 'opencode', 'pi', 'acp'];
 
 const card = (tone, title, body, buttons, hide = '') => `<div class="ns stuck" data-stuck>${ic('triangle-alert', `s16 t-${tone}`)}<div class="grow"><div class="nt">${esc(title)}</div>` +
   `<div class="nb">${esc(body)}</div>${buttons ? `<div class="na">${buttons}</div>` : ''}</div>` +

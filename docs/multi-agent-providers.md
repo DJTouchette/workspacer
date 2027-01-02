@@ -3,10 +3,6 @@
 Status: **in progress** — phased. This doc is the architecture of record for making
 workspacer drive coding agents other than Claude Code.
 
-> OpenCode is not launchable at the moment: its adapter does not work with
-> current OpenCode versions, so `launch.spawn` refuses it, as it does Pi. What
-> follows describes the adapters as built.
-
 ## Why this is two problems, not one
 
 Workspacer does two things with an agent, and they couple very differently:
@@ -104,7 +100,8 @@ interfaces do not currently expose a validated context-window request.
   `stopReason` ("toolUse" → more coming). GUI prompts are bracketed-pasted into
   the TUI; approvals happen in the Term. Context tokens follow Pi's own formula:
   `usage.totalTokens || input+output+cacheRead+cacheWrite`.
-- **RPC mode (manager role only):** headless `pi --mode rpc`, kept because role
+- **RPC mode (every session with Workspacer's tools or instructions, so all the
+  hub starts):** headless `pi --mode rpc`, kept because role
   instructions must be prepended programmatically and dialogs must surface as
   GUI approvals. RPC speaks strict **LF-delimited JSONL over stdio** (split on
   `\n` only — its own warning).
@@ -120,16 +117,17 @@ interfaces do not currently expose a validated context-window request.
   `confirm`/`select` dialog → client replies `extension_ui_response`
   `{confirmed}` / `{value}` / `{cancelled}`). YOLO accepts inline; otherwise the
   request is surfaced and the user's /approve decision is forwarded.
-- MCP: none — Pi has no MCP client at all (its README: "No MCP." — extensions
-  are the extension point), so nothing is registered via `.mcp.json`. Workspacer's
-  AskUserQuestion rides a generated per-session `-e` extension that POSTs to the
-  daemon's `/mcp/ask/:session_id` endpoint; the full manager facade toolset is
-  currently unavailable to Pi — a Pi manager runs on role instructions alone.
+- MCP: Pi has a client of its own since 0.99. A generated per-session `-e`
+  extension registers Workspacer's server with it (`pi.registerMcpServer`), adds
+  AskUserQuestion, which POSTs to the daemon's `/mcp/ask/:session_id` endpoint,
+  and asks before a tool runs in a session with Ask access. Nothing is written to
+  Pi's own config.
 
 Caveat: these CLIs move fast; pin/verify schemas at build time. Known Codex bug:
 `--json` can be silently dropped when MCP servers are active (openai/codex#15451),
 which is one reason to prefer `app-server` over `exec --json`. Pi's approval
-forwarding depends on a permission extension being loaded (the core doesn't gate);
+forwarding depends on a permission extension being loaded (the core doesn't gate):
+ours in a session with Ask access, or the user's own;
 the `select` reply guesses an "allow"-ish option, so live-verify against the
 extension in use.
 
@@ -270,10 +268,9 @@ CopilotAdapter   — one `copilot -p … --output-format json` process PER TURN;
 - **Phase 5 — Tier-2 Pi adapter.** Shipped as `providers/pi.rs` in two shapes:
   the default is the hybrid (native Pi TUI in a PTY pinned via `--session-id`,
   GUI from the session-JSONL tail); `pi --mode rpc` JSONL stdio is used for
-  the manager role, with Extension-UI approval forwarding. The planned `.mcp.json`
-  facade wiring was dropped — Pi has no MCP client, so a Pi manager gets role
-  instructions and the generated AskUserQuestion extension, but no workspacer
-  facade tools. Pi joins as a first-class managed provider.
+  every session the hub starts, with Extension-UI approval forwarding.
+  Workspacer's tools, questions and approvals come in a generated extension (see
+  the Pi section above).
 - **Phase 6 — Tier-2 GitHub Copilot adapter.** Shipped as `providers/copilot.rs`
   (2026-08-28): one `copilot -p --output-format json` process per turn, pinned to
   one `--session-id` for the life of the session. See the Copilot section above

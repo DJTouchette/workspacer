@@ -2829,7 +2829,7 @@
       "name": "signal"
     },
     {
-      "description": "Start a supported coding-agent session (Claude, Codex, Antigravity, Copilot, OpenCode, or an ACP agent configured under acp.agents) with full Workspacer tools and all enabled plugin tools automatically. Pi is unavailable because it has no MCP bridge. Returns sessionId and any rendered dispatch message; see help topic spawn.",
+      "description": "Start a supported coding-agent session (Claude, Codex, Antigravity, Copilot, OpenCode, Pi, or an ACP agent configured under acp.agents) with full Workspacer tools and all enabled plugin tools automatically. Returns sessionId and any rendered dispatch message; see help topic spawn.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2919,7 +2919,7 @@
             "type": "string"
           },
           "provider": {
-            "description": "supported coding-agent backend: claude (default), codex, antigravity, copilot, opencode, or acp (an agent configured under acp.agents, named by acpAgent). Pi is rejected because its CLI has no MCP bridge for the required Workspacer tools",
+            "description": "supported coding-agent backend: claude (default), codex, antigravity, copilot, opencode, pi, or acp (an agent configured under acp.agents, named by acpAgent)",
             "type": "string"
           },
           "remoteCwd": {

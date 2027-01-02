@@ -71,7 +71,7 @@ pub(super) fn present(tool: &mut Tool) {
                 "message": "its task, complete in itself: the goal, what done means, what it must know",
                 "cwd": "the project folder it works in",
                 "label": "a short name for it",
-                "provider": "claude (default), codex, antigravity, copilot, opencode or acp; list_providers says which are there",
+                "provider": "claude (default), codex, antigravity, copilot, opencode, pi or acp; list_providers says which are there",
                 "acpAgent": "with provider acp: which configured agent",
                 "model": "only when the user named one",
                 "effort": "low, medium, high, xhigh or max; only when the user named one",

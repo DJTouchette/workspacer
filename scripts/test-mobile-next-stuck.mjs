@@ -43,7 +43,7 @@ function fakeBus([source, scope, methods]) {
     row('spent', line(100, sec + 7500)),
     row('quiet', { ...work, quietSince: now - 12 * min }),
     row('deaf', { ...work, quietSince: now - 7 * min, interruptUnanswered: now - min }),
-    row('other', { ...work, provider: 'opencode', quietSince: now - 7 * min }),
+    row('other', { ...work, provider: 'gemini', quietSince: now - 7 * min }),
     row('busy', { ...work, plan: { steps: [{ content: 'Read the code', status: 'completed' }, { content: 'Fix the parser', status: 'in_progress', activeForm: 'Fixing the parser' }, { content: 'Run the tests', status: 'pending' }], updatedAt: new Date(now).toISOString() } }),
   ];
   const far = [row('far', { ...limit(now - min), ...line(100, sec + 7500), hub: 'desk' })];
