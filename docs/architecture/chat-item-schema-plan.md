@@ -153,7 +153,8 @@ needed.
   checkpoint's number. `commands.checked` is `null` where nobody knows, as in an old chat.
 - A `via: "folder"` item comes when the turn is over, and may land behind the next message. Go by
   its `timestamp`, which is of the turn it belongs to.
-- What a subagent edited is in its own chat as `tool`, and in its parent's as `folder`.
+- What a subagent edited is in its parent's chat as `folder`, where the checkpoint saw it. Its own
+  chat is imported, so it has the tool calls and no `file` items.
 - `unknown` is an honest answer: Pi and OpenCode do not say whether a write made the file.
 - A patch that failed half way counts as failed. The folder shows the files it did change.
 - Real samples of every provider's calls are in `session/conversation/testdata/file-edits.json`, but

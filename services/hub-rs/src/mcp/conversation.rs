@@ -135,7 +135,7 @@ pub(super) fn changed_files(params: &mut Value) -> Result<bool, String> {
         .get("agentId")
         .is_some_and(|id| id.as_str().is_some_and(|id| !id.is_empty()))
     {
-        return Err("changedFiles is of a whole session. For what one subagent edited, give agentId with kinds:[\"file\"]".into());
+        return Err("changedFiles is of a whole session. What one subagent edited is in the tool calls of its chat: give agentId with kinds:[\"tool_use\",\"tool_result\"]".into());
     }
     params.remove("agentId");
     Ok(true)
@@ -170,7 +170,7 @@ pub(super) fn files_error(method: &str, error: anyhow::Error) -> anyhow::Error {
     let unknown = why.contains("no provider for") || why.contains("outside this token's");
     if method.starts_with("hub:") && unknown {
         return anyhow::anyhow!(
-            "this session's machine runs an older Workspacer, which cannot list the files an agent changed: read its chat instead"
+            "this session's machine cannot list the files an agent changed: it runs an older Workspacer, or its sessions cannot be reached now. Its chat may be readable: try without changedFiles"
         );
     }
     error

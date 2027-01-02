@@ -63,7 +63,8 @@ With `changedFiles` the same tool calls `sessions.changedFiles` and gives its
 answer as it is. Of an empty chat (`seq` 0) that method does not say that there is
 none, or that it could not be read, so the facade reads the chat too and adds
 `deleted` or `never_written`, or fails as that read does. The method knows no subagents, so
-`agentId` is refused. An older linked machine has no provider for it, or answers a
+`agentId` is refused; a subagent's chat is imported and has no `file` items, only
+its tool calls. An older linked machine has no provider for it, or answers a
 view or triage link that it is outside the scope: the facade says "older" for both.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own

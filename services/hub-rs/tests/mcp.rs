@@ -777,7 +777,7 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         ),
         (
             json!({"sessionId":"remote","hub":"worker","changedFiles":true,"agentId":"a"}),
-            "give agentId with kinds",
+            "give agentId with kinds:[\"tool_use\"",
         ),
         (
             json!({"sessionId":"unread","hub":"worker","changedFiles":true}),
