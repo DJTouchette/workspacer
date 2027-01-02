@@ -160,6 +160,13 @@ fn a_clear_lasts_until_the_child_works_again() {
     assert!(!list::session_cleared(&child, Some(&mark)));
     assert!(clear_lifted(&child, false, &mark));
 
+    // Cleared when nobody counted its agent's calls. They are counted later.
+    child.tools = 0;
+    let mark = ClearMark::of_session(&child, 10);
+    child.tools = 7;
+    assert!(list::session_cleared(&child, Some(&mark)));
+    assert!(!clear_lifted(&child, false, &mark));
+
     let mut marks = BTreeMap::new();
     for n in 0..=MAX_CLEARED as i64 {
         let mark = ClearMark::of_subagent(None, None, n);
@@ -456,6 +463,18 @@ fn a_mark_says_what_a_row_is_at() {
     assert_eq!(Mark::of(&busy, false, true), Some(Mark::Working));
     busy.approval = true;
     assert_eq!(Mark::of(&busy, false, true), Some(Mark::Waiting));
+}
+
+/// A restart pauses every idle session: those rows go on stepping back, as
+/// idle ones do, and do not look at work.
+#[test]
+fn a_paused_row_is_as_quiet_as_an_idle_one() {
+    use super::state::DisplayState;
+    use super::status::{display, Tone};
+    assert_eq!(display(DisplayState::Paused).label, "Paused");
+    for state in [DisplayState::Paused, DisplayState::Input] {
+        assert_eq!(display(state).tone, Tone::Muted, "{state:?}");
+    }
 }
 
 /// The first tidy never offers what is working or needs somebody, however

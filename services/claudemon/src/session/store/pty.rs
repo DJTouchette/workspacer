@@ -30,6 +30,12 @@ pub(super) struct PtyHub {
     /// from the output ring with `vt100`, which needs the real grid to place
     /// the footer rows correctly.
     pub(super) term_sizes: Arc<DashMap<String, (u16, u16)>>,
+    /// The composers of the Claude terminals launched here. One that runs in a
+    /// wrapper's own terminal has none: what is typed there is not seen.
+    pub(super) composers: Arc<DashMap<String, super::composer::Composer>>,
+    /// Those of them where a person may have put a draft aside (Ctrl-S), which
+    /// Claude brings back after any message.
+    pub(super) drafts_aside: Arc<DashSet<String>>,
 }
 
 impl PtyHub {
@@ -49,6 +55,8 @@ impl PtyHub {
         self.wrappers.remove(session_id);
         self.buffers.remove(session_id);
         self.bytes_tx.remove(session_id);
+        self.composers.remove(session_id);
+        self.drafts_aside.remove(session_id);
     }
 }
 
@@ -322,7 +330,7 @@ impl SessionStore {
         );
     }
 
-    pub(super) fn term_size(&self, session_id: &str) -> (u16, u16) {
+    pub(crate) fn term_size(&self, session_id: &str) -> (u16, u16) {
         self.pty
             .term_sizes
             .get(session_id)
@@ -502,6 +510,12 @@ impl SessionStore {
 
     pub fn subscribe_bytes(&self, session_id: &str) -> Option<broadcast::Receiver<Vec<u8>>> {
         self.pty.bytes_tx.get(session_id).map(|e| e.subscribe())
+    }
+
+    /// How many read along what the session's terminal says.
+    pub fn byte_readers(&self, session_id: &str) -> usize {
+        let tx = self.pty.bytes_tx.get(session_id);
+        tx.map_or(0, |tx| tx.receiver_count())
     }
 
     /// Atomically take a snapshot of the ring buffer and subscribe to live

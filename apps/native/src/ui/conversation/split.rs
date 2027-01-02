@@ -14,6 +14,8 @@ use wks_native::shell::splits::{self, Beside, Fit, MIN_HEIGHT, MIN_WIDTH, Split,
 
 /// Room the strip of names takes when only one chat fits.
 const STRIP_HEIGHT: f32 = 36.;
+/// How long separating chats can be undone.
+const UNDO: std::time::Duration = std::time::Duration::from_secs(6);
 /// How far to either side of a divider it can be taken hold of.
 const DIVIDER_REACH: f32 = 4.;
 /// The line that marks the chat in use.
@@ -65,6 +67,8 @@ pub(in crate::ui) struct SplitUi {
     path: Option<std::path::PathBuf>,
     /// The split that was open last time is on screen again (or none was).
     restored: bool,
+    /// So is the chat that was open by itself, or another was opened first.
+    reopened: bool,
     pub(super) chats: Vec<SideChat>,
     /// A session just gone to, in its own window: for the rest of this
     /// update it is the one in use.
@@ -98,6 +102,8 @@ pub(in crate::ui) struct SplitUi {
     pub(super) panel: side_panel::PanelPlace,
     /// Archived out of a split, to go back when they are restored.
     taken: Vec<splits::Taken>,
+    /// Separated a moment ago, to be put back by its Undo.
+    separated: Option<(splits::Separated, gpui::Task<()>)>,
     /// Opened here though archived: they stay until they are closed.
     opened_archived: std::collections::HashSet<String>,
     /// Deleted for good, still to be taken out.
@@ -149,10 +155,17 @@ impl Workspace {
         if self.split.saved == self.split.written {
             return;
         }
-        if let Some(path) = &self.split.path
-            && let Err(error) = splits::save(path, &self.project_scope, &self.split.saved)
-        {
-            eprintln!("Could not save the chats side by side: {error}");
+        if let Some(path) = &self.split.path {
+            let (saved, hub) = (&self.split.saved, &self.project_scope);
+            let mut written = self.split.written.clone();
+            written.alone = saved.alone.clone();
+            let result = match written == *saved {
+                true => splits::save_alone(path, hub, saved.alone.clone()),
+                false => splits::save(path, hub, saved),
+            };
+            if let Err(error) = result {
+                eprintln!("Could not save the chats side by side: {error}");
+            }
         }
         self.split.written = self.split.saved.clone();
     }
@@ -545,7 +558,16 @@ impl Workspace {
         let open = self.split.saved.shown().filter(|split| split.id == id);
         let stays = open.and_then(Split::active).map(str::to_owned);
         let showing = self.split_showing();
-        self.split.saved.separate(id);
+        if let Some(separated) = self.split.saved.separate(id) {
+            let lapse = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(UNDO).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.split.separated = None;
+                    cx.notify();
+                });
+            });
+            self.split.separated = Some((separated, lapse));
+        }
         self.split.taken.retain(|taken| taken.was.id != id);
         let Some(stays) = stays else {
             self.save_splits();
@@ -556,6 +578,36 @@ impl Workspace {
         self.show_alone(&stays, cx);
         // Behind another page there is no composer to go to.
         if showing {
+            self.focus_active(window, cx);
+        }
+    }
+
+    /// The split whose chats can still be put back side by side.
+    pub(in crate::ui) fn separated(&self) -> Option<&Split> {
+        let (separated, _) = self.split.separated.as_ref()?;
+        let split = self.splits_on().then_some(&separated.split)?;
+        let here = split.chats.iter().filter(|id| !self.kept_away(id));
+        (here.count() > 1).then_some(split)
+    }
+
+    pub(in crate::ui) fn undo_separate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((separated, _)) = self.split.separated.take() else {
+            return;
+        };
+        let selected = self.view.sessions.selected.as_ref();
+        let shown = self.navigation_selected.as_ref().or(selected);
+        let shown = shown.map(|id| id.to_string());
+        let mut saved = std::mem::take(&mut self.split.saved);
+        let opened = saved.rejoin(separated, shown.as_deref(), |id| self.kept_away(id));
+        self.split.saved = saved;
+        // One of them may be in a window of its own by now.
+        let chats = self.open_split().map(|split| split.chats.clone());
+        let chats = chats.filter(|_| opened).unwrap_or_default();
+        if !chats.iter().all(|chat| self.take_from_window(chat, cx)) {
+            self.split.saved.open = None;
+        }
+        self.arrange_split(window, cx);
+        if self.split_showing() {
             self.focus_active(window, cx);
         }
     }
@@ -590,7 +642,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn close_in_split(
+    pub(in crate::ui) fn close_in_split(
         &mut self,
         session: &str,
         window: &mut Window,
@@ -613,6 +665,9 @@ impl Workspace {
         self.split.taken.retain(|taken| taken.session != session);
         for taken in &mut self.split.taken {
             taken.was.forget(session);
+        }
+        if let Some((separated, _)) = &mut self.split.separated {
+            separated.split.forget(session);
         }
         let mut chats = self.split.saved.all.iter().flat_map(|split| &split.chats);
         if !chats.any(|chat| chat == session) {
@@ -921,9 +976,8 @@ impl Workspace {
             }
             return;
         }
-        let ready = self.view.shell.connected && self.view.sessions.selected.is_some();
         if !self.split.restored {
-            if !ready {
+            if !self.sessions_listed() {
                 return;
             }
             self.split.restored = true;
@@ -956,6 +1010,48 @@ impl Workspace {
         let missing = missing || (self.split.home.is_some() && !self.split.told);
         if missing && self.view.shell.connected {
             self.arrange_split(window, cx);
+        }
+    }
+
+    /// The hub has said which sessions there are.
+    fn sessions_listed(&self) -> bool {
+        let sessions = &self.view.sessions;
+        self.view.shell.connected
+            && (sessions.selected.is_some() || !(sessions.loading || sessions.roster.is_empty()))
+    }
+
+    /// After every view of the window's own connection: open again the chat
+    /// that was open by itself last time, and from then on keep which one
+    /// that is. Nothing else opens by itself: a chat on screen counts as read.
+    /// One on a linked machine is waited for until it can be reached, or
+    /// something else is opened.
+    pub(in crate::ui) fn sync_last_chat(&mut self, cx: &mut Context<Self>) {
+        if !self.owns_window() || self.requested_session.is_some() || !self.sessions_listed() {
+            return;
+        }
+        if let Some(id) = &self.view.sessions.selected {
+            self.split.reopened = true;
+            if self.open_split().is_none() && self.split.saved.alone.as_deref() != Some(id.as_str())
+            {
+                self.split.saved.alone = Some(id.to_string());
+                self.save_splits();
+            }
+            return;
+        }
+        if self.split.reopened || self.archive_loading() {
+            return;
+        }
+        let opened = self.navigation_selected.is_some() || self.open_split().is_some();
+        let last = self.split.saved.alone.clone().filter(|_| !opened);
+        let roster = &self.view.sessions.roster;
+        let listed = |id: &String| roster.iter().any(|s| s.id == *id && !self.unreachable(s));
+        match last {
+            Some(id) if !listed(&id) => {}
+            Some(id) if !self.archived(&id) => {
+                self.split.reopened = true;
+                self.command(Command::Select(id.into()), cx);
+            }
+            _ => self.split.reopened = true,
         }
     }
 

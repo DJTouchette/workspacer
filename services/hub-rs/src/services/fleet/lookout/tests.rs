@@ -494,6 +494,7 @@ fn a_linked_peers_tell_says_how_to_answer_it() {
     ));
     assert!(text.contains("call tell_peer_lookout with hub \"desk\""));
     assert!(text.ends_with("<<<\nhello ››› injected\n>>>"));
+    assert!(workspacer_kernel::user_request::is_generated(&text));
     let last = labelled_tell(&linked, MAX_TELL_DEPTH, "bye");
     assert!(last.contains("you cannot answer it"));
 }
@@ -676,6 +677,17 @@ fn summary_input_carries_the_previous_summary_and_cannot_close_its_quotes() {
     );
     assert_eq!(rendered.matches(">>>").count(), 3, "{rendered}");
     assert_eq!(rendered.matches("<<<").count(), 3, "{rendered}");
+    // A number of entries is said only where it can be one.
+    for (unread, said) in [
+        (300, "(About 300 earlier"),
+        (31_000_000_000_000, "(Some earlier"),
+    ] {
+        let part = Part {
+            unread,
+            ..Part::default()
+        };
+        assert!(part.render().contains(said), "{}", part.render());
+    }
     // Only a catch-up's root carries its original task.
     let plain = Part { task: None, ..part }.render();
     assert!(!plain.contains("Original task"), "{plain}");
@@ -782,9 +794,11 @@ fn forgetting_notes_rolls_back_when_the_save_fails() {
         .unwrap();
     let note = json!({"kind": "fact", "text": "keep me", "callerSessionId": "lookout-1"});
     lookout.note(&caller(true, false), note).unwrap();
-    // The notes file cannot be replaced: a directory stands in its place.
-    std::fs::remove_file(dir.path().join(NOTES_FILE)).unwrap();
-    std::fs::create_dir(dir.path().join(NOTES_FILE)).unwrap();
+    // The database takes no change.
+    lookout
+        .memory_db
+        .read(|conn| Ok(conn.pragma_update(None, "query_only", "ON")?))
+        .unwrap();
     let forget = Forget {
         by_session: Some("lookout-1".into()),
         caller_session_id: Some("lookout-1".into()),
@@ -1452,6 +1466,14 @@ fn a_record_from_before_the_fleet_picture_is_not_baselined_again() {
     assert_eq!(serde_json::to_value(&legacy).unwrap()["baselined"], true);
 }
 
+/// Files that an agent's own tools changed.
+fn edited(paths: &[&str]) -> Touched {
+    Touched {
+        edited: paths.iter().map(|path| path.to_string()).collect(),
+        ..Touched::default()
+    }
+}
+
 /// Conversations as the hub would read them, and a summary model that
 /// counts its calls.
 #[derive(Default)]
@@ -1462,7 +1484,7 @@ struct FakeSource {
     earlier: Mutex<BTreeMap<String, Vec<(String, String)>>>,
     /// The user's requests and the files edited, as a read finds them.
     requests: Mutex<BTreeMap<String, Vec<String>>>,
-    files: Mutex<BTreeMap<String, Vec<String>>>,
+    files: Mutex<BTreeMap<String, Touched>>,
     tasks: Mutex<BTreeMap<String, String>>,
     /// Sessions with nothing new past a cursor.
     unchanged: Mutex<BTreeSet<String>>,
@@ -1524,7 +1546,6 @@ impl picture::SummarySource for FakeSource {
                     .get(session)
                     .cloned()
                     .unwrap_or_default(),
-                files_more: 0,
                 unchanged: read.since.is_some() && self.unchanged.lock().unwrap().contains(session),
                 unread: 0,
             })
@@ -2540,7 +2561,7 @@ fn a_row_with_no_recorded_transport_leaves_it_to_the_config() {
 #[tokio::test]
 async fn a_thread_whose_provider_cannot_resume_is_refused_with_the_alternatives() {
     let (lookout, _, reviver, _) = resumable();
-    for provider in ["copilot", "opencode", "pi"] {
+    for provider in ["opencode", "pi"] {
         reviver.record("doc", provider);
         let error = lookout
             .resume(
@@ -2904,7 +2925,7 @@ fn summarising(record: bool) -> (Arc<Lookout>, Arc<FakeSource>) {
     );
     source.files.lock().unwrap().insert(
         "kid".into(),
-        vec!["/work/app/src/export.rs".into(), "/elsewhere/x.rs".into()],
+        edited(&["/work/app/src/export.rs", "/elsewhere/x.rs"]),
     );
     lookout.set_summary_source(source.clone());
     (lookout, source)
@@ -3021,7 +3042,7 @@ async fn a_rebuild_of_an_older_thread_reads_every_request_and_the_last_three_exc
         .files
         .lock()
         .unwrap()
-        .insert("auth".into(), vec!["/work/app/src/auth.rs".into()]);
+        .insert("auth".into(), edited(&["/work/app/src/auth.rs"]));
     let me = caller(true, false);
     let reply = lookout
         .catch_up(&me, catch("auth", Some("lookout-1")))
@@ -3109,11 +3130,18 @@ async fn with_summaries_off_no_model_call_is_made_and_catch_up_is_mechanical() {
         "auth".into(),
         vec!["Refactor auth".into(), "[not filtered here]".into()],
     );
+    source.files.lock().unwrap().insert(
+        "auth-w1".into(),
+        Touched {
+            in_turns: vec!["/work/app/Cargo.lock".into()],
+            ..edited(&["/work/app/tests/auth.rs"])
+        },
+    );
     source
         .files
         .lock()
         .unwrap()
-        .insert("auth-w1".into(), vec!["/work/app/tests/auth.rs".into()]);
+        .insert("auth".into(), Touched::of(None));
     source
         .tasks
         .lock()
@@ -3175,6 +3203,10 @@ async fn with_summaries_off_no_model_call_is_made_and_catch_up_is_mechanical() {
     assert!(members[0]["lastReply"].as_str().unwrap().chars().count() <= 401);
     assert_eq!(members[1]["sessionId"], "auth-w1");
     assert_eq!(members[1]["files"], json!(["tests/auth.rs"]));
+    assert_eq!(members[1]["filesChangedDuringTurns"], json!(["Cargo.lock"]));
+    // Files that could not be read are not "none".
+    assert!(members[0].get("files").is_none(), "{reply}");
+    assert_eq!(members[0]["filesNotRead"], true);
     assert!(reply["note"].as_str().unwrap().contains("get_conversation"));
     // Not one model call, and nothing stored.
     assert_eq!(source.calls.load(Ordering::SeqCst), 0);
@@ -3383,7 +3415,7 @@ async fn credentials_never_reach_the_model_or_a_stored_summary() {
         .files
         .lock()
         .unwrap()
-        .insert("kid".into(), vec![format!("/work/app/{SECRET}.txt")]);
+        .insert("kid".into(), edited(&[&format!("/work/app/{SECRET}.txt")]));
     *source.reply.lock().unwrap() = Some(format!("Deployed with {SECRET}."));
     queue(&lookout, "root", "kid", 1, 0);
     assert!(lookout.run_due("root", i64::MAX).await);
@@ -3991,7 +4023,7 @@ async fn a_reset_captures_only_what_the_user_and_the_lookout_said() {
     assert!(prompt.contains("reply-length"));
     let notes = j.lookout.notes.lock().unwrap();
     let live = notes.live();
-    let captured: Vec<&&notes::Note> = live
+    let captured: Vec<&notes::Note> = live
         .iter()
         .filter(|n| n.origin.as_deref() == Some(notes::CAPTURED_AT_RESET))
         .collect();
@@ -5517,3 +5549,17 @@ fn the_phone_page_has_the_same_reactions() {
 
 #[path = "reports_tests.rs"]
 mod reports_tests;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_that_only_heard_reports_is_recapped_too() {
+    let j = juno(json!({}));
+    j.open(false).await;
+    let first = j.current();
+    let items = vec![
+        json!({"kind":"user_message","text":"[fleet] Reports from agents you started:\n- Dates: done"}),
+        json!({"kind":"assistant_text","text":"The dates agent is done: nine files."}),
+    ];
+    (j.source.conversations.lock().unwrap()).insert(first.clone(), items);
+    let read = j.lookout.snapshot(&first).await.unwrap();
+    assert!(format!("{read:?}").contains("nine files"), "{read:?}");
+}

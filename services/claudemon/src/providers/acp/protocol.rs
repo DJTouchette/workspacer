@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value};
 
 use crate::providers::{AgentUpdate, ModelInfo};
+use crate::session::conversation::changed_files::{absolute, changed_files, is_absolute, Changed};
+use crate::session::conversation::FileChange;
 use crate::session::slash_commands::{from_acp_commands, SlashCommand};
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::store::{ManagedDecision, ManagedPrompt};
@@ -152,6 +154,9 @@ pub struct TranslateState {
     pub thought_prefix: Option<&'static str>,
     /// The session's cumulative USD cost as the agent last reported it.
     pub reported_cost_usd: f64,
+    /// What the session had cost when it was resumed, until the agent reports
+    /// a total: that one counts on from here, or anew when it is lower.
+    pub earlier_cost_usd: Option<f64>,
     pub(crate) thought_seq: u64,
     pub(crate) active_thought_id: Option<String>,
     pub(crate) turn: u64,
@@ -172,6 +177,134 @@ pub(crate) struct Call {
     /// How many calls had this id.
     uses: u32,
     done: bool,
+    /// Until the call is over, or long forgotten by its agent.
+    files: Option<CallFiles>,
+}
+
+/// What a running call says about the files it is for. Of a diff only what it
+/// does is kept, not its text.
+#[derive(Debug, Clone, Default)]
+struct CallFiles {
+    /// The call as the chat has it.
+    name: String,
+    input: Value,
+    kind: String,
+    locations: Vec<String>,
+    diffs: Vec<Changed>,
+}
+
+impl CallFiles {
+    /// `said`: the call, an update of it, or the question about it. One that
+    /// leaves something out does not take it back.
+    fn note(&mut self, said: &Value) {
+        if let Some(kind) = said["kind"].as_str() {
+            self.kind = kind.to_owned();
+        }
+        let list = |key: &str| said[key].as_array().into_iter().flatten();
+        let locations: Vec<_> = list("locations")
+            .filter_map(|location| Some(location["path"].as_str()?.to_owned()))
+            .collect();
+        if !locations.is_empty() {
+            self.locations = locations;
+        }
+        let diffs: Vec<_> = list("content").filter_map(of_diff).collect();
+        if !diffs.is_empty() {
+            self.diffs = diffs;
+        }
+    }
+
+    /// The files that the call changed, now that it `ended` well with `result`.
+    /// None if its name and input tell: the chat adds those by itself.
+    fn changed(self, ended: &Value, result: &str) -> Vec<Changed> {
+        let looks = ["read", "search", "think", "fetch", "switch_mode"];
+        if looks.contains(&self.kind.as_str())
+            || !changed_files(&self.name, &self.input, (result, false), None).is_empty()
+        {
+            return Vec::new();
+        }
+        // OpenCode's own word, for a patch and for a write.
+        let metadata = &ended["rawOutput"]["metadata"];
+        let listed = metadata["files"].as_array().into_iter().flatten();
+        let mut found: Vec<_> = listed.filter_map(of_opencode).collect();
+        if found.is_empty() {
+            found = self.diffs;
+        }
+        if found.is_empty() && ["edit", "delete", "move"].contains(&self.kind.as_str()) {
+            let locations = self.locations.into_iter();
+            found = locations
+                .map(|path| Changed::new(path, FileChange::Unknown))
+                .collect();
+        }
+        // Claude's diff for a whole file shows none that was there before. Its
+        // result says it.
+        let tool = ended["_meta"]["claudeCode"]["toolName"].as_str();
+        if tool == Some("Write")
+            && (result.contains("has been updated")
+                || ended["rawOutput"].to_string().contains("has been updated"))
+        {
+            for file in &mut found {
+                file.change = FileChange::Modified;
+            }
+        }
+        let mut files: Vec<Changed> = Vec::new();
+        // The protocol wants whole paths. Gemini has bare names in a replay,
+        // without their folder.
+        for mut file in found.into_iter().filter(|file| is_absolute(&file.path)) {
+            file.path = absolute(&file.path, None);
+            if self.kind == "delete" {
+                file.change = FileChange::Deleted;
+            } else if file.change == FileChange::Unknown {
+                file.change = match metadata["exists"].as_bool() {
+                    Some(true) => FileChange::Modified,
+                    Some(false) => FileChange::Added,
+                    None => FileChange::Unknown,
+                };
+            }
+            // A file can have a diff for each place in it.
+            match files.iter_mut().find(|other| other.path == file.path) {
+                Some(other) if other.change == FileChange::Unknown => *other = file,
+                Some(_) => {}
+                None => files.push(file),
+            }
+        }
+        files
+    }
+}
+
+fn of_diff(content: &Value) -> Option<Changed> {
+    if content["type"] != "diff" {
+        return None;
+    }
+    let change = match (content["_meta"]["kind"].as_str(), &content["oldText"]) {
+        (Some("add"), _) => FileChange::Added,
+        (Some("modify"), _) => FileChange::Modified,
+        (Some("delete"), _) => FileChange::Deleted,
+        // From where, it does not say.
+        (Some("move"), _) => FileChange::Unknown,
+        (_, Value::Null) => FileChange::Added,
+        // A new file to some, an empty one to others.
+        (_, Value::String(old)) if old.is_empty() => FileChange::Unknown,
+        _ => FileChange::Modified,
+    };
+    Some(Changed::new(content["path"].as_str()?, change))
+}
+
+fn of_opencode(file: &Value) -> Option<Changed> {
+    let path = file["filePath"].as_str()?;
+    let change = match (file["type"].as_str(), file["movePath"].as_str()) {
+        (Some("move"), Some(to)) => {
+            return Some(Changed {
+                path: to.to_owned(),
+                old_path: Some(path.to_owned()),
+                change: FileChange::Renamed,
+            })
+        }
+        (Some("add"), _) => FileChange::Added,
+        (Some("update"), _) => FileChange::Modified,
+        (Some("delete"), _) => FileChange::Deleted,
+        _ => FileChange::Unknown,
+    };
+    Some(Changed::new(path, change))
 }
 
 /// What the chat calls the `uses`th call under `id`.
@@ -213,6 +346,13 @@ impl TranslateState {
     pub fn begin_turn(&mut self) {
         self.close_thought_block();
         self.turn += 1;
+        // A call may run on into the next turn. One that ran longer was
+        // stopped, and nobody said so.
+        for call in self.calls.values_mut() {
+            if call.turn + 1 < self.turn {
+                call.files = None;
+            }
+        }
     }
 
     /// Show the call the chat knows as `id` with `input`, if the chat lacks
@@ -233,8 +373,23 @@ impl TranslateState {
 
     /// The agent asks about `tool_call`: the call it means is shown first.
     pub fn show_asking(&mut self, tool_call: &Value) -> Option<AgentUpdate> {
-        let id = self.call_asking(tool_call.get("toolCallId")?.as_str()?);
-        self.show_call(&id, extract_tool_input(tool_call), true)
+        let of_agent = tool_call.get("toolCallId")?.as_str()?;
+        let id = self.call_asking(of_agent);
+        let shown = self.show_call(&id, extract_tool_input(tool_call), true);
+        self.note_files(of_agent, tool_call, shown.as_ref());
+        shown
+    }
+
+    /// Keep what `said` tells of the files of the running call `id`, and the
+    /// input it was `shown` with.
+    fn note_files(&mut self, id: &str, said: &Value, shown: Option<&AgentUpdate>) {
+        let call = self.calls.get_mut(id);
+        if let Some(files) = call.and_then(|call| call.files.as_mut()) {
+            files.note(said);
+            if let Some(AgentUpdate::ToolUse { input, .. }) = shown {
+                files.input = input.clone();
+            }
+        }
     }
 
     /// Show the calls that still wait for their input as they are: something
@@ -383,11 +538,7 @@ pub fn translate_update(
                 }
                 let item_id = state.next_thought_id();
                 out.extend(state.show_held());
-                out.push(AgentUpdate::Reasoning {
-                    item_id,
-                    text,
-                    complete: false,
-                });
+                out.push(AgentUpdate::Reasoning { item_id, text });
             }
         }
         "user_message_chunk" => {
@@ -416,6 +567,7 @@ pub fn translate_update(
                 if !replaying {
                     out.push(AgentUpdate::Busy);
                 }
+                let of_agent = id.clone();
                 let status = update.get("status").and_then(Value::as_str).unwrap_or("");
                 let turn = state.turn;
                 let call = state.calls.entry(id.clone()).or_default();
@@ -427,6 +579,7 @@ pub fn translate_update(
                         turn,
                         uses: call.uses + 1,
                         done: false,
+                        files: None,
                     };
                 }
                 let id = chat_call_id(&id, call.uses);
@@ -443,16 +596,34 @@ pub fn translate_update(
                     if name.eq_ignore_ascii_case("invoke_subagent") {
                         state.subagent_tool_ids.push(id.clone());
                     }
+                    call.files = Some(CallFiles {
+                        name: name.clone(),
+                        ..CallFiles::default()
+                    });
                     state.held.push((id.clone(), name));
                 }
                 let runs = !matches!(status, "" | "pending");
-                out.extend(state.show_call(&id, extract_tool_input(update), runs));
+                let shown = state.show_call(&id, extract_tool_input(update), runs);
+                state.note_files(&of_agent, update, shown.as_ref());
+                out.extend(shown);
                 if ends {
+                    let content = extract_tool_output(update);
+                    let is_error = status == "failed";
+                    let call = state.calls.get_mut(&of_agent);
+                    let files = call.and_then(|call| call.files.take());
+                    let files = files.filter(|_| !is_error);
+                    let files = files.map_or(Vec::new(), |files| files.changed(update, &content));
                     out.push(AgentUpdate::ToolResult {
-                        tool_use_id: id,
-                        content: extract_tool_output(update),
-                        is_error: status == "failed",
+                        tool_use_id: id.clone(),
+                        content,
+                        is_error,
                     });
+                    if !files.is_empty() {
+                        out.push(AgentUpdate::Files {
+                            tool_use_id: id,
+                            files,
+                        });
+                    }
                 }
             }
         }
@@ -510,6 +681,10 @@ pub fn translate_update(
                 .and_then(Value::as_f64)
                 .filter(|amount| amount.is_finite() && *amount >= 0.0)
                 .map(|total| {
+                    let earlier = state.earlier_cost_usd.take();
+                    if let Some(earlier) = earlier.filter(|earlier| *earlier <= total) {
+                        state.reported_cost_usd = earlier;
+                    }
                     let delta = (total - state.reported_cost_usd).max(0.0);
                     state.reported_cost_usd = state.reported_cost_usd.max(total);
                     delta
@@ -1673,5 +1848,296 @@ mod tests {
         let eur =
             json!({"sessionUpdate": "usage_update", "cost": {"amount": 3.0, "currency": "EUR"}});
         assert!(translate_update(&eur, &mut st, false).0.is_empty());
+    }
+
+    #[test]
+    fn a_resumed_sessions_cost_counts_on_whether_or_not_the_agent_does() {
+        let reports = |totals: &[f64]| -> f64 {
+            let mut st = TranslateState {
+                earlier_cost_usd: Some(3.5),
+                ..Default::default()
+            };
+            let mut new = 0.0;
+            for amount in totals {
+                let update = json!({"sessionUpdate": "usage_update", "cost": {"amount": amount, "currency": "USD"}});
+                let update = translate_update(&update, &mut st, false).0;
+                let [AgentUpdate::Usage { cost_usd, .. }] = update.as_slice() else {
+                    panic!("{update:?}");
+                };
+                new += cost_usd.unwrap();
+            }
+            new
+        };
+        assert_eq!(reports(&[4.0, 4.5]), 1.0);
+        assert_eq!(reports(&[0.5, 4.0]), 4.0);
+    }
+
+    /// The files that the updates and questions `said` tell of.
+    fn files_of(st: &mut TranslateState, said: &[Value], replaying: bool) -> Vec<Changed> {
+        let mut files = Vec::new();
+        for update in said {
+            if update.get("sessionUpdate").is_none() {
+                st.show_asking(update);
+                continue;
+            }
+            let (updates, _) = translate_update(update, st, replaying);
+            for (nth, update) in updates.iter().enumerate() {
+                if let AgentUpdate::Files {
+                    tool_use_id,
+                    files: new,
+                } = update
+                {
+                    assert!(
+                        matches!(&updates[nth - 1], AgentUpdate::ToolResult { tool_use_id: id, is_error: false, .. } if id == tool_use_id)
+                    );
+                    files.extend(new.iter().cloned());
+                }
+            }
+        }
+        files
+    }
+
+    fn file(path: &str, change: FileChange) -> Vec<Changed> {
+        vec![Changed::new(path, change)]
+    }
+
+    fn diff(path: &str, old: Value, kind: Option<&str>) -> Value {
+        let mut diff = json!({ "type": "diff", "path": path, "oldText": old, "newText": "new\n" });
+        if let Some(kind) = kind {
+            diff["_meta"] = json!({ "kind": kind });
+        }
+        diff
+    }
+
+    /// Gemini 0.74.1 `--acp`: the call, the question, the end.
+    fn gemini(title: &str, path: &str, diff: Value, ends: Value) -> [Value; 3] {
+        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "g", "status": "pending", "title": title, "content": [diff], "locations": [{ "path": path }], "kind": "edit" });
+        let mut asks = call.clone();
+        asks.as_object_mut().unwrap().remove("sessionUpdate");
+        let mut ended = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "g", "title": title, "locations": [{ "path": path }], "kind": "edit" });
+        ended
+            .as_object_mut()
+            .unwrap()
+            .extend(ends.as_object().unwrap().clone());
+        [call, asks, ended]
+    }
+
+    #[test]
+    fn the_diffs_of_a_call_say_what_it_changed() {
+        use FileChange as F;
+        let text =
+            |text: &str| json!({ "type": "content", "content": { "type": "text", "text": text } });
+        let mut st = TranslateState::default();
+        let mut of = |said: &[Value]| {
+            st.begin_turn();
+            files_of(&mut st, said, false)
+        };
+        // Claude's adapter 0.16.2, which never has the old text of a whole file.
+        for (said, change) in [
+            ("File created successfully at: /w/a.txt", F::Added),
+            (
+                "The file /w/a.txt has been updated successfully.",
+                F::Modified,
+            ),
+        ] {
+            let meta = json!({ "claudeCode": { "toolName": "Write" } });
+            let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "status": "pending", "title": "Write /w/a.txt", "kind": "edit", "content": [diff("/w/a.txt", Value::Null, None)], "locations": [{ "path": "/w/a.txt" }], "_meta": meta });
+            let ended = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed", "rawOutput": said, "_meta": meta });
+            assert_eq!(of(&[call, ended]), file("/w/a.txt", change), "{said}");
+        }
+        for (path, old, kind, change) in [
+            ("/w/new.txt", json!(""), "add", F::Added),
+            ("/w/over.txt", json!("one\n"), "modify", F::Modified),
+        ] {
+            let diff = diff(path, old, Some(kind));
+            let ends = json!({ "status": "completed", "content": [diff] });
+            let said = gemini("Writing to it", path, diff, ends);
+            assert_eq!(of(&said), file(path, change));
+        }
+        let edit = diff("/w/edit.txt", json!("one\n"), Some("modify"));
+        let ends = json!({ "status": "completed", "content": [edit] });
+        let said = gemini("edit.txt: two => TWO", "/w/edit.txt", edit.clone(), ends);
+        assert_eq!(of(&said), file("/w/edit.txt", F::Modified));
+
+        // Only the call and the question have the diff.
+        let born = diff("/w/byedit.txt", Value::Null, Some("add"));
+        let ends = json!({ "status": "completed", "content": [text("Created byedit.txt")] });
+        let said = gemini("Create byedit.txt", "/w/byedit.txt", born, ends);
+        assert_eq!(of(&said), file("/w/byedit.txt", F::Added));
+
+        // The user refused.
+        let ends = json!({ "status": "failed", "content": [text("Tool \"replace\" was canceled by the user.")] });
+        let said = gemini("deny.txt: two => x", "/w/edit.txt", edit, ends);
+        assert_eq!(of(&said), []);
+        // It did not work.
+        let said = [
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "g", "status": "in_progress", "title": "fail.txt: nope => x", "content": [], "locations": [{ "path": "/w/fail.txt" }], "kind": "edit" }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "g", "status": "failed", "content": [text("Could not find an exact match")], "kind": "edit" }),
+        ];
+        assert_eq!(of(&said), []);
+    }
+
+    #[test]
+    fn a_replay_with_bare_names_says_no_files() {
+        let mut st = TranslateState::default();
+        let mut said = json!({ "sessionUpdate": "tool_call", "toolCallId": "g", "status": "completed", "title": "WriteFile", "content": [diff("x.txt", json!(""), None)], "kind": "edit" });
+        assert_eq!(files_of(&mut st, &[said.clone()], true), []);
+        said["toolCallId"] = "h".into();
+        said["content"][0]["path"] = "/w/d/x.txt".into();
+        assert_eq!(
+            files_of(&mut st, &[said], true),
+            file("/w/d/x.txt", FileChange::Unknown)
+        );
+    }
+
+    /// OpenCode 1.19.6 `acp`: the call, its input, the end.
+    fn opencode(name: &str, path: Option<&str>, input: Value, ends: Value) -> [Value; 3] {
+        let locations = path.map(|path| json!({ "path": path }));
+        let locations: Vec<_> = locations.into_iter().collect();
+        [
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "o", "title": name, "kind": "edit", "status": "pending", "locations": [], "rawInput": {} }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "o", "status": "in_progress", "kind": "edit", "title": name, "locations": locations, "rawInput": input }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "o", "status": "completed", "title": "new.txt", "content": [], "rawOutput": ends }),
+        ]
+    }
+
+    /// As `session/load` tells it: the title is no longer the tool's name.
+    fn replayed([mut call, input, ended]: [Value; 3]) -> [Value; 2] {
+        call["title"] = ended["title"].clone();
+        call["locations"] = input["locations"].clone();
+        call["rawInput"] = input["rawInput"].clone();
+        [call, ended]
+    }
+
+    #[test]
+    fn what_name_and_input_tell_is_not_told_twice() {
+        use FileChange as F;
+        let path = "/w/new.txt";
+        let wrote = |exists: bool| json!({ "output": "Wrote file successfully.", "metadata": { "filepath": path, "exists": exists } });
+        let input = json!({ "filePath": path, "content": "hello\n" });
+        let patch = "*** Begin Patch\n*** Update File: a\n*** Move to: b\n*** Delete File: c\n*** End Patch\n";
+        let patched = json!({ "output": "Success. Updated the following files:\nM b\nD c", "metadata": { "files": [
+            { "filePath": "/w/a", "relativePath": "b", "type": "move", "movePath": "/w/b" },
+            { "filePath": "/w/c", "relativePath": "c", "type": "delete" },
+        ] } });
+        let moved = Changed {
+            old_path: Some("/w/a".into()),
+            ..Changed::new("/w/b", F::Renamed)
+        };
+        let mut edit = opencode(
+            "edit",
+            Some(path),
+            json!({ "filePath": path, "oldString": "two", "newString": "TWO" }),
+            json!({ "output": "Edit applied successfully.", "metadata": {} }),
+        );
+        edit[2]["content"] = json!([diff(path, json!("two"), None)]);
+        let cases = [
+            (
+                opencode("write", Some(path), input.clone(), wrote(false)),
+                file(path, F::Added),
+            ),
+            (
+                opencode("write", Some(path), input, wrote(true)),
+                file(path, F::Modified),
+            ),
+            (edit, file(path, F::Modified)),
+            (
+                opencode("apply_patch", None, json!({ "patchText": patch }), patched),
+                vec![moved, Changed::new("/w/c", F::Deleted)],
+            ),
+        ];
+        let mut st = TranslateState::default();
+        for (said, expected) in cases {
+            st.begin_turn();
+            assert_eq!(files_of(&mut st, &said, false), []);
+            st.begin_turn();
+            assert_eq!(files_of(&mut st, &replayed(said), true), expected);
+        }
+    }
+
+    #[test]
+    fn the_kind_of_a_call_says_what_its_locations_are() {
+        use FileChange as F;
+        let mut st = TranslateState::default();
+        for (kind, change) in [
+            ("delete", Some(F::Deleted)),
+            ("edit", Some(F::Unknown)),
+            ("move", Some(F::Unknown)),
+            ("read", None),
+            ("execute", None),
+        ] {
+            // The id is used again each turn.
+            st.begin_turn();
+            let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "status": "pending", "title": "Do it", "kind": kind, "locations": [{ "path": "/w/a" }, { "path": "/w/b" }, { "path": "/w/a" }] });
+            let ended = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed" });
+            let expected = change.map(|change| ["/w/a", "/w/b"].map(|at| Changed::new(at, change)));
+            let expected: Vec<_> = expected.into_iter().flatten().collect();
+            assert_eq!(files_of(&mut st, &[call, ended.clone()], false), expected);
+            assert!(st.calls["c"].files.is_none());
+            assert_eq!(files_of(&mut st, &[ended], false), []);
+        }
+        // What an earlier call under the id said is not of a later one.
+        st.begin_turn();
+        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "status": "completed", "title": "Do it", "kind": "edit" });
+        assert_eq!(files_of(&mut st, &[call], false), []);
+        // A call that never ended is forgotten.
+        st.begin_turn();
+        let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "d", "status": "in_progress", "title": "Do it", "kind": "edit", "locations": [{ "path": "/w/a" }] });
+        assert_eq!(files_of(&mut st, &[call], false), []);
+        st.begin_turn();
+        assert!(st.calls["d"].files.is_some());
+        st.begin_turn();
+        assert!(st.calls["d"].files.is_none());
+    }
+
+    #[test]
+    fn each_file_is_in_the_chat_once_right_behind_the_result() {
+        use crate::session::conversation::ConversationItem as I;
+        let store = crate::session::SessionStore::new();
+        let conv = crate::session::ConversationStore::default();
+        store.register_managed("s", "/w", "acp");
+        let mut st = TranslateState::default();
+        let mut mode = crate::session::SessionMode::Responding;
+        let mut acc = crate::providers::UsageAcc::default();
+        let diff = diff("/w/a", json!(""), Some("add"));
+        let ends = json!({ "status": "completed", "content": [diff, diff] });
+        let by_diff = gemini("Writing to a", "/w/a", diff, ends);
+        let wrote =
+            json!({ "output": "Wrote file successfully.", "metadata": { "exists": false } });
+        let input = json!({ "filePath": "/w/b", "content": "x" });
+        let by_input = opencode("write", Some("/w/b"), input, wrote);
+        for said in by_diff.iter().chain(&by_input) {
+            let updates = match said.get("sessionUpdate") {
+                Some(_) => translate_update(said, &mut st, false).0,
+                None => st.show_asking(said).into_iter().collect(),
+            };
+            crate::providers::apply_updates(&store, &conv, "s", updates, &mut mode, &mut acc);
+        }
+        let items = conv.snapshot("s").unwrap().1;
+        let told = items.iter().map(|item| match item {
+            I::ToolUse { id, .. } => format!("call {id}"),
+            I::ToolResult { tool_use_id, .. } => format!("result {tool_use_id}"),
+            I::File {
+                path,
+                change,
+                linked,
+                ..
+            } => {
+                assert!(linked.timestamp.is_some());
+                format!("{path} {change:?} {:?}", linked.by.tool_use_id)
+            }
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(
+            told.collect::<Vec<_>>(),
+            [
+                "call g",
+                "result g",
+                r#"/w/a Added Some("g")"#,
+                "call o",
+                "result o",
+                r#"/w/b Unknown Some("o")"#
+            ]
+        );
     }
 }

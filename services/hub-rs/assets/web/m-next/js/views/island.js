@@ -13,7 +13,7 @@ import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, provi
 import * as act from '../actions.js';
 import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } from '../ui.js';
 import { openTasks } from './tasks.js';
-import { filePatch } from '../changes.js';
+import { filePatch, changeWords, noteOf, duringNote, within } from '../changes.js';
 import { menuGroups, runItem } from './sessionmenu.js';
 import { isNew, column, WORDS, statusText, readStatus, workOf, mayWork, isAt } from '../work.js';
 import { workSheet, remoteBar } from './commit.js';
@@ -223,15 +223,15 @@ export function waiting(title, text, cls = '') {
   sheet(`${head(title)}<div class="empty"><p>${esc(text)}</p></div>`, { label: 'Changes', cls, onClose() { up = false; } });
   return () => up;
 }
-/** A sheet of changed files. rows: [{path, status?, added?, removed?}]. `top`
+/** A sheet of changed files. rows: [{path, status?, note?, added?, removed?}]. `top`
  *  goes above them; `open(row, i)` shows one, or null when this phone may
  *  not; `bind` wires `top`; `bar` ({html, bind, stop}) goes under them. */
 export function filesSheet({ title = 'Changes', source, top = '', rows, note = '', empty = 'No changes.', open, bind, bar }) {
   const lines = (r) => (r.added == null ? '' : `<span class="t-success">+${Number(r.added)}</span> <span class="t-error">−${Number(r.removed)}</span>`);
   sheet(`${head(`<h3>${esc(title)}</h3>`)}${top}
     ${source ? `<div class="muted small">${esc(source)}</div>` : ''}
-    <div class="group tasklist scrolly">${rows.map((r, i) => `<button class="tk" data-i="${i}">${ic('file-diff', 's16 t-accent')}<span class="tx"><span class="n mono">${esc(r.path)}</span>
-      <span class="m">${[esc(r.status || ''), lines(r)].filter(Boolean).join(' · ')}</span></span>${open ? ic('chevron-right', 's16 muted') : ''}</button>`).join('') || `<div class="empty"><p>${esc(empty)}</p></div>`}</div>
+    <div class="group tasklist scrolly">${rows.map((r, i) => `<button class="tk" data-i="${i}">${ic('file-diff', 's16 t-accent')}<span class="tx"><span class="n mono path">${esc(r.path)}</span>
+      <span class="m">${[esc(r.status || ''), esc(r.note || ''), lines(r)].filter(Boolean).join(' · ')}</span></span>${open ? ic('chevron-right', 's16 muted') : ''}</button>`).join('') || `<div class="empty"><p>${esc(empty)}</p></div>`}</div>
     ${note ? `<div class="muted small">${esc(note)}</div>` : ''}${bar ? bar.html : ''}`, {
     label: title,
     onClose() { if (bar) bar.stop(); },
@@ -265,17 +265,20 @@ function pulledNote(r) {
 }
 
 /** A turn's files and their diffs, as the engine recorded them
- *  (`sessions.turnDiff`): committed or not, by a tool or a command. */
-export async function openTurn(s, turn) {
+ *  (`sessions.turnDiff`): committed or not, by a tool or a command. `said`:
+ *  what the chat says of them. */
+export async function openTurn(s, turn, said) {
   const up = waiting('<h3>Changes</h3>', 'Reading what this turn changed…');
   let r;
   try { r = await call(qualify(s.sessionId, 'sessions.turnDiff'), { sessionId: s.sessionId, turn }); }
   catch (e) { if (up()) closeSheet(); notice('Could not read this turn’s changes: ' + errText(e), 'error'); return; }
   if (!up()) return;
   const files = (r && Array.isArray(r.files) && r.files.filter((f) => f && f.path)) || [];
+  const told = (said && said.files) || [], root = said && said.root;
+  const note = (f) => noteOf(told.find((m) => (root ? within(m.path, root) === f.path : m.path.endsWith('/' + f.path))) || {});
   const show = () => filesSheet({
-    source: 'What this turn changed' + pulledNote(r),
-    rows: files.map((f) => ({ path: f.path, status: f.status === 'modified' ? '' : f.status === 'typechange' ? 'type changed' : f.oldPath ? `${f.status} from ${f.oldPath}` : f.status || '',
+    source: 'What this turn changed' + pulledNote(r), note: files.some(note) ? duringNote(told) : '',
+    rows: files.map((f) => ({ path: f.path, note: note(f), status: f.status === 'modified' ? '' : f.status === 'typechange' ? 'type changed' : f.oldPath ? `${f.status} from ${f.oldPath}` : f.status || '',
       ...(f.binary ? { status: 'binary' } : { added: f.insertions || 0, removed: f.deletions || 0 }) })),
     open(row, i) {
       const text = filePatch(files, r.patch, i);
@@ -291,10 +294,19 @@ export async function openTurn(s, turn) {
 const picked = new Map(), placeOf = (s) => `${hubOf(s)}:${s.cwd}`;
 /** Changes: what is not committed (git.status) and what the branch changes
  *  against its base, committed or not (git.branchChanges), where this phone
- *  may read them; else the transcript's estimate for one turn. */
+ *  may read them; else what the transcript has of one turn: its files
+ *  ({ files, more }), or an estimate. */
 export async function openChanges(s, estimate, base, tab) {
   if (tab) picked.set(placeOf(s), tab);
-  const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
+  const strip = (p) => within(p, s.cwd) || p;
+  if (estimate && estimate.files) {
+    const { files, more } = estimate;
+    const show = () => filesSheet({ source: 'What this turn changed', note: [more && `${more} more file${more === 1 ? ' is' : 's are'} not listed.`, duringNote(files)].filter(Boolean).join(' '),
+      rows: files.map((f) => ({ path: strip(f.path), status: changeWords(f, strip), note: noteOf(f) })),
+      open: can('git.diff', s) ? (row) => openDiff(s, row.path, null, show) : null });
+    show();
+    return;
+  }
   if (estimate) {
     filesSheet({ source: 'Estimated from the tools this turn used', rows: [...estimate.entries()].map(([p, e]) => ({ path: strip(p), added: e.added, removed: e.removed })),
       open: can('git.diff', s) ? (row) => openDiff(s, row.path) : null });

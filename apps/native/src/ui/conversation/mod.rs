@@ -9,6 +9,7 @@ pub(super) mod find;
 pub(super) mod island;
 pub(super) mod lines;
 mod live_rail;
+mod made;
 pub(super) mod plan;
 pub(super) mod quotes;
 mod reactions;
@@ -17,6 +18,7 @@ pub(super) mod side_panel;
 pub(super) mod split;
 pub(super) mod tools;
 pub(super) mod transcript;
+pub(super) mod turn_files;
 pub(super) mod turn_rail;
 pub(super) mod work;
 use super::*;
@@ -158,6 +160,7 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
             && !self.composer_held()
+            && self.away_notice().is_none()
             // A launch shown ahead of its receipt has no agent to take a
             // message yet.
             && !self.view.launching_selected()
@@ -174,6 +177,7 @@ impl Workspace {
         // An agent whose browser waits for a site is still in its turn, and can
         // be stopped.
         let working = self.view.shell.connected
+            && self.away_notice().is_none()
             && selected.as_ref().is_some_and(|s| {
                 let mut life = s.life();
                 life.site = false;
@@ -1768,6 +1772,12 @@ impl Workspace {
             || (layout.working && self.quiet_label(now).is_none());
         let live = if !self.view.shell.connected {
             Some(self.connection_copy().label.to_owned())
+        } else if let Some(away) = self.away_notice() {
+            return ComposerActivity {
+                label: away,
+                live: true,
+                animate: false,
+            };
         } else if self.view.conversation.loading {
             Some("Loading conversation…".to_owned())
         } else if self.composer_held() {

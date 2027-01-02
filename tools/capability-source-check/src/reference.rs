@@ -156,18 +156,21 @@ impl Reference {
         report: &Report,
         dropped: &BTreeSet<String>,
     ) -> Vec<String> {
-        self.check_changed(root, report, dropped, &BTreeMap::new())
+        self.check_changed(root, report, dropped, &BTreeMap::new(), &BTreeMap::new())
     }
     /// [`Reference::check_except`], also following `renamed` (`renamedMethods`
     /// in the surface contract, old name to new): an original method's
     /// bindings are required under its current name, which the policy check
-    /// requires to be the only one with a handler.
+    /// requires to be the only one with a handler. A binding in `parameters`
+    /// (`droppedParameters`, by current method name) is not required: the
+    /// policy check requires that the handler no longer reads it.
     pub fn check_changed(
         &self,
         root: &Path,
         report: &Report,
         dropped: &BTreeSet<String>,
         renamed: &BTreeMap<String, String>,
+        parameters: &BTreeMap<String, BTreeMap<String, String>>,
     ) -> Vec<String> {
         let mut errors = Vec::new();
         let count: usize = self.methods.values().map(|b| b.dangerous.len()).sum();
@@ -198,13 +201,13 @@ impl Reference {
             }
             let method = renamed.get(original).unwrap_or(original);
             for field in &binding.dangerous {
-                if !report.methods.get(method).is_some_and(|b| {
-                    b.fields.iter().any(|p| {
-                        p.rsplit('.')
-                            .next()
-                            .is_some_and(|leaf| leaf.eq_ignore_ascii_case(field))
-                    })
-                }) {
+                if parameters
+                    .get(method)
+                    .is_some_and(|p| p.contains_key(field))
+                {
+                    continue;
+                }
+                if !report.methods.get(method).is_some_and(|b| b.reads(field)) {
                     errors.push(format!(
                         "missing original Go caller binding {method}.{field}"
                     ));

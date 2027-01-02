@@ -27,6 +27,7 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use super::port::Port;
 use super::updates::{conversation_item_at, now_rfc3339};
 use super::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, ModelInfo, UsageAcc};
 use crate::protocol::Signal;
@@ -37,8 +38,10 @@ use crate::session::state::{
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 use crate::wrapper::pty;
 
+mod children;
 mod outbox;
 mod taken;
+use children::Children;
 use outbox::{Message, Outbox};
 use taken::Taken;
 
@@ -167,12 +170,8 @@ pub fn translate_scoped(event: &Value, own_session: Option<&str>) -> Vec<AgentUp
 /// What a subagent session's own event contributes to the PARENT's snapshot:
 /// a line on that agent's row, and nothing else.
 ///
-/// Keyed by the child's session id, which is not the id the `task` tool call
-/// produced a row under — so this is additive detail on a second row rather
-/// than an update to the first. That is honest (both really are the same piece
-/// of delegated work, but nothing on the wire we've verified links them), and
-/// it is the reason `subagentDrillIn` is false for opencode: we can see the
-/// child working without being able to show what it did.
+/// Keyed by the child's session id, which is what the `task` call's row goes
+/// by too ([`subagent_from_task`]), and its chat ([`children`]).
 ///
 /// What it asks permission for is the user's to answer as the parent's is:
 /// the child waits for that, and the parent for the child.
@@ -208,6 +207,26 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
         })];
     }
     let props = event.get("properties");
+    let info = props.and_then(|p| p.get("info"));
+    if ty == "session.created" {
+        let text = |key: &str| info.and_then(|info| info.get(key)).and_then(Value::as_str);
+        return vec![AgentUpdate::Subagent(SubagentUpdate {
+            id: child_session.to_string(),
+            agent_type: Some(text("agent").unwrap_or("task").to_owned()),
+            status: SubagentStatus::Running,
+            // "look around (@general subagent)"
+            description: text("title").map(|title| {
+                title
+                    .rsplit_once(" (@")
+                    .map_or(title, |(title, _)| title)
+                    .to_owned()
+            }),
+            tool_use_id: None,
+            model: None,
+            last_tool_name: None,
+            last_tool_summary: None,
+        })];
+    }
     let part = props.and_then(|p| p.get("part"));
     // Only a tool part re-asserts Running, and only because a tool cannot start
     // after its session went idle. Text/usage parts are dropped: re-opening a
@@ -221,8 +240,7 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
     vec![AgentUpdate::Subagent(SubagentUpdate {
         id: child_session.to_string(),
         // The child session's message names the agent that owns it.
-        agent_type: props
-            .and_then(|p| p.get("info"))
+        agent_type: info
             .and_then(|i| i.get("agent"))
             .and_then(Value::as_str)
             .map(str::to_owned),
@@ -414,8 +432,9 @@ fn translate_part(part: &Value, props: &Value, out: &mut Vec<AgentUpdate>) {
 
 /// A `task` tool part → the subagent row it dispatched.
 ///
-/// Keyed by the tool card's id, which is what nests the row under its own tool
-/// card in the GUI. Status comes from the part's own state — opencode's tool
+/// Keyed by the session the call runs in, which the part names as soon as there
+/// is one: a call still waiting, or refused, has no subagent. The tool card's id
+/// nests the row under its own card in the GUI. Status comes from the part's own state — opencode's tool
 /// states are `pending` / `running` / `completed` / `error` (its
 /// `ToolStatePending`/`Running`/`Completed`/`Error` schema); only the first two
 /// are live, and anything else closes the row. `pending` counts as live because
@@ -426,6 +445,9 @@ fn subagent_from_task(id: &str, input: &Value, part: &Value) -> Option<SubagentU
         return None;
     }
     let state = part.get("state");
+    let child = (part.pointer("/state/metadata/sessionId"))
+        .and_then(Value::as_str)
+        .filter(|child| !child.is_empty())?;
     let status = match state
         .and_then(|s| s.get("status"))
         .and_then(Value::as_str)
@@ -435,7 +457,7 @@ fn subagent_from_task(id: &str, input: &Value, part: &Value) -> Option<SubagentU
         _ => SubagentStatus::Complete,
     };
     Some(SubagentUpdate {
-        id: id.to_string(),
+        id: child.to_string(),
         agent_type: input
             .get("subagent_type")
             .and_then(Value::as_str)
@@ -535,10 +557,6 @@ impl super::adapter::ProviderAdapter for OpenCodeAdapter {
             launch.payload.yolo,
             launch.facade,
         )
-    }
-
-    fn saves_chats(&self) -> bool {
-        true
     }
 
     fn lists_models(&self) -> bool {
@@ -693,12 +711,25 @@ fn reply_permission(client: &reqwest::Client, base: &str, asked: &ParkedPermissi
     });
 }
 
+/// Stop the running turn. Fire-and-forget like the other posts: the abort's
+/// effect arrives on the /event stream as `session.idle`, which translate()
+/// maps to Idle, so the mode stays as it is here.
+fn abort(client: &reqwest::Client, base: &str, oc_id: &str) {
+    let c = client.clone();
+    let url = format!("{base}/session/{oc_id}/abort");
+    tokio::spawn(async move {
+        if let Err(err) = c.post(url).send().await {
+            tracing::warn!(?err, "opencode abort POST failed");
+        }
+    });
+}
+
 /// A permission request parked awaiting the user's decision. The store's pending
 /// is a single slot, so only the FIFO *head* is surfaced as the displayed card;
 /// later requests (parallel tool calls) wait parked and re-surface via
 /// [`resolve_permission`] when the head is answered — keeping the displayed card
 /// and the answered request in sync (mirrors codex/claude_stream discipline).
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ParkedPermission {
     id: String,
     /// The OpenCode session that asks: ours, or a subagent's.
@@ -887,7 +918,7 @@ struct ServerNow {
     messages: Vec<Value>,
     busy: bool,
     /// Requests nobody has answered, of ours and of its subagents.
-    permissions: Vec<Value>,
+    permissions: Option<Vec<Value>>,
 }
 
 impl ServerNow {
@@ -899,15 +930,23 @@ impl ServerNow {
             get(client, format!("{base}/permission")),
         );
         let list = |value: Option<Value>| match value {
-            Some(Value::Array(list)) => list,
-            _ => Vec::new(),
+            Some(Value::Array(list)) => Some(list),
+            _ => None,
         };
         let kind = status.as_ref().map(|all| &all[oc_id]["type"]);
         Self {
-            messages: list(messages),
+            messages: list(messages).unwrap_or_default(),
             busy: kind.is_some_and(|kind| kind == "busy" || kind == "retry"),
             permissions: list(permissions),
         }
+    }
+
+    /// When its last turn ended (epoch ms), and what went wrong in it.
+    fn turn_end(&self) -> Option<(i64, Option<AgentUpdate>)> {
+        let last = &self.messages.last().filter(|_| !self.busy)?["info"];
+        let at = last["time"]["completed"].as_i64();
+        let at = at.filter(|_| last["role"] == "assistant")?;
+        Some((at, failure(&last["error"])))
     }
 }
 
@@ -1047,7 +1086,9 @@ fn lost_messages(
     known: impl Fn(&str) -> bool,
 ) -> usize {
     let items = conv.snapshot(session_id).unwrap_or_default().1;
-    let last = items.iter().rev().map_while(|item| match item {
+    // What the turn before changed can land behind them.
+    let said = items.iter().rev().filter(|item| item.linked().is_none());
+    let last = said.map_while(|item| match item {
         ConversationItem::UserMessage { message_id, .. } => message_id.as_deref(),
         _ => None,
     });
@@ -1065,7 +1106,7 @@ async fn run_session(
     yolo: bool,
     facade: &Facade,
     // A server (and attach TUI) an earlier engine left under shims.
-    reattached: Option<Reattached>,
+    mut reattached: Option<Reattached>,
 ) -> anyhow::Result<()> {
     let mut record = ServeRecord {
         cwd: cwd.to_string(),
@@ -1078,6 +1119,7 @@ async fn run_session(
         unsent: Vec::new(),
         unread: 0,
         stint: String::new(),
+        asked: Default::default(),
     };
     // Before the server is up, which takes seconds: what is sent meanwhile is
     // in the chat at once, and a stop ends the start.
@@ -1096,10 +1138,23 @@ async fn run_session(
     if running && was_working {
         note_user_send(store, session_id, &mut cur_mode);
     }
+    // Permission ids awaiting a decision, FIFO: a queue (not one slot) so
+    // concurrent permission requests don't drop each other and stall the agent.
+    let mut pending_perms = std::collections::VecDeque::new();
+    if let Some(asked) = reattached
+        .as_mut()
+        .filter(|_| !yolo)
+        .map(|r| std::mem::take(&mut r.asked))
+    {
+        for parked in asked {
+            park_permission(store, session_id, &mut cur_mode, &mut pending_perms, parked);
+        }
+    }
     let mut left = Vec::new();
     let mut left_by_the_last = false;
     let (mut replayed, mut shows_left) = (None, None);
     let mut attach = None;
+    let mut starts_on = None;
     let mut child = match reattached {
         Some(r) => {
             left = r.unsent;
@@ -1114,7 +1169,10 @@ async fn run_session(
             r.server
         }
         None => match start_serve(session_id, &mut record).await {
-            Ok(child) => child,
+            Ok((child, port)) => {
+                starts_on = Some(port);
+                child
+            }
             Err(error) => {
                 super::failed_to_start(store, conv, session_id, "OpenCode", &error, rx).await;
                 return Err(error);
@@ -1134,6 +1192,8 @@ async fn run_session(
     let life = child.life();
     let starting = life_of(earlier.as_deref().unwrap_or_default(), &life);
     let conv = &conv.from_source(session_id, &starting);
+    // Its server tells nothing twice, as what it says is known by its ids.
+    conv.caught_up();
     let had_messages = conv.had_messages();
     let mut held = Held(left.clone());
     if earlier.is_none() {
@@ -1152,41 +1212,93 @@ async fn run_session(
     // The chat has what this engine was left.
     drop(shows_left);
 
+    // Route approval decisions from the HTTP API to us.
+    let (dtx, mut drx) = mpsc::unbounded_channel::<crate::session::ManagedDecision>();
+    // Structural interrupt (POST /sessions/:id/signal SIGINT): OpenCode's
+    // server has a native turn abort (`POST /session/:id/abort`) that stops the
+    // running turn while keeping the session alive: same semantics as codex's
+    // `turn/interrupt`. Without this channel the signal falls through to a
+    // Ctrl-C byte into the attach-TUI PTY (a mirror, and absent entirely when
+    // the attach failed), so clients with no PTY (mobile remote, the inbox,
+    // wks-tui) couldn't stop a runaway turn at all.
+    let (itx, mut irx) = mpsc::unbounded_channel::<()>();
+    let answers = || {
+        store.register_managed_decision(session_id, dtx.clone());
+        store.register_managed_interrupt(session_id, itx.clone());
+    };
+    // One that runs on has a turn to stop, however late it answers.
+    if record.oc_id.is_some() {
+        answers();
+    }
+
+    // The first message shown before the chat had all that was said earlier.
+    let mut ahead = None;
+    let mut stopped = false;
     let joined = {
-        let joining = join(&client, &base, earlier.as_deref(), record.oc_id.is_some());
+        let running = record.oc_id.clone();
+        let joining = async {
+            let joined = join(&client, &base, earlier.as_deref(), running.is_some()).await?;
+            // What the chat missed, asked for now that the stream tells the
+            // rest.
+            let now = match joined.is_new {
+                true => None,
+                false => Some(ServerNow::ask(&client, &base, &joined.oc_id).await),
+            };
+            anyhow::Ok((joined, now))
+        };
         let slow = tokio::time::sleep(super::SLOW_START);
         tokio::pin!(joining, slow);
         let mut is_slow = false;
         loop {
-            record.keep(session_id, &child, &outbox);
+            record.keep(session_id, &child, &outbox, &pending_perms);
             tokio::select! {
                 joined = &mut joining => break joined.map(Some),
                 () = child.exited() => break Err(anyhow::anyhow!("it stopped")),
                 () = &mut slow, if !is_slow => {
                     is_slow = true;
-                    held.show(conv, session_id);
+                    ahead = ahead.or(held.show(conv, session_id).into_iter().next());
                     super::say(conv, session_id, super::still_starting("OpenCode"));
                 }
                 msg = rx.recv() => match msg {
                     Some(text) => {
                         held.0.push(outbox.take_in(text));
                         // On the record first: one that is shown is not lost.
-                        record.keep(session_id, &child, &outbox);
-                        if earlier.is_none() || is_slow {
-                            held.show(conv, session_id);
+                        record.keep(session_id, &child, &outbox, &pending_perms);
+                        // One that runs had time to say what the chat missed
+                        // before any client was answered.
+                        if earlier.is_none() || running.is_some() || is_slow {
+                            ahead = ahead.or(held.show(conv, session_id).into_iter().next());
                         }
                         note_user_send(store, session_id, &mut cur_mode);
                     }
                     None => break Ok(None), // managed input dropped → session terminated
                 },
+                Some(decision) = drx.recv() => {
+                    let card = decision.request_id.as_deref();
+                    if let Some(asked) = resolve_permission(store, session_id, &mut cur_mode, &mut pending_perms, card) {
+                        reply_permission(&client, &base, &asked, decision.approve);
+                    }
+                }
+                Some(()) = irx.recv() => {
+                    if let Some(oc_id) = &running {
+                        abort(&client, &base, oc_id);
+                    }
+                    ahead = ahead.or(held.show(conv, session_id).into_iter().next());
+                    stopped = true;
+                    drop_waiting(conv, session_id, &mut outbox);
+                }
             }
         }
     };
-    let Joined {
-        oc_id,
-        is_new,
-        events,
-    } = match joined {
+    drop(starts_on);
+    let (
+        Joined {
+            oc_id,
+            is_new,
+            events,
+        },
+        now,
+    ) = match joined {
         Ok(Some(joined)) => joined,
         ended => {
             held.show(conv, session_id);
@@ -1211,6 +1323,7 @@ async fn run_session(
         child.update_record(session_id, &record);
     }
     let conv = &conv.from_source(session_id, &life_of(&oc_id, &life));
+    conv.caught_up();
     if is_new {
         held.show(conv, session_id);
         if had_messages {
@@ -1218,9 +1331,7 @@ async fn run_session(
         }
     }
 
-    // Route approval decisions from the HTTP API to us.
-    let (dtx, mut drx) = mpsc::unbounded_channel::<crate::session::ManagedDecision>();
-    store.register_managed_decision(session_id, dtx);
+    answers();
     // Live model switch (POST /sessions/:id/model): OpenCode applies the model
     // per message, so we hold the current selection here and stamp it on each
     // turn — a switch just updates it (and best-effort sets it session-wide so
@@ -1228,15 +1339,6 @@ async fn run_session(
     let mut model = model;
     let (mtx, mut mrx) = mpsc::unbounded_channel::<ModelSwitch>();
     store.register_managed_model_switch(session_id, mtx);
-    // Structural interrupt (POST /sessions/:id/signal SIGINT): OpenCode's
-    // server has a native turn abort (`POST /session/:id/abort`) that stops the
-    // running turn while keeping the session alive — same semantics as codex's
-    // `turn/interrupt`. Without this channel the signal falls through to a
-    // Ctrl-C byte into the attach-TUI PTY (a mirror, and absent entirely when
-    // the attach failed), so clients with no PTY — mobile remote, the inbox,
-    // wks-tui — couldn't stop a runaway turn at all.
-    let (itx, mut irx) = mpsc::unbounded_channel::<()>();
-    store.register_managed_interrupt(session_id, itx);
     // Approval policy, live-switchable via `/permission-mode`: the adapter
     // mediates every permission event on the `/event` stream, so flipping this
     // flag changes whether the next request auto-approves without touching the
@@ -1291,21 +1393,14 @@ async fn run_session(
 
     let mut stream = events.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
-    // The id of the permission currently awaiting the user's decision (non-YOLO).
-    // Permission ids awaiting a decision, FIFO — a queue (not one slot) so
-    // concurrent permission requests don't drop each other and stall the agent.
-    let mut pending_perms: std::collections::VecDeque<ParkedPermission> =
-        std::collections::VecDeque::new();
     let mut taken = Taken::in_chat(&conv.snapshot(session_id).unwrap_or_default().1);
     // Role instructions to prepend to the first turn only (supervisors).
     let mut pending_instructions: Option<String> = facade.instructions.clone();
     // How the sending of a message ended, as far as that is known.
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(String, Result<(), String>)>();
 
-    // What the chat missed, asked for now that the stream tells the rest.
     let mut works = false;
-    if !is_new {
-        let now = ServerNow::ask(&client, &base, &oc_id).await;
+    if let Some(now) = now {
         if now.messages.iter().any(|m| m["info"]["role"] == "user") {
             pending_instructions = None;
         }
@@ -1313,17 +1408,47 @@ async fn run_session(
             let has = |id: &str| now.messages.iter().any(|m| m["info"]["id"] == id);
             let waits = |id: &str| outbox.waiting().iter().any(|m| m.id == id);
             let lost = lost_messages(conv, session_id, |id| has(id) || waits(id));
-            if lost > 0 {
-                super::say(conv, session_id, may_not_have_got(lost));
+            if let Some(notice) = super::may_not_have_got("OpenCode", lost) {
+                super::say(conv, session_id, notice);
             }
         }
         outbox.heard_all(&now.messages, running);
+        // A turn that ended while nobody listened.
+        let ended = now.turn_end().filter(|(at, _)| {
+            replayed.is_some() && outbox.waiting().is_empty() && !store.knows_end(session_id, *at)
+        });
+        let past = ended.as_ref().map(|(at, _)| {
+            let past = store.reading_back(session_id);
+            past.happened_at(*at);
+            let begun = vec![AgentUpdate::Busy];
+            apply_updates(store, conv, session_id, begun, &mut cur_mode, &mut acc);
+            past
+        });
         let missed = taken.missed(&now.messages, now.busy);
-        take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        let nothing = missed.is_empty();
+        let take_in = || take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        match ahead.as_deref().filter(|_| !nothing) {
+            Some(first) => conv.before_message(session_id, first, take_in),
+            None => take_in(),
+        }
+        if let Some((_, how)) = ended {
+            match how {
+                Some(AgentUpdate::Error(why)) => store.note_turn_fault(session_id, Some(&why)),
+                Some(_) => store.note_stop_asked(session_id),
+                None => {}
+            }
+            let over = vec![AgentUpdate::Idle];
+            apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
+        }
+        drop(past);
         for id in held.show(conv, session_id) {
             taken.sent(&id);
         }
         works = now.busy;
+        if works && stopped {
+            // One that hung can have lost the first.
+            abort(&client, &base, &oc_id);
+        }
         if now.busy {
             set_mode(
                 store,
@@ -1333,7 +1458,14 @@ async fn run_session(
                 &mut cur_mode,
             );
         }
-        for request in now.permissions {
+        if let Some(asked) = &now.permissions {
+            let open = |id: &str| asked.iter().any(|request| request["id"] == id);
+            let over = pending_perms.iter().filter(|parked| !open(&parked.id));
+            for id in over.map(|p| p.id.clone()).collect::<Vec<_>>() {
+                settle_permission(store, session_id, &mut cur_mode, &mut pending_perms, &id);
+            }
+        }
+        for request in now.permissions.unwrap_or_default() {
             let asked = serde_json::json!({ "type": "permission.asked", "properties": request });
             for request in translate(&asked) {
                 let yolo = yolo_live.load(Ordering::Relaxed);
@@ -1352,18 +1484,25 @@ async fn run_session(
             }
         }
     }
-    if running && was_working && !works && outbox.waiting().is_empty() {
+    if running && (was_working || stopped) && !works && outbox.waiting().is_empty() {
         let over = vec![AgentUpdate::Idle];
         apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
     }
     if let Some(replayed) = replayed {
         let _ = replayed.send(());
     }
+    let mut children = Children::new(session_id, &oc_id);
+    if !is_new {
+        children.catch_up(&client, &base);
+    }
 
+    ahead.take_if(|_| !taken.awaits_an_end());
+    let mut turns = super::yielding::Yielding::new();
     loop {
+        turns.let_others().await;
         let next = outbox.next();
         // Off the record first: what is on it was never sent.
-        record.keep(session_id, &child, &outbox);
+        record.keep(session_id, &child, &outbox, &pending_perms);
         if let Some(Message { id, text }) = next {
             // The role instructions go out once, and not into the chat.
             let text = match pending_instructions.take() {
@@ -1394,7 +1533,9 @@ async fn run_session(
                         if data.is_empty() { continue; }
                         let Ok(value) = serde_json::from_str::<Value>(data) else { continue };
                         let mut updates = match event_session_id(&value) {
-                            Some(theirs) if theirs != oc_id => child_activity(&value, theirs),
+                            Some(theirs) if theirs != oc_id => {
+                                children.event(conv, &value, theirs).await
+                            }
                             _ => {
                                 if value["type"] == "message.updated" {
                                     outbox.heard_of(&value["properties"]["info"]);
@@ -1402,6 +1543,8 @@ async fn run_session(
                                 taken.event(&value)
                             }
                         };
+                        // The end of what was being written back then.
+                        let late = ahead.take_if(|_| !taken.awaits_an_end());
                         if let Some(answered) = answered_permission(&value) {
                             settle_permission(store, session_id, &mut cur_mode, &mut pending_perms, answered);
                         }
@@ -1417,7 +1560,11 @@ async fn run_session(
                                 reply_permission(&client, &base, &asked, true);
                             }
                         }
-                        apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                        let show = || apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                        match late {
+                            Some(first) => conv.before_message(session_id, &first, show),
+                            None => show(),
+                        }
                     }
                 }
                 Some(Err(err)) => {
@@ -1463,16 +1610,8 @@ async fn run_session(
             },
             intr = irx.recv() => match intr {
                 Some(()) => {
-                    // Fire-and-forget like the other posts: the abort's effect
-                    // arrives on the /event stream as `session.idle`, which
-                    // translate() already maps to Idle — no mode change here.
-                    let c = client.clone();
-                    let url = format!("{base}/session/{oc_id}/abort");
-                    tokio::spawn(async move {
-                        if let Err(err) = c.post(url).send().await {
-                            tracing::warn!(?err, "opencode abort POST failed");
-                        }
-                    });
+                    abort(&client, &base, &oc_id);
+                    drop_waiting(conv, session_id, &mut outbox);
                 }
                 None => break,
             },
@@ -1502,6 +1641,10 @@ async fn run_session(
                 }
                 None => break,
             },
+            found = children.found() => {
+                let rows = children.take_in(conv, found).await;
+                apply_updates(store, conv, session_id, rows, &mut cur_mode, &mut acc);
+            }
             () = child.exited() => {
                 tracing::info!(session = %session_id, "opencode serve exited");
                 break;
@@ -1521,9 +1664,11 @@ async fn run_session(
     Ok(())
 }
 
-fn may_not_have_got(count: usize) -> String {
-    let what = super::last_messages(count);
-    format!("OpenCode may not have got {what}.")
+/// A stop is meant for what waits to be sent, too.
+fn drop_waiting(conv: &ConversationStore, session_id: &str, outbox: &mut Outbox) {
+    if let Some(notice) = super::never_got("OpenCode", outbox.drop_waiting()) {
+        super::say(conv, session_id, notice);
+    }
 }
 
 /// The server goes with messages the agent has not begun to answer.
@@ -1575,6 +1720,9 @@ struct ServeRecord {
     unread: usize,
     #[serde(default)]
     stint: String,
+    /// The permissions nobody has answered.
+    #[serde(default)]
+    asked: std::collections::VecDeque<ParkedPermission>,
 }
 
 impl ServeRecord {
@@ -1587,9 +1735,19 @@ impl ServeRecord {
         }
     }
 
-    /// Record what waits to be sent, if that has changed.
-    fn keep(&mut self, session_id: &str, server: &Serve, outbox: &Outbox) {
-        if self.unread != outbox.unread() || !outbox.waiting().iter().eq(&self.unsent) {
+    /// Record what waits to be sent or answered, if that has changed.
+    fn keep(
+        &mut self,
+        session_id: &str,
+        server: &Serve,
+        outbox: &Outbox,
+        asked: &std::collections::VecDeque<ParkedPermission>,
+    ) {
+        if self.unread != outbox.unread()
+            || !outbox.waiting().iter().eq(&self.unsent)
+            || self.asked != *asked
+        {
+            self.asked = asked.clone();
             self.unread = outbox.unread();
             self.unsent = outbox.waiting().iter().cloned().collect();
             server.update_record(session_id, self);
@@ -1687,28 +1845,18 @@ struct Reattached {
     /// See [`ServeRecord::unsent`].
     unsent: Vec<Message>,
     stint: String,
+    /// See [`ServeRecord::asked`].
+    asked: std::collections::VecDeque<ParkedPermission>,
     /// The attach TUI and the end of its earlier output, if it survived.
     attach: Option<(Arc<pty::PtyHandle>, Vec<u8>)>,
     /// Told once the chat has what was said meanwhile.
     replayed: tokio::sync::oneshot::Sender<()>,
 }
 
-/// A free loopback port. The server takes a second to bind it, and any program
-/// that connects somewhere meanwhile may be given one of the range systems
-/// hand out (from 32768 or 49152), so it is one below that.
-fn free_port() -> std::io::Result<u16> {
-    let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port));
-    let some = || 20_000 + (uuid::Uuid::new_v4().as_u128() % 12_000) as u16;
-    let mut tries = std::iter::repeat_with(some).take(20);
-    match tries.find(|port| bind(*port).is_ok()) {
-        Some(port) => Ok(port),
-        None => Ok(bind(0)?.local_addr()?.port()),
-    }
-}
-
 /// Write the MCP registrations and start `opencode serve` on a free port:
 /// under an agent shim when shims are on (its record carries the port).
-async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Result<Serve> {
+/// The port is to be kept until the server listens.
+async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Result<(Serve, Port)> {
     let (cwd, bin, facade) = (
         record.cwd.clone(),
         record.bin.clone(),
@@ -1742,7 +1890,7 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
     }
 
     // Each managed session gets its own `opencode serve`.
-    let port = free_port().context("reserving a port for opencode serve")?;
+    let port = Port::pick().context("reserving a port for opencode serve")?;
 
     let mut command = Command::new(bin);
     command
@@ -1750,19 +1898,19 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
         .arg("--hostname")
         .arg("127.0.0.1")
         .arg("--port")
-        .arg(port.to_string())
+        .arg(port.number.to_string())
         .current_dir(cwd)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .scrub_host_authority()
         .no_console_window();
-    record.port = port;
+    record.port = port.number;
     if let Some(process) =
         crate::agent_shim::spawn_shimmed(&command, &record.engine(session_id, SHIM_SERVE)).await
     {
         if let Some(server) = Serve::shim(process) {
-            return Ok(server);
+            return Ok((server, port));
         }
     }
     let (child, tie) = crate::tied_child::spawn(&mut command)
@@ -1770,7 +1918,7 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
     if let Some(pid) = child.id() {
         crate::session_load::note_agent(session_id, pid);
     }
-    Ok(Serve::Local(child, tie))
+    Ok((Serve::Local(child, tie), port))
 }
 
 /// Reattach a shimmed `opencode serve` (and the attach TUI beside it, if it
@@ -1798,10 +1946,11 @@ pub fn reattach_session(
                 Some(oc_id) => conv.from_source(&session_id, &life_of(oc_id, &found.life())),
                 None => conv,
             };
+            conv.caught_up();
             show_left(&conv, &session_id, &record.unsent);
             let notice = if record.unread > record.unsent.len() {
                 // It may have come to them without an engine.
-                Some(may_not_have_got(record.unread))
+                super::may_not_have_got("OpenCode", record.unread)
             } else {
                 super::stopped_before("OpenCode", record.unsent.len())
             };
@@ -1845,6 +1994,7 @@ pub fn reattach_session(
                 oc_id: record.oc_id.clone(),
                 unsent: record.unsent.clone(),
                 stint: record.stint.clone(),
+                asked: record.asked.clone(),
                 attach,
                 replayed,
             })
@@ -2467,12 +2617,13 @@ mod tests {
             json!({ "status": "running", "title": "explore the adapter", "input": {
                 "subagent_type": "explore",
                 "description": "Map the opencode adapter",
-            }}),
+            }, "metadata": { "parentSessionId": "ses_parent", "sessionId": "ses_child" }}),
         );
         let updates = translate(&running);
         let subs = subagent_updates(&updates);
         assert_eq!(subs.len(), 1);
-        assert_eq!(subs[0].id, "call_task_1");
+        // The id its own events go by, so it is listed once.
+        assert_eq!(subs[0].id, "ses_child");
         assert_eq!(subs[0].status, SubagentStatus::Running);
         assert_eq!(subs[0].agent_type.as_deref(), Some("explore"));
         assert_eq!(
@@ -2494,7 +2645,6 @@ mod tests {
         // that never closes holds its parent busy forever, so anything that is
         // not one of the two live states must close it.
         for (state, expected) in [
-            ("pending", SubagentStatus::Running),
             ("running", SubagentStatus::Running),
             ("completed", SubagentStatus::Complete),
             ("error", SubagentStatus::Complete),
@@ -2503,12 +2653,19 @@ mod tests {
                 "ses_parent",
                 "call_task_1",
                 "task",
-                json!({ "status": state, "input": { "subagent_type": "explore" } }),
+                json!({ "status": state, "input": { "subagent_type": "explore" },
+                    "metadata": { "sessionId": "ses_child" } }),
             );
             let subs = translate(&ev);
             let subs = subagent_updates(&subs);
             assert_eq!(subs.len(), 1, "state {state} must still move the row");
             assert_eq!(subs[0].status, expected, "state {state}");
+        }
+        // Waiting, or refused before it ran: there is no subagent.
+        for state in ["pending", "error"] {
+            let call = json!({ "status": state, "input": { "subagent_type": "explore" } });
+            let updates = translate(&tool_part("ses_parent", "call_task_1", "task", call));
+            assert!(subagent_updates(&updates).is_empty(), "state {state}");
         }
     }
 

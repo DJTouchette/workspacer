@@ -44,7 +44,7 @@ when publishing state and cleaning up failed or superseded starts.
 | --- | --- |
 | `claude_stream.rs` + `claude_stream/` | Headless stream-json with bidirectional control messages |
 | `codex.rs` + `codex/` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
-| `codex_rollout.rs` | Observational rollout tail/replay and Workspacer-ID → native-thread sidecar |
+| `codex_rollout.rs` | Finding a thread's rollout, the terminal's tailer, and the Workspacer-ID → native-thread sidecar |
 | `opencode.rs` | Local HTTP server and server-wide SSE, with attached TUI |
 | `copilot.rs` | One noninteractive JSONL process per turn, using a stable native session ID |
 | `pi.rs` | Legacy TUI and stdio-RPC paths with different controls |
@@ -94,9 +94,10 @@ provider id this build does not know (all capabilities off).
 - **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
   stream), `pty_model_command` (Claude PTY's `/model` fallback),
   `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
-- **Conversation.** `writes_claude_transcript`, `source_transcript` and
-  `replay_transcript` (history copy and replay), `subagent_conversation`
-  (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
+- **Conversation.** `chat_file`, `find_transcript`, `child_chat_files` and
+  `children_of` (what the saved chats of a session and of its subagents lack of the
+  provider's files: [saved chats](claudemon-chat-store.md)),
+  `writes_claude_transcript`, `source_transcript`.
 
 Controls that depend on a *registered channel* (permission mode, model
 confirmation, Codex extras) still check the channel, not the adapter: a
@@ -129,6 +130,28 @@ The actual registered store channels determine control availability:
   the editor is up and bracketed paste is on. Pi 1.12 sets its title (`ESC ]0;`) once it
   takes messages, so the driver holds the first ones until then. Without a title for 60 s
   it types them all the same, and the chat says so.
+- A Codex without an app-server is a plain TUI. A message typed there ends with an Enter,
+  which at a question of Codex's is an answer: whether to trust the folder, how to sign in,
+  which model to use (0.155 asks when one is gone), whether a command may run. So each
+  message waits for its prompt, however long that takes (`codex/screen.rs`, which follows
+  the screen): the cursor is in it, where a question hides the cursor. 0.155 and 0.180 show
+  a prompt before they come to ask, with only `? for shortcuts` under it. Codex is up once
+  it sets a title or says `ESC ]7501;state=idle` (0.180, also with titles off), or once more
+  than that is under the prompt. The chat says what a message waits for, and a later engine
+  gets it from the shim's record (`ServerRecord::waiting`). 0.180 goes to its list of tasks
+  when the folder is not trusted: the message is given up, and the chat says so.
+- The rollout of such a terminal is the one that a process in it has open to write to
+  (`codex_rollout/held.rs`), also when it is an older one that its user went back to. Nothing
+  in a rollout says which of two terminals in a folder it is of. 0.180 can hand the threads of
+  all TUIs to one daemon, which then has the files open: the driver turns that off
+  (`features.daemon_auto_start=false`; any `-c` does). A `/sessions/spawn` with
+  `rollout_provider: "codex"` has to do that in its own `argv`, or its chat stays empty.
+- Windows does not say who has a file open (`codex_rollout/scan.rs`). There it is the one
+  rollout of the folder whose thread began after the terminal's process did, which no session
+  has, and which no other terminal there can have written: one that was running when the
+  thread began, and whose own rollout is not known. Two that start together stay without a
+  chat rather than get each other's. An older thread is found only when the command says
+  `resume`.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
   interrupt controls. Normal Workspacer Pi launch remains refused.
 - The rollout reader registers no interactive control channels. Any terminal
@@ -491,18 +514,18 @@ under spawn-authorized roots and reads known children within that parent's
 `subagents` directory. This supplies standalone native metadata without relying
 on Electron's hook setup. Hooks enrich child rows without claiming the managed
 parent's mode, pending decisions or background-task counts. Async artifact scans
-are fenced against newer hooks and changed session generations. Parent Input is
+are fenced against newer hooks and changed session generations. A start once told
+stays: the native app takes an earlier `startedAt` for an older run. Parent Input is
 not completion evidence for a detached child.
 
 The parent-scoped `sessions.subagentConversation` route now serves Claude and
-Codex. Claude replay rejects redirected paths and files over 4 MiB, retains
-normalized tool/result blocks and preserves sequence offsets when its 2,000-event
-window clips older events. With `sinceSeq` (the engine's `?since=`) the reply is
+Codex. A Claude child's conversation is a saved chat of its own, brought up to its
+file first when it can still be read. With `sinceSeq` (the engine's `?since=`) the reply is
 only the items after it and echoes `since`; without the echo (an older hub or
 engine, or a transcript that no longer continues from there) it is whole. The
 native app polls a running child that way, and reads it whole on entering it, on
 a new connection and on Refresh. Child replays number items one by one, which is
-what makes that a plain slice: a replay that folds items must not echo `since`.
+what makes that a plain slice: a reply that folds items must not echo `since`.
 Native previews are bounded, read-only snapshots with
 explicit refresh; they do not create independent Workspacer sessions for native
 provider children.
@@ -519,8 +542,8 @@ must not be mistaken for the one-time thread-start reply.
 The adapter switches model/settings with `thread/settings/update` and interrupts
 with the structural turn control. Requested context-window configuration is
 passed at spawn; it is not a live context-capacity switch. A resumed native
-thread is found through `codex_rollout::thread_for` and can seed history by
-replaying its rollout. In daemon spawn logic a known resume thread forces stream
+thread is found through `codex_rollout::thread_for`, and its chat is brought up to
+its rollout ([saved chats](claudemon-chat-store.md)). In daemon spawn logic a known resume thread forces stream
 mode; a requested resume with no recorded thread warns and starts fresh.
 
 The desktop’s explicit Windows PTY choice uses `spawnCodexHybrid`; Windows stream
@@ -807,9 +830,12 @@ event reports only reset time. Monthly overage is a distinct bucket, not five-ho
 usage. Context-health samples have stricter runtime provenance than display
 percentages; generation/model boundaries invalidate stale samples.
 
-`AgentUpdate::Error` becomes assistant text with the shared error marker and a
-trailing newline. Consecutive assistant text can coalesce, so dropping that
-separator can glue a later reply onto a failure reason. Keep
+`AgentUpdate::Error` (the turn failed) and `SideError` (something beside it did)
+become assistant text with the shared error marker, a trailing newline and an
+`error` field: `ConversationItem::agent_error` is the only place that words one.
+Text with `error` never coalesces, but apps and engines from before the field
+still join it with what follows, so the newline stays. Chats saved earlier have
+only the marker: a reader of errors needs both. Keep
 `contracts/agent-error-marker-cases.json` and the fleet parser in agreement.
 
 ## Validation
@@ -1020,8 +1046,16 @@ Behaviour worth knowing before changing the driver:
   during an approval goes through the same `cancel_turn` and resolves the card.
 - `refusal`, `max_tokens` and `max_turn_requests` stop reasons become `CutShort`: a notice, and
   a `last_turn` that `failed` with the same words. Claude (`stop_reason` of the result) does the same
-  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode do not say it: both may go on
-  after such a stop (Pi compacts and retries, OpenCode's step can have a tool call). Copilot's JSON
+  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode may go on after such a stop
+  (Pi retries, or compacts and goes on; OpenCode's step can have a tool call), so they say it once
+  they gave up: OpenCode at `session.idle` (`Taken::cut`), Pi over RPC at `agent_settled`, a Pi
+  terminal once it says so to its terminal: Pi 1.12 writes OSC 7501 (`state=working|blocked|done|error|idle`)
+  with `PI_PROGRAM_STATUS=1`, and is `working` through a retry's wait and a compaction
+  (`pi::follow_status`). One that does not say: after 30 s without a new line (`GIVES_UP_AFTER`).
+  Its file alone cannot tell: Pi writes `context_edit` before every retry, but also after a `length`
+  stop it then rests on. Until then the row stays at work. A later good end in the turn takes it
+  back. What ended so while no engine ran is not told. OpenCode tells a failed answer and `session.idle`
+  again after the end: an answer that is over is no work (`Taken::take`). Copilot's JSON
   output (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.

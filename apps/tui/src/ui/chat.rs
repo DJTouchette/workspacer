@@ -73,11 +73,15 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
             .position(|c| c.session_id == session_id)
             .map(|at| app.transcript_parked.remove(at))
             .filter(|c| c.width == inner_w && c.commits == commits);
-        let cache = kept.unwrap_or_else(|| crate::app::TranscriptCache {
-            width: inner_w,
-            session_id,
-            commits,
-            lines: transcript_committed_lines(app, inner_w),
+        let cache = kept.unwrap_or_else(|| {
+            let (lines, texts) = transcript_committed_lines(app, inner_w);
+            crate::app::TranscriptCache {
+                width: inner_w,
+                session_id,
+                commits,
+                lines,
+                texts,
+            }
         });
         app.transcript_cache = Some(cache);
     }
@@ -97,6 +101,25 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
         }
     }
     app.chat_total = total;
+    // A match opened from the search: its message, a few lines below the top.
+    if app.landing.as_ref().is_some_and(|landing| landing.ready) {
+        let text = |line: &Line| line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let lines: Vec<String> = cache.lines.iter().chain(&tail).map(text).collect();
+        let landing = app.landing.take();
+        // The message's own lines; a machine that does not name it leaves all.
+        let place = landing.as_ref().and_then(|landing| landing.place.as_ref());
+        let own = place.and_then(|place| lines_of(app, cache, place, inner_w));
+        let own = own.map_or(0..total, |own| own.start.min(total)..own.end.min(total));
+        let near = landing.as_ref().and_then(|landing| {
+            let line = landing.line(&lines[own.clone()]);
+            line.or(landing.place.is_some().then_some(0))
+        });
+        if let Some(at) = near.map(|at| own.start + at) {
+            app.chat_follow = false;
+            app.chat_scroll = at.saturating_sub(2).min(max_scroll);
+            app.landed = landing.map(|landing| (landing, app.chat_scroll));
+        }
+    }
     let scroll = if app.chat_follow {
         max_scroll
     } else {
@@ -125,10 +148,15 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     if let Some(lines) = failed {
         visible = lines;
     } else if total == 0 {
-        visible.push(Line::from(Span::styled(
-            "no messages yet",
-            Style::default().fg(app.theme.dim),
-        )));
+        // Of a stopped session only once its chat was read.
+        let words = agent
+            .as_ref()
+            .filter(|a| a.is_stopped() && app.read_limits.contains_key(a.session_id.as_str()))
+            .and_then(|a| a.provider.empty_chat())
+            .unwrap_or("no messages yet");
+        let dim = Style::default().fg(app.theme.dim);
+        let lines = wrap(words, inner_w).into_iter();
+        visible.extend(lines.map(|line| Line::from(Span::styled(line, dim))));
     }
     app.chat_scroll = scroll;
     let working = agent.as_ref().is_some_and(|a| a.is_busy());
@@ -343,12 +371,44 @@ pub(super) struct ToolRow {
 /// are coalesced into one compact "N tool calls · …" line so a workflow's long
 /// tool runs don't flood the view (the terminal analogue of the desktop's
 /// grouped WorkCard) — except Edit/MultiEdit rows, whose diffs stay visible
-/// beneath the summary. A pending optimistic send echo renders as a trailing
+/// beneath the summary, and a board, pull request, ticket or agent has its own
+/// line between them. A pending optimistic send echo renders as a trailing
 /// user turn.
-pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+/// The lines a message takes in the transcript, as `cache` and the live tail
+/// after it show it.
+fn lines_of(
+    app: &App,
+    cache: &crate::app::TranscriptCache,
+    place: &crate::types::Place,
+    width: usize,
+) -> Option<std::ops::Range<usize>> {
+    let held = (place.turn, place.part);
+    let (text, from) = match cache.texts.iter().find(|(at, _)| *at == held) {
+        Some((_, line)) => {
+            let Part::Text(text) = app.turns().get(held.0)?.parts.get(held.1)? else {
+                return None;
+            };
+            (text.as_str(), *line)
+        }
+        None => (app.pending_text()?, cache.lines.len()),
+    };
+    let lines = |to: usize| {
+        let before = text.get(..to).unwrap_or(text);
+        crate::render::markdown_lines(before, &app.theme, width.max(10)).len()
+    };
+    // Its last line is also the first of what follows on it.
+    Some(from + lines(place.text.start).saturating_sub(1)..from + lines(place.text.end).max(1))
+}
+
+/// The committed turns as lines, and where each text starts in them.
+pub(super) fn transcript_committed_lines(
+    app: &App,
+    width: usize,
+) -> (Vec<Line<'static>>, crate::app::TextLines) {
     let t = &app.theme;
     let w = width.max(10);
     let mut out: Vec<Line> = Vec::new();
+    let mut texts = Vec::new();
     // Assistant turn headers name the actual backend (claude / codex / …).
     let agent_label = agent_label(app);
     let mut run: Vec<ToolRow> = Vec::new();
@@ -359,26 +419,34 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
         )));
         out.push(Line::from(""));
     }
-    for turn in app.turns() {
-        let tool_only = turn.role == Role::Assistant
+    for (nth, turn) in app.turns().iter().enumerate() {
+        let says_nothing = turn.role == Role::Assistant
             && !turn.parts.is_empty()
-            && turn.parts.iter().all(|p| matches!(p, Part::Tool { .. }));
-        if tool_only {
-            for p in &turn.parts {
-                if let Part::Tool {
-                    name,
-                    summary,
-                    result,
-                    edits,
-                    ..
-                } = p
-                {
-                    run.push(ToolRow {
+            && !turn.parts.iter().any(|p| matches!(p, Part::Text(_)));
+        if says_nothing {
+            for (part_nth, part) in turn.parts.iter().enumerate() {
+                match part {
+                    Part::Text(_) => {}
+                    Part::Tool {
+                        name,
+                        summary,
+                        result,
+                        edits,
+                        ..
+                    } => run.push(ToolRow {
                         name: name.clone(),
                         summary: summary.clone(),
                         result: result.clone(),
                         edits: edits.clone(),
-                    });
+                    }),
+                    // Between two runs of calls, and never folded into one.
+                    Part::Item(item) => {
+                        flush_tool_run(&mut out, &mut run, t, w);
+                        push_item_line(&mut out, t, w, item);
+                        if !matches!(turn.parts.get(part_nth + 1), Some(Part::Item(_))) {
+                            out.push(Line::raw(""));
+                        }
+                    }
                 }
             }
             continue;
@@ -386,10 +454,12 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
         flush_tool_run(&mut out, &mut run, t, w);
 
         push_role_label(&mut out, t, turn.role, turn.from.as_deref(), &agent_label);
-        for part in &turn.parts {
+        for (part_nth, part) in turn.parts.iter().enumerate() {
             match part {
                 Part::Text(text) => {
+                    texts.push(((nth, part_nth), out.len()));
                     out.extend(crate::render::markdown_lines(text, t, w));
+                    push_reactions(&mut out, app, Some((nth, part_nth)), &agent_label, w);
                 }
                 Part::Tool {
                     name,
@@ -404,12 +474,13 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
                         push_tool_result(&mut out, res, t, w);
                     }
                 }
+                Part::Item(item) => push_item_line(&mut out, t, w, item),
             }
         }
         out.push(Line::raw(""));
     }
     flush_tool_run(&mut out, &mut run, t, w);
-    out
+    (out, texts)
 }
 
 /// Assistant turn headers name the actual backend (claude / codex / …).
@@ -437,11 +508,18 @@ pub(super) fn transcript_tail_lines(app: &App, width: usize) -> Vec<Line<'static
     // the same markdown pass as a finished message, so a half-written list or
     // code fence looks like itself while it streams rather than snapping into
     // shape at the end.
-    if let Some(partial) = app.pending_text() {
+    let (partial, held) = (app.pending_text(), app.held_items());
+    if partial.is_some() || !held.is_empty() {
         if !matches!(app.turns().last().map(|t| t.role), Some(Role::Assistant)) {
             push_role_label(&mut out, t, Role::Assistant, None, &agent_label);
         }
-        out.extend(crate::render::markdown_lines(partial, t, w));
+        if let Some(partial) = partial {
+            out.extend(crate::render::markdown_lines(partial, t, w));
+            push_reactions(&mut out, app, None, &agent_label, w);
+        }
+        for item in held {
+            push_item_line(&mut out, t, w, item);
+        }
         out.push(Line::raw(""));
     }
 
@@ -492,6 +570,22 @@ pub(super) fn push_role_label(
     )));
 }
 
+/// The reactions on a message, under it, each with who left it.
+fn push_reactions(
+    out: &mut Vec<Line<'static>>,
+    app: &App,
+    part: Option<(usize, usize)>,
+    agent: &str,
+    w: usize,
+) {
+    let left = app.reactions_on(part, agent);
+    if !left.is_empty() {
+        let line = crate::render::truncate_width(&format!("  {left}"), w);
+        let dim = Style::default().fg(app.theme.dim);
+        out.push(Line::from(Span::styled(line, dim)));
+    }
+}
+
 /// The dim `⚙ name · summary` line for one tool call.
 pub(super) fn push_tool_row(
     out: &mut Vec<Line<'static>>,
@@ -508,6 +602,30 @@ pub(super) fn push_tool_row(
     for piece in wrap(&text, w) {
         out.push(Line::from(Span::styled(piece, Style::default().fg(t.dim))));
     }
+}
+
+/// The `◆ what · title · address` line for a board, pull request, ticket or
+/// agent. One line at any width; an address that does not fit whole is left
+/// out, as a cut one leads elsewhere.
+pub(super) fn push_item_line(out: &mut Vec<Line<'static>>, t: &Theme, w: usize, item: &ItemLine) {
+    use crate::render::wrap::display_width;
+    let mut rest = String::new();
+    if !item.title.is_empty() {
+        rest = format!(" · {}", item.title);
+    }
+    let what = crate::render::truncate_width(&format!("◆ {}", item.what), w);
+    let room = w - display_width(&what).min(w);
+    if let Some(url) = &item.url {
+        if display_width(&rest) + display_width(url) + 3 <= room {
+            rest = format!("{rest} · {url}");
+        }
+    }
+    let mut spans = vec![Span::styled(what, Style::default().fg(t.accent))];
+    if room > 0 && !rest.is_empty() {
+        let rest = crate::render::truncate_width(&rest, room);
+        spans.push(Span::styled(rest, Style::default().fg(t.dim)));
+    }
+    out.push(Line::from(spans));
 }
 
 /// Render a tool's result as a dimmed, indented `↳` snippet (red when it's an
@@ -752,6 +870,31 @@ mod tests {
     }
 
     #[test]
+    fn an_item_is_one_line_at_any_width() {
+        let t = Theme::default();
+        let item = ItemLine {
+            what: "pull request created · o/r#12".into(),
+            title: "宽 start".into(),
+            url: Some("https://github.com/o/r/pull/12".into()),
+        };
+        let line = |w: usize| {
+            let mut out = Vec::new();
+            push_item_line(&mut out, &t, w, &item);
+            assert_eq!(out.len(), 1);
+            line_texts(&out).remove(0)
+        };
+        let short = "◆ pull request created · o/r#12 · 宽 start";
+        let whole = format!("{short} · https://github.com/o/r/pull/12");
+        assert_eq!(line(75), whole);
+        assert_eq!(line(74), short, "an address is there whole or not at all");
+        assert_eq!(line(37), "◆ pull request created · o/r#12 · 宽…");
+        assert_eq!(line(12), "◆ pull requ…");
+        for w in 1..80 {
+            assert!(crate::render::wrap::display_width(&line(w)) <= w, "{w}");
+        }
+    }
+
+    #[test]
     fn role_label_names_provider_for_assistant_only() {
         // The assistant header names the session's provider; the user header
         // (also the optimistic-echo path) stays a fixed "▍ you" regardless.
@@ -771,7 +914,7 @@ mod tests {
     /// composes it. Test-only: production slices the viewport out of the two
     /// halves separately so the committed one stays memoized across tokens.
     fn transcript_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-        let mut out = transcript_committed_lines(app, width);
+        let mut out = transcript_committed_lines(app, width).0;
         out.extend(transcript_tail_lines(app, width));
         out
     }

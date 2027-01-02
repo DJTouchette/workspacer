@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use workspacer_kernel::chat_item::{Pieces, is_beside};
 pub type Capture = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 pub type Delivery = Arc<
     dyn Fn(String, String, Vec<(String, String)>) -> BoxFuture<'static, Result<()>> + Send + Sync,
@@ -266,7 +267,7 @@ impl Wakes {
     pub(crate) fn closed(&self, id: &str) -> bool {
         self.state.lock().unwrap().closed.contains(id)
     }
-    /// `id` is about to be stopped, by the user or by an agent.
+    /// `id`, or its turn, is about to be stopped, by the user or by an agent.
     pub fn stopping(&self, id: &str, by_user: bool) {
         self.state.lock().unwrap().stops.insert(id.into(), by_user);
     }
@@ -302,8 +303,9 @@ impl Wakes {
         let mut look = std::hash::DefaultHasher::new();
         items.map(|items| json!(items).to_string()).hash(&mut look);
         let look = look.finish();
+        let of_turn = |item: &&Value| !is_beside(item["kind"].as_str().unwrap_or(""));
         let said = items
-            .and_then(|items| items.last())
+            .and_then(|items| items.iter().rev().find(of_turn))
             .is_some_and(|item| item["kind"] == "assistant_text");
         let wait = if said { SAID_MS } else { UNSAID_MS };
         if row["lastTurn"].is_object() || look == before && now.saturating_sub(since) >= wait {
@@ -332,6 +334,19 @@ impl Wakes {
             }
             (None, _) => None,
         }
+    }
+    /// The sessions with something still to tell or to be told.
+    pub(crate) fn owing(&self) -> BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        let mut ids: BTreeSet<String> = state.held.keys().cloned().collect();
+        for (child, owed) in &state.owed {
+            ids.extend([child.clone(), owed.parent.clone()]);
+        }
+        for ((_, parent, _), pending) in &state.groups {
+            ids.insert(parent.clone());
+            ids.extend(pending.workers.iter().map(|(id, _)| id.clone()));
+        }
+        ids
     }
     /// How many children of `id` have work under way: working or waiting on
     /// someone, with children of their own that do, or done and about to tell
@@ -455,7 +470,7 @@ impl Wakes {
     fn schedule_returns(&self, state: &mut State, now: i64, wait: i64) {
         state
             .owed
-            .retain(|id, _| !self.is_remote(id) || self.awaited(id));
+            .retain(|id, _| !self.is_remote(id) || self.expected(id));
         let due: Vec<_> = state
             .owed
             .iter()
@@ -524,9 +539,21 @@ impl Wakes {
     /// `switched`: no later row will show its end, so its hub hears it now.
     /// Before [`Self::forget`].
     pub(crate) async fn report_leaving(&self, id: &str, switched: Option<&str>) {
-        let Some(receiver) = self.remote.get().filter(|_| self.awaited(id)) else {
+        let Some(receiver) = self.remote.get().filter(|_| self.expected(id)) else {
             return;
         };
+        if let Some(to) = switched {
+            match receiver.moved(id, to) {
+                // That hub hears the rest from the session that goes on.
+                Ok(true) => return self.report_moved(receiver.as_ref(), id, to).await,
+                Ok(false) => (),
+                Err(error) => eprintln!("dispatched worker {id} did not move to {to}: {error:#}"),
+            }
+        }
+        // One that rests already said how it ended.
+        if !self.awaited(id) && !self.owes(id) {
+            return;
+        }
         let now = chrono::Utc::now().timestamp_millis();
         let Some(row) = self.child(id).filter(|row| !long_at_rest(row, now)) else {
             return;
@@ -535,6 +562,10 @@ impl Wakes {
             .await
             .map(|(_, reply)| reply)
             .unwrap_or_default();
+        // Its finish may have been told while that was read.
+        if !self.awaited(id) && !self.owes(id) {
+            return;
+        }
         let mut entry = json!({"label":label(&row),"sessionId":id,"cwd":row["cwd"]});
         let ended = switched
             .map(|to| format!("{}session:{to}", child_finishes::SWITCHED))
@@ -570,6 +601,39 @@ impl Wakes {
         if let Err(error) = receiver.report(id.into(), kind, entry).await {
             eprintln!("the end of dispatched worker {id} was not reported: {error:#}");
         }
+    }
+    /// The work of the dispatched worker `from` goes on as `to`.
+    async fn report_moved(
+        &self,
+        receiver: &dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel,
+        from: &str,
+        to: &str,
+    ) {
+        let row = (self.lookup)(to).unwrap_or_default();
+        let note = reports::moved_note(from, &row);
+        let entry = json!({"label":label(&row),"sessionId":to,"cwd":row["cwd"],"note":note});
+        let kind = crate::services::topology::remote_dispatch::Kind::Progress;
+        if let Err(error) = receiver.report(to.into(), kind, entry).await {
+            eprintln!("the new session of dispatched worker {from} was not reported: {error:#}");
+        }
+    }
+    /// `author` writes `text` to `to`, the assistant of the linked machine that
+    /// started it here. `false`: that is not what `to` is.
+    pub(crate) async fn tell_assistant(&self, author: &str, to: &str, text: &str) -> Result<bool> {
+        let Some(receiver) = self.remote.get().filter(|_| self.followed(author)) else {
+            return Ok(false);
+        };
+        if !receiver.assisted(author, to) {
+            return Ok(false);
+        }
+        let text = reports::checked(text)?;
+        let row = (self.lookup)(author).unwrap_or_default();
+        let entry = json!({"label":label(&row),"sessionId":author,"cwd":row["cwd"],"note":text,"sent":true});
+        receiver.say(author.into(), entry).await
+    }
+    /// `id` is at work, or ended a turn that is not told yet.
+    pub(crate) fn owes(&self, id: &str) -> bool {
+        self.state.lock().unwrap().owed.contains_key(id)
     }
     /// `id` was closed or deleted. Whether anyone was still owed news of it
     /// or by it.
@@ -691,7 +755,7 @@ impl Wakes {
         let id = text(row, "sessionId");
         let parent = reports::parent(row);
         let nobody = if self.is_remote(id) {
-            !self.awaited(id)
+            !self.expected(id)
         } else {
             parent.is_empty() || parent == id
         };
@@ -732,6 +796,16 @@ impl Wakes {
         self.remote
             .get()
             .is_some_and(|receiver| receiver.awaits(worker))
+    }
+    /// ... and hears how each later turn of it ends, too.
+    fn followed(&self, worker: &str) -> bool {
+        self.remote
+            .get()
+            .is_some_and(|receiver| receiver.follows(worker))
+    }
+    /// ... and hears how its turn ends.
+    fn expected(&self, worker: &str) -> bool {
+        self.awaited(worker) || self.followed(worker)
     }
     fn target(&self, parent: &str, worker: &str) -> Result<String> {
         if parent == reports::PARENT || self.is_remote(worker) {
@@ -1065,10 +1139,12 @@ impl Wakes {
                 }
                 continue;
             }
-            if action.parent == reports::PARENT && self.holds(&row).await {
+            let followed = action.remote && self.followed(&id);
+            if (action.parent == reports::PARENT || followed) && self.holds(&row).await {
                 let now = chrono::Utc::now().timestamp_millis();
                 let mut state = self.state.lock().unwrap();
-                schedule(&mut state, &action.kind, &target, &id, 0, now, 5000);
+                let remote = action.remote;
+                schedule_for(&mut state, &action.kind, &target, &id, 0, now, 5000, remote);
                 continue;
             }
             let chat = self.chat(&id).await;
@@ -1123,7 +1199,11 @@ impl Wakes {
             } else if over(&current) {
                 self.ending(&current)
             } else {
-                None
+                // The user stopped only its turn: no finish either.
+                let stopped = current["lastTurn"]["outcome"]
+                    == workspacer_kernel::turn::TurnOutcome::Stopped.as_str();
+                let by_user = self.state.lock().unwrap().stops.get(&id) == Some(&true);
+                (stopped && by_user).then(|| child_finishes::STOPPED_BY_USER.into())
             }
             .or_else(|| {
                 let state = self.state.lock().unwrap();
@@ -1134,7 +1214,7 @@ impl Wakes {
                 entry["ended"] = how.clone().into();
             }
             let running = self.children_running(&id);
-            if action.remote && running > 0 && !interrupted && !over(&current) {
+            if action.remote && !followed && running > 0 && !interrupted && !over(&current) {
                 // A dispatch has one result, and this is not it: the worker
                 // goes on when its own children report. If they never do, the
                 // backstop comes back to it.
@@ -1223,6 +1303,10 @@ impl Wakes {
                 let session = id.clone();
                 tokio::task::spawn_blocking(move || history.validated(&session, contract, outcome))
                     .await??;
+            }
+            if action.remote {
+                // Its hub is told once, also when this one restarts meanwhile.
+                entry["_told"] = signature.clone().into();
             }
             let item = (entry, signature, reply);
             if contract == "escalated" {
@@ -1573,7 +1657,7 @@ fn doubt(unsure: &mut BTreeMap<String, (u64, i64)>, row: &Value) {
         unsure.insert(text(row, "sessionId").into(), (0, now));
     }
 }
-fn final_turn(result: Result<Value>) -> (Option<String>, String) {
+pub(crate) fn final_turn(result: Result<Value>) -> (Option<String>, String) {
     let unknown = || (Some("?".to_owned()), String::new());
     let Ok(value) = result else {
         return unknown();
@@ -1585,9 +1669,11 @@ fn final_turn(result: Result<Value>) -> (Option<String>, String) {
         return unknown();
     };
     let (mut task, mut reply) = (None, String::new());
-    let mut messages = 0;
+    let (mut messages, mut pieces) = (0, Pieces::default());
     for (index, item) in items.iter().enumerate() {
-        match text(item, "kind") {
+        let kind = text(item, "kind");
+        let is_more = pieces.is_more(kind, item["message_id"].as_str());
+        match kind {
             "user_message" => {
                 messages += 1;
                 // An item's id outlives the retained window moving; the count
@@ -1598,7 +1684,12 @@ fn final_turn(result: Result<Value>) -> (Option<String>, String) {
                 });
             }
             // Workspacer's notices are not the agent's words.
-            "assistant_text" if item["notice"] != true => reply = text(item, "text").into(),
+            "assistant_text" if item["notice"] != true => {
+                if !is_more {
+                    reply.clear();
+                }
+                reply.push_str(text(item, "text"));
+            }
             _ => (),
         }
     }
@@ -1726,7 +1817,8 @@ mod remote_tests {
                 Box::pin(async {
                     Ok(
                         json!({"items":[{"kind":"user_message","text":"task"},{"kind":"assistant_text","text":"done"},
-                            {"kind":"assistant_text","text":"Pi stopped.","notice":true}]}),
+                            {"kind":"assistant_text","text":"Pi stopped.","notice":true},
+                            {"kind":"board","id":"b","title":"Report"}]}),
                     )
                 })
             }),
@@ -1787,6 +1879,7 @@ mod remote_tests {
                 service.tick(at).await.unwrap();
                 assert!(returns.entries.lock().unwrap().is_empty());
                 assert!(service.state.lock().unwrap().owed.contains_key("worker"));
+                assert!(service.owing().contains("worker"));
             }
             if recorded {
                 row["lastTurn"] = json!({"outcome":"finished","at":now});
@@ -1932,6 +2025,75 @@ mod remote_tests {
                 assert_eq!(entry["ended"], child_finishes::STOPPED_BY_USER);
             }
         }
+    }
+    /// The user stopped its turn, and the session stays: it did not finish.
+    #[tokio::test]
+    async fn a_worker_whose_turn_the_user_stopped_did_not_finish() {
+        for by_user in [true, false] {
+            let (service, returns, rows, _) = fixture();
+            let mut row = rows.lock().unwrap()["worker"].clone();
+            row["ambientState"] = json!("streaming");
+            service.prime(&[row.clone()]);
+            service.stopping("worker", by_user);
+            row["ambientState"] = json!("idle");
+            row["lastTurn"] = json!({"at":1,"outcome":"stopped"});
+            rows.lock().unwrap().insert("worker".into(), row.clone());
+            let now = chrono::Utc::now().timestamp_millis();
+            service.observe(&row, now);
+            service.tick(now + 2_000).await.unwrap();
+            let entries = returns.entries.lock().unwrap();
+            let ended = by_user.then_some(child_finishes::STOPPED_BY_USER);
+            assert_eq!(entries[0].1["ended"].as_str(), ended);
+        }
+    }
+    /// Its hub hears of each turn: the answer to a later message too, and once
+    /// its own agents are done, however it was started.
+    #[tokio::test]
+    async fn a_followed_worker_reports_each_turn_once_its_children_are_done() {
+        let (service, returns, rows, sent) = fixture();
+        let follows = std::sync::atomic::Ordering::SeqCst;
+        returns.follows.store(true, follows);
+        let turn = |id: &str, mode: &str, at: i64| {
+            let row = {
+                let mut rows = rows.lock().unwrap();
+                let parent = if id == "worker" { "far" } else { "worker" };
+                let row = rows
+                    .entry(id.into())
+                    .or_insert_with(|| json!({"sessionId":id,"parentSessionId":parent}));
+                row["ambientState"] = json!(mode);
+                row["lastActivity"] = json!(at);
+                row.clone()
+            };
+            service.observe(&row, at);
+        };
+        let count = || returns.entries.lock().unwrap().len();
+        let now = chrono::Utc::now().timestamp_millis();
+        turn("worker", "streaming", now);
+        turn("worker", "idle", now + 1_000);
+        service.tick(now + 3_000).await.unwrap();
+        assert_eq!(count(), 1);
+        assert!(!service.owes("worker"));
+
+        turn("worker", "streaming", now + 4_000);
+        assert!(service.owes("worker"));
+        turn("child", "streaming", now + 5_000);
+        turn("worker", "idle", now + 6_000);
+        service.tick(now + 8_000).await.unwrap();
+        // It waits for its child, for as long as that works.
+        assert_eq!(count(), 1);
+        turn("child", "idle", now + 60_000);
+        service.tick(now + 62_000).await.unwrap();
+        sent.lock().unwrap().clear();
+        turn("worker", "streaming", now + 63_000);
+        // The same words: the task is another one.
+        service.state.lock().unwrap().signatures.clear();
+        turn("worker", "idle", now + 64_000);
+        service.tick(now + 70_000).await.unwrap();
+        assert_eq!(count(), 2);
+        assert!(returns.entries.lock().unwrap()[1].1["_told"].is_string());
+        // Closed while it rests: that is no news.
+        service.report_leaving("worker", None).await;
+        assert_eq!(count(), 2);
     }
     /// A dispatch has one result: not the turn it hands work on in.
     #[tokio::test]

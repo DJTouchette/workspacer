@@ -372,6 +372,7 @@ fn a_plan_and_an_error_are_met_again_without_doubling() {
         text: "⚠️ Error: no credit\n".into(),
         message_id: None,
         timestamp: None,
+        error: None,
     };
     let mut chat = vec![said("msg_1", "go"), steps("pending")];
     let new = |chat: &[ConversationItem]| -> Vec<AgentUpdate> {
@@ -394,6 +395,68 @@ fn a_plan_and_an_error_are_met_again_without_doubling() {
 }
 
 #[test]
+fn a_turn_that_ends_at_its_limit_says_so_and_one_that_goes_on_does_not() {
+    let finish = |reason: &str| {
+        let mut step = step("msg_2", "prt_9");
+        step["properties"]["part"]["reason"] = reason.into();
+        step
+    };
+    let idle = json!({ "type": "session.idle", "properties": {} });
+    let cut = cut_short("OpenCode", "length").unwrap();
+    for (steps, said) in [
+        (vec![finish("length")], vec![cut, AgentUpdate::Idle]),
+        // The step that reached it had a tool call.
+        (
+            vec![finish("length"), finish("stop")],
+            vec![AgentUpdate::Idle],
+        ),
+    ] {
+        let mut taken = Taken::default();
+        for step in &steps {
+            let updates = taken.event(step);
+            assert!(!updates
+                .iter()
+                .any(|u| matches!(u, AgentUpdate::CutShort(_))));
+        }
+        assert_eq!(taken.event(&idle), said);
+        assert_eq!(taken.event(&idle), [AgentUpdate::Idle]);
+    }
+}
+
+#[test]
+fn what_is_told_after_the_end_of_a_turn_is_no_work() {
+    let of_session = |kind: &str, more: Value| {
+        let mut event = json!({ "type": kind, "properties": more });
+        event["properties"]["sessionID"] = SES.into();
+        event
+    };
+    let is_work = |updates: &[AgentUpdate]| updates.contains(&AgentUpdate::Busy);
+    let idle = of_session("session.idle", json!({}));
+    let error = json!({ "name": "APIError", "data": { "message": "bad request" } });
+    let mut failed = message("msg_2", "assistant");
+    failed["properties"]["info"]["error"] = error.clone();
+
+    let mut taken = Taken::default();
+    taken.event(&message("msg_1", "user"));
+    assert!(is_work(&taken.event(&message("msg_2", "assistant"))));
+    assert!(is_work(&taken.event(&text("msg_2", "prt_1", ""))));
+    let why = AgentUpdate::Error("bad request".into());
+    let told = taken.event(&of_session("session.error", json!({ "error": error })));
+    assert_eq!(told, [why]);
+    assert_eq!(taken.event(&idle), [AgentUpdate::Idle]);
+    // The text it was writing, the answer, and the end once more.
+    let end = taken.event(&text("msg_2", "prt_1", "cut"));
+    assert!(end.contains(&AgentUpdate::AssistantText("cut".into())));
+    assert!(!is_work(&end), "{end:?}");
+    assert!(!is_work(&taken.event(&failed)));
+    taken.event(&idle);
+
+    taken.event(&message("msg_3", "user"));
+    assert!(is_work(&taken.event(&message("msg_4", "assistant"))));
+    assert!(is_work(&taken.event(&text("msg_4", "prt_2", "on"))));
+}
+
+#[test]
 fn what_the_server_adds_after_a_turn_is_no_work() {
     let mut taken = Taken::default();
     assert_eq!(taken.event(&message("msg_1", "user")), []);
@@ -401,4 +464,23 @@ fn what_the_server_adds_after_a_turn_is_no_work() {
         taken.event(&message("msg_2", "assistant")),
         [AgentUpdate::Busy]
     );
+}
+
+/// The server died with the subagent: its list says for good that it runs.
+#[test]
+fn a_task_nobody_works_on_any_more_is_not_running() {
+    let state = json!({ "status": "running", "input": {}, "metadata": { "sessionId": "ses_2" } });
+    let task = json!({ "type": "tool", "tool": "task", "callID": "call_0", "state": state });
+    let events = [message("msg_2", "assistant"), part("msg_2", "prt_1", task)];
+    for (busy, status) in [
+        (true, SubagentStatus::Running),
+        (false, SubagentStatus::Complete),
+    ] {
+        let missed = Taken::default().missed(&list(&events), busy);
+        let found = missed.iter().find_map(|(update, _)| match update {
+            AgentUpdate::Subagent(sub) => Some((sub.id.as_str(), sub.status)),
+            _ => None,
+        });
+        assert_eq!(found, Some(("ses_2", status)));
+    }
 }

@@ -26,6 +26,9 @@ General → Chats side by side). Ctrl/Cmd-click or middle-click a session, choos
 beside in its menu, or press Ctrl/Cmd+\. Each split is a row in the sidebar and is kept
 per hub in `native-splits.json` beside the settings.
 
+A start opens the split or the chat that was open last time, kept in the same file. When
+there is none, or it was archived since, none opens: a chat on screen counts as read.
+
 A chat can also have a window of its own: "Open in its own window" in its menu. It
 closes with the main window and is not opened again after a restart.
 
@@ -734,8 +737,9 @@ Captured during a real Codex round trip through an isolated backend:
   work tree, a card says **N files changed +a −d**. It opens to the turn's
   files, and each file opens its own diff (a small turn shows them at once),
   from the snapshots the engine took when the turn started and ended. A turn
-  the engine did not record has the same card with the tools' own estimate
-  and no diffs. **Restore files to before this turn** first shows what would
+  the engine did not record has the same card with the files it told of in the
+  chat, without counts or diffs; a click opens the file. A file that no tool
+  call names (a command wrote it) says **changed during this turn** in both. **Restore files to before this turn** first shows what would
   be put back, removed or recreated (and warns about files edited again
   later), then restores on confirm and offers **Undo**. It waits while the
   agent works. A snapshot is of the whole folder: when another session worked
@@ -763,7 +767,8 @@ Sessions on linked machines (hub federation peers) are listed beside the
 connected hub's own, keyed `hub:<peer>/<id>` so the same id on two machines
 stays two rows. Each carries its machine's name; a filter above the list shows
 All hosts, This machine, or one linked machine; a machine that goes offline
-keeps its rows, greyed as Unreachable. Their controls (conversation, reply,
+keeps its rows, greyed as Unreachable, also when the app starts meanwhile (they
+are kept beside the settings: the rows with their titles, no messages). Their controls (conversation, reply,
 approve/deny, interrupt, stop, model) are sent as `hub:<peer>/…` with that
 machine's own id; anything that would run on this machine's files (Changes,
 editor, terminal, attachments, archive, handoff) is off with a tooltip.
@@ -964,10 +969,9 @@ Transcript rendering is described below.
 - Opening or switching to a conversation lands on the latest message and follows
   new output; scrolling up pauses following and **Jump to latest** resumes it.
   Reading positions are not remembered between visits (matching desktop).
-- Each turn has a changed-files summary. Observed live turn completion captures
-  repository counts; historical turns and unavailable/committed files use clearly
-  labelled estimates from successful tool calls. Captures are client-local and
-  bounded, like Electron's transient snapshot cache.
+- Each turn has a changed-files summary (see **Turn checkpoints**). A turn from
+  before the engine wrote changed files into the chat is asked about once, when
+  its end comes into view (`sessions.changedFiles`).
 - Fleet wakes show worker links, reply prefills and result/escalation blocks,
   with the complete original wake available. Reply actions preserve your draft.
 - Closed assistant `wks-html-card` fences render inert native text/tables and
@@ -990,7 +994,7 @@ cargo run --locked --bin native-harness -- serve --bind 127.0.0.1:17996 --sessio
 # In another terminal:
 cargo run --locked --bin wks-native -- --bus ws://127.0.0.1:17996/bus
 # Linux/X11 automation against that fixture:
-python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --no-input --scroll-pages 10
+python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --session demo-0000 --no-input --scroll-pages 10
 ```
 
 Choose **Dark**, **Light**, **Nord**, **Tokyo Night**, **Catppuccin Mocha**,
@@ -1070,6 +1074,12 @@ next to `native-theme.json`. These are local client preferences; the shared hub
 configuration and running agents are unaffected. Missing settings use defaults;
 invalid files produce a startup diagnostic. Save errors are shown in the view.
 
+**Settings → Background → Saved chats** sets how long the connected hub keeps chats
+(forever unless you choose a number of days) and their tool output (90 days to start
+with), whether chats are backed up before they expire, and backs up or imports chats
+now. Keeping less first says how many chats would go and asks. Linked machines keep
+their own settings, and a hub from before them shows no such group.
+
 Vim navigation is enabled by default. The sidebar shows **NORMAL** when navigation
 has focus and **INSERT** when a text field has focus. Text fields retain ordinary
 editing; this is Vim-style app navigation, not a modal text editor.
@@ -1138,6 +1148,9 @@ be expanded, and attachment controls share the composer action row.
   for that provider; the original is never written. Shown only when the hub has
   both methods and this connection may call them, and only for the hub's own
   machine, not its linked ones.
+  The hub saves the chats of earlier Claude and Codex sessions from their transcripts by
+  itself; the page says how far it is (`sessions.chatImport`), names the ones it
+  could not read, and has it look again (`sessions.importChats`).
   A message written to a paused session resumes it. For a paused manager or
   Lookout conversation the hub does that, or passes the message to the one that
   took its place, which this window then opens.
@@ -1656,9 +1669,6 @@ cargo fmt --check
 # Optimized reducer + immutable-frame handoff measurement, JSON output.
 cargo run --locked --release --no-default-features --bin native-harness -- bench --events 20000
 
-# Turn-footer parsing/aggregation, JSON output; no GUI, models, or network.
-cargo run --locked --release --no-default-features --bin native-harness -- bench-turn-summary --tools 200 --lines 80 --iterations 200
-
 # Separate fixture process for measuring the UI's own RSS/CPU.
 cargo run --locked --no-default-features --bin native-harness -- serve --sessions 1000 --turns 5000
 cargo run --locked --release -- --bus ws://127.0.0.1:7896/bus
@@ -1770,6 +1780,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/sessions/history.rs` | Session history grouped by project (worktrees to their repository), ordering and search |
 | `src/ui/sessions/history.rs` | Session history page: search field, folding groups, Show more, keyboard cursor |
 | `src/sessions/outside.rs`, `src/ui/sessions/outside.rs` | History's From a terminal: conversations started with plain `claude` or `codex`, and continuing one |
+| `src/sessions/chat_import.rs`, `src/ui/sessions/chat_import.rs` | History's line about the chats of earlier sessions being saved |
 | `src/ui/sessions/questions.rs` | Pending question sets: picker, answers and submission |
 | `src/sessions/message_queue.rs` | A session's hub-owned message queue from its row, and the `sessions.queue*` calls |
 | `src/ui/sessions/message_queue.rs` | Queue panel above the composer: edit, reorder, remove, send now, paused and may-have-been-sent |

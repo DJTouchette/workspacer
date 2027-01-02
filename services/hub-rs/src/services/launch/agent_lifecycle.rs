@@ -4,7 +4,7 @@
 //! precede this module. A `LaunchPreparation` implementation is mandatory: the
 //! coordinator cannot silently launch without the configured facade/skills.
 use crate::services::{
-    launch::{result_contracts::REPORTS_TO_LOOKOUT, spawn_plan::Plan},
+    launch::{agent_task, result_contracts::REPORTS_TO_LOOKOUT, spawn_plan::Plan},
     platform::{atomic_bytes, paths},
     workspace::worktrees::artifact_cleanup::CleanupState,
 };
@@ -297,11 +297,18 @@ impl Lifecycle {
         engine: Arc<dyn LaunchEngine>,
         preparation: Arc<dyn LaunchPreparation>,
     ) -> Result<Arc<Self>> {
-        let rows: BTreeMap<String, LaunchRecord> = match std::fs::read(&path) {
+        let mut rows: BTreeMap<String, LaunchRecord> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error.into()),
         };
+        for metadata in rows.values_mut().map(|record| &mut record.metadata) {
+            if !agent_task::is_mark(&metadata[agent_task::KEY])
+                && let Some(metadata) = metadata.as_object_mut()
+            {
+                metadata.remove(agent_task::KEY);
+            }
+        }
         Ok(Arc::new(Self {
             path,
             rows: Mutex::new(Records(
@@ -325,6 +332,34 @@ impl Lifecycle {
     /// Every record, shared rather than copied. The journal holds hundreds of
     /// them, so one-session lookups still use [`Self::record`] or
     /// [`Self::generation`] instead.
+    /// The sessions that run, start, or are kept ready to start.
+    pub(crate) fn running(&self) -> std::collections::BTreeSet<String> {
+        let records = self.records();
+        let running = records
+            .iter()
+            .filter(|(_, record)| matches!(record.phase, Phase::Preparing | Phase::Running));
+        let running = running.map(|(id, _)| id.clone());
+        running.chain(self.prewarmed_sessions()).collect()
+    }
+    /// Who started each session this hub launched.
+    pub(crate) fn parents(&self) -> BTreeMap<String, String> {
+        self.named("parentSessionId")
+    }
+    /// The session that each one launched here carries on, after a handoff.
+    pub(crate) fn predecessors(&self) -> BTreeMap<String, String> {
+        self.named("continuesFrom")
+    }
+    fn named(&self, key: &str) -> BTreeMap<String, String> {
+        let records = self.records();
+        let parent = |record: &LaunchRecord| {
+            let parent = record.metadata[key].as_str()?;
+            (!parent.is_empty()).then(|| parent.to_owned())
+        };
+        records
+            .iter()
+            .filter_map(|(id, record)| Some((id.clone(), parent(record)?)))
+            .collect()
+    }
     pub fn records(&self) -> BTreeMap<String, Arc<LaunchRecord>> {
         let rows = self.rows.lock().unwrap();
         rows.0

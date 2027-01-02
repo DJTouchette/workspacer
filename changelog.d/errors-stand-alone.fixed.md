@@ -1,0 +1,1 @@
+- Two errors in a row are two messages in a chat, not one.

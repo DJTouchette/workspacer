@@ -356,6 +356,37 @@ impl ReplacementState {
         })?;
         Ok(true)
     }
+    /// The sessions that a launch or a replacement needs now: one under way,
+    /// or one whose messages are not delivered yet. Not what
+    /// [`Self::manual_admission`] fences: a delete for age does that itself
+    /// and asks here after, and nobody else gets a second fence.
+    pub(crate) fn taking_part(&self) -> BTreeSet<String> {
+        let mut ids: BTreeSet<String> = {
+            let active = self.active.lock().unwrap();
+            let manual = self.manual.lock().unwrap();
+            let active = active
+                .iter()
+                .filter(|(id, count)| **count > 0 && !manual.contains(*id));
+            active.map(|(id, _)| id.to_string()).collect()
+        };
+        let data = self.data.lock().unwrap();
+        for op in &data.operations {
+            let over = matches!(text(&op["phase"]), "complete" | "failed" | "cancelled")
+                && !op["deliveries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|d| matches!(text(&d["status"]), "pending" | "sending" | "uncertain"));
+            if !over {
+                ids.extend(
+                    ["sourceSessionId", "successorSessionId"]
+                        .iter()
+                        .filter_map(|key| op[key].as_str().map(str::to_owned)),
+                );
+            }
+        }
+        ids
+    }
     pub fn metadata(&self, id: &str) -> Option<Value> {
         metadata(&self.data.lock().unwrap(), id)
     }
@@ -835,4 +866,37 @@ fn validate(data: &Journal) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_and_a_replacement_under_way_need_their_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ReplacementState::open(dir.path().join("replacements.json")).unwrap();
+        let op = |id: &str, phase: &str, delivery: &str| {
+            json!({"operationId":id,"sourceSessionId":format!("{id}-from"),
+                "successorSessionId":format!("{id}-to"),"phase":phase,
+                "deliveries":[{"status":delivery}]})
+        };
+        state.data.lock().unwrap().operations = vec![
+            op("running", "preparing", "delivered"),
+            op("telling", "complete", "uncertain"),
+            op("over", "complete", "delivered"),
+        ];
+        state.active.lock().unwrap().insert("starting".into(), 1);
+        let named = [
+            "running-from",
+            "running-to",
+            "starting",
+            "telling-from",
+            "telling-to",
+        ];
+        assert_eq!(state.taking_part(), named.map(str::to_owned).into());
+        // A fence against launches is not one of them.
+        let _fence = state.manual_admission(&["old"]).unwrap();
+        assert_eq!(state.taking_part(), named.map(str::to_owned).into());
+    }
 }

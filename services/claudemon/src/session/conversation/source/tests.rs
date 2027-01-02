@@ -277,6 +277,7 @@ fn an_error_of_the_driver_alone_is_no_message() {
         text: "⚠️ Error: it did not start".into(),
         message_id: None,
         timestamp: None,
+        error: None,
     };
     conv.push("s", vec![error]);
     conv.close_chats(false, LONG);

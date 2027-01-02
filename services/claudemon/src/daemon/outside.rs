@@ -20,10 +20,11 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::spawn::{ForkPlan, SpawnManagedPayload};
+use super::spawn::{ForkPlan, ForkedChat, SpawnManagedPayload};
 use crate::providers::codex_rollout;
+use crate::session::conversation::{claude_says_anything, codex_says_anything};
 use crate::session::state::{TurnEnd, TurnOutcome};
-use crate::session::{Provider, SessionState, SessionStore};
+use crate::session::{ConversationStore, Provider, SessionState, SessionStore};
 use crate::store::Db;
 
 /// Where the original is. The hub finds the file itself; no client names one.
@@ -67,6 +68,75 @@ pub(super) async fn copy_again_if_unwritten(
     Ok(())
 }
 
+/// The sessions the Claude fork `id` was forked from, if nothing was said in it
+/// yet: its CLI never wrote it either.
+pub(super) async fn unwritten_fork_of(
+    store: &SessionStore,
+    db: &Db,
+    cwd: &str,
+    id: &str,
+) -> Vec<String> {
+    let (owner, fork) = (db.clone(), id.to_owned());
+    let origins = tokio::task::spawn_blocking(move || owner.launch_preambles(&fork).origins);
+    let origins = origins.await.unwrap_or_default();
+    let from = Source {
+        session: String::new(),
+        transcript: String::new(),
+    };
+    if origins.is_empty()
+        || copy_state(store, db, &Provider::Claude, cwd, &from, id).await != CopyState::Unwritten
+    {
+        return Vec::new();
+    }
+    origins
+}
+
+/// Turn the resume of such a fork back into the fork it began as, of as much
+/// of its source as its chat has.
+pub(super) async fn fork_again_if_unwritten(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    payload: &mut SpawnManagedPayload,
+    session_id: &str,
+) {
+    if payload.fork
+        || payload.outside.is_some()
+        || payload.provider != Provider::Claude
+        || payload.resume.as_deref() != Some(session_id)
+    {
+        return;
+    }
+    for origin in unwritten_fork_of(store, db, &payload.cwd, session_id).await {
+        let mut files = super::spawn::claude_transcripts(store, db, &origin).await;
+        if files.is_empty() {
+            let state = store.get(&origin);
+            let mut state = state
+                .unwrap_or_else(|| SessionState::new(origin.clone(), Some(payload.cwd.clone())));
+            state.provider = Provider::Claude;
+            files.extend(crate::session::claude_subagents::discover_parent(&state).await);
+        }
+        for file in files {
+            let (conv, id, path) = (conv.clone(), session_id.to_owned(), file.clone());
+            let found =
+                tokio::task::spawn_blocking(move || conv.last_message_in(&id, Path::new(&path)));
+            let Ok(Some(resume_at)) = found.await else {
+                continue;
+            };
+            tracing::info!(session = %session_id, source = %origin, "nothing was said in this fork yet; forking again");
+            payload.fork_plan = Some(ForkPlan {
+                resume_at: Some(resume_at),
+                thread: crate::session::state::transcript_id(&file).map(str::to_owned),
+                ..ForkPlan::default()
+            });
+            payload.resume = Some(origin);
+            payload.fork = true;
+            payload.require_resume = false;
+            return;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CopyState {
     /// It has a conversation of its own to resume.
@@ -93,7 +163,9 @@ pub(super) async fn copy_state(
     let known = store.get(id);
     let answered = known.as_ref().is_some_and(|state| {
         let finished = |turn: &TurnEnd| turn.outcome == TurnOutcome::Finished;
-        state.tool_calls > 0 || state.last_turn.as_ref().is_some_and(finished)
+        // The calls of any other provider count those it was copied with.
+        state.provider == Provider::Claude && state.tool_calls > 0
+            || state.last_turn.as_ref().is_some_and(finished)
     });
     let written = if *provider == Provider::Claude {
         let mut state =
@@ -217,28 +289,20 @@ pub(super) async fn fork_plan(
 ) -> Result<ForkPlan, (StatusCode, String)> {
     let refuse = |problem: &str| (StatusCode::CONFLICT, problem.to_string());
     let path = Path::new(&outside.transcript);
-    let named = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem == source || stem.ends_with(&format!("-{source}")));
+    let name = path.file_stem().and_then(|stem| stem.to_str());
+    let named = name.is_some_and(|name| match provider {
+        Provider::Codex => codex_rollout::thread_in(path).as_deref() == Some(source),
+        _ => name == source,
+    });
     if outside.session != source || !named {
         return Err((
             StatusCode::BAD_REQUEST,
             "the transcript is not that conversation's".into(),
         ));
     }
-    let seed = match provider {
-        Provider::Claude => {
-            crate::session::conversation::replay_transcript(&outside.transcript).await
-        }
-        Provider::Codex => {
-            let path = path.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                std::fs::metadata(&path).map(|_| codex_rollout::replay_conversation(&path))
-            })
-            .await
-            .unwrap_or_else(|err| Err(std::io::Error::other(err)))
-        }
+    let says_anything = match provider {
+        Provider::Claude => claude_says_anything,
+        Provider::Codex => codex_says_anything,
         _ => {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -246,16 +310,20 @@ pub(super) async fn fork_plan(
             ))
         }
     };
-    let seed = seed.map_err(|err| {
+    let file = path.to_path_buf();
+    let says = tokio::task::spawn_blocking(move || says_anything(&file)).await;
+    let says = says.unwrap_or_else(|err| Err(std::io::Error::other(err)));
+    let says = says.map_err(|err| {
         tracing::warn!(?err, transcript = %outside.transcript, "an outside conversation could not be read");
         refuse("the original conversation could not be read; it may have been deleted")
     })?;
-    if seed.is_empty() {
+    if !says {
         return Err(refuse("the original conversation has nothing to continue"));
     }
+    // Its chat is started from the file, once nothing refuses the start.
     Ok(ForkPlan {
         thread: (*provider == Provider::Codex).then(|| source.to_owned()),
-        seed,
+        history: Some(ForkedChat::File(path.to_path_buf())),
         ..ForkPlan::default()
     })
 }
@@ -282,7 +350,11 @@ pub(super) async fn post_known(
             .map(|state| state.session_id.as_str())
             .collect();
         let mut known = db.history_ids()?;
-        known.extend(codex_rollout::recorded_threads());
+        known.extend(
+            codex_rollout::recorded_threads()
+                .into_iter()
+                .map(|(_, thread)| thread),
+        );
         for state in &live {
             known.insert(state.session_id.clone());
             known.extend(
@@ -335,7 +407,10 @@ mod tests {
             transcript: path.clone(),
         };
         let plan = fork_plan(&Provider::Claude, &id, &source).await.unwrap();
-        assert_eq!(plan.seed.len(), 2);
+        let Some(ForkedChat::File(history)) = plan.history else {
+            panic!("its chat is read from the file");
+        };
+        assert_eq!(history, Path::new(&path));
         assert_eq!(plan.thread, None);
         // Another conversation's file, one that has gone, one with nothing in it.
         assert_eq!(
@@ -377,7 +452,7 @@ mod tests {
         };
         let plan = fork_plan(&Provider::Codex, &thread, &source).await.unwrap();
         assert_eq!(plan.thread.as_deref(), Some(thread.as_str()));
-        assert_eq!(plan.seed.len(), 1);
+        assert!(matches!(plan.history, Some(ForkedChat::File(file)) if file == path));
     }
 
     /// A copy nothing was said in has no transcript: resuming it copies the

@@ -322,17 +322,11 @@ impl EmbeddedClient {
     /// no live log, `None` while it has one or when the engine cannot say
     /// (see `ConversationStore::idle_epoch`).
     pub fn conversation_idle_epoch(&self, session: &str) -> Result<Option<u64>> {
-        let sessions = self
-            .store
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| anyhow!("embedded daemon stopped"))?;
         self.conversations
             .lock()
             .unwrap()
             .as_ref()
-            .map(|store| store.idle_epoch(&sessions, session))
+            .map(|store| store.idle_epoch(session))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
     /// Leave agents running under shims when this engine next shuts down in
@@ -396,6 +390,18 @@ impl EmbeddedClient {
             .as_ref()
             .map(|store| store.set_idle_shutdown_source(source))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
+    /// Who says how long chats are kept and deletes the ones that expire. Without
+    /// one, the engine does both by itself.
+    pub fn set_retention_host(
+        &self,
+        host: std::sync::Arc<dyn crate::session::conversation::retention::Host>,
+    ) -> Result<()> {
+        let conversations = self.conversations.lock().unwrap();
+        let conv = conversations.as_ref();
+        let conv = conv.ok_or_else(|| anyhow!("embedded daemon stopped"))?;
+        conv.keeper().set_host(host);
+        Ok(())
     }
     /// Where turn checkpoints read `sessions.checkpoints.*`: asked at every
     /// capture, so a config edit applies to the next turn.
@@ -860,6 +866,10 @@ async fn dispatch_request(
             }
             .into());
         }
+        // A read changed nothing, whatever became of it.
+        if method == "GET" {
+            return Err(anyhow!(message));
+        }
         return Err(anyhow!("{message}; execution outcome is unknown"));
     }
     let value: Value = serde_json::from_slice(&body)?;
@@ -915,6 +925,15 @@ mod response_tests {
                 assert!(error.to_string().contains("outcome is unknown"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_says_why_and_leaves_nothing_in_doubt() {
+        let refuse = || async { (StatusCode::SERVICE_UNAVAILABLE, "the disk is full") };
+        let router = Router::new().route("/fixture", axum::routing::get(refuse));
+        let error = dispatch_request(router, "GET", "/fixture".into(), None).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.ends_with("the disk is full"), "{error}");
     }
 
     #[tokio::test]

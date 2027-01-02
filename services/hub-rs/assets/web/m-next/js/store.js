@@ -6,6 +6,7 @@
 //
 // Views never call the bus for data directly; they read here and call
 // `changed()` listeners via `onChange`.
+import { askEverywhere, missing } from './everywhere.js';
 import { bus, call, can, isOperator, on as onBus, setFirstReads, machines, machineKey, machineName, linkFor, ownMethod } from './bus.js';
 import { basename, hash, errText, userWords } from './util.js';
 import { rowOf, sidebarRead } from './sidebar.js';
@@ -187,7 +188,8 @@ let seededFor = -1;
 // its link comes back: the connection and link each was last read on.
 const linkOf = new Map(), readOn = new Map();
 const opensOf = (hub) => (machineKey(hub) ? linkFor(hub).opens : opens);
-const linked = (name) => `${opensOf(name)}:${linkOf.get(name) || 0}`;
+/** Changes whenever `name` has been out of reach since. */
+export const linked = (name) => `${opensOf(name)}:${linkOf.get(name) || 0}`;
 const linkChanged = (name) => linkOf.set(name, (linkOf.get(name) || 0) + 1);
 // A list that could not be read is asked for again soon: the reconcile may be
 // two minutes off. '' is this hub's own; LINKS, which machines are linked.
@@ -322,7 +324,7 @@ async function reseedPeer(name) {
     readOn.set(name, on);
     if (upToDate(name)) wasRead(name);
     for (const [id, h] of [...sessionHub]) {
-      if (h === name && !seen.has(id)) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); }
+      if (h === name && !seen.has(id) && !openPast(id)) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); }
     }
   } catch { if (!upToDate(name)) readAgain(name); }
   changed();
@@ -338,14 +340,14 @@ async function seedMachine(m) {
   const list = await call(ownMethod(key, 'federation.peers'), {}).catch(() => null);
   if (!Array.isArray(list) || !m.connected) return;
   const named = new Map(list.filter((p) => p && p.name).map((p) => [`${key}:${p.name}`, p]));
-  for (const [id, h] of [...sessionHub]) if (h !== key && machineKey(h) === key && !named.has(h)) forgetRow(id);
+  for (const [id, h] of [...sessionHub]) if (h !== key && machineKey(h) === key && !named.has(h) && !openPast(id)) forgetRow(id);
   for (const h of [...offlineHubs.keys()]) if (h !== key && machineKey(h) === key && !named.has(h)) offlineHubs.delete(h);
   await Promise.all([...named].map(([hub, p]) => {
     if (p.connected) {
       offlineHubs.delete(hub);
       if (!toldDirectly(hub)) return reseedPeer(hub);
       // Read from itself since: what only the link still tells of is gone.
-      if (upToDate(linkedAs.get(hub))) for (const [id, h] of [...sessionHub]) if (h === hub) forgetRow(id);
+      if (upToDate(linkedAs.get(hub))) for (const [id, h] of [...sessionHub]) if (h === hub && !openPast(id)) forgetRow(id);
       return null;
     }
     if (!offlineHubs.has(hub)) offlineHubs.set(hub, Date.parse(p.lastSeen || '') || 0);
@@ -354,6 +356,8 @@ async function seedMachine(m) {
   settleConversation();
   changed();
 }
+/** The open chat is of a session in no list (findPast): none speaks for it. */
+const openPast = (id) => id === watching && (!sessions.has(id) || !!sessions.get(id).past);
 function forgetRow(id) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); ownersMoved++; }
 onBus('other', (m) => {
   const mine = (hub) => machineKey(hub) === m.key;
@@ -513,15 +517,18 @@ export const restingLeft = (s) => {
   const until = s && (s.restingUntil ?? s.resting_until);
   return isWorking(s) && typeof until === 'number' ? Math.max(0, until - Date.now()) : 0;
 };
+/** Deleted from History, as its chat said when it was read: a list read before
+ *  that still has it. */
+export const isDeleted = (s) => !isLive(s) && !!conv.get(s.sessionId)?.deleted;
 /** Stopped by the host closing rather than ended: resumable from the composer.
  *  A linked machine's row says so itself: `kept` is this hub's own set. */
 export const isPaused = (s) =>
-  !!s && !isLive(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
+  !!s && !isLive(s) && !isDeleted(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
 /** The providers whose conversation the hub can resume (native's `resumable`). */
 const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
 /** A stopped session of one of them can be resumed by sending. Copilot too,
  *  though it is never paused: a stopped one is started again only on request. */
-export const canResume = (s) => !!s && !isLive(s) && (RESUMABLE.has(s.provider || 'claude') || s.provider === 'copilot') && !!s.cwd;
+export const canResume = (s) => !!s && !isLive(s) && !isDeleted(s) && (RESUMABLE.has(s.provider || 'claude') || s.provider === 'copilot') && !!s.cwd;
 export const providerOf = (s) => (s && s.provider) || 'claude';
 
 /** What a session is doing, in the words the session list uses. The snapshot
@@ -1066,10 +1073,22 @@ export async function loadConfig() {
 // History (docs/session-roster.md §5). sessions.history pages every session
 // the hub has ever seen; an older hub only has the in-memory sessions.recent.
 export let historyAvailable = false;  // the first page came from sessions.history
-export let historyNext = null;        // cursor for older rows, or null
-export let historySearch = null;      // {query, rows}: the hub's own matches
+export let historyNext = null;        // what asks for older rows, or null
+export let historySearch = null;      // {query, rows, missing}: the hub's own matches
+export let historyMissing = '';       // which machines the list goes without
 const HISTORY_PAGE = 200;
 const historyRows = (page) => (page && Array.isArray(page.sessions) ? page.sessions : null);
+/** The rows of every machine that answered, each once; one of another machine
+ *  has that in `hub`. Null when this hub's answer is none (an older hub). */
+function historyOf(answer) {
+  const rows = new Map();
+  for (const [key, page] of answer.rows) {
+    const some = historyRows(page);
+    if (!some) { if (key) continue; return null; }
+    for (const r of some) if (r && r.sessionId && !rows.has(r.sessionId)) rows.set(r.sessionId, key ? { ...r, hub: key } : r);
+  }
+  return [...rows.values()];
+}
 /** History rows are a page of 200; only screens that show them hold this
  *  (History, New agent), and only then does a reconnect read them again. */
 let recentsHolds = 0, recentsAt = 0;
@@ -1083,16 +1102,20 @@ export function holdRecents() {
 export async function loadRecents() {
   if (can('sessions.history')) {
     try {
-      const page = await call('sessions.history', { limit: HISTORY_PAGE });
-      const rows = historyRows(page);
-      if (rows) {
+      const show = (answer) => {
+        const rows = historyOf(answer);
+        if (!rows) return false;
         recents = rows;
         recentsAt = Date.now();
-        historyNext = (page && typeof page.next === 'string' && page.next) || null;
+        historyNext = answer.next;
+        historyMissing = missing(answer, 'listed');
         historyAvailable = true;
         changed();
-        return;
-      }
+        return true;
+      };
+      // Rows of other machines that are listed do not go while they are asked.
+      const first = recents.some((r) => r && r.hub) ? undefined : show;
+      if (show(await askEverywhere('sessions.history', { limit: HISTORY_PAGE }, { first }))) return;
     } catch { /* an older hub: fall back below */ }
   }
   historyAvailable = false;
@@ -1103,16 +1126,17 @@ export async function loadRecents() {
 }
 // One more page of the unfiltered list; dropped if a refresh replaced it.
 export async function loadOlderHistory() {
-  const cursor = historyNext;
-  if (!historyAvailable || !cursor) return null;
+  const next = historyNext;
+  if (!historyAvailable || !next) return null;
   try {
-    const page = await call('sessions.history', { limit: HISTORY_PAGE, cursor });
-    const rows = historyRows(page);
+    const answer = await askEverywhere('sessions.history', { limit: HISTORY_PAGE }, { next });
+    const rows = historyOf(answer);
     if (!rows) return 'invalid history page';
-    if (historyNext !== cursor) return null;
+    if (historyNext !== next) return null;
     const known = new Set(recents.map((r) => r && r.sessionId));
     recents = recents.concat(rows.filter((r) => r && r.sessionId && !known.has(r.sessionId)));
-    historyNext = (typeof page.next === 'string' && page.next) || null;
+    historyNext = answer.next;
+    historyMissing = missing(answer, 'listed');
     changed();
     return null;
   } catch (err) { return errText(err); }
@@ -1123,21 +1147,23 @@ export async function searchHistory(query) {
   const q = String(query || '').trim();
   if (!historyAvailable || !q) return;
   try {
-    const rows = historyRows(await call('sessions.history', { limit: HISTORY_PAGE, query: q }));
-    if (rows) { historySearch = { query: q, rows }; changed(); }
+    const show = (answer) => {
+      const rows = historyOf(answer);
+      if (rows) { historySearch = { query: q, rows, missing: missing(answer, 'searched') }; changed(); }
+    };
+    show(await askEverywhere('sessions.history', { limit: HISTORY_PAGE, query: q }, { first: show }));
   } catch { /* the page's own search still applies */ }
 }
-/** The history row of `id`, whichever page it is on; null when there is none. */
-export async function historyRow(id) {
-  const held = [...recents, ...(historySearch ? historySearch.rows : [])].find((r) => r && r.sessionId === id);
-  return held || (historyRows(await call('sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
+/** The history row of `id` on `hub`, whichever page it is on; null when there is none. */
+async function historyRow(id, hub) {
+  return (historyRows(await call(hub ? `hub:${hub}/sessions.history` : 'sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
 }
 // Delete a stopped session from history for good (row, events, transcript
 // copy). The hub refuses a live one. Returns an error string, or null.
-export async function forgetSession(id) {
+export async function forgetSession(id, hub = '') {
   let failed = null;
   try {
-    await call('sessions.forget', { sessionId: id });
+    await call(hub ? `hub:${hub}/sessions.forget` : 'sessions.forget', { sessionId: id });
   } catch (err) {
     failed = errText(err);
     // Deleted, with something more to tell.
@@ -1229,7 +1255,7 @@ const MAX_RESULT = 4000;
 export function convOf(id) {
   let st = conv.get(id);
   if (!st) {
-    st = { seq: 0, turns: [], tools: new Map(), at: 0, loaded: false, inflight: false, timer: null, error: '',
+    st = { seq: 0, space: null, turns: [], tools: new Map(), at: 0, loaded: false, inflight: false, timer: null, error: '',
       items: [], windowFirst: 0, cursor: true, older: false, fetchingOlder: false, prefetched: false,
       limit: CONV_FIRST, hasOlder: false, loadingOlder: false, reload: false };
     conv.set(id, st);
@@ -1273,15 +1299,28 @@ function settleConversation() {
   if (!st.loaded && !st.inflight) fetchConv(watching);
 }
 /** Poll the conversation of the open chat (one at a time). */
-export function watchConversation(id) {
+export function watchConversation(id, hub = '') {
   if (watching && watching !== id) {
     const st = conv.get(watching);
     if (st) { clearTimeout(st.timer); st.timer = null; }
-    if (sessions.get(watching)?.past) sessions.delete(watching);
+    if (sessions.get(watching)?.past || !sessions.has(watching)) { sessions.delete(watching); sessionHub.delete(watching); }
   }
   watching = id || '';
+  // One in no list is read where it was found.
+  if (id && hub && !sessions.has(id)) sessionHub.set(id, hub);
   pastMissing = '';
   if (id) { fetchConv(id); findPast(); }
+}
+/** What a chat that was deleted says in place of its messages. */
+export const DELETED = 'This session is not in History any more: it was deleted.';
+/** What the empty chat of a stopped session says, '' where there is nothing to
+ *  add (the kernel's `Provider::empty_chat`, in the same words). Only of one
+ *  that was read. */
+export function emptyChat(s) {
+  const provider = providerOf(s), st = conv.get(s.sessionId);
+  const recites = provider === 'antigravity' || provider === 'acp';
+  if (isLive(s) || isDeleted(s) || !st || !st.loaded || st.error || !(recites || ['copilot', 'pi', 'opencode'].includes(provider))) return '';
+  return 'This chat is empty, or from before Workspacer saved chats of this agent.' + (recites ? ' Resuming it may bring it back.' : '');
 }
 /** The open chat's id, when no list and no history has it. */
 export let pastMissing = '';
@@ -1292,13 +1331,15 @@ async function findPast() {
   const id = watching;
   if (!id || !seeded || sessions.has(id) || !can('sessions.history')) return;
   let r;
-  try { r = await historyRow(id); } catch { return; /* the next list read asks again */ }
+  const hub = sessionHub.get(id) || '';
+  // Asked anew: it may have been deleted since a list showed it.
+  try { r = await historyRow(id, hub); } catch { return; /* the next list read asks again */ }
   if (watching !== id || sessions.has(id)) return;
   // One that runs is on its way in a list.
   if (r && r.mode && r.mode !== 'stopped') return;
   if (!r) pastMissing = id;
   else {
-    sessions.set(id, { sessionId: id, past: true, mode: 'stopped', cwd: r.cwd, provider: r.provider || 'claude', transport: r.transport,
+    sessions.set(id, { sessionId: id, ...(hub ? { hub } : {}), past: true, mode: 'stopped', cwd: r.cwd, provider: r.provider || 'claude', transport: r.transport,
       name: r.title || r.name, model: r.model, lastActivity: r.updatedAt || r.startedAt, parentSessionId: r.parentSessionId });
     settleConversation();
   }
@@ -1336,7 +1377,7 @@ export function refreshConversation(id) {
   if (!st.inflight) fetchConv(id);
 }
 function resetConv(st) {
-  st.seq = 0; st.turns = []; st.tools = new Map(); st.items = []; st.windowFirst = 0; st.plan = null;
+  st.seq = 0; st.space = null; st.turns = []; st.tools = new Map(); st.items = []; st.windowFirst = 0; st.plan = null;
   st.limit = CONV_FIRST; st.hasOlder = false; st.older = false; st.prefetched = false;
 }
 /** Fold every held item from scratch (a page landed in front, or the window
@@ -1377,13 +1418,19 @@ async function fetchConv(id) {
     st.at = Date.now();
     const seq = r && typeof r.seq === 'number' ? r.seq : 0;
     const items = r && Array.isArray(r.items) ? r.items : [];
+    // Each one's place in the chat, for what is asked of a part of it.
+    if (r && Array.isArray(r.item_ids) && r.item_ids.length === items.length) items.forEach((it, i) => { it.seq = r.item_ids[i]; });
     const windowFirst = r && typeof r.window_first_seq === 'number' ? r.window_first_seq : 0;
     const first = Math.max(1, r && typeof r.first_seq === 'number' ? r.first_seq : 1);
-    if (seq < st.seq) {
+    // The sequence space `seq` counts in; an older engine names none.
+    const space = r && typeof r.epoch === 'number' ? r.epoch : r && typeof r.idle_epoch === 'number' ? r.idle_epoch : null;
+    const moved = !full && space !== null && st.space !== null && space !== st.space;
+    if (seq < st.seq || moved) {
       // The daemon rebuilt its log: nothing held describes it. Start over.
       resetConv(st); st.inflight = false;
       return fetchConv(id);
     }
+    if (full || space !== null) st.space = space;
     if (older && !(r && r.before === before)) {
       // No echo: this daemon ignored the cursor and sent its newest page.
       // Page this chat the old way, by re-reading a larger window.
@@ -1400,6 +1447,7 @@ async function fetchConv(id) {
       st.hasOlder = items.length > 0 && st.windowFirst > first && st.items.length < CONV_MAX && st.turns.length < MAX_TURNS;
     } else if (full) {
       st.items = items;
+      st.deleted = !!r && r.deleted === true;
       st.windowFirst = windowFirst;
       refold(id, st, s);
       st.hasOlder = windowFirst > first && st.turns.length < MAX_TURNS &&
@@ -1460,10 +1508,11 @@ export function loadOlder(id) {
 /** How many turns a wider window added in front of the ones already held. */
 function prependedTurns(before, after) {
   if (!before.length) return 0;
-  const head = before[0];
+  // What only held items may have gone: they hang on a turn before them now.
+  const from = Math.max(0, before.findIndex((t) => !t.holder)), head = before[from];
   const same = (t) => t.role === head.role && t.content === head.content && (t.timestamp || 0) === (head.timestamp || 0);
   const at = after.findIndex(same);
-  return at >= 0 ? at : Math.max(0, after.length - before.length);
+  return Math.max(0, at >= 0 ? at - from : after.length - before.length);
 }
 const tsOf = (it) => {
   const raw = it.timestamp || it.updatedAt || it.ts;
@@ -1486,6 +1535,32 @@ function decisionOf(it, at) {
     })),
   };
 }
+const MADE = new Set(['board', 'pull_request', 'ticket', 'agent', 'file']);
+/** What an agent made or touched (contracts/schemas/chat-item.schema.json), as
+ *  the page keeps it, or null when it names nothing. `key`: the same one told
+ *  again; `call`: the tool call it came from; `url`: a web address or ''. */
+function madeOf(kind, it) {
+  const text = (v, max = 400) => (typeof v === 'string' ? v.slice(0, max).trim() : ''), part = (v) => (v && typeof v === 'object' ? v : {});
+  const count = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
+  const id = text(it.id, 4096), link = part(it.link), to = link.open === 'url' ? text(link.target, 4096) : '', call = text(part(it.by).tool_use_id);
+  if (!id) return null;
+  const made = { kind, id, call, title: text(it.title, 300), url: /^https?:\/\//i.test(to) ? to : '' };
+  let as = [];
+  if (kind === 'board') as = [made.revision = count(it.revision) || 1];
+  else if (kind === 'file') {
+    Object.assign(made, { path: text(it.path, 4096) || id, oldPath: text(it.old_path, 4096), change: text(it.change), via: text(it.via), shared: it.shared === true, more: count(it.more), at: tsOf(it) });
+    as = [made.change, made.via, call, it.timestamp];
+  } else if (kind !== 'agent') as = [made.action = text(it.action)];
+  if (kind === 'board') made.summary = text(it.summary);
+  if (kind === 'pull_request') Object.assign(made, { repo: text(it.repo), number: count(it.number) });
+  if (kind === 'ticket') made.ticket = text(it.key) || id;
+  if (kind === 'agent') Object.assign(made, { label: text(it.label), provider: text(it.provider, 40) });
+  made.key = JSON.stringify([kind, id, ...as]);
+  return made;
+}
+/** What is known of an error, or true when it does not say. */
+const errorOf = (e) => (typeof e.message === 'string' && e.message.trim()
+  ? { scope: e.scope, message: e.message.trim().slice(0, 4000) } : true);
 /** Your reaction was saved: show it now. The version held stays, so the next
  *  read brings the list as the hub has it. */
 export function noteReaction(id, messageId, emoji) {
@@ -1510,6 +1585,7 @@ export function applyItems(st, items, s) {
     const near = st.turns.slice(role === 'assistant' ? Math.max(from, st.turns.findLastIndex((t) => t.role === 'user')) : from).filter((t) => t.role === role && t.content === content);
     return near.find((t) => messageId && t.messageId === messageId) || near.find((t) => at && (!t.timestamp || t.timestamp === at));
   };
+  let keys = null;   // of what was made, once some is told of
   for (const it of items) {
     const kind = it.kind || it.type;
     const at = tsOf(it);
@@ -1525,19 +1601,19 @@ export function applyItems(st, items, s) {
         if (it.message_id && !reacted(st, echo.messageId)) echo.messageId = it.message_id;
         continue;
       }
-      st.turns.push({ role: 'user', content: text, timestamp: at, messageId: it.message_id || '' });
+      st.turns.push({ role: 'user', content: text, timestamp: at, messageId: it.message_id || '', ...(it.seq && { seq: it.seq }) });
     } else if (kind === 'assistant_text') {
       const text = it.text || '';
       if (!text) continue;
       const last = st.turns[st.turns.length - 1], messageId = it.message_id || '';
       // Another message is a turn of its own, reacted to on its own.
-      if (streaming && last && !last.notice && it.notice !== true && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
+      if (streaming && last && !last.holder && !last.notice && it.notice !== true && !last.error && !it.error && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
         if (at) { last.begunAt = last.begunAt || last.timestamp; last.timestamp = at; }
       } else {
-        const same = told('assistant', text, at, messageId);
-        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }) });
+        const error = it.error && errorOf(it.error), same = told('assistant', text, at, messageId);
+        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }), ...(error && { error }) });
         else if (at) same.timestamp = at;
       }
     } else if (kind === 'tool_use') {
@@ -1547,8 +1623,14 @@ export function applyItems(st, items, s) {
       if (tid) st.tools.set(tid, tc);
       // A terminal agent writes a call down only after it was allowed.
       const early = tid ? st.turns.findLastIndex((t) => t.decision && t.decision.toolUseId === tid) : -1;
-      if (early >= 0) tc.decision = st.turns.splice(early, 1)[0].decision;
+      const [asked] = early >= 0 ? st.turns.splice(early, 1) : [];
+      if (asked) tc.decision = asked.decision;
       st.turns.push({ role: 'assistant', content: '', timestamp: at, toolCalls: [tc] });
+      if (asked && asked.made) {
+        if (!early) st.turns.unshift({ role: 'assistant', content: '', timestamp: asked.timestamp, holder: true });
+        const on = st.turns[Math.max(0, early - 1)];
+        on.made = [...(on.made || []), ...asked.made];
+      }
     } else if (kind === 'tool_result') {
       const tc = st.tools.get(it.tool_use_id);
       if (tc) {
@@ -1567,7 +1649,7 @@ export function applyItems(st, items, s) {
       if (same) same.decision = decision;
       else st.turns.push({ role: 'assistant', content: '', timestamp: at, decision });
     } else if (kind === 'slash_command') {
-      st.turns.push({ role: 'user', content: '', timestamp: at, command: { name: it.name || '', args: it.args || '' } });
+      st.turns.push({ role: 'user', content: '', timestamp: at, ...(it.seq && { seq: it.seq }), command: { name: it.name || '', args: it.args || '' } });
     } else if (kind === 'command_output') {
       for (let i = st.turns.length - 1; i >= 0; i--) {
         const c = st.turns[i].command;
@@ -1575,6 +1657,16 @@ export function applyItems(st, items, s) {
       }
     } else if (kind === 'plan') {
       st.plan = { steps: Array.isArray(it.steps) ? it.steps : [], at };
+    } else if (MADE.has(kind)) {
+      // It hangs on the turn it came after, so it splits no message; with none
+      // yet, on one of no words. Told twice, it shows once.
+      const made = madeOf(kind, it);
+      keys ||= new Set(st.turns.flatMap((t) => (t.made || []).map((m) => m.key)));
+      if (!made || keys.has(made.key)) continue;
+      keys.add(made.key);
+      if (!st.turns.length) st.turns.push({ role: 'assistant', content: '', timestamp: at, holder: true });
+      const on = st.turns.at(-1);
+      on.made = [...(on.made || []), made];
     }
   }
   // Bound the client copy: the phone can stay open for days.
@@ -1612,7 +1704,7 @@ async function readEarlier(s, st) {
   try {
     const parts = [];
     for (const id of st.ids) {
-      const own = sessions.get(id) || { sessionId: id, cwd: s.cwd, transport: 'stream' };
+      const own = sessions.get(id) || { sessionId: id, cwd: s.cwd, transport: 'stream', ...(hubOf(s) && { hub: hubOf(s) }) };
       const r = await call(qualify(s.sessionId, 'sessions.conversation'), { sessionId: id, resultChars: MAX_RESULT, limit: EARLIER_ITEMS });
       const fold = { turns: [], tools: new Map() };
       applyItems(fold, (r && Array.isArray(r.items) && r.items) || [], own);

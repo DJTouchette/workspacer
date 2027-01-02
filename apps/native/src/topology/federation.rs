@@ -433,6 +433,17 @@ impl Routed {
     }
 }
 
+/// What the hub the user is connected to keeps about every session in its
+/// list, under the key it goes by here: where the reader is in a chat, its
+/// finished-turn mark, and the pins, Later and Done. Never sent to the
+/// session's own machine, whose list has its own.
+fn kept_here(method: &str) -> bool {
+    matches!(
+        method,
+        methods::SESSION_READ_GET | methods::SESSION_READ_MARK | methods::SESSION_SEEN_MARK
+    ) || method.starts_with("sessionTriage.")
+}
+
 /// Where `method` with `params` must go. A call naming one peer's sessions
 /// goes to `hub:<peer>/<method>` with their bare ids; one naming none is sent
 /// as it is. Refused: sessions of two machines in one call, a call already
@@ -443,12 +454,7 @@ impl Routed {
 /// read it or to open a shell there: anything else that would write there, or run on this machine with a
 /// path that is not its own, is refused.
 pub fn route(method: &str, mut params: Value) -> Result<Routed> {
-    // Where the reader is in a chat is kept by the hub they are connected to,
-    // under the key it goes by here: it never goes to the session's machine.
-    if matches!(
-        method,
-        methods::SESSION_READ_GET | methods::SESSION_READ_MARK
-    ) {
+    if kept_here(method) {
         return Ok(Routed::here(method, params));
     }
     if let Some(host) = place_named(&params)? {
@@ -922,7 +928,6 @@ mod tests {
                 methods::SESSION_ARCHIVE_SET,
                 json!({"sessionId":"hub:box/s","archived":true}),
             ),
-            (methods::SESSION_SEEN_MARK, json!({"sessionId":"hub:box/s"})),
             (methods::UI_HTML_CARD_DIFF, json!({"ownerId":"hub:box/s"})),
             (
                 methods::LAUNCH_SPAWN,
@@ -1176,6 +1181,44 @@ mod tests {
         let reply = requalify("box", json!({"sessionId":"s","taskId":"t","items":[]}));
         assert_eq!(reply["sessionId"], "hub:box/s");
         assert_eq!(requalify("box", json!([1])), json!([1]));
+    }
+
+    /// The hub the user is connected to keeps these for linked sessions too,
+    /// so they go there as they are, and the controller lets them.
+    #[test]
+    fn marks_on_a_linked_session_go_to_this_hub_under_its_key() {
+        use crate::sessions::requests::{Request, TriageChange};
+        let session = || "hub:box/s-1".to_owned();
+        for change in [
+            TriageChange::Pin { session: session() },
+            TriageChange::Unpin { session: session() },
+            TriageChange::Reorder {
+                sessions: vec!["s-2".into(), session()],
+                if_version: Some(3),
+            },
+            TriageChange::Later {
+                session: session(),
+                until: None,
+            },
+            TriageChange::Done { session: session() },
+            TriageChange::Restore { session: session() },
+        ] {
+            let (method, params) = (change.method(), change.params());
+            assert_eq!(
+                route(method, params.clone()).unwrap(),
+                Routed::here(method, params),
+                "{change:?}"
+            );
+            let request = Request::ChangeTriage { change }.into();
+            assert!(!crate::controller::remote_runs_here(&request));
+        }
+        let (method, params) = (methods::SESSION_SEEN_MARK, json!({"sessionId": session()}));
+        assert_eq!(
+            route(method, params.clone()).unwrap(),
+            Routed::here(method, params)
+        );
+        let request = Request::MarkSeen { session: session() }.into();
+        assert!(!crate::controller::remote_runs_here(&request));
     }
 
     #[test]

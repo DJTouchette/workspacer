@@ -4,7 +4,7 @@
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::session::state::{Capabilities, ContextHealth, ContextUsageState, StatusLine};
+use crate::session::state::{Capabilities, ContextHealth, ContextUsageState, StatusLine, Used};
 
 use super::{context_window_for, AgentUpdate};
 
@@ -62,6 +62,13 @@ pub(crate) struct WindowReading {
     pub pct: Option<f64>,
     pub resets_at: Option<i64>,
     pub minutes: Option<u64>,
+}
+
+fn sum<T: std::ops::Add<Output = T>>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Running tally of model/usage/cost across a managed session, for the status
@@ -142,6 +149,8 @@ pub struct UsageAcc {
     /// per-message / per-step (OpenCode, Pi) rather than session-cumulative.
     /// Never affects context occupancy, which stays latest-wins in both modes.
     additive: bool,
+    /// What the session used before the process counted here.
+    earlier: Used,
 }
 
 impl UsageAcc {
@@ -166,6 +175,31 @@ impl UsageAcc {
                 .into_iter()
                 .filter(|model| crate::session::pricing::rates_for(model).is_none()),
         );
+    }
+
+    /// Count on from what the session used in its `earlier` lives, for an
+    /// agent that starts counting anew when it is resumed.
+    pub fn count_on_from(&mut self, earlier: Used) {
+        self.earlier = earlier;
+    }
+
+    /// The cost of all lives, given this one's. One with tokens and no price
+    /// leaves the whole without a cost.
+    fn whole_cost(&self, cost: Option<f64>) -> Option<f64> {
+        let earlier = &self.earlier;
+        let unpriced = |input: Option<u64>, output: Option<u64>, cost: Option<f64>| {
+            cost.is_none() && (input.is_some() || output.is_some())
+        };
+        if unpriced(self.input, self.output, cost)
+            || unpriced(
+                earlier.input_tokens,
+                earlier.output_tokens,
+                earlier.cost_usd,
+            )
+        {
+            return None;
+        }
+        sum(earlier.cost_usd, cost)
     }
 
     /// Turn on pricing-table cost estimation (see the field's caveats).
@@ -403,10 +437,10 @@ impl UsageAcc {
             context_usage_state: self.context_usage_state,
             context_health: self.context_health.clone(),
             context_health_updated,
-            total_input_tokens: self.input,
-            total_output_tokens: self.output,
-            cached_input_tokens: self.cached_input,
-            cost_usd: cost,
+            total_input_tokens: sum(self.earlier.input_tokens, self.input),
+            total_output_tokens: sum(self.earlier.output_tokens, self.output),
+            cached_input_tokens: sum(self.earlier.cached_input_tokens, self.cached_input),
+            cost_usd: self.whole_cost(cost),
             five_hour_pct: self.five_hour_pct,
             five_hour_resets_at: self.five_hour_resets_at,
             five_hour_window_minutes: self.five_hour_window_minutes,

@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
+use crate::session::pasted::start_without_mark;
+use crate::session::state::{transcript_id, Plan, SubagentInfo, Used};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -50,6 +52,9 @@ pub struct HistoryFacts {
     pub transport: Option<String>,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
+    /// Every one that is known to be its own, if it has several: an older
+    /// engine that resumes the session puts another into `transcript_path`.
+    pub transcripts: Vec<String>,
     pub config_root: Option<String>,
     pub requested: Option<PersistedModelSelection>,
     pub tool_calls: u64,
@@ -67,6 +72,18 @@ pub struct HistoryFacts {
     pub last_turn: Option<crate::session::state::TurnEnd>,
     /// See [`SessionState::surfaced_at`].
     pub surfaced_at: Option<i64>,
+    /// `None` for Claude, whose transcript tells.
+    pub used: Option<Used>,
+    pub plan: Option<Plan>,
+    pub subagents: Vec<SubagentInfo>,
+}
+
+/// What a session's row showed that neither its chat nor its transcript is
+/// asked for.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub used: Option<Used>,
+    pub plan: Option<Plan>,
 }
 
 impl HistoryFacts {
@@ -83,6 +100,11 @@ impl HistoryFacts {
                 .filter(|t| !t.is_empty())
                 .map(clip),
             transcript_path: state.transcript_path.clone(),
+            transcripts: match &state.earlier_transcripts[..] {
+                [] => Vec::new(),
+                own if state.may_be_anothers => own.to_vec(),
+                _ => state.transcripts().cloned().collect(),
+            },
             config_root: state.config_root.clone(),
             requested: state
                 .requested_selection
@@ -98,6 +120,11 @@ impl HistoryFacts {
             stop_reason: state.stop_reason.clone(),
             last_turn: state.last_turn_on_record(),
             surfaced_at: state.surfaced_at,
+            used: (state.status_line.as_ref())
+                .filter(|_| !state.provider.is_claude())
+                .map(Used::from),
+            plan: state.plan.clone(),
+            subagents: state.subagents.clone(),
         }
     }
 }
@@ -154,6 +181,9 @@ pub struct HistoryRow {
     pub requested_identity: Option<String>,
     pub requested_window: Option<i64>,
     pub transcript_path: Option<String>,
+    pub earlier_transcripts: Vec<String>,
+    /// See [`SessionState::may_be_anothers`].
+    pub may_be_anothers: bool,
     pub config_root: Option<String>,
     pub created_at: i64,
     pub last_event_at: i64,
@@ -167,9 +197,22 @@ pub struct HistoryRow {
     pub user_prompts: u64,
     pub first_prompt: Option<String>,
     pub copy: Option<CopyRecord>,
+    /// How its last turn ended is on record.
+    pub had_turn: bool,
 }
 
 impl HistoryRow {
+    /// Whether something says that it was used. Not all that were do: a Codex
+    /// session's prompts are not counted.
+    pub fn was_used(&self) -> bool {
+        let named = self.first_prompt.is_some() || self.title.is_some();
+        named
+            || self.user_prompts > 0
+            || self.tool_calls > 0
+            || self.copy.is_some()
+            || self.had_turn
+    }
+
     /// Hook-born rows predate the provider column; only Claude fires hooks.
     pub fn provider(&self) -> &str {
         self.provider.as_deref().unwrap_or("claude")
@@ -264,7 +307,8 @@ const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title
     MAX(COALESCE(s.user_prompt_count, 0),
         (SELECT COUNT(*) FROM events e
           WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
-    s.first_prompt, s.transcript_copy, s.stop_reason";
+    s.first_prompt, s.transcript_copy, s.stop_reason, s.last_turn IS NOT NULL,
+    s.earlier_transcripts";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
     let text = |i: usize| -> rusqlite::Result<Option<String>> {
@@ -306,10 +350,27 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         ended_at: int(14)?,
         tool_calls: int(15)?.unwrap_or(0).max(0) as u64,
         user_prompts: int(16)?.unwrap_or(0).max(0) as u64,
-        first_prompt: text(17)?,
+        first_prompt: text(17)?.map(|prompt| start_without_mark(&prompt).into_owned()),
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
+        had_turn: r.get(20)?,
+        may_be_anothers: may_be_anothers(text(21)?, text(10)?.as_deref()),
+        earlier_transcripts: earlier_in(text(21)?, text(10)?.as_deref()),
     })
+}
+
+/// What a row's `earlier_transcripts` says of those but `now`, its
+/// `transcript_path`.
+pub(super) fn earlier_in(all: Option<String>, now: Option<&str>) -> Vec<String> {
+    let all = all.and_then(|raw| serde_json::from_str(&raw).ok());
+    crate::session::state::all_but(all.unwrap_or_default(), now)
+}
+
+/// Whether an engine without such a list put `now` there: the list lacks it.
+pub(super) fn may_be_anothers(all: Option<String>, now: Option<&str>) -> bool {
+    let all: Option<Vec<String>> = all.and_then(|raw| serde_json::from_str(&raw).ok());
+    let now = now.and_then(transcript_id);
+    now.is_some() && all.is_some_and(|all| all.iter().all(|path| transcript_id(path) != now))
 }
 
 /// Shared `SET` list for a recorder write. `?1` is the id; the remaining
@@ -333,9 +394,240 @@ const RECORD_SET: &str = "
     ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END,
     stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
     last_turn = ?19,
-    surfaced_at = COALESCE(?20, sessions.surfaced_at)";
+    surfaced_at = COALESCE(?20, sessions.surfaced_at),
+    used = COALESCE(?21, sessions.used),
+    plan = COALESCE(?22, sessions.plan),
+    subagents = COALESCE(?23, sessions.subagents),
+    earlier_transcripts = COALESCE(?24, sessions.earlier_transcripts)";
 
 impl Db {
+    /// Begin the list of the Claude sessions that an engine without one left in
+    /// another transcript than their first. It did that with whoever was cleared
+    /// in their folder, so the other one is listed only for a session that was
+    /// alone there and whose first conversation ended before.
+    pub fn list_transcripts(&self) -> Result<()> {
+        /// Taken apart once: each session is held against all of them.
+        struct Transcript {
+            path: String,
+            id: Option<String>,
+            folder: Option<PathBuf>,
+        }
+        impl From<String> for Transcript {
+            fn from(path: String) -> Self {
+                Self {
+                    id: transcript_id(&path).map(str::to_owned),
+                    folder: Path::new(&path).parent().map(Path::to_owned),
+                    path,
+                }
+            }
+        }
+        struct Session {
+            id: String,
+            now: Transcript,
+            cwd: String,
+            from: i64,
+            last: i64,
+            /// It may still run without one.
+            ended: Option<i64>,
+            has_list: bool,
+        }
+        struct Hook {
+            session: String,
+            at: i64,
+            ends: bool,
+            of: Transcript,
+        }
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+        let sessions = tx
+            .prepare(
+                "SELECT id, transcript_path, cwd, created_at, last_event_at, ended_at,
+                        earlier_transcripts IS NOT NULL
+                   FROM sessions
+                  WHERE COALESCE(provider, '') IN ('', 'claude') AND transcript_path <> ''",
+            )?
+            .query_map([], |r| {
+                Ok(Session {
+                    id: r.get(0)?,
+                    now: r.get::<_, String>(1)?.into(),
+                    cwd: r.get(2)?,
+                    from: r.get(3)?,
+                    last: r.get(4)?,
+                    ended: r.get(5)?,
+                    has_list: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let is_first = |s: &Session| s.now.id.as_ref() == Some(&s.id);
+        if sessions.iter().all(|s| s.has_list || is_first(s)) {
+            return Ok(());
+        }
+        let hooks = tx
+            .prepare(
+                "SELECT session_id, timestamp, event_type = 'SessionEnd',
+                        json_extract(payload_json, '$.transcript_path') AS path
+                   FROM events
+                  WHERE event_type IN ('SessionStart', 'SessionEnd') AND json_valid(payload_json)
+                    AND path <> ''
+                  ORDER BY id",
+            )?
+            .query_map([], |r| {
+                Ok(Hook {
+                    session: r.get(0)?,
+                    at: r.get(1)?,
+                    ends: r.get(2)?,
+                    of: r.get::<_, String>(3)?.into(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for s in sessions.iter().filter(|s| !s.has_list && !is_first(s)) {
+            let own = Path::new(&s.now.path).with_file_name(format!("{}.jsonl", s.id));
+            let in_first = |hook: &Hook| hook.of.id.as_ref() == Some(&s.id);
+            let own_hooks = hooks.iter().filter(|hook| hook.session == s.id);
+            // Claude does not always take the session's id.
+            if !own_hooks.clone().any(in_first) && !own.is_file() {
+                continue;
+            }
+            let left_first = own_hooks
+                .take_while(|hook| in_first(hook))
+                .last()
+                .is_some_and(|hook| hook.ends);
+            let could_be = |other: &Session| {
+                let then = other.from <= s.last && other.ended.is_none_or(|end| end >= s.from);
+                let was_there = then && (other.cwd == s.cwd || other.now.folder == s.now.folder);
+                other.id != s.id && (was_there || other.now.id == s.now.id)
+            };
+            let of_another = |hook: &Hook| {
+                (s.from..=s.last).contains(&hook.at)
+                    && !in_first(hook)
+                    && hook.of.id != s.now.id
+                    && hook.of.folder == s.now.folder
+            };
+            let is_its =
+                left_first && !sessions.iter().any(could_be) && !hooks.iter().any(of_another);
+            let mut list = vec![own.to_string_lossy().into_owned()];
+            list.extend(is_its.then(|| s.now.path.clone()));
+            tx.execute_cached(
+                "UPDATE sessions SET earlier_transcripts = ?2 WHERE id = ?1",
+                params![s.id, serde_json::to_string(&list)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether the session `id`, which still runs, went on in the transcript at
+    /// `path` itself: its hooks named that one right after they ended its
+    /// first, and nobody else in that folder ended one then.
+    pub fn went_on_itself(&self, id: &str, path: &str) -> Result<bool> {
+        /// The next one begins at once.
+        const JUST_BEFORE_SECS: i64 = 10;
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let hooks = guard
+            .prepare(
+                "SELECT session_id = ?1, timestamp, event_type = 'SessionEnd',
+                        json_extract(payload_json, '$.transcript_path') AS path
+                   FROM events
+                  WHERE event_type IN ('SessionStart', 'SessionEnd') AND json_valid(payload_json)
+                    AND path <> ''
+                  ORDER BY id",
+            )?
+            .query_map([id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(bool, i64, bool, String)>>>()?;
+        let is_first = |path: &str| transcript_id(path) == Some(id);
+        let folder = |path: &str| Path::new(path).parent().map(Path::to_owned);
+        let mut own = hooks.iter().filter(|hook| hook.0).peekable();
+        let mut left = None;
+        while let Some(hook) = own.next_if(|hook| is_first(&hook.3)) {
+            left = hook.2.then_some(hook.1);
+        }
+        let (Some(left), Some((_, began, _, other))) = (left, own.next()) else {
+            return Ok(false);
+        };
+        let mut others = hooks.iter().filter(|hook| !hook.0 && hook.2);
+        Ok(transcript_id(other) == transcript_id(path)
+            && began - left <= JUST_BEFORE_SECS
+            && !others.any(|(_, at, _, path)| {
+                (began - JUST_BEFORE_SECS..=*began).contains(at) && folder(path) == folder(other)
+            }))
+    }
+
+    /// The transcript of another session that an engine without such a list put
+    /// the session `id` in, now that its hooks told that it never left its
+    /// first, and whether anything says whose it is. `its` are its own.
+    pub fn was_put_in(&self, id: &str, its: &[String]) -> Result<Option<(String, bool)>> {
+        let Some(first) = its.first().and_then(|path| transcript_id(path)) else {
+            return Ok(None);
+        };
+        let its: Vec<_> = its.iter().filter_map(|path| transcript_id(path)).collect();
+        let found = {
+            let guard = self.conn.lock().expect("db mutex poisoned");
+            let starts = guard
+                .prepare(
+                    "SELECT id, json_extract(payload_json, '$.transcript_path') FROM events
+                      WHERE session_id = ?1 AND event_type = 'SessionStart'
+                        AND json_valid(payload_json)
+                      ORDER BY id DESC",
+                )?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, Option<String>)>>>()?;
+            // Where it began in a transcript itself, hooks of that one follow.
+            // A Claude that only ends may have found nothing to resume.
+            let mut stays = guard.prepare(
+                "SELECT EXISTS (SELECT 1 FROM events
+                  WHERE session_id = ?1 AND id > ?2 AND id < ?3
+                    AND event_type NOT IN ('SessionStart', 'SessionEnd')
+                    AND instr(json_extract(payload_json, '$.transcript_path'), ?4)
+                    AND json_valid(payload_json))",
+            )?;
+            let (mut next, mut found) = (i64::MAX, None);
+            for (at, path) in starts {
+                let path = path.filter(|path| {
+                    transcript_id(path).is_some_and(|conversation| !its.contains(&conversation))
+                });
+                if path.is_some() && stays.query_row(params![id, at, next, first], |r| r.get(0))? {
+                    found = path;
+                    break;
+                }
+                next = at;
+            }
+            found
+        };
+        let Some(path) = found else {
+            return Ok(None);
+        };
+        let is_known = self.is_anothers(id, &path)?;
+        Ok(Some((path, is_known)))
+    }
+
+    /// Whether anything says that the transcript at `path` is of another session
+    /// than `id`: it has its id, or its row or a hook of it names the file.
+    pub fn is_anothers(&self, id: &str, path: &str) -> Result<bool> {
+        let Some(conversation) = transcript_id(path) else {
+            return Ok(false);
+        };
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut named = guard.prepare(
+            "SELECT transcript_path FROM sessions
+              WHERE id <> ?1 AND instr(transcript_path, ?2)
+             UNION
+             SELECT json_extract(payload_json, '$.transcript_path') FROM events
+              WHERE session_id <> ?1 AND instr(payload_json, ?2) AND json_valid(payload_json)
+             UNION
+             SELECT id FROM sessions WHERE id <> ?1 AND id = ?2",
+        )?;
+        let mut named = named.query([id, conversation])?;
+        while let Some(row) = named.next()? {
+            let path: Option<String> = row.get(0)?;
+            if path.as_deref().and_then(transcript_id) == Some(conversation) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
     /// for it also lets transcript readers open files inside it
     /// (`transcript::allow_copy_root`).
@@ -366,6 +658,37 @@ impl Db {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// What a session's chat says it was used for, never less than its row
+    /// says. Only a row that is there, and whose driver does not count.
+    pub fn raise_use(&self, id: &str, used: &crate::session::evidence::SessionUse) -> Result<()> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.prepare_cached(
+            "UPDATE sessions SET
+                user_prompt_count = MAX(COALESCE(user_prompt_count, 0), ?2),
+                tool_call_count = MAX(COALESCE(tool_call_count, 0), ?3),
+                first_prompt = COALESCE(first_prompt, ?4)
+              WHERE id = ?1 AND COALESCE(provider, 'claude') <> 'claude'",
+        )?
+        .execute(params![
+            id,
+            used.prompts as i64,
+            used.tool_calls as i64,
+            used.first_prompt.as_deref().and_then(clip_prompt)
+        ])?;
+        Ok(())
+    }
+
+    /// The sessions of any agent but Claude whose first prompt is not known.
+    pub fn never_prompted(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let mut found = conn.prepare_cached(
+            "SELECT id FROM sessions
+              WHERE first_prompt IS NULL AND COALESCE(provider, 'claude') <> 'claude'",
+        )?;
+        let ids = found.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     /// One History page, newest first by last activity.
@@ -461,6 +784,19 @@ impl Db {
         Ok(guard.query_row_cached(&sql, [id], row).optional()?)
     }
 
+    pub fn shown(&self, id: &str) -> Result<Shown> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let sql = "SELECT used, plan FROM sessions WHERE id = ?1";
+        let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        let row: Option<(Option<String>, Option<String>)> =
+            guard.query_row_cached(sql, [id], read).optional()?;
+        let (used, plan) = row.unwrap_or_default();
+        Ok(Shown {
+            used: used.and_then(|json| serde_json::from_str(&json).ok()),
+            plan: plan.and_then(|json| serde_json::from_str(&json).ok()),
+        })
+    }
+
     /// Delete a session from History: its row and everything kept about it, in
     /// one transaction. Returns the deleted row so the caller can remove the
     /// transcript copy. The only way a session row is ever deleted.
@@ -491,6 +827,7 @@ impl Db {
             "reactions",
             "execution_leases",
             "begun_deletes",
+            "unsent",
         ] {
             tx.execute_cached(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }
@@ -636,6 +973,10 @@ impl Db {
     }
 }
 
+fn as_json(value: Option<&impl serde::Serialize>) -> Option<String> {
+    value.and_then(|value| serde_json::to_string(value).ok())
+}
+
 fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
     let requested_model = f.requested.as_ref().map(|s| s.legacy_model.as_str());
     let identity = f.requested.as_ref().map(|s| s.selection.model.as_str());
@@ -665,10 +1006,12 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         super::derive_name_from_cwd(&f.cwd),
         f.first_prompt,
         f.stop_reason,
-        f.last_turn
-            .as_ref()
-            .and_then(|turn| serde_json::to_string(turn).ok()),
+        as_json(f.last_turn.as_ref()),
         f.surfaced_at,
+        as_json(f.used.as_ref()),
+        as_json(f.plan.as_ref()),
+        as_json((!f.subagents.is_empty()).then_some(&f.subagents)),
+        as_json((!f.transcripts.is_empty()).then_some(&f.transcripts)),
     ];
     if create {
         tx.execute_cached(
@@ -678,10 +1021,11 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
                     user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
-                    surfaced_at
+                    surfaced_at, used, plan, subagents, earlier_transcripts
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
-                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20)
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20,
+                           ?21, ?22, ?23, ?24)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,
@@ -889,26 +1233,9 @@ fn inside_copies(db: &Db, copy: &Path) -> bool {
     copy.starts_with(root) && copy.is_file()
 }
 
-/// The readable transcript for a session: its original when present, else its
-/// copy. `None` when neither exists.
-pub fn readable_transcript(db: &Db, id: &str) -> Option<(PathBuf, HistoryRow)> {
-    let row = db.history_row(id).ok()??;
-    if let Some(record) = &row.copy {
-        let original = PathBuf::from(&record.original);
-        if original.is_file() {
-            return Some((original, row));
-        }
-        let copy = PathBuf::from(&record.copy);
-        if inside_copies(db, &copy) {
-            return Some((copy, row));
-        }
-    }
-    let original = PathBuf::from(row.transcript_path.as_deref()?);
-    original.is_file().then_some((original, row))
-}
-
-/// Whether the history of `id` shows the agent answered in it: a tool call, a
-/// finished turn, or a transcript once copied. Blocking.
+/// Whether the history of `id` shows the agent answered in it: a tool call (of
+/// Claude's: the others' count what a copy began with), a finished turn, or a
+/// transcript once copied. Blocking.
 pub fn went_on(db: &Db, id: &str) -> bool {
     let finished = || -> Result<bool> {
         let guard = db.conn.lock().expect("db mutex poisoned");
@@ -919,7 +1246,9 @@ pub fn went_on(db: &Db, id: &str) -> bool {
             .optional()?;
         Ok(found.unwrap_or(false))
     };
-    matches!(db.history_row(id), Ok(Some(row)) if row.tool_calls > 0 || row.copy.is_some())
+    // The calls of any other provider count those it was copied with.
+    let called = |row: &HistoryRow| row.tool_calls > 0 && row.provider() == "claude";
+    matches!(db.history_row(id), Ok(Some(row)) if called(&row) || row.copy.is_some())
         || finished().unwrap_or(false)
 }
 
@@ -1013,7 +1342,8 @@ fn whole_lines(copy: &mut std::fs::File, recorded: u64) -> std::io::Result<u64> 
 }
 
 /// A restore writes where the provider reads: Claude's projects roots, or the
-/// Codex home's `sessions` tree. Anything else recorded on a row is refused.
+/// folders a Codex home keeps rollouts in. Anything else recorded on a row is
+/// refused.
 fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     use std::path::Component;
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -1021,8 +1351,7 @@ fn restore_target_allowed(provider: &str, path: &Path) -> bool {
     }
     match provider {
         "claude" => crate::session::transcript::path_is_allowed(path),
-        "codex" => crate::providers::codex_rollout::codex_home()
-            .is_some_and(|home| path.starts_with(home.join("sessions"))),
+        "codex" => crate::providers::codex_rollout::is_rollout_path(path),
         _ => false,
     }
 }
@@ -1171,6 +1500,28 @@ mod tests {
         assert_eq!(kept().unwrap().outcome, TurnOutcome::Interrupted);
         assert!(db.end_idle_stopped("s").unwrap());
         assert_eq!(kept(), None);
+    }
+
+    #[test]
+    fn a_sessions_subagents_are_listed_after_a_restart_and_none_still_runs() {
+        use crate::session::state::SubagentStatus;
+        let db = db();
+        let mut row = state("s", "codex", SessionMode::Responding, 100);
+        row.subagents = serde_json::from_value(json!([
+            {"id": "a", "type": "worker", "status": "complete", "startedAt": 5, "completedAt": 9},
+            {"id": "b", "type": "worker", "status": "running", "startedAt": 7, "description": "looks"},
+        ]))
+        .unwrap();
+        record(&db, &row, true);
+        // An older entry of the same session knows none.
+        record(&db, &state("s", "codex", SessionMode::Input, 101), false);
+        let store = crate::session::SessionStore::new();
+        store.hydrate(db.load_recent_sessions(10).unwrap());
+        let listed = store.get("s").unwrap().subagents;
+        assert_eq!(listed[0], row.subagents[0]);
+        assert_eq!(listed[1].status, SubagentStatus::Complete);
+        assert_eq!(listed[1].description.as_deref(), Some("looks"));
+        assert_eq!(listed[1].completed_at, Some(101_000));
     }
 
     /// Why a session stopped is kept with the stop, and only with it: a
@@ -1374,17 +1725,14 @@ mod tests {
         // Present original: nothing is restored or touched.
         assert!(restore_before_resume(&db, "resumable").unwrap().is_none());
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        // The provider deleted it: reads fall back to the copy, and a resume
-        // puts the copy back where the provider looks.
+        // The provider deleted it: a resume puts the copy back where the
+        // provider looks.
         std::fs::remove_file(&original).unwrap();
-        let (readable, _) = readable_transcript(&db, "resumable").unwrap();
-        assert_eq!(readable, PathBuf::from(&second.copy));
         let restored = restore_before_resume(&db, "resumable")
             .unwrap()
             .expect("restored");
         assert_eq!(restored, original);
         assert_eq!(std::fs::read_to_string(&original).unwrap(), grown);
-        assert_eq!(readable_transcript(&db, "resumable").unwrap().0, original);
     }
 
     /// A session whose transcript was copied once, for tests of what the next
@@ -1747,5 +2095,185 @@ mod tests {
         assert_eq!(state.provider, "codex");
         assert_eq!(state.transport, Transport::Stream);
         assert_eq!(state.mode, SessionMode::Stopped);
+    }
+
+    /// Sessions of an engine that kept no list of transcripts: each id with the
+    /// conversation its row names, when it was made and when it ended. Hooks are
+    /// `(session, at, what, conversation)`.
+    fn listed(
+        sessions: &[(&str, &str, i64, Option<i64>)],
+        hooks: &[(&str, i64, &str, &str)],
+    ) -> impl Fn(&str) -> (Vec<String>, bool) {
+        let db = mem_with(sessions, hooks);
+        move |id| {
+            db.list_transcripts().unwrap();
+            let row = db.history_row(id).unwrap().unwrap();
+            let all = row.earlier_transcripts.iter();
+            let ids = all
+                .filter_map(|path| transcript_id(path))
+                .map(str::to_owned);
+            (ids.collect(), row.may_be_anothers)
+        }
+    }
+
+    fn mem_with(
+        sessions: &[(&str, &str, i64, Option<i64>)],
+        hooks: &[(&str, i64, &str, &str)],
+    ) -> Db {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let path = |id: &str| format!("/p/{id}.jsonl");
+        for (id, now, made, ended) in sessions {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, name, project, cwd, worktree_path, state, created_at,
+                                       last_event_at, transcript_path, ended_at)
+                 VALUES (?1, 'n', 'p', '/w', '/w', 'idle', ?2, 150, ?3, ?4)",
+                params![id, made, path(now), ended],
+            )
+            .unwrap();
+        }
+        for (session, at, event, now) in hooks {
+            let payload = json!({ "transcript_path": path(now) });
+            db.record_event(&crate::session::HookEvent {
+                event: (*event).into(),
+                session_id: (*session).into(),
+                cwd: Some("/w".into()),
+                timestamp: OffsetDateTime::from_unix_timestamp(*at).ok(),
+                payload: payload.as_object().unwrap().clone(),
+            })
+            .unwrap();
+        }
+        db
+    }
+
+    const CLEARED: [(&str, i64, &str, &str); 3] = [
+        ("a", 100, "SessionStart", "a"),
+        ("a", 110, "SessionEnd", "a"),
+        ("a", 110, "SessionStart", "a2"),
+    ];
+
+    #[test]
+    fn a_session_that_was_alone_in_its_folder_is_in_the_transcript_its_row_names() {
+        // One was there before it, and one came after.
+        let others = [("b", "b", 10, Some(90)), ("c", "c", 160, None)];
+        let sessions = [&[("a", "a2", 100, Some(150))], &others[..]].concat();
+        let own = (vec!["a".to_owned()], false);
+        let listed = listed(&sessions, &CLEARED);
+        assert_eq!(listed("a"), own);
+        assert_eq!(listed("a"), own);
+        assert_eq!(listed("b"), (vec![], false));
+    }
+
+    #[test]
+    fn a_session_may_be_in_anothers_transcript_where_somebody_else_could_be() {
+        let a = ("a", "a2", 100, Some(150));
+        let by_hand = ("a", 105, "SessionEnd", "h");
+        let again = ("a", 120, "SessionStart", "a2");
+        for (others, hooks) in [
+            // Open in the folder, or nobody knows when it ended.
+            (&[("b", "b", 10, Some(100))][..], &CLEARED[..]),
+            (&[("b", "b", 10, None)], &CLEARED),
+            // A session of its own, or also another's.
+            (&[("a2", "a2", 160, None)], &CLEARED),
+            (&[("b", "a2", 10, Some(90))], &CLEARED),
+            // A Claude that was begun by hand.
+            (&[], &[CLEARED[0], by_hand, CLEARED[1], CLEARED[2]]),
+            // It did not end its first one before, or not that anybody heard.
+            (&[], &[CLEARED[0], CLEARED[2], CLEARED[1], again]),
+            (&[], &[CLEARED[0], CLEARED[2]]),
+            (&[], &[CLEARED[0], CLEARED[1], CLEARED[0], CLEARED[2]]),
+        ] {
+            let listed = listed(&[&[a], others].concat(), hooks);
+            assert_eq!(listed("a"), (vec!["a".to_owned()], true), "{others:?}");
+            assert_eq!(listed("a"), (vec!["a".to_owned()], true), "{others:?}");
+        }
+    }
+
+    #[test]
+    fn a_transcript_is_anothers_if_its_row_or_hooks_name_it_or_it_has_its_id() {
+        let is = |session: (&str, &str), hook: (&str, &str)| {
+            let sessions = [("a", "a2", 100, None), (session.0, session.1, 100, None)];
+            let hooks = [
+                ("a", 100, "SessionStart", "a2"),
+                (hook.0, 100, "Stop", hook.1),
+            ];
+            let db = mem_with(&sessions, &hooks);
+            db.is_anothers("a", "/p/a2.jsonl").unwrap()
+        };
+        assert!(!is(("b", "b"), ("b", "xa2")));
+        assert!(is(("b", "a2"), ("c", "c")));
+        assert!(is(("a2", "b"), ("c", "c")));
+        assert!(is(("b", "b"), ("c", "a2")));
+    }
+
+    #[test]
+    fn a_session_was_put_in_anothers_if_its_hooks_go_on_in_its_first() {
+        let begins = "SessionStart";
+        let was = |hooks: &[(&str, i64, &str, &str)], its: &[&str]| {
+            let db = mem_with(&[("a", "a", 100, None), ("b", "b2", 100, None)], hooks);
+            let its: Vec<_> = its.iter().map(|id| format!("/p/{id}.jsonl")).collect();
+            db.was_put_in("a", &its).unwrap()
+        };
+        let (first, put) = (("a", 1, begins, "a"), ("a", 2, begins, "b2"));
+        let others = ("a", 3, "Stop", "b2");
+        let own = ("a", 4, "UserPromptSubmit", "a");
+        let left = Some(("/p/b2.jsonl".to_owned(), true));
+        assert_eq!(was(&[first, put, others, own], &["a"]), left);
+        assert_eq!(was(&[first, put, others], &["a"]), None);
+        // It found nothing to resume in its first.
+        let found_none = ("a", 4, "SessionEnd", "a");
+        assert_eq!(was(&[first, put, others, found_none], &["a"]), None);
+        // It was in there itself, and came back.
+        let back = ("a", 3, begins, "a");
+        assert_eq!(was(&[first, put, others, back, own], &["a"]), None);
+        assert_eq!(was(&[first, put, others, own], &["a", "b2"]), None);
+        // Nobody else is known to be in there.
+        let nobodys = ("a", 2, begins, "c");
+        let whose = Some(("/p/c.jsonl".to_owned(), false));
+        assert_eq!(was(&[first, nobodys, own], &["a"]), whose);
+        // It went on in a third one later.
+        let third = ("a", 5, begins, "a3");
+        assert_eq!(was(&[first, put, own, third], &["a", "a3"]), left);
+        assert_eq!(was(&[], &["a"]), None);
+        assert_eq!(was(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_session_went_on_itself_if_it_and_nobody_else_ended_one_just_before() {
+        let (begins, ends) = ("SessionStart", "SessionEnd");
+        let went = |hooks: &[(&str, i64, &str, &str)]| {
+            let db = mem_with(&[("a", "a2", 100, None)], hooks);
+            db.went_on_itself("a", "/p/a2.jsonl").unwrap()
+        };
+        let itself = [
+            ("a", 100, begins, "a"),
+            ("b", 110, ends, "b"),
+            ("a", 150, ends, "a"),
+            ("a", 151, begins, "a2"),
+        ];
+        assert!(went(&itself));
+        let mut elsewhere = itself;
+        elsewhere[3].3 = "a3";
+        assert!(!went(&elsewhere));
+        // Another was cleared.
+        assert!(!went(&[("a", 100, begins, "a"), ("a", 151, begins, "a2")]));
+        let mut both = itself;
+        both[1].1 = 149;
+        assert!(!went(&both));
+        // It was resumed in its first meanwhile.
+        let resumed = [
+            ("a", 150, ends, "a"),
+            ("a", 150, begins, "a"),
+            ("a", 151, begins, "a2"),
+        ];
+        assert!(!went(&resumed));
+        assert!(!went(&[("a", 100, ends, "a"), ("a", 151, begins, "a2")]));
+        assert!(!went(&[]));
+    }
+
+    #[test]
+    fn a_claude_that_did_not_take_the_sessions_id_has_one_transcript() {
+        let listed = listed(&[("a", "p", 100, None)], &[("a", 100, "SessionStart", "p")]);
+        assert_eq!(listed("a"), (vec![], false));
     }
 }

@@ -258,8 +258,8 @@ every such client still reads:
 - `rows=parts`: only a hub's own link to a peer asks (with `z=deflate`); see
   "What a link carries" in [hub-federation](../modules/hub-federation.md).
 
-`sessions.transcript` answers for every agent: a Claude session's file, else the
-chat (`sessions.conversation`) as the messages of such a file. It takes `view: "chat"` (no raw rows, tool results or long
+`sessions.transcript` answers for every agent: the chat (`sessions.conversation`) as
+the messages of a Claude file. It takes `view: "chat"` (no raw rows, tool results or long
 inputs) and `known` (`{same: true}` when the held copy is current); no shipped
 client asks yet. `/m` and `/remote` ask for none of this: they are to be
 deprecated in favour of `/m-next`. The hub reads and writes a socket side by side, so a large
@@ -293,6 +293,11 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   sources, so run it with `--write` after ANY edit under `m-next/`; that needs
   `bun`, the check only Node (each bundle's first line hashes its sources). On
   a merge conflict in a generated file, take either side and rerun it.
+- Items for what an agent made (`board`, `pull_request`, `ticket`, `agent`,
+  `file`) hang on the turn they came after (`t.made` in `js/store.js`), so they
+  never split a streamed message. `madeIn` (`js/views/transcript.js`) pairs them
+  with the tool call that made them; `js/changes.js` puts a `folder` file, which
+  can land behind the next message, in its turn by time.
 - `scripts/test-mobile-next-transcript.mjs` covers Simplified chat
   (`js/views/transcript.js`). The choice is the hub's `ui.simpleChat`
   (`js/simple.js`; `localStorage` keeps a copy; on unless switched off). Its
@@ -558,10 +563,24 @@ and `interruptUnanswered` (`FULL_REST`).
   the end of the turn the limit cut short, as the hub's `lifts` does: a window
   that reset since still says what stopped it. Without a reading it shows the
   provider's words and lets the hub say whether the reset is known.
-- `sessions.search` names a match by its time and words, not its `seq`, so
-  `views/match.js` pages back until that time is held and looks for the words
-  from the user message before it. Folded work is not in the page: such a match
-  opens at the turn. The search covers this hub only, not linked machines.
+- `views/match.js` finds a match again by its time and words, whichever hub it is
+  from: it pages back until that time is held and looks for the words from the
+  user message before it. Folded work is not in the page: such a match opens at
+  the turn. A chat that is in no list has its machine in the address (`on=`). A
+  subagent's chat (`#/s/<id>/a/<agent>`) opens at a match the same way. A chat is
+  held up to 3,000 items or 1,500 turns back; a match before that is said to be too far.
+- `sessions.search` and `sessions.history` answer for one machine and name the
+  linked ones (`machines`, state `unasked`). Asked again with `linked: true`, the
+  hub asks them all, 2.5 s each at most, and says how each went: `ok`, `off`,
+  `slow`, `old`, `failed`, `unlinked` for one that was unlinked since the first
+  page, or `partly` for an older release whose search only looks at some of it
+  (`live_controls/linked.rs`). Its tool matches are left out.
+  Rows from there have `hub`. `next` keeps the cursor of a machine that misses a
+  page, so the next three ask it again, and the state of one that missed the first;
+  `limit` is for the whole list. Each page's `machines` says how that page went, so
+  clients replace their note with it (kernel `linked::Reach`, `js/everywhere.js`).
+  Clients show the first answer at once. `js/everywhere.js` also asks the machines
+  the phone is paired with itself. A plugin or a linked hub cannot ask onwards.
 - No push names a hang. The ten-minute "still in flight" checkpoint is the one
   that leads to the silence card.
 - The outbox (`js/outbox.js`, storage key `wks-outbox`) writes a message down

@@ -78,11 +78,10 @@ analytics and rich browser/editor workflows. See
   `:q` quit, `:vsplit`/`:split`/`:only`/`:close` windows, `:spawn` / `:term`,
   `:notes` / `:pin`, `:rename <name>`, `:filter <query>`,
   `:ls` (dashboard), `:help`. `enter` runs, `esc` cancels.
-- **Content search (`<leader>/`)** — grep every agent's transcript at once.
-  Opening it indexes each session's conversation in the background (the title
-  shows progress); type to filter matching lines live, and `enter` jumps to that
-  agent's transcript. Also `:search` / `:grep`. (Searches transcript text;
-  file-body search would need a claudemon grep endpoint and isn't wired yet.)
+- **Search in chats (`<leader>/`)** — find what was said in any chat, those of
+  stopped sessions and of linked machines too. The best matches come first;
+  `enter` opens the chat at the message. It says which machines were not
+  searched. Also `:search` / `:grep`.
 - **Filter the sidebar** — `/` opens a live fuzzy filter (subsequence match over
   name / cwd / state). Type to narrow the list as you go; `enter` keeps the
   filter and returns to `j`/`k` navigation, `esc` clears it. The filter is just a
@@ -123,10 +122,16 @@ analytics and rich browser/editor workflows. See
   consecutive tool calls (e.g. during a workflow) collapse into one compact
   `N tool calls · …` line.
 - **Changes pane** — `C` docks a pane listing the files the agent changed,
-  grouped by turn with `+`/`−` counts and a session total. This is the agent's
-  account of its own work, taken from the transcript, which is a *different*
-  question from what the work tree looks like now: a file the agent edited and
-  then reverted shows up here, and one you changed by hand does not.
+  grouped by turn: `A`dded, `M`odified, `D`eleted, `R`enamed (`old → new`), or
+  `·` where nobody said. It knows every provider's edit tools, and a failed edit
+  does not count. `~` marks a file that no tool named but that changed during
+  the turn, which is how the changes of shell commands are found; `~*` that
+  other agents work in its folder too. `+`/`−` line counts are there where the
+  edit itself gives them. Where commands could not be checked (no git folder,
+  say), one line says so. This is the agent's account of its own work, which is
+  a *different* question from what the work tree looks like now: a file the
+  agent edited and then reverted shows up here. With an engine too old to say
+  which files changed, the pane reads the edit calls it knows.
 - **Docked panes** — the changes (`C`) pane docks beside the conversation instead
   of covering it. The focused pane has the bright border and owns the keys;
   `Ctrl-w` moves focus between it and the chat, and `esc` closes it. From the
@@ -180,6 +185,7 @@ analytics and rich browser/editor workflows. See
 | `1`–`9` | answer a pending question |
 | `e` | rename |
 | `S` | resume a stopped agent, on its own provider |
+| `Q` | send the messages that are held back |
 | `W` | open the runs overlay — workflow runs, subagents + plan |
 | `C` | dock the changes pane — files the agent changed |
 | `N` | open the notes scratchpad |

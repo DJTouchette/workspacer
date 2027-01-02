@@ -10,7 +10,7 @@ use workspacer_kernel::CodexAccess;
 use super::*;
 use crate::providers::SpawnExtras;
 use crate::providers::{apply_updates, AgentUpdate, UsageAcc};
-use crate::session::state::SessionMode;
+use crate::session::state::{SessionMode, SubagentStatus};
 use crate::session::{ConversationStore, Delivery, SessionStore};
 use crate::wrapper::pty;
 
@@ -90,7 +90,7 @@ pub(super) fn handle_message(
     out_tx: &mpsc::UnboundedSender<Value>,
     thread_id: &mut Option<String>,
     subscribed: &mut bool,
-    pending_prompts: &mut Vec<String>,
+    pending_prompts: &mut Vec<Prompt>,
     req_id: &mut u64,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
@@ -143,12 +143,12 @@ pub(super) fn flush_pending_prompts(
     out_tx: &mpsc::UnboundedSender<Value>,
     req_id: &mut u64,
     thread_id: &str,
-    pending_prompts: &mut Vec<String>,
+    pending_prompts: &mut Vec<Prompt>,
     input: &mut TurnInput,
     policy: &TurnPolicy,
 ) {
-    for text in std::mem::take(pending_prompts) {
-        input.submit(out_tx, req_id, thread_id, text, Delivery::Steer, policy);
+    for prompt in std::mem::take(pending_prompts) {
+        input.submit(out_tx, req_id, thread_id, prompt, Delivery::Steer, policy);
     }
 }
 
@@ -161,7 +161,7 @@ pub(super) fn handle_message_inner(
     out_tx: &mpsc::UnboundedSender<Value>,
     thread_id: &mut Option<String>,
     subscribed: &mut bool,
-    pending_prompts: &mut Vec<String>,
+    pending_prompts: &mut Vec<Prompt>,
     req_id: &mut u64,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
@@ -248,6 +248,7 @@ pub(super) fn handle_message_inner(
                     acc,
                 );
             }
+            input.settling.talks_to(&value["result"]);
             return;
         }
         if id == Some(2) {
@@ -255,6 +256,7 @@ pub(super) fn handle_message_inner(
                 tracing::warn!(session = %session_id, error = %err, "codex thread/resume failed; retrying");
             } else {
                 *subscribed = true;
+                input.is_unjoined = false;
                 tracing::info!(session = %session_id, thread = ?thread_id, "codex: rejoined thread — GUI stream subscribed");
                 if let (Some(sw), Some(tid)) = (pending_switch.take(), thread_id.as_deref()) {
                     switch_model(out_tx, req_id, tid, sw, input);
@@ -337,12 +339,41 @@ pub(super) fn handle_message_inner(
     // missed its response — stop the discover/retry loop.
     if !*subscribed && (method.starts_with("turn/") || method.starts_with("item/")) {
         *subscribed = true;
+        input.is_unjoined = false;
         if let (Some(sw), Some(tid)) = (pending_switch.take(), thread_id.as_deref()) {
             switch_model(out_tx, req_id, tid, sw, input);
         }
     }
 
     let mut updates = translate(method, &params);
+    // What a subagent says is for its own chat, and its turns are not ours.
+    let theirs = params.get("threadId").and_then(Value::as_str);
+    let is_ours =
+        theirs.is_none_or(|theirs| thread_id.as_deref().is_none_or(|ours| ours == theirs));
+    if !is_ours {
+        updates.retain(|update| {
+            matches!(
+                update,
+                AgentUpdate::Subagent(_) | AgentUpdate::PermissionPending { .. }
+            )
+        });
+    }
+    if !headless
+        && *subscribed
+        && goes_on_elsewhere(value, store, session_id, thread_id.as_deref(), input)
+    {
+        crate::providers::say(conv, session_id, ELSEWHERE.into());
+    }
+    let mut told = Vec::new();
+    if is_ours {
+        let settling = &mut input.settling;
+        told = settling.known(method, &params, &mut updates);
+        told.extend(settling.slip_in(conv, session_id, (method, &params), &mut updates));
+    }
+    if !told.is_empty() {
+        let silent = conv.silent(session_id);
+        apply_updates(store, &silent, session_id, told, cur_mode, acc);
+    }
     // Approval cards must NOT flow through `apply_updates`: the store's pending
     // is a single slot, so a second request would overwrite the displayed card
     // while the decision channel answers FIFO — the user could approve a command
@@ -418,6 +449,45 @@ pub(super) fn handle_message_inner(
             headless,
         );
     }
+}
+
+const ELSEWHERE: &str = "This terminal went on to another Codex conversation. What is said there \
+     is not shown or saved in this chat. To go on with this one, pick it with /resume in the terminal.";
+
+/// Whether `value` tells that the user left our thread for another one, with
+/// `/new`, `/fork` or `/resume` in the terminal. Codex names every thread that
+/// begins, and every one that works, to all that are connected to it; those of
+/// subagents too.
+fn goes_on_elsewhere(
+    value: &Value,
+    store: &SessionStore,
+    session_id: &str,
+    ours: Option<&str>,
+    input: &TurnInput,
+) -> bool {
+    let params = &value["params"];
+    let theirs = match value["method"].as_str() {
+        Some("thread/started") if params["thread"]["parentThreadId"].is_null() => {
+            params["thread"]["id"].as_str()
+        }
+        // While our turn runs, the terminal cannot leave it.
+        Some("thread/status/changed")
+            if params["status"]["type"] == "active" && !input.turns.running() =>
+        {
+            params["threadId"].as_str()
+        }
+        _ => None,
+    };
+    let (Some(ours), Some(theirs)) = (ours, theirs) else {
+        return false;
+    };
+    let is_subagent = |id: &str| {
+        store.get(session_id).is_some_and(|state| {
+            let mut agents = state.subagents.iter();
+            agents.any(|agent| agent.id == id || agent.status == SubagentStatus::Running)
+        })
+    };
+    ours != theirs && !is_subagent(theirs)
 }
 
 /// The thread id wherever a `thread/start` result or `thread/started`

@@ -1,15 +1,18 @@
 //! What a lineage summary reads from one member's conversation, with no
 //! model: the user's own requests, the latest exchanges, and the files the
-//! member edited (from its tool calls). Built from `sessions.conversation`
-//! items; [`reading`] is the pure part, [`read`] the bus part. Nothing it
+//! member changed. Built from `sessions.conversation` items ([`reading`]), and
+//! the files from `sessions.changedFiles`; [`read`] is the bus part. Nothing it
 //! returns has been redacted: [`Reading::redacted`] masks credentials before
 //! any of it is rendered for a model or shown.
-use super::{SUMMARY_MESSAGE, clip};
-pub use crate::services::sessions::user_request::is_user_request;
+use super::{SUMMARY_MESSAGE, clip, touched::Touched};
 use crate::{client::Client, services::sessions::live_controls::summary::redact};
 use serde_json::{Value, json};
 use std::time::Duration;
-use workspacer_kernel::methods;
+pub use workspacer_kernel::user_request::is_user_request;
+use workspacer_kernel::{
+    chat_item::{Pieces, ends_reply},
+    methods,
+};
 
 /// Files one member's reading lists at most; the rest are counted.
 pub const SUMMARY_FILES: usize = 20;
@@ -24,11 +27,8 @@ pub const SUMMARY_PATH: usize = 160;
 /// thread, or a read past a cursor paging back to it.
 const READ_ITEMS: u64 = 200;
 pub const READ_PAGES: usize = 5;
-/// The characters of each string in a tool call's input a read asks for:
-/// enough for a path, never a whole file body.
-const INPUT_CHARS: u64 = 512;
-/// The newest items read for a latest exchange when nothing was said since
-/// the last summary.
+/// The newest items read first for a latest exchange when nothing was said
+/// since the last summary. The files of a long turn can fill them.
 const LATEST_ITEMS: u64 = 40;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -52,17 +52,16 @@ pub struct Reading {
     /// The latest exchanges, oldest first (the last is the newest), each
     /// reply clipped to [`SUMMARY_MESSAGE`].
     pub exchanges: Vec<Exchange>,
-    /// The files edited in what was read, deduplicated, at most
+    /// The files that changed in what was read, each once, the latest
     /// [`SUMMARY_FILES`].
-    pub files: Vec<String>,
-    /// Further files edited, not listed.
-    pub files_more: usize,
-    /// Nothing was said or edited after the cursor: the exchanges are the
+    pub files: Touched,
+    /// Nothing was said or changed after the cursor: the exchanges are the
     /// latest from before it, read only to say where the member stands.
     pub unchanged: bool,
     /// Conversation entries (sequence numbers) the read could not reach:
     /// between the cursor and the oldest page read, or, in a rebuild, before
-    /// it. About, not exact: one entry can be updated more than once.
+    /// it. About, not exact: one entry can be updated more than once, and an
+    /// engine leaves out numbers, very many, when it picks a chat up again.
     pub unread: u64,
 }
 
@@ -77,9 +76,7 @@ impl Reading {
             exchange.request = redact(&exchange.request);
             exchange.reply = redact(&exchange.reply);
         }
-        for file in &mut self.files {
-            *file = redact(file);
-        }
+        self.files = self.files.map(redact);
         self
     }
 }
@@ -96,22 +93,6 @@ pub struct Read {
     pub whole: bool,
 }
 
-/// The files one `tool_use` item edits: Claude's Edit, Write, MultiEdit and
-/// NotebookEdit (their path argument), and Codex's `apply_patch` (its
-/// paths, changes, or the patch's own file headers). Anything else edits
-/// nothing as far as the hub can tell.
-pub fn files_of(item: &Value) -> Vec<String> {
-    // A slimmed item (see [`slim`]) carries its files already.
-    if let Some(files) = item["files"].as_array() {
-        return files
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-    }
-    edited(item).iter().map(|path| cap_path(path)).collect()
-}
-
 /// `path`, at most [`SUMMARY_PATH`] characters: a longer one keeps its end
 /// (the file's name) behind an ellipsis.
 pub fn cap_path(path: &str) -> String {
@@ -123,70 +104,9 @@ pub fn cap_path(path: &str) -> String {
     format!("…{tail}")
 }
 
-/// The paths one `tool_use` item edits, whole.
-fn edited(item: &Value) -> Vec<String> {
-    let name = item["name"].as_str().unwrap_or("").to_ascii_lowercase();
-    let input = &item["input"];
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(str::to_owned)
-    };
-    match name.as_str() {
-        "edit" | "write" | "multiedit" | "notebookedit" => {
-            ["file_path", "filePath", "notebook_path", "path"]
-                .iter()
-                .find_map(|key| text(&input[*key]))
-                .into_iter()
-                .collect()
-        }
-        "apply_patch" => {
-            let mut paths: Vec<String> = input["paths"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(text)
-                .collect();
-            paths.extend(
-                input["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|change| text(&change["path"])),
-            );
-            if paths.is_empty() {
-                let patch = input["diff"]
-                    .as_str()
-                    .or_else(|| input["input"].as_str())
-                    .or_else(|| input["patch"].as_str())
-                    .or_else(|| input.as_str())
-                    .unwrap_or("");
-                for line in patch.lines() {
-                    for header in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
-                        if let Some(path) = line.strip_prefix(header).map(str::trim)
-                            && !path.is_empty()
-                        {
-                            paths.push(path.to_owned());
-                        }
-                    }
-                }
-            }
-            if paths.is_empty()
-                && let Some(path) = text(&input["path"])
-            {
-                paths.push(path);
-            }
-            paths
-        }
-        _ => Vec::new(),
-    }
-}
-
 /// A reading of conversation `items` (oldest first) whose newest sequence
-/// number is `seq`: the user's requests, the last `exchanges` exchanges and
-/// the files edited, all mechanical.
+/// number is `seq`: the user's requests and the last `exchanges` exchanges, all
+/// mechanical.
 pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
     let mut out = Reading {
         seq,
@@ -196,8 +116,11 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
     let mut current: Option<Exchange> = None;
     // The assistant text since the last other item: one reply in fragments.
     let mut in_run = false;
+    let mut pieces = Pieces::default();
     for item in items {
-        match item["kind"].as_str().unwrap_or("") {
+        let kind = item["kind"].as_str().unwrap_or("");
+        let is_more = pieces.is_more(kind, item["message_id"].as_str());
+        match kind {
             "user_message" => {
                 let text = item["text"].as_str().unwrap_or("").trim();
                 if is_user_request(text) {
@@ -222,29 +145,18 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
                 }
                 let exchange = current.get_or_insert_with(Exchange::default);
                 if in_run {
-                    exchange.reply.push_str("\n\n");
+                    if !is_more {
+                        exchange.reply.push_str("\n\n");
+                    }
                     exchange.reply.push_str(text);
                 } else {
                     exchange.reply = text.to_owned();
                 }
                 in_run = true;
             }
-            // These sit between the fragments of one reply without ending it.
-            "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => {}
-            "tool_use" => {
-                for path in files_of(item) {
-                    if out.files.contains(&path) {
-                        continue;
-                    }
-                    if out.files.len() < SUMMARY_FILES {
-                        out.files.push(path);
-                    } else {
-                        out.files_more += 1;
-                    }
-                }
-                in_run = false;
-            }
-            _ => in_run = false,
+            kind if ends_reply(kind) => in_run = false,
+            // The rest sits between the fragments of one reply.
+            _ => {}
         }
     }
     if let Some(exchange) = current.filter(|e| !e.reply.is_empty()) {
@@ -270,9 +182,8 @@ pub(super) async fn page(client: &Client, params: Value) -> Option<Value> {
         .ok()
 }
 
-/// A page's items with only what a reading uses: user and assistant text,
-/// the files a tool call edited, and every other item's kind (each still
-/// ends a run of assistant text).
+/// A page's items with only what a reading uses: user and assistant text, and
+/// every other item's kind (which may end a run of assistant text).
 fn slim(window: &Value) -> Vec<Value> {
     window["items"]
         .as_array()
@@ -282,9 +193,9 @@ fn slim(window: &Value) -> Vec<Value> {
             let kind = item["kind"].as_str().unwrap_or("");
             match kind {
                 "user_message" | "assistant_text" => {
-                    json!({"kind": kind, "text": item["text"], "notice": item["notice"]})
+                    json!({"kind": kind, "text": item["text"], "notice": item["notice"],
+                        "message_id": item["message_id"]})
                 }
-                "tool_use" => json!({"kind": kind, "files": files_of(item)}),
                 _ => json!({"kind": kind}),
             }
         })
@@ -304,24 +215,65 @@ fn full(window: &Value) -> bool {
 /// all; what that leaves out is counted in [`Reading::unread`], never
 /// skipped silently.
 pub(crate) async fn read(client: &Client, session: &str, read: Read) -> Option<Reading> {
-    read_pages(|params| page(client, params), session, read).await
+    let files = |params| async move {
+        client
+            .call_with_timeout(methods::SESSIONS_CHANGED_FILES, params, READ_TIMEOUT)
+            .await
+            .inspect_err(|err| tracing::debug!(%err, session, "changed files not read"))
+            .ok()
+    };
+    read_pages(|params| page(client, params), files, session, read).await
 }
 
-/// [`read`] over `fetch`, one `sessions.conversation` call each.
-async fn read_pages<F, Fut>(fetch: F, session: &str, read: Read) -> Option<Reading>
+/// [`read`] over `fetch`, one `sessions.conversation` call each, and `files`,
+/// the `sessions.changedFiles` call, made only when a file can have changed.
+async fn read_pages<F, Fut, G, Files>(
+    fetch: F,
+    files: G,
+    session: &str,
+    read: Read,
+) -> Option<Reading>
 where
     F: Fn(Value) -> Fut,
-    Fut: std::future::Future<Output = Option<Value>>,
+    Fut: Future<Output = Option<Value>>,
+    G: Fn(Value) -> Files,
+    Files: Future<Output = Option<Value>>,
 {
-    let gathered = gather(&fetch, session, read.since, read.whole).await?;
-    let (items, seq, unread, since) = (
-        gathered.items,
-        gathered.seq,
-        gathered.unread,
-        gathered.since,
-    );
+    let Gathered {
+        items,
+        seq,
+        unread,
+        since,
+        files_since,
+    } = gather(&fetch, session, read.since, read.whole).await?;
     let mut out = reading(&items, seq, read.exchanges.max(1));
     out.unread = unread;
+    // Without a tool call or a file in the span no file changed in it.
+    let may_have_files = unread > 0
+        || items.iter().any(|item| {
+            matches!(
+                item["kind"].as_str(),
+                Some("tool_use" | "tool_result" | "file")
+            )
+        });
+    if may_have_files {
+        // The same span: what came after `seq` is for the next read.
+        let mut params = json!({
+            "sessionId": session,
+            "beforeSeq": seq + 1,
+            "limit": SUMMARY_FILES,
+        });
+        if let Some(after) = files_since {
+            params["sinceSeq"] = json!(after);
+        }
+        let mut reply = files(params.clone()).await;
+        if reply.is_none() {
+            // The next read begins behind this span: they are told now or never.
+            reply = files(params).await;
+        }
+        out.files = Touched::of(reply.as_ref());
+    }
+    // Files that could not be read may have changed.
     out.unchanged = since.is_some()
         && unread == 0
         && out.requests.is_empty()
@@ -329,23 +281,51 @@ where
         && out.files.is_empty();
     // Nothing was said since the cursor: the latest exchange still names
     // where the member stands.
-    if out.exchanges.is_empty()
-        && since.is_some()
-        && let Some(latest) = fetch(base(session, LATEST_ITEMS)).await
-    {
-        out.exchanges = reading(&slim(&latest), seq, read.exchanges.max(1)).exchanges;
+    if out.exchanges.is_empty() && since.is_some() {
+        out.exchanges = latest(&fetch, session, read.exchanges.max(1)).await;
     }
     Some(out)
 }
 
-/// One `sessions.conversation` request's parameters. Tool results are not
-/// read and tool inputs only so far as a path goes: one page stays small.
+/// The newest exchanges of `session`, paging back at most [`READ_PAGES`] pages
+/// until there is one.
+async fn latest<F, Fut>(fetch: &F, session: &str, exchanges: usize) -> Vec<Exchange>
+where
+    F: Fn(Value) -> Fut,
+    Fut: Future<Output = Option<Value>>,
+{
+    let mut items = Vec::new();
+    let mut params = base(session, LATEST_ITEMS);
+    for _ in 0..READ_PAGES {
+        let Some(window) = fetch(params.clone()).await else {
+            break;
+        };
+        // An engine that cannot page back answers with the newest items.
+        if params.get("beforeSeq").is_some() && window.get("before").is_none() {
+            break;
+        }
+        let mut older = slim(&window);
+        older.append(&mut items);
+        items = older;
+        let found = reading(&items, 0, exchanges).exchanges;
+        let oldest = window["window_first_seq"].as_u64();
+        if !found.is_empty() || oldest.is_none_or(|at| at <= 1) {
+            return found;
+        }
+        params = base(session, READ_ITEMS);
+        params["beforeSeq"] = json!(oldest);
+    }
+    Vec::new()
+}
+
+/// One `sessions.conversation` request's parameters. What tools were given and
+/// gave back is not read: one page stays small.
 fn base(session: &str, limit: u64) -> Value {
     json!({
         "sessionId": session,
         "limit": limit,
         "resultChars": 1,
-        "inputChars": INPUT_CHARS,
+        "inputChars": 1,
     })
 }
 
@@ -358,6 +338,10 @@ pub(crate) struct Gathered {
     pub seq: u64,
     pub unread: u64,
     pub since: Option<u64>,
+    /// The files that changed after this entry belong to the same read: the
+    /// cursor, or with none the entry before the oldest page read. `None`: all
+    /// of them.
+    files_since: Option<u64>,
 }
 
 /// The slimmed items of `session`'s conversation after `since` (or its
@@ -371,7 +355,7 @@ async fn gather<F, Fut>(
 ) -> Option<Gathered>
 where
     F: Fn(Value) -> Fut,
-    Fut: std::future::Future<Output = Option<Value>>,
+    Fut: Future<Output = Option<Value>>,
 {
     let mut since = since;
     let mut params = base(session, READ_ITEMS);
@@ -396,8 +380,8 @@ where
         None => None,
     };
     let mut unread = 0;
+    let mut oldest = window["window_first_seq"].as_u64();
     if let Some(floor) = floor {
-        let mut oldest = window["window_first_seq"].as_u64();
         let mut more = full(&window) && oldest.is_some_and(|at| at > floor);
         let mut pages = 1;
         while more && pages < READ_PAGES {
@@ -428,11 +412,16 @@ where
             unread = oldest.map_or(0, |at| at.saturating_sub(floor));
         }
     }
+    let files_since = match since {
+        None if !whole || unread > 0 => oldest.map(|at| at.saturating_sub(1)),
+        since => since,
+    };
     Some(Gathered {
         items,
         seq,
         unread,
         since,
+        files_since,
     })
 }
 
@@ -564,63 +553,131 @@ mod tests {
         assert_eq!(tail.exchanges[0].reply, "late reply");
     }
 
+    /// The engine's answer about changed files, and what it was asked, if it was.
+    fn read_files(count: u64, read: Read, reply: Option<Value>) -> (Reading, Option<Value>) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let files = |params: Value| {
+            asked.borrow_mut().push(params);
+            std::future::ready(reply.clone())
+        };
+        // Every tenth entry is a tool's.
+        let fetch = |params: Value| {
+            let mut page = engine(count, true)(params).into_inner().unwrap();
+            let first = page["window_first_seq"].as_u64().unwrap_or(0);
+            let items = page["items"].as_array_mut().unwrap();
+            for (item, seq) in items.iter_mut().zip(first..) {
+                if seq % 10 == 0 {
+                    *item = json!({"kind": "tool_result", "content": "x"});
+                }
+            }
+            std::future::ready(Some(page))
+        };
+        let out = futures_util::FutureExt::now_or_never(read_pages(fetch, files, "s", read));
+        let mut asked = asked.into_inner();
+        // A call that failed is made once more.
+        let times = if reply.is_none() { 2 } else { 1 };
+        assert!(asked.is_empty() || asked.len() == times);
+        (out.flatten().unwrap(), asked.pop())
+    }
+
     #[test]
-    fn files_touched_come_from_edit_tools_deduplicated_and_capped() {
-        let mut items = vec![
-            tool(
-                "Edit",
-                json!({"file_path": "/w/app/src/a.rs", "old_string": "x"}),
-            ),
-            tool(
-                "Write",
-                json!({"file_path": "/w/app/src/b.rs", "content": "y"}),
-            ),
-            tool(
-                "MultiEdit",
-                json!({"file_path": "/w/app/src/a.rs", "edits": []}),
-            ),
-            tool("NotebookEdit", json!({"notebook_path": "/w/app/n.ipynb"})),
-            tool("Read", json!({"file_path": "/w/app/src/c.rs"})),
-            tool("Bash", json!({"command": "rm -rf x"})),
-            // Codex: the app-server's changes, the rollout's patch headers.
-            tool(
-                "apply_patch",
-                json!({"path": "src/d.rs", "changes": [{"path": "src/d.rs"}, {"path": "src/e.rs"}]}),
-            ),
-            tool(
-                "apply_patch",
-                json!({"diff": "*** Begin Patch\n*** Update File: src/f.rs\n@@\n*** Add File: src/g.rs\n*** End Patch"}),
-            ),
-        ];
-        let read = reading(&items, 1, 1);
-        assert_eq!(
-            read.files,
-            [
-                "/w/app/src/a.rs",
-                "/w/app/src/b.rs",
-                "/w/app/n.ipynb",
-                "src/d.rs",
-                "src/e.rs",
-                "src/f.rs",
-                "src/g.rs"
-            ]
-        );
-        assert_eq!(read.files_more, 0);
-        for i in 0..30 {
-            items.push(tool(
-                "Write",
-                json!({"file_path": format!("/w/app/f{i}.rs")}),
-            ));
-        }
-        let read = reading(&items, 1, 1);
-        assert_eq!(read.files.len(), SUMMARY_FILES);
-        assert_eq!(read.files_more, 7 + 30 - SUMMARY_FILES);
+    fn paths_are_relative_to_the_project_they_are_in() {
         assert_eq!(relative("/w/app/src/a.rs", Some("/w/app/")), "src/a.rs");
         assert_eq!(
             relative("/elsewhere/a.rs", Some("/w/app")),
             "/elsewhere/a.rs"
         );
         assert_eq!(relative("src/d.rs", None), "src/d.rs");
+    }
+
+    /// A hundred files of one turn are behind the last reply.
+    #[test]
+    fn many_files_do_not_hide_where_the_member_stands() {
+        let fetch = |params: Value| {
+            let mut page = engine(300, true)(params).into_inner().unwrap();
+            let first = page["window_first_seq"].as_u64().unwrap_or(0);
+            let items = page["items"].as_array_mut().unwrap();
+            for (item, seq) in items.iter_mut().zip(first..) {
+                if seq > 200 {
+                    *item = json!({"kind": "file", "path": "/w/a"});
+                }
+            }
+            std::future::ready(Some(page))
+        };
+        let read = Read {
+            since: Some(300),
+            exchanges: 1,
+            whole: false,
+        };
+        let read = read_now(fetch, read);
+        assert!(read.unchanged);
+        assert_eq!(read.exchanges[0].reply, "reply 200");
+    }
+
+    #[test]
+    fn files_are_asked_for_the_span_that_was_read() {
+        let asked = |count: u64, since, whole| {
+            let read = Read {
+                since,
+                exchanges: 1,
+                whole,
+            };
+            let none = json!({"files": [], "more": 0});
+            let (read, asked) = read_files(count, read, Some(none));
+            assert!(read.files.is_empty());
+            let asked = asked.unwrap();
+            assert_eq!(asked["sessionId"], "s");
+            assert_eq!(asked["beforeSeq"], count + 1);
+            assert_eq!(asked["limit"], SUMMARY_FILES);
+            asked["sinceSeq"].as_u64()
+        };
+        assert_eq!(asked(600, Some(100), false), Some(100));
+        // The newest page is the entries 401 to 600.
+        assert_eq!(asked(600, None, false), Some(400));
+        assert_eq!(asked(600, None, true), None);
+        // A cursor past the chat is not used.
+        assert_eq!(asked(600, Some(9_000), false), Some(400));
+        // A rebuild of a long chat stops after its pages, and so do the files;
+        // past a cursor they are asked for all the same.
+        let reached = READ_ITEMS * READ_PAGES as u64;
+        assert_eq!(asked(3_000, None, true), Some(3_000 - reached));
+        assert_eq!(asked(3_000, Some(100), false), Some(100));
+    }
+
+    #[test]
+    fn files_are_not_asked_for_when_nothing_new_can_have_changed_one() {
+        let past = |since| Read {
+            since: Some(since),
+            exchanges: 1,
+            whole: false,
+        };
+        // Nothing new at all: a call that would fail leaves it unchanged.
+        let (read, asked) = read_files(600, past(600), None);
+        assert!(asked.is_none() && read.unchanged && !read.files.not_read);
+        // Only words.
+        let (read, asked) = read_files(605, past(600), None);
+        assert!(asked.is_none() && !read.unchanged && !read.files.not_read);
+        assert_eq!(read.exchanges[0].reply, "reply 604");
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_neither_fail_a_reading_nor_leave_it_unchanged() {
+        // Only the tool's entry is new.
+        let read = Read {
+            since: Some(599),
+            exchanges: 1,
+            whole: false,
+        };
+        let (failed, asked) = read_files(600, read, None);
+        assert!(asked.is_some() && failed.files.not_read && !failed.unchanged);
+        assert_eq!(failed.exchanges[0].reply, "reply 598");
+        let (none, _) = read_files(600, read, Some(json!({"files": [], "more": 0})));
+        assert!(none.unchanged && !none.files.not_read);
+        // A file the folder showed after the last words is something new.
+        let late = json!({"files": [{"path": "/w/a", "via": "folder"}], "more": 0});
+        let (late, _) = read_files(600, read, Some(late));
+        assert!(!late.unchanged);
+        assert_eq!(late.files.in_turns, ["/w/a"]);
     }
 
     #[test]
@@ -650,22 +707,20 @@ mod tests {
     }
 
     #[test]
-    fn long_paths_keep_their_end() {
-        let long = format!("/w/{}/main.rs", "deep/".repeat(60));
-        let read = reading(&[tool("Write", json!({"file_path": long}))], 1, 1);
-        assert_eq!(read.files[0].chars().count(), SUMMARY_PATH);
-        assert!(read.files[0].starts_with('…') && read.files[0].ends_with("/main.rs"));
-    }
-
-    #[test]
     fn a_reading_is_redacted_before_it_is_used() {
         let secret = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let items = vec![
             user(&format!("use the key {secret}")),
             said(&format!("Set {secret} in the env.")),
-            tool("Write", json!({"file_path": format!("/w/{secret}.env")})),
         ];
-        let read = reading(&items, 3, 1).redacted();
+        let mut read = reading(&items, 3, 1);
+        read.files = Touched {
+            edited: vec![format!("/w/{secret}.env")],
+            in_turns: vec![format!("/w/{secret}.log")],
+            deleted: vec![format!("/w/{secret}.log")],
+            ..Touched::default()
+        };
+        let read = read.redacted();
         let all = format!("{read:?}");
         assert!(!all.contains(secret), "{all}");
         assert!(read.requests[0].contains("[redacted]"));
@@ -704,7 +759,8 @@ mod tests {
     }
 
     fn read_now(fetch: impl Fn(Value) -> std::future::Ready<Option<Value>>, read: Read) -> Reading {
-        futures_util::FutureExt::now_or_never(read_pages(fetch, "s", read))
+        let files = |_| std::future::ready(Some(json!({"files": [], "more": 0})));
+        futures_util::FutureExt::now_or_never(read_pages(fetch, files, "s", read))
             .flatten()
             .unwrap()
     }

@@ -6,7 +6,12 @@ use claudemon::{
     session::transcript::project_dir_name as directory_name,
 };
 use serde_json::{Value, json};
-use std::{io::Read, path::Path};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
 use workspacer_kernel::methods;
 fn summary(session: &str, bytes: &[u8]) -> String {
     let mut first = String::new();
@@ -47,10 +52,11 @@ fn summary(session: &str, bytes: &[u8]) -> String {
 }
 /// How many sessions a folder's list holds.
 const LISTED: usize = 20;
-fn time_of(time: std::time::SystemTime) -> String {
+fn time_of(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
-fn claude_files(home: &Path, cwd: &str) -> Vec<Value> {
+/// Claude's files of a folder, the last changed first.
+fn claude_files(home: &Path, cwd: &str) -> Vec<(SystemTime, String, PathBuf)> {
     let Some(name) = directory_name(cwd) else {
         return Vec::new();
     };
@@ -81,8 +87,10 @@ fn claude_files(home: &Path, cwd: &str) -> Vec<Value> {
     // ordering. Sub-millisecond differences must not reorder equal wire dates.
     let millis = |time| chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis();
     candidates.sort_by(|a, b| millis(b.0).cmp(&millis(a.0)).then_with(|| a.1.cmp(&b.1)));
-    candidates.truncate(LISTED);
-    candidates.into_iter().map(|(modified,id,path)|{
+    candidates
+}
+fn claude_rows(files: Vec<(SystemTime, String, PathBuf)>) -> Vec<Value> {
+    files.into_iter().take(LISTED).map(|(modified,id,path)|{
         let read=||->std::io::Result<Vec<u8>>{
             let mut options=std::fs::OpenOptions::new();options.read(true);
             #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.custom_flags(libc::O_NONBLOCK);}
@@ -94,21 +102,28 @@ fn claude_files(home: &Path, cwd: &str) -> Vec<Value> {
     }).collect()
 }
 /// `history`'s sessions (rows of the engine's `/history`) that `rows` has not,
-/// put among them by age.
+/// put among them by age. The others go by the name they have there.
 fn with_history(mut rows: Vec<Value>, history: &Value) -> Vec<Value> {
     let text = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_owned();
     for past in history["sessions"].as_array().into_iter().flatten() {
         let id = text(past, "session_id");
-        if id.is_empty() || rows.iter().any(|row| row["sessionId"] == id.as_str()) {
+        if id.is_empty() {
             continue;
         }
-        let at = chrono::DateTime::parse_from_rfc3339(&text(past, "updated_at"));
-        let Ok(at) = at else { continue };
         let summary = ["title", "first_prompt"]
             .map(|key| text(past, key).replace('\n', " "))
             .into_iter()
             .find(|words| !words.trim().is_empty())
-            .map_or(id.clone(), |words| words.chars().take(100).collect());
+            .map(|words| words.chars().take(100).collect::<String>());
+        if let Some(row) = rows.iter_mut().find(|row| row["sessionId"] == id.as_str()) {
+            if let Some(summary) = summary {
+                row["summary"] = json!(summary);
+            }
+            continue;
+        }
+        let at = chrono::DateTime::parse_from_rfc3339(&text(past, "updated_at"));
+        let Ok(at) = at else { continue };
+        let summary = summary.unwrap_or_else(|| id.clone());
         rows.push(json!({"sessionId": id, "provider": past["provider"],
             "timestamp": time_of(at.into()), "summary": summary}));
     }
@@ -133,9 +148,10 @@ pub(crate) fn install(
     registrar: &mut crate::Registrar,
     home: std::path::PathBuf,
     engine: Option<EmbeddedClient>,
+    outside: Option<Arc<super::outside::Outside>>,
 ) {
     registrar.handler(methods::SESSIONS_FOR_DIRECTORY, move |_, params| {
-        let (home, engine) = (home.clone(), engine.clone());
+        let (home, engine, outside) = (home.clone(), engine.clone(), outside.clone());
         async move {
             let cwd = match params.get("cwd") {
                 None | Some(Value::Null) => "",
@@ -148,7 +164,13 @@ pub(crate) fn install(
                 Some(engine) if !cwd.is_empty() => history(engine, &cwd).await,
                 _ => Value::Null,
             };
-            let rows = tokio::task::spawn_blocking(move || claude_files(&home, &cwd)).await?;
+            let mut files = tokio::task::spawn_blocking(move || claude_files(&home, &cwd)).await?;
+            if let Some(outside) = outside {
+                let ids = files.iter().map(|(_, id, _)| id.clone()).collect();
+                let deleted = outside.deleted(ids).await?;
+                files.retain(|(_, id, _)| !deleted.contains(id));
+            }
+            let rows = tokio::task::spawn_blocking(move || claude_rows(files)).await?;
             Ok(json!(with_history(rows, &history)))
         }
     });
@@ -305,7 +327,7 @@ mod tests {
         std::fs::create_dir(dir.join("directory.jsonl")).unwrap();
         std::fs::write(dir.join("agent-hidden.jsonl"), "{}").unwrap();
         std::fs::write(dir.join("ignored.txt"), "{}").unwrap();
-        let rows = claude_files(home.path(), "/repo");
+        let rows = claude_rows(claude_files(home.path(), "/repo"));
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[0],
@@ -340,7 +362,7 @@ mod tests {
             "{\"type\":\"summary\",\"summary\":\"outside\"}",
         )
         .unwrap();
-        let rows = claude_files(home.path(), "/repo");
+        let rows = claude_rows(claude_files(home.path(), "/repo"));
         assert_eq!(rows.len(), 20);
         assert_eq!(rows[0]["sessionId"], "session-24");
         assert_eq!(rows[19]["summary"], "task 5");
@@ -370,6 +392,9 @@ mod tests {
             .map(|r| r["sessionId"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["cloud", "both", "wrapped", "old"]);
+        // A file's own words are for a conversation Workspacer does not know.
+        assert_eq!(rows[1]["summary"], "fix it");
+        assert_eq!(rows[3]["summary"], "old");
         assert_eq!(
             rows[2],
             json!({"sessionId": "wrapped", "provider": "acp",

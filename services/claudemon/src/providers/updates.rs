@@ -4,7 +4,7 @@
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::session::conversation::{ConversationItem, Decision};
+use crate::session::conversation::{changed_files, ConversationItem, Decision, ErrorScope};
 use crate::session::state::{
     Capabilities, Pending, PendingOwner, PendingWrite, Plan, PlanStatus, PlanStep, SessionMode,
     SubagentUpdate,
@@ -61,27 +61,17 @@ pub enum AgentUpdate {
     UserMessage { id: String, text: String },
     /// A fragment of the model's reasoning for the block `item_id` — lands as
     /// a [`ConversationItem::Reasoning`] fragment (never assistant text).
-    /// `complete` marks the provider's finished copy of a block (Codex's
-    /// completed `reasoning` item): it is dropped when deltas for the same
-    /// id already streamed, so the block is never shown twice.
-    Reasoning {
-        item_id: String,
-        text: String,
-        complete: bool,
-    },
+    Reasoning { item_id: String, text: String },
     /// The provider started (`true`) or finished (`false`) compacting the
     /// conversation — the session row's `compacting` flag. A finish without
     /// a boundary (a failed compaction) only clears the flag.
     Compacting(bool),
     /// A compaction boundary: a [`ConversationItem::Compaction`] item, the
     /// row's `compaction_count`/`last_compact_at`, and `compacting` cleared.
-    /// `legacy` marks a provider's deprecated duplicate report (Codex's
-    /// `thread/compacted`), dropped when this turn already has a boundary.
     Compacted {
         trigger: Option<String>,
         pre_tokens: Option<u64>,
         post_tokens: Option<u64>,
-        legacy: bool,
     },
     /// The agent entered (`Some(duration_ms)`) or left (`None`) a timed wait
     /// inside its turn — Codex Persistent mode's `sleep` tool, which the
@@ -100,6 +90,12 @@ pub enum AgentUpdate {
         tool_use_id: String,
         content: String,
         is_error: bool,
+    },
+    /// The files a tool call changed, right after its result, where the call's
+    /// name and input do not tell (see `conversation::changed_files`).
+    Files {
+        tool_use_id: String,
+        files: Vec<changed_files::Changed>,
     },
     /// Token/cost telemetry for the session.
     Usage {
@@ -185,9 +181,10 @@ pub enum AgentUpdate {
     },
     /// The agent got on after the refusal: a later tool call of its worked.
     Unblocked,
-    /// An error beside the turn (an extension's), which does not end it.
+    /// An error beside the turn (an extension's, a tool server that did not
+    /// attach), which does not end it.
     SideError(String),
-    /// A session-level error message.
+    /// The turn failed, unless the agent gets on after it.
     Error(String),
     /// The agent's current plan / checklist (Codex's `update_plan` / todo list).
     /// Last-write-wins full replacement — carried into the conversation store as
@@ -297,6 +294,7 @@ pub(crate) fn conversation_item_at(
             text: text.clone(),
             message_id: None,
             timestamp: now,
+            error: None,
         }),
         AgentUpdate::AssistantQuestions {
             text,
@@ -642,22 +640,21 @@ fn apply_updates_current(
                 }
                 // A managed provider (Codex/OpenCode/Pi) reported an agent-side
                 // failure. Log it and surface it in the conversation so the GUI
-                // shows it instead of silently swallowing it. The renderer only
-                // renders known item kinds, so ride it in as assistant text with
-                // a clear marker rather than a bespoke variant it would drop.
+                // shows it instead of silently swallowing it.
                 tracing::warn!(session = %session_id, error = %msg, "managed session error");
-                // The trailing newline is load-bearing, not cosmetic: the
-                // conversation store COALESCES consecutive assistant_text
-                // items, so an error followed by the turn's real reply ran
-                // straight into it — "…no structured questions).OK" was the
-                // live shape on a copilot session whose facade failed to
-                // attach. `errorMarkerReason` (the wake path) reads only the
-                // first line, so it is unaffected either way.
-                items.push(ConversationItem::AssistantText {
-                    text: format!("⚠️ Error: {msg}\n"),
-                    message_id: None,
-                    timestamp: None,
-                });
+                // Codex reports a failure by itself, then with the turn's end.
+                // The next turn can fail in the same words.
+                let is_told = *cur_mode != SessionMode::Input
+                    && store.turn_fault(session_id).as_ref() == Some(msg);
+                if is_told && items.is_empty() && conv.ends_in_error(session_id, msg) {
+                    continue;
+                }
+                let scope = match update {
+                    AgentUpdate::SideError(_) => ErrorScope::Session,
+                    _ => ErrorScope::Turn,
+                };
+                let id = uuid::Uuid::new_v4().to_string();
+                items.push(ConversationItem::agent_error(id, scope, msg, None));
             }
             AgentUpdate::Blocked { decision, holds } => {
                 // Below the call it refuses.
@@ -679,16 +676,8 @@ fn apply_updates_current(
             }
             AgentUpdate::Plan(p) => plan = Some(p.clone()),
             AgentUpdate::Subagent(update) => subagents.push(update.clone()),
-            AgentUpdate::Reasoning {
-                item_id,
-                text,
-                complete,
-            } => {
-                let streamed = *complete
-                    && (items.iter().any(|i| {
-                        matches!(i, ConversationItem::Reasoning { item_id: id, .. } if id == item_id)
-                    }) || conv.has_reasoning(session_id, item_id));
-                if !text.is_empty() && !streamed {
+            AgentUpdate::Reasoning { item_id, text } => {
+                if !text.is_empty() {
                     // Fragments of one block in one batch are one item.
                     match items.last_mut() {
                         Some(ConversationItem::Reasoning {
@@ -723,23 +712,20 @@ fn apply_updates_current(
                 trigger,
                 pre_tokens,
                 post_tokens,
-                legacy,
             } => {
-                let duplicate = *legacy
-                    && (items
-                        .iter()
-                        .any(|i| matches!(i, ConversationItem::Compaction { .. }))
-                        || conv.compacted_this_turn(session_id));
-                if !duplicate {
-                    items.push(ConversationItem::Compaction {
-                        trigger: trigger.clone(),
-                        pre_tokens: *pre_tokens,
-                        post_tokens: *post_tokens,
-                        timestamp: now_rfc3339(),
-                    });
-                    compaction = Some(Compaction::Boundary);
-                }
+                items.push(ConversationItem::Compaction {
+                    trigger: trigger.clone(),
+                    pre_tokens: *pre_tokens,
+                    post_tokens: *post_tokens,
+                    timestamp: now_rfc3339(),
+                });
+                compaction = Some(Compaction::Boundary);
             }
+            AgentUpdate::Files { tool_use_id, files } => items.extend(changed_files::tool_items(
+                tool_use_id,
+                files.clone(),
+                now_rfc3339(),
+            )),
             AgentUpdate::AssistantText(_)
             | AgentUpdate::AssistantQuestions { .. }
             | AgentUpdate::Notice(_)
@@ -787,6 +773,9 @@ fn apply_updates_current(
         store.apply_subagent_update(session_id, subagent);
     }
     if let Some((mode, write)) = new_mode {
+        if mode == SessionMode::Input {
+            conv.message_over(session_id);
+        }
         // Approval always re-applies: its `pending` payload can change even
         // when the mode doesn't (a second parked request replacing the card).
         if mode != *cur_mode || mode == SessionMode::Approval {

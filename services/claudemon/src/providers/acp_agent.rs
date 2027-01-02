@@ -147,6 +147,9 @@ pub struct SpawnConfig {
     pub require_resume: bool,
     pub yolo: bool,
     pub facade: Facade,
+    /// What the session used in its earlier lives.
+    #[serde(default)]
+    pub used: crate::session::state::Used,
     /// How long `initialize` and `session/new` may take, and how long a
     /// `session/load` may go without a line, in milliseconds; `None` is
     /// [`super::acp::driver::HANDSHAKE_TIMEOUT`] and
@@ -173,6 +176,7 @@ impl AgentPreset {
             require_resume: cfg.require_resume,
             yolo: cfg.yolo,
             facade: cfg.facade.clone(),
+            used: cfg.used.clone(),
         };
         Arc::new(AgentPreset { cfg, run })
     }
@@ -440,6 +444,7 @@ impl super::adapter::ProviderAdapter for AcpAgentAdapter {
                 require_resume: payload.require_resume,
                 yolo: payload.yolo,
                 facade: launch.facade,
+                used: launch.used,
                 handshake_timeout_ms: None,
             },
         );
@@ -455,10 +460,6 @@ impl super::adapter::ProviderAdapter for AcpAgentAdapter {
 
     /// Served by `/providers/acp/models?agent=<id>`, which resolves the agent
     /// through the host (the plain `list_models` has no agent to run).
-    fn saves_chats(&self) -> bool {
-        true
-    }
-
     fn lists_models(&self) -> bool {
         true
     }

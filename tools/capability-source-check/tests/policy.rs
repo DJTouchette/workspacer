@@ -481,13 +481,15 @@ fn renamed_original_method_is_checked_under_its_new_name() {
     )]);
     // Under the old name only: the rename finds no handler.
     assert!(
-        missing(reference.check_changed(&root, &r, &none, &renamed))
+        missing(reference.check_changed(&root, &r, &none, &renamed, &BTreeMap::new()))
             .iter()
             .any(|s| s == "missing original Go caller binding renamed.terminalInput.bytesB64")
     );
     let bound = r.methods.remove("sessions.terminalInput").unwrap();
     r.methods.insert("renamed.terminalInput".into(), bound);
-    assert!(missing(reference.check_changed(&root, &r, &none, &renamed)).is_empty());
+    assert!(
+        missing(reference.check_changed(&root, &r, &none, &renamed, &BTreeMap::new())).is_empty()
+    );
     // The new name must still carry each original binding.
     r.methods
         .get_mut("renamed.terminalInput")
@@ -495,8 +497,49 @@ fn renamed_original_method_is_checked_under_its_new_name() {
         .fields
         .remove("bytesB64");
     assert!(
-        missing(reference.check_changed(&root, &r, &none, &renamed))
+        missing(reference.check_changed(&root, &r, &none, &renamed, &BTreeMap::new()))
             .iter()
             .any(|s| s == "missing original Go caller binding renamed.terminalInput.bytesB64")
     );
+}
+#[test]
+fn a_dropped_parameter_needs_a_reason_and_a_handler_that_does_not_read_it() {
+    let (p, mut s, v, mut r) = setup();
+    let drop = |reason: &str| BTreeMap::from([("cwd".to_string(), reason.to_string())]);
+    s.dropped_parameters
+        .insert("actor.m2".into(), drop("no folder is looked in"));
+    assert!(p.check(&r, &s, &v).errors.is_empty());
+    s.dropped_parameters.insert("actor.m3".into(), drop(" "));
+    s.dropped_parameters
+        .insert("gone.method".into(), drop("gone"));
+    let read = r.methods.get_mut("actor.m2").unwrap();
+    read.fields.insert("options.cwd".into());
+    let errors = p.check(&r, &s, &v).errors;
+    for expected in [
+        "dropped parameter is still read actor.m2.cwd",
+        "dropped parameter lacks a reason actor.m3.cwd",
+        "dropped parameter's method has no handler gone.method",
+    ] {
+        assert!(errors.iter().any(|e| e == expected), "{errors:?}");
+    }
+}
+#[test]
+fn a_dropped_parameter_excuses_only_its_own_original_binding() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let reference: Reference =
+        serde_json::from_slice(include_bytes!("../go-reference.json")).unwrap();
+    let none = std::collections::BTreeSet::new();
+    let dropped = BTreeMap::from([(
+        "terminals.create".to_string(),
+        BTreeMap::from([("cwd".to_string(), "no longer taken".to_string())]),
+    )]);
+    let errors =
+        reference.check_changed(&root, &Report::default(), &none, &BTreeMap::new(), &dropped);
+    let missing = |field: &str| {
+        let text = format!("missing original Go caller binding {field}");
+        errors.contains(&text)
+    };
+    assert!(!missing("terminals.create.cwd"));
+    assert!(missing("terminals.create.shell"));
+    assert!(missing("sessions.transcript.cwd"));
 }

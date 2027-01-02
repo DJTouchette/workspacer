@@ -125,7 +125,7 @@ Ambient filesystem tools do not remove selected-object or parameter-shape checks
 The federation hop has a 25-second budget, inside the bus router’s 30-second
 budget. Timeout is not proof a remote side effect did not happen. The facade’s
 fleet-list merge uses a shorter ten-second per-peer budget: a failed peer costs
-its rows rather than corrupting the local listing. Per-session facade calls use
+its rows rather than corrupting the local listing, and the tool's answer names it. Per-session facade calls use
 the supplied hub routing field; preserve that provenance on follow-up actions.
 
 The hello method surface is not a complete live provider inventory. Do not infer
@@ -237,15 +237,53 @@ hub, so its row on the peer names no parent. How it goes gets back over
   through the coordinator, which holds them. Without it both are silent.
 - The worker's finish, stop, interruption and blocks come from `fleet/wakes.rs`
   like any child's. Its ledger entry (`child-finishes.json`) survives a restart
-  of the peer. A finish while the worker's own children run is withheld: a
-  dispatch has **one** terminal report, so what it answers to a later message
-  is not pushed (`get_conversation` reads it).
+  of the peer.
+- **Two protocols.** A peer whose capabilities say `followUps` reports *every*
+  turn (`OriginRecord::follows`, `WorkerRecord::follow`). Its receiver keeps an
+  `outbox` of what is not acknowledged; the event is only a nudge, and the
+  origin fetches (`Origin::fetch`, `agents.dispatchReplay {follow:true,
+  ackedSeq}`) in `seq` order, where each fetch acknowledges the ones before.
+  `state` is then `open` while the worker works and `done` while it rests, and
+  goes back and forth. `Origin::sweep` (after a reconnect, every 30 seconds)
+  asks which dispatches have anything, as an event can get lost. With an older
+  peer a dispatch has **one** terminal report, kept in `WorkerRecord::last`, and
+  a finish while the worker's own children run is withheld. Paired (workflow)
+  dispatches always use that one.
+- `WorkerRecord::told` is the last end reported (a hash of the wake's
+  signature): a restarted peer does not report it again.
+- A followed worker with children at work is held like the Lookout's
+  (`Wakes::holds`, 5 minutes of stillness at most).
+- **The Lookout's dispatches** have the owner `@lookout` (`reports::PARENT`),
+  not a session, so a reset changes nothing. `Delivery::assistant` recognises
+  its conversations. They are put in its `lookout-reports.json` by
+  `Reports::hear_from_afar`, which remembers the last `seq` of each dispatch, so an
+  uncertain delivery can simply be repeated. The peer takes any folder for them
+  and the access asked for, as the raw `launch.spawn` did. `prepare` and each
+  fetch carry the assistant's name and conversation: the worker's contract
+  names it, and a message to it (or to an earlier one) becomes a `sent` report
+  (`Wakes::tell_assistant`). A peer without `followUps` gets the raw launch, and
+  the receipt says `reportsToYou: false`.
+- A call over a link looks like the user's on the peer, so an agent stopped from
+  here comes back as "stopped by the user". `Origin::controlling` notes who did
+  it, puts that right, and stops the Lookout's own agent before it closes it.
+- Nothing waits for ever: a link down for 15 minutes (`OUT_OF_REACH`) and a
+  dispatch its peer does not know for 2 minutes (`UNKNOWN_MS`) are told once.
+  A launch under way is "running" (`Receiver::starting`), however long it takes.
+  Linking a machine anew gives it a new token: to that connection its older
+  dispatches are `unknown`, and they end that way. Those of a peer that is no
+  longer linked end after the 15 minutes.
+- An end that nobody is there to take (`OriginRecord::unclaimed`, its owner was
+  closed) stays at the peer and is told if the owner comes back, but makes room
+  for new dispatches on both hubs.
+- Only the facade's `callerSessionId` says which worker writes to the Lookout of
+  the other hub; `fromSessionId` is the writer's own claim.
 - The origin's `Delivery` returns `NotDelivered` when the wake certainly did not
   arrive; it is sent again with `fleet::delivery::retry_after`. Any other
   failure may have arrived and is never repeated, but no longer blocks a later
   `seq`.
 - `sessions.close` and a provider switch forget the worker's row, so
-  `Wakes::report_leaving` reports first.
+  `Wakes::report_leaving` reports first. A followed worker that is switched
+  keeps its dispatch (`Receiver::moved`), and the new session reports.
 - A blocked wake its owner did not take is sent again only while the peer says
   that the worker still waits. A finished record is acknowledged to the peer
   once (`OriginRecord::settled`): every write rewrites a whole journal.
@@ -263,8 +301,9 @@ Codex with an API key prints "API key configured - …", not "Logged in".
 Placement (`work_queue/placement.rs`) uses the same rule.
 
 `services/hub-rs/tests/linked_workers.rs` runs two hubs, each with a real engine
-in a process of its own; the pieces are in `remote_dispatch/tests.rs` and
-`wakes.rs::remote_tests`.
+in a process of its own, for an ordinary parent and for the Lookout; the pieces
+are in `remote_dispatch/{tests,follow_tests}.rs`, `wakes.rs::remote_tests` and
+`lookout/reports_tests.rs`.
 
 ## Silent peers
 

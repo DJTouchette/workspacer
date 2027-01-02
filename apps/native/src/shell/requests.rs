@@ -47,6 +47,11 @@ pub enum Request {
     },
     /// How boards look: read, or make one change.
     BoardDesign(Change),
+    /// How long the hub keeps chats: read, change, back up or import (see
+    /// [`crate::shell::chat_retention`]).
+    ChatRetention(crate::shell::chat_retention::Ask),
+    /// How many chats would go with these periods (`chats.retentionPreview`).
+    ChatRetentionPreview(crate::shell::chat_retention::Wish),
     /// Whether a newer release is out (`crate::shell::updates::check`).
     Updates,
     /// Download and verify the installer from an `Updates` result's `asset`.
@@ -66,6 +71,8 @@ impl Policy for Request {
             | Self::Diagnose(_)
             | Self::OpenBoard { .. }
             | Self::BoardDesign(_)
+            | Self::ChatRetention(_)
+            | Self::ChatRetentionPreview(_)
             | Self::Updates
             | Self::DownloadUpdate { .. } => Vec::new(),
         }
@@ -84,6 +91,8 @@ impl Policy for Request {
             Self::BoardDesign(Change::Edit(_)) => "board-file",
             Self::BoardDesign(Change::Theme(_)) => "board-theme",
             Self::BoardDesign(_) => "board-design",
+            Self::ChatRetention(_) => "chat-retention",
+            Self::ChatRetentionPreview(_) => "chat-retention-preview",
             Self::Updates => "updates",
             Self::DownloadUpdate { .. } => "update-download",
         }
@@ -99,8 +108,15 @@ impl Policy for Request {
             Self::ClaudeProfiles {
                 change: Some(change),
             } => Some(change.call().0),
+            Self::ChatRetention(ask) => Some(ask.method()),
+            Self::ChatRetentionPreview(_) => Some(methods::CHATS_RETENTION_PREVIEW),
             _ => None,
         }
+    }
+
+    /// The hub may still apply a change it was asked for.
+    fn never_superseded(&self) -> bool {
+        matches!(self, Self::ChatRetention(ask) if ask.is_change())
     }
 
     /// A second change to the design does not call off the first.
@@ -249,6 +265,12 @@ impl Request {
                     design["here"] = json!(backend.on_this_machine().await);
                 }
                 Ok(design)
+            }
+            Self::ChatRetention(ask) => backend.call(ask.method(), ask.params()).await,
+            Self::ChatRetentionPreview(wish) => {
+                backend
+                    .call(methods::CHATS_RETENTION_PREVIEW, wish.params())
+                    .await
             }
             Self::Updates => {
                 crate::shell::updates::check(&crate::shell::updates::installed_version()).await

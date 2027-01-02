@@ -10,8 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::adapter::{BoxFuture, ManagedLaunch, ProviderAdapter, SubagentReplay};
-use crate::session::conversation::{ConversationItem, Replay};
+use super::adapter::{BoxFuture, ManagedLaunch, ProviderAdapter};
+use crate::session::claude_subagents;
+use crate::session::conversation::{ApiErrorMarking, ClaudeFile, FileReader};
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState};
 
@@ -104,20 +105,24 @@ impl ProviderAdapter for ClaudePtyAdapter {
         Box::pin(source_transcript(state))
     }
 
-    fn replay_transcript<'a>(&self, path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
-        Box::pin(replay_transcript(path))
+    fn chat_file(&self, child: bool) -> Option<Box<dyn FileReader>> {
+        Some(Box::new(ClaudeFile::new(child, ApiErrorMarking::Tailer)))
     }
 
-    fn replay_transcript_shared<'a>(&self, path: &'a Path) -> BoxFuture<'a, Replay> {
-        Box::pin(replay_transcript_shared(path))
-    }
-
-    fn subagent_conversation<'a>(
+    fn find_transcript<'a>(
         &self,
         state: &'a SessionState,
-        agent_id: &'a str,
-    ) -> Option<BoxFuture<'a, Result<SubagentReplay, String>>> {
-        Some(Box::pin(subagent_conversation(state, agent_id)))
+        everywhere: bool,
+    ) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(find_transcript(state, everywhere))
+    }
+
+    fn child_chat_files<'a>(&self, main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
+        Box::pin(claude_subagents::child_files(main))
+    }
+
+    fn is_shut(&self, _state: &SessionState, mains: &[PathBuf], _others: &[String]) -> bool {
+        claude_subagents::is_a_child_shut(mains)
     }
 }
 
@@ -132,32 +137,8 @@ pub(super) async fn source_transcript(state: &SessionState) -> Option<PathBuf> {
     crate::session::transcript::path_is_allowed(&path).then_some(path)
 }
 
-/// A Claude transcript's conversation; empty when it cannot be read.
-pub(super) async fn replay_transcript(path: &Path) -> Vec<ConversationItem> {
-    crate::session::conversation::replay_transcript(&path.to_string_lossy())
-        .await
-        .unwrap_or_default()
-}
-
-/// The same, as the replay cache holds it.
-pub(super) async fn replay_transcript_shared(path: &Path) -> Replay {
-    crate::session::conversation::replay_transcript_shared(&path.to_string_lossy())
-        .await
-        .unwrap_or_default()
-}
-
-/// A child agent's conversation from the parent transcript's `subagents/`
-/// directory.
-pub(super) async fn subagent_conversation(
-    state: &SessionState,
-    agent_id: &str,
-) -> Result<SubagentReplay, String> {
-    crate::session::claude_subagents::replay(state, agent_id)
-        .await
-        .map(|replay| SubagentReplay {
-            seq: replay.seq,
-            first_seq: Some(replay.first_seq),
-            items: replay.items,
-        })
-        .map_err(|error| error.to_string())
+/// The transcript under the session's own id.
+pub(super) async fn find_transcript(state: &SessionState, everywhere: bool) -> Option<PathBuf> {
+    let path = claude_subagents::discover_parent_within(state, everywhere).await?;
+    Some(PathBuf::from(path))
 }

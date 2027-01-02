@@ -43,8 +43,10 @@ use tokio::process::Command;
 
 use super::acp::protocol::{AgentCaps, Channels, ModeCatalog, ModeTarget, ModelChannel};
 use super::acp::{Preset, Run, Sidecar};
+use super::antigravity_artifacts::{child_transcript, ChildFile};
 use super::{Facade, ModelInfo};
 use crate::agent_shim::EngineRecord;
+use crate::session::conversation::FileReader;
 use crate::session::{ConversationStore, SessionStore};
 
 pub use super::acp::protocol::{
@@ -84,6 +86,9 @@ pub struct SpawnConfig {
     pub env: HashMap<String, String>,
     pub yolo: bool,
     pub facade: Facade,
+    /// What the session used in its earlier lives.
+    #[serde(default)]
+    pub used: crate::session::state::Used,
 }
 
 // ── Session sidecar (Workspacer session_id → ACP sessionId) ──────────────────
@@ -240,15 +245,12 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
                 env: payload.env.clone(),
                 yolo: payload.yolo,
                 facade: launch.facade,
+                used: launch.used,
             },
         );
     }
 
     fn honours_spawn_env(&self) -> bool {
-        true
-    }
-
-    fn saves_chats(&self) -> bool {
         true
     }
 
@@ -268,21 +270,42 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
         crate::session::images::ImageUse::Inline
     }
 
-    fn subagent_conversation<'a>(
+    /// Its own file does not hold all of a chat (see the chat store's context
+    /// doc, "Antigravity"); a subagent's does, and nothing else tells of it.
+    fn chat_file(&self, child: bool) -> Option<Box<dyn FileReader>> {
+        child.then(|| Box::<ChildFile>::default() as _)
+    }
+
+    fn is_shut(
         &self,
-        _state: &'a crate::session::state::SessionState,
-        agent_id: &'a str,
-    ) -> Option<super::adapter::BoxFuture<'a, Result<super::adapter::SubagentReplay, String>>> {
-        Some(Box::pin(async move {
-            super::antigravity_artifacts::replay_subagent(agent_id)
-                .await
-                .map(|replay| super::adapter::SubagentReplay {
-                    seq: replay.seq,
-                    first_seq: Some(replay.first_seq),
-                    items: replay.items,
-                })
-                .map_err(|error| error.to_string())
-        }))
+        state: &crate::session::SessionState,
+        _mains: &[PathBuf],
+        _others: &[String],
+    ) -> bool {
+        let Some(brain) = super::antigravity_artifacts::brain_root() else {
+            return false;
+        };
+        let mut children = state.subagents.iter();
+        children.any(|sub| {
+            super::antigravity_artifacts::transcript_path_in(&brain, &sub.id)
+                .is_some_and(|path| crate::session::transcript::cannot_be_read(&path))
+        })
+    }
+
+    fn children_of<'a>(
+        &'a self,
+        state: &'a crate::session::SessionState,
+    ) -> super::adapter::BoxFuture<'a, Vec<(String, PathBuf)>> {
+        let brain = super::antigravity_artifacts::brain_root();
+        let ids: Vec<String> = state.subagents.iter().map(|sub| sub.id.clone()).collect();
+        Box::pin(async move {
+            let find = move || {
+                let file = |id: String| Some((child_transcript(brain.as_ref()?, &id)?, id));
+                let found = ids.into_iter().filter_map(file);
+                found.map(|(path, id)| (id, path)).collect()
+            };
+            tokio::task::spawn_blocking(find).await.unwrap_or_default()
+        })
     }
 }
 
@@ -308,6 +331,7 @@ impl AntigravityPreset {
             require_resume: cfg.require_resume,
             yolo: cfg.yolo,
             facade: cfg.facade.clone(),
+            used: cfg.used.clone(),
         };
         Arc::new(AntigravityPreset {
             cfg,

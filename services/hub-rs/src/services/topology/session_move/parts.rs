@@ -38,6 +38,7 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinSet};
 use workspacer_kernel::methods;
+use workspacer_kernel::user_request::{MOVED_END, MOVED_LEAD, MOVED_NOTES};
 
 /// The most content one `moves.read` or `moves.write` carries.
 pub(super) const CHUNK: usize = 1024 * 1024;
@@ -551,12 +552,11 @@ impl Parts {
         // Another turn now could change what was packed.
         ensure!(row.packed.is_none(), GONE);
         ready(&self.host.session(&row.session_id)?)?;
-        let mut text = self.host.brief(&row.session_id, params.kind).await?;
-        if text.len() > BRIEF_MAX {
-            text.truncate(text.floor_char_boundary(BRIEF_MAX));
-        }
+        let mut notes = self.host.brief(&row.session_id, params.kind).await?;
+        let text = &mut notes.text;
+        text.truncate(text.floor_char_boundary(BRIEF_MAX));
         atomic_bytes(&file, text.as_bytes(), true)?;
-        Ok(json!({"text": text}))
+        Ok(serde_json::to_value(notes)?)
     }
 
     async fn pack(&self, who: Who, params: PackIt) -> Result<Value> {
@@ -1063,6 +1063,18 @@ impl Parts {
         Ok(Discarded { begun: None, kept })
     }
 
+    /// The sessions here that a move has not let go of.
+    pub fn unfinished(&self) -> std::collections::BTreeSet<String> {
+        let sources = self.store.source.list().into_iter();
+        let sources = sources.filter(|row| row.released.is_none());
+        let targets = self.store.target.list().into_iter();
+        let targets = targets.filter(|row| !row.started || row.untold);
+        sources
+            .map(|row| row.session_id)
+            .chain(targets.filter_map(|row| row.session_id))
+            .collect()
+    }
+
     /// Session `id` here was deleted from History: its finished moves keep
     /// the ids, so that a call that is repeated still gets its answer.
     /// Whether anything else was there.
@@ -1224,11 +1236,11 @@ pub(super) fn plain_launch(launch: &Launch) -> Result<()> {
 /// What the new agent reads first.
 fn first_message(row: &Target, arrived: &Arrived, stays: &NotSent, brief: &str) -> String {
     let place = row.from.hub.as_ref().map_or_else(
-        || "another computer".to_owned(),
-        |hub| format!("another computer, {hub}"),
+        || MOVED_LEAD.to_owned(),
+        |hub| format!("{MOVED_LEAD}, {hub}"),
     );
     let mut text = format!(
-        "You continue the work of an agent on {place}. Its project folder was copied to {}, on the new branch {}, with every uncommitted change. Paths in its notes below may be paths on that computer.",
+        "{place}. Its project folder was copied to {}, on the new branch {}, with every uncommitted change. Paths in its notes below may be paths on that computer.",
         paths::plain_path(&arrived.folder.to_string_lossy()),
         arrived.branch,
     );
@@ -1239,7 +1251,7 @@ fn first_message(row: &Target, arrived: &Arrived, stays: &NotSent, brief: &str) 
     if let Some(why) = arrived.setup.as_deref().filter(|why| !why.is_empty()) {
         text += &format!(" The project's setup commands failed here: {why}.");
     }
-    format!("{text}\n\nIts notes:\n\n{brief}")
+    format!("{text}{MOVED_NOTES}{brief}\n\n{MOVED_END}")
 }
 
 /// What a move leaves on the source, in words.

@@ -54,12 +54,17 @@ impl ReactionList {
     }
 }
 
+/// What Antigravity, Copilot and OpenCode, in that order, put before the name
+/// of a hub tool.
+pub const SERVERS: [&str; 3] = ["mcp_workspacer_", "workspacer-", "workspacer_"];
+
 /// The hub tool a call named `name` is: `mcp__workspacer__react` from Claude,
-/// and the bare `react` from Codex, which leaves the server out. Another
-/// server's tool is none.
+/// one of [`SERVERS`] before it from others, and the bare `react` from Codex,
+/// which leaves the server out. Another server's tool is none.
 pub fn hub_tool(name: &str) -> Option<&str> {
     let Some(rest) = name.strip_prefix("mcp__") else {
-        return Some(name);
+        let tool = SERVERS.iter().find_map(|server| name.strip_prefix(server));
+        return tool.or(Some(name));
     };
     let (server, tool) = rest.split_once("__")?;
     server.starts_with("workspacer").then_some(tool)
@@ -123,7 +128,14 @@ mod tests {
     #[test]
     fn a_hub_tool_is_named_with_or_without_its_server() {
         assert_eq!(hub_tool("mcp__workspacer__react"), Some("react"));
-        assert_eq!(hub_tool("react"), Some("react"));
+        for name in [
+            "react",
+            "mcp_workspacer_react",
+            "workspacer-react",
+            "workspacer_react",
+        ] {
+            assert_eq!(hub_tool(name), Some("react"), "{name}");
+        }
         assert_eq!(hub_tool("mcp__other__react"), None);
     }
 }

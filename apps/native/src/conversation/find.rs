@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use serde_json::Value;
-use workspacer_kernel::search_text::Words;
+use workspacer_kernel::search_text::{Words, fold};
 
 use super::transcript::Row;
 use crate::requests::Reply;
@@ -27,6 +27,8 @@ pub struct Match {
     /// conversation.
     pub session: String,
     pub at: At,
+    /// The message or tool call that says it (`sessions.find`).
+    pub item: Option<u64>,
     /// Items from it to the end of that session, both counted.
     pub from_end: usize,
     /// Who said it (see [`SearchHit::kind`]).
@@ -45,9 +47,21 @@ impl Match {
                 == (&other.kind, &other.snippet, &other.timestamp)
     }
 
-    /// Whether the palette's `hit` is this match: both are cut from the
-    /// message by the same rule.
-    pub fn is_hit(&self, hit: &SearchHit) -> bool {
+    /// Whether the palette's `hit` is this match. An older hub does not name
+    /// the message: then by its words, which both cut by the same rule. A row
+    /// held (see [`Found::in_rows`]) is it if it was said then.
+    fn is_hit(&self, hit: &SearchHit) -> bool {
+        if let At::Key(_) = self.at {
+            let then = self.timestamp.is_some() && self.timestamp == hit.timestamp;
+            return then || self.snippet == hit.snippet;
+        }
+        if self.session == hit.session_id && self.item.is_some() && hit.item.is_some() {
+            return self.item == hit.item;
+        }
+        self.says(hit)
+    }
+
+    fn says(&self, hit: &SearchHit) -> bool {
         self.session == hit.session_id
             && (&self.kind, &self.snippet, &self.timestamp)
                 == (&hit.kind, &hit.snippet, &hit.timestamp)
@@ -71,15 +85,20 @@ impl Found {
         let mut matches = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
             // Reasoning is folded to one line, so its words are not on screen.
-            if row.role == "Thinking" || !words.all_in(&row.copy_text().to_lowercase()) {
+            if row.role == "Thinking" {
+                continue;
+            }
+            let text = row.copy_text();
+            if !words.all_in(&fold(&text)) {
                 continue;
             }
             matches.push(Match {
                 session: session.to_owned(),
                 at: At::Key(row.key),
+                item: row.place,
                 from_end: rows.len() - ix,
                 kind: String::new(),
-                snippet: String::new(),
+                snippet: words.snippet(&text),
                 timestamp: row.timestamp.clone(),
             });
         }
@@ -87,6 +106,22 @@ impl Found {
             total: matches.len(),
             matches,
             older_omitted: false,
+        }
+    }
+
+    /// Which match the palette's `hit` is.
+    pub fn of_hit(&self, hit: &SearchHit) -> Option<usize> {
+        let mut matches = self.matches.iter();
+        // A row held begins at its item, and may show later ones too.
+        let row = |m: &Match| matches!(m.at, At::Key(_)).then_some(m.item)?;
+        match hit.item {
+            Some(item) if matches.clone().any(|m| row(m).is_some()) => {
+                matches.rposition(|m| row(m).is_some_and(|first| first <= item))
+            }
+            _ => matches.clone().rposition(|m| m.is_hit(hit)).or_else(|| {
+                // It has another number since its chat was put in order.
+                matches.rposition(|m| m.timestamp.is_some() && m.says(hit))
+            }),
         }
     }
 
@@ -108,6 +143,7 @@ impl Reply for Found {
                 Some(Match {
                     session: session.to_owned(),
                     at: At::Place(found["row"].as_u64()?),
+                    item: found["item"].as_u64(),
                     from_end: found["from_end"].as_u64()? as usize,
                     kind: text(&found["kind"]),
                     snippet: text(&found["snippet"]),
@@ -149,6 +185,18 @@ mod tests {
         };
         assert!(found.matches[1].is_hit(&hit));
         assert!(!found.matches[0].is_hit(&hit));
+        let named = |item| SearchHit {
+            item: Some(item),
+            ..hit.clone()
+        };
+        assert!(found.matches[1].is_hit(&named(7)));
+        assert!(!found.matches[1].is_hit(&named(8)));
+        assert_eq!(found.of_hit(&named(8)), Some(1), "it was said then");
+        let later = SearchHit {
+            timestamp: Some("later".into()),
+            ..named(8)
+        };
+        assert_eq!(found.of_hit(&later), None);
         assert!(Found::parse(&json!({"found":[{"error":"x"}]})).is_none());
     }
 
@@ -170,5 +218,37 @@ mod tests {
         let found = Found::in_rows("s", &rows, &Words::new("retry webhook"));
         assert_eq!(found.total, 1);
         assert_eq!(found.matches[0].at, At::Key(4));
+        let hit = |snippet: &str| SearchHit {
+            snippet: snippet.into(),
+            ..Default::default()
+        };
+        assert!(found.matches[0].is_hit(&hit("Webhook must RETRY")));
+        assert!(!found.matches[0].is_hit(&hit("retry the webhook")));
+    }
+
+    /// A subagent is told the same thing again and again.
+    #[test]
+    fn a_hit_is_the_row_of_its_message_and_not_another_with_its_words() {
+        let row = |key: u64, place: u64| {
+            Arc::new(Row {
+                key,
+                role: "You".into(),
+                text: "retry the webhook".into(),
+                place: Some(place),
+                ..Default::default()
+            })
+        };
+        let rows = VecDeque::from([row(1, 10), row(2, 11), row(3, 400)]);
+        let found = Found::in_rows("s", &rows, &Words::new("retry webhook"));
+        let hit = |item: u64| {
+            found.of_hit(&SearchHit {
+                item: Some(item),
+                snippet: "retry the webhook".into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!([10, 11, 400].map(hit), [Some(0), Some(1), Some(2)]);
+        // Further back than the rows go.
+        assert_eq!(hit(9), None);
     }
 }

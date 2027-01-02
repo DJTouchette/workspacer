@@ -194,7 +194,7 @@ impl Settled<'_> {
 /// What settling a request asks of the controller loop beyond the owning
 /// context's slice: what only the loop holds (the roster, the selection,
 /// which views are watched).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum FollowUp {
     /// A project link was saved or removed: what the link matrix resolves
     /// changed.
@@ -219,8 +219,13 @@ pub enum FollowUp {
     PeersChanged,
     /// A session's move began, went on or was cancelled: re-read the moves.
     MovesChanged,
+    /// The assistant was closed: the hub ends its session and lists it no
+    /// more, with no event to say so.
+    LookoutClosed,
     /// A triage change lost its compare-and-swap: re-read the document.
     TriageStale,
+    /// This machine answered; the linked ones, which take longer, are next.
+    AskLinked(crate::sessions::requests::Request),
 }
 
 impl ContextRequest {

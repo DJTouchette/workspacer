@@ -677,7 +677,14 @@ async fn a_deleted_sessions_open_proposal_waits_on_without_its_name() {
     let decided = desk.comment("a", "one").await;
     let open = desk.comment("a", "two").await;
     let theirs = desk.comment("b", "three").await;
+    let alone = desk.comment("c", "four").await;
     desk.proposals.reject(&decided, "no", COMPUTER).unwrap();
+    desk.proposals.reject(&alone, "no", COMPUTER).unwrap();
+    assert_eq!(
+        desk.proposals.proposers(),
+        ["a", "b"].map(str::to_owned).into()
+    );
+    assert!(desk.proposals.forget("c").unwrap());
     assert!(desk.proposals.forget("a").unwrap());
     assert!(!desk.proposals.forget("a").unwrap());
     desk.restart();

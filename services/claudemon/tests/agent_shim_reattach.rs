@@ -392,6 +392,7 @@ fn an_antigravity_agent_is_reattached_mid_approval() {
         env: HashMap::new(),
         yolo: false,
         facade: Facade::default(),
+        used: Default::default(),
     };
     first_engine_blocks(sid, "antigravity", &fx.dir, &|store, conv| {
         antigravity::spawn_session(store, conv, cfg.clone())
@@ -467,6 +468,7 @@ fn ask_survives_a_restart(sid: &str, modes: &str) {
         require_resume: false,
         yolo: true,
         facade: Facade::default(),
+        used: Default::default(),
         handshake_timeout_ms: None,
     };
 
@@ -647,6 +649,7 @@ fn a_lost_record_reattaches_asking(sid: &str, want: LostRecord, lose: fn(&Path))
         require_resume: false,
         yolo: true,
         facade: Facade::default(),
+        used: Default::default(),
         handshake_timeout_ms: None,
     };
     let record = fx
@@ -843,6 +846,7 @@ fn a_headless_pi_is_reattached_mid_dialog() {
             stub.to_string_lossy().into(),
             false,
             facade.clone(),
+            Default::default(),
         )
     });
     let text = second_engine_answers(&settings, sid, pi::reattach_session);
@@ -897,6 +901,7 @@ fn a_copilot_session_survives_restarts_mid_turn_and_between_turns() {
         effort: None,
         yolo: false,
         facade: Facade::default(),
+        used: Default::default(),
         extras: claudemon::providers::SpawnExtras {
             env: HashMap::from([("GO_FILE".to_string(), go.to_string_lossy().into_owned())]),
             ..Default::default()
@@ -1393,7 +1398,10 @@ class Server(http.server.BaseHTTPRequestHandler):
                 if method == 'thread/start':
                     send({'id': msg['id'], 'result': {'thread': {'id': 'th-1'}}})
                 elif method == 'thread/resume':
-                    send({'id': msg['id'], 'result': {'thread': {'id': msg['params']['threadId']}}})
+                    if os.path.exists(os.path.join(os.path.dirname(log_path), 'refuses')):
+                        send({'id': msg['id'], 'error': {'code': -32600, 'message': 'missing source rollout'}})
+                    else:
+                        send({'id': msg['id'], 'result': {'thread': {'id': msg['params']['threadId']}}})
                 elif method == 'turn/start':
                     turns[0] += 1
                     turn = {'id': 'turn-%d' % turns[0], 'items': [], 'status': 'inProgress'}
@@ -1487,6 +1495,7 @@ fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
     runtime.block_on(async {
         let found = agent_shim::discover(&settings);
         assert_eq!(found.len(), 1, "the app-server outlived the engine");
+        std::fs::write(fx.dir.join("refuses"), "").unwrap();
         let store = SessionStore::new();
         let conv = ConversationStore::new();
         let replayed = claudemon::providers::reattach_session(
@@ -1500,13 +1509,21 @@ fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
             .await
             .expect("reattach finished in time")
             .expect("reattach succeeded");
-        assert!(
-            settles(|| matches!(
-                store.submit_message(sid, "again".into()),
-                MessageOutcome::Sent
-            ))
-            .await
-        );
+        let sends = |text: &'static str| {
+            let store = store.clone();
+            settles(move || {
+                let sent = store.submit_message(sid, text.into());
+                matches!(sent, MessageOutcome::Sent)
+            })
+        };
+        // A file of the thread is away: the message waits, and the chat says so.
+        assert!(sends("again").await);
+        let is_told = || pane(&conv).contains("cannot go on with this conversation now: missing");
+        assert!(settles(is_told).await, "got {}", pane(&conv));
+        let waits = || store.get(sid).unwrap().mode == SessionMode::Input;
+        assert!(settles(waits).await, "nothing runs");
+        std::fs::remove_file(fx.dir.join("refuses")).unwrap();
+        assert!(sends("more").await);
         assert!(
             settles(|| pane(&conv).contains("pong 2")).await,
             "got {}",
@@ -1534,7 +1551,9 @@ fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
             .collect();
         assert!(turns[0].contains("dangerFullAccess"), "{}", turns[0]);
         assert!(
-            turns[1].contains("readOnly") && turns[1].contains("on-request"),
+            turns[1].contains("again")
+                && turns[1].contains("readOnly")
+                && turns[1].contains("on-request"),
             "{}",
             turns[1]
         );
@@ -1760,6 +1779,7 @@ fn a_hybrid_pi_tui_is_reattached_and_still_takes_prompts() {
             stub.to_string_lossy().into(),
             false,
             Facade::default(),
+            Default::default(),
         );
         assert!(
             settles(|| agent_shim::is_shimmed(sid)).await,

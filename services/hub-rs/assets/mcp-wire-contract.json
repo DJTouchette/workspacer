@@ -804,14 +804,45 @@
         "kind": "object"
       }
     },
+    "chat_schema": {
+      "type": "chatSchemaIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "kind": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
     "get_conversation": {
       "type": "conversationIn",
       "rule": {
         "kind": "object",
         "fields": {
+          "agentId": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "beforeSeq": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "changedFiles": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
           "hub": {
             "kind": "string",
             "omit": "zero"
+          },
+          "kinds": {
+            "kind": "array",
+            "omit": "empty",
+            "item": {
+              "kind": "string"
+            }
           },
           "lastMessage": {
             "kind": "boolean",
@@ -832,6 +863,25 @@
           "textOnly": {
             "kind": "boolean",
             "omit": "zero"
+          }
+        }
+      }
+    },
+    "search_conversations": {
+      "type": "searchConversationsIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "cursor": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "limit": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "query": {
+            "kind": "string"
           }
         }
       }

@@ -126,8 +126,9 @@ recreate state and replay provider history under the appropriate launch path.
 
 Archive display and retention are separate. Stopped rows older than seven days
 are hidden by the archive predicate and evicted from **memory** by maintenance,
-but **session rows are never deleted**: History is permanent (see
-`docs/session-roster.md` §5). A day after a session ends, maintenance drops
+but **neither deletes a session row**: History is permanent, unless the user set
+how long chats are kept (see `docs/session-roster.md` §5).
+A day after a session ends, maintenance drops
 its hook events (`store/compact.rs`, `daemon::trim_ended_hooks`): every row but
 `UserPromptSubmit` goes, and those stay with an empty payload, because the
 prompt count is their only reader. `first_prompt` is filled from the oldest one
@@ -143,7 +144,9 @@ at most 500 rows with a pause between, as everything else waits for the same
 connection.
 
 The only way a row leaves SQLite is `POST /sessions/:id/forget` (refused for a
-live session). It also deletes the transcript copy, launch preambles, decisions,
+live session), for a delete from History and for a chat that is older than the
+user keeps them (`daemon/retention.rs`). It also deletes the transcript copy,
+launch preambles, decisions,
 reactions, the execution lease, the usage fold (`usage-cache/`), the ACP or
 Antigravity session record, the saved chat (`deleted_sessions`, filled by a
 trigger, is the list of those still to be deleted) and the conversation still in
@@ -185,13 +188,24 @@ count and the trim, neither of which may read event rows: they hold the payloads
 It is unversioned too, and failing to build it only logs a warning. With those
 two there, `events_session_time` and `sessions_last_event` are dropped.
 
+`unsent` holds the messages that Claude and Codex may not have yet
+(`session/unsent.rs`, see claudemon-chat-store): text and state only, until the
+agent has them or the session is deleted. It is unversioned: an older engine
+leaves it alone, and `stint` tells the next one that it ran in between.
+
 Every connection keeps 64 prepared statements (use `execute_cached` and
 `query_row_cached` for anything that runs often) and a `journal_size_limit` of
 8 MB, so one large write does not leave the log that large. `secure_delete` is
 on all the time: switched on only for a delete, copies left by earlier page
-splits stay in the file. A delete also empties the log. It is not a guarantee:
-a piece of 2 in 300 deleted sessions was still found in unused parts of live
-pages, until the next rebuild.
+splits stay in the file. A delete also empties the log. This holds from SQLite
+3.55 on (rusqlite 0.44): the ones before left a piece of a deleted row in the
+unused part of a page they rebuilt, `secure_delete` or not. So a file that an
+older SQLite wrote last (its header says which) is rebuilt once, in the background
+after the start: with 100 MB or less in use, and otherwise once it has become that
+small. The table `rebuild_due` is there until then. The header only changes when the
+first page is written, so a trigger on `sessions` (`older_deletes`) has an older
+engine note a deleted session in `older_deleted` as well. It asks `sqlite_version()`,
+so this engine's own deletes note nothing.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop
@@ -212,8 +226,8 @@ append a crash cut short is itself such a beginning, so the next sweep finishes
 it. Before a resume, a missing provider original is restored from the copy
 (without a half line such a crash left: `whole_lines`), never overwriting
 (`create_new`), and only into Claude's projects roots or Codex's
-`sessions` directory. Conversation, transcript and handoff reads fall back to
-the copy.
+`sessions` directory. A chat that is not in `chats.db` yet is imported from the
+copy when no original is left; reads go to `chats.db` only.
 
 Stream Claude sessions have no hooks: their driver counts prompts, main-thread
 tool calls and the first prompt (`raise_use`), and the recorder max-merges them.

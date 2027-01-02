@@ -84,9 +84,18 @@ teardown from the old process must not remove its successor:
 
 `release_spawn` removes live plumbing but retains a stopped state row for
 history. `drop_pending_spawn` removes the failed setup’s row and aliases pointing
-at it. Shared cleanup removes a cwd’s pending slot only if it still names that
-session. Aliases are therefore not uniformly permanent; preserve the difference
+at it. Aliases are therefore not uniformly permanent; preserve the difference
 between failure cleanup and retaining a previously used session.
+
+Claude in a terminal has a new session id after a `/clear` or `/resume`. Whose a hook
+is, its address says: `?terminal=<session id>`, in the settings of that launch alone
+(`init::launch_settings`, `SessionStore::session_in`). Never guess it by folder: two
+terminals, or a Claude started by hand, share one. A teammate that Claude starts with its
+own settings is a session of its own (`SessionStart` with source `startup`, another id).
+The hooks of a terminal that an earlier release launched lack the address: they are of the
+terminal whose transcript they name, and a `/clear` there is followed only while exactly one
+terminal in the folder has just ended its conversation (`terminal_of`); otherwise it gets a
+row of its own.
 
 `claudemonSessionClient.verifyAttachTarget` reports a stopped target as exited
 but keeps the viewer stream, allowing a later life of the same ID to reappear.
@@ -121,9 +130,61 @@ The PTY settle/verify pipeline uses `FLUSH_DELAY_MS = 300`, `input_since`, and
 that PTY timing rule as though every managed adapter types terminal bytes.
 See [the HTTP API](claudemon-http-api.md#message-and-action-responses).
 
-A transcript interruption marker can supply a stop transition when no Stop hook
-arrives. It still goes through the hook-owned state path rather than clearing a
-managed/federated decision unconditionally.
+Claude fires no `Stop` hook for an interrupt, and one that fires while no engine
+runs is not heard. For a Claude terminal at work `session/missed_ends.rs` looks
+each second at `<config>/sessions/<pid>.json`, where Claude says itself whether
+it rests. Only `idle` or `shell` (a shell of its goes on in the background) for a
+second and since the last hook of a turn ends one: `busy` also covers subagents
+that go on behind the answer, and a word that is not known or a file that cannot
+be read ends nothing, nor does a second Claude in the same conversation while the
+first is not at rest. Claude before 2.1.172 writes no `statusUpdatedAt`: none of
+its ends are found here. How it ended is in the last row of the transcript: an
+interruption marker, an API error or an `end_turn`; of a `/compact`, which fires
+nothing after `PreCompact` when it fails, in what it prints. Interrupted before a
+word was said, both leave no row. It still goes through the hook-owned state path
+rather than clearing a managed/federated decision unconditionally.
+
+Without a row Claude puts the prompt (or `/compact `) back into its
+composer, and what is pasted next would stand behind it. So `clear_put_back`
+(`session/store/composer.rs`) rubs it out with Ctrl-U and Ctrl-K before the queue is typed.
+It waits behind the first of those until Claude draws: read all at once, or with a
+paste, the keys do nothing. If Claude stands still for 30 s the message goes
+without them. It does so only if it is a message that this engine typed: the prompt that Claude's hook
+named was exactly that, so no draft stood beside it, and nothing was typed since.
+What a person typed is never rubbed out, also not to correct it, but for a bare
+`/compact`, of which nothing is lost. In a
+terminal whose keys were not all seen (a wrapper's own, one that an engine
+before this one ran), or where Ctrl-S may have put a draft aside, which Claude
+brings back after any message, it stays, and the next message goes behind it.
+
+What Claude takes from its terminal is not always what was typed there. A long
+paste is given to the model between `<pasted_content id="da83">` marks (go by
+those, no size tells), and messages that waited for a turn to end come as one
+prompt with nothing between them, each with its own marks. So it is in the hook's
+`prompt` and in the transcript. `session/pasted.rs` takes the marks off where
+nothing else stands beside them: where text comes in (the hook in `ingest`, the
+transcript in `conversation/rows.rs`) and where what older engines saved is read
+(`conversation/stored.rs`, `first_prompt` in `store/history.rs`), so what is saved
+is not written again. A headless message that is nothing but such a block loses its two
+marks when it is shown after a start.
+
+Claude changes more than that: it composes letters, drops colours, puts
+`[Image #3]` for a path, and takes some texts for a command or for its own. So
+`session/unsent.rs` goes by the count first. If nobody else typed in the terminal
+(`composer_is_ours`), the prompt that Claude begins with is the message that is
+open, whatever it says; of several it is all, unless it is clearly shorter. That
+is on record (`Step::Begun`), and the message is done when the transcript has a
+row from then on. Where somebody typed, or after a restart before the hook, the
+texts are compared (`run_of`, one item of the chat for one message, so equal ones
+are two), first as they are and then by letters and digits alone: messages that
+are together exactly the prompt, or else stand whole at its end or its start,
+beside a draft or a prompt that Claude put back. In the middle of something else a
+message is not known.
+
+`unsent::settle` looks at the chat once, before it puts in anything, and tells in
+the order the messages were sent. What the engine puts in is never taken for a word
+of the agent's. A session that only History knows gets its provider from there:
+without one no chat is opened and the record stays.
 
 ## Pending decisions: feed ownership and request ownership
 
@@ -387,23 +448,27 @@ undoes it. The one-time migration imports native's legacy `kept_open`.
 Desktop main's `sessions.snapshots` deliberately stays live-only: managers read a missing
 parent row as a dead parent.
 
-**History is permanent and separate from the sidebar.** claudemon never deletes
-session rows. It only trims bulky old events. It persists every provider's
+**History is separate from the sidebar, and permanent** unless the user set how
+long chats are kept. By itself claudemon only trims bulky old events.
+It persists every provider's
 sessions through the update recorder. Claude's and Codex's transcripts are copied,
-and restored before a resume if the provider deleted the original; every other
+and restored before a resume if the provider deleted the original; every
 provider's chat is saved in `chats.db`
 ([saved chats](../modules/claudemon-chat-store.md)). `GET /history` pages
 SQLite, and `sessions.history` exposes it with `hidden`/`onSidebar`
-enrichment. `sessions.forget` is the only removal. Desktop ended rows still
+enrichment. `sessions.forget` is the only removal, by the user or for a chat
+that is older than the period they set (`daemon/retention.rs`).
+Desktop ended rows still
 leave the in-memory store after 30 seconds, and claudemon still evicts stopped
 rows from memory after seven days. Those are memory bounds, not visibility or
 retention rules, because the roster fills evicted sidebar ids from history rows.
 Provider transcript retention is a separate concern. See
 [SQLite persistence](../modules/claudemon-sqlite-store.md).
 
-The desktop History pane still merges per-project Claude transcript listings
-with daemon rows through `sessionHistoryGroups.ts`. Open/live IDs are excluded
-there, to avoid offering a second launch of an already-running session.
+The desktop History pane lists daemon rows only
+(`apps/native/src/ui/sessions/history.rs`). Conversations started in a terminal
+are a list of their own there ("From a terminal", `sessions.outside`), which
+leaves out everything that is a session here already.
 
 ## Manager lineage and restart recovery
 
@@ -642,6 +707,9 @@ turn's file changes can be shown as a diff and put back.
   authority; it previews unless `preview: false`, which needs the
   preview's `previewTree`. There is no MCP tool; one
   could wrap `sessions.turnDiff` later.
+- **Files in the chat.** After a turn, files that no tool call named go into the chat as `file`
+  items (`via: "folder"`), which `sessions.changedFiles` reads
+  ([the route](claudemon-http-api.md)).
 - **Config** `sessions.checkpoints.{enabled, maxPerSession, maxFiles,
   maxMegabytes, timeoutSeconds}` (defaults true, 50, 20000, 100, 5), clamped
   by the hub's `checkpoint_settings` (1–500, 100–1,000,000, 1–10,000, 1–120)

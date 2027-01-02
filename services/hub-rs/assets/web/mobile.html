@@ -1401,6 +1401,14 @@
     return `<div class="pushrow cleanup"><span class="t">${n} ended session${n === 1 ? '' : 's'} on your sidebar</span>
       <button data-cleanup="all">Hide all ended</button><button data-cleanup="old">Hide ended older than a day</button><button data-cleanup-snooze>Not now</button></div>`;
   }
+  /** The hub cannot save what is said, or read what was: told once. */
+  const TOLD_CHATS = 'wks.mobile.chatsProblem';
+  function chatsProblemHtml() {
+    const why = openDoc && typeof openDoc.chatsProblem === 'string' ? openDoc.chatsProblem : '';
+    if (!why && openDoc) localStorage.removeItem(TOLD_CHATS);
+    if (!why || why === localStorage.getItem(TOLD_CHATS)) return '';
+    return `<div class="pushrow" data-chats><span class="t"><b>There is a problem with your saved chats</b><br>${esc(why)}</span><button data-chats-read>OK</button></div>`;
+  }
   async function runCleanup(olderThanMs) {
     try {
       const r = await call('sessionOpen.cleanup', olderThanMs ? { olderThanMs } : {});
@@ -2746,7 +2754,7 @@
     // tab you had no reason to open until you already had a notification.
     // The node strip sits ABOVE the fleet: a machine you can't reach is the
     // reason dispatches are missing from the list under it.
-    const parts = [nodesHtml(), cleanupBannerHtml(), pushBannerHtml()];
+    const parts = [nodesHtml(), chatsProblemHtml(), cleanupBannerHtml(), pushBannerHtml()];
     if (archivedView) {
       parts.push(`<div class="foot">Archived sessions are hidden from the fleet on every device and keep running.${can('sessionArchive.set') ? ' Open one and use ⋯ › Restore' + (archivedRecents().length ? ', or tap Restore below.' : '.') : ''}</div>`);
     }
@@ -2778,6 +2786,8 @@
     for (const b of main.querySelectorAll('[data-resume]')) b.onclick = () => resume(b.dataset.resume);
     for (const b of main.querySelectorAll('[data-unarchive]')) b.onclick = (e) => { e.stopPropagation(); setArchived(b.dataset.unarchive, false); };
     for (const b of main.querySelectorAll('[data-cleanup]')) b.onclick = () => runCleanup(b.dataset.cleanup === 'old' ? DAY_MS : 0);
+    const cr = main.querySelector('[data-chats-read]');
+    if (cr) cr.onclick = () => { localStorage.setItem(TOLD_CHATS, openDoc.chatsProblem); render(); };
     const cs = main.querySelector('[data-cleanup-snooze]');
     if (cs) cs.onclick = snoozeCleanup;
     const cu = main.querySelector('[data-cleanup-undo]');
@@ -3977,8 +3987,8 @@
       b.disabled = b.dataset.chip === 'effort' ? !effortLive : !live;
       b.onclick = () => openChipSheet(b.dataset.chip, s);
     }
-    sendBtn.disabled = !isLive(s);
-    msgEl.placeholder = isLive(s) ? `Message ${oneLine(agentName(s), 26)}…` : 'This dispatch has ended';
+    sendBtn.disabled = cannotSend(s);
+    msgEl.placeholder = cannotSend(s) ? 'This dispatch has ended' : `Message ${oneLine(agentName(s), 26)}…`;
   }
 
   const MANAGED_MODES = [{ id: 'ask', label: 'Ask to approve' }, { id: 'yolo', label: 'Full access' }];
@@ -5016,12 +5026,33 @@
     if (refuseReadOnly(S.sessionId)) return;
     if (hubGone(S.sessionId)) { toast('Hub offline'); return; }
     sendBtn.disabled = true;
-    call(qualify(S.sessionId, 'sessions.sendMessage'), { sessionId: S.sessionId, text }, SEND_ANSWER_MS)
+    const id = S.sessionId;
+    // A paused session picks up where it left off with the message
+    // (`resumePaused`); one that has ended is resumed from here.
+    call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text, resumePaused: true }, SEND_ANSWER_MS)
+      .catch((e) => { if (!endedRefusal(e) || cannotSend(sessions.get(id))) throw e; return resumeWith(id, text); })
       .then(() => { msgEl.value = ''; S.attach = []; renderAttach(); autosize(); })
       .catch((e) => toast(sendUnknown(e)
         ? 'No answer in time: it may have been sent. Check the conversation before sending it again.'
         : 'Send failed: ' + errText(e)))
       .finally(() => { sendBtn.disabled = false; });
+  }
+  /** The hub refused a message because its session has ended or is no longer
+   *  held; an older hub says it in words only. */
+  const endedRefusal = (e) => e.code ? e.code === 'ended' || e.code === 'gone' : /has ended and cannot accept/i.test(errText(e));
+  /** Whether a message to `s` could not reach anyone. Where one to the
+   *  assistant or a manager goes is the hub's to say. */
+  const cannotSend = (s) => !isLive(s) && !isPaused(s) && (!s || !s.cwd || s.lookout === true || isManager(s) || !can('launch.spawn'));
+  /** Resume ended session `id` with `text`. The hub keeps its access. */
+  async function resumeWith(id, text) {
+    const s = sessions.get(id);
+    const out = await call(qualify(id, 'launch.spawn'), {
+      cwd: s.cwd, provider: providerOf(s), transport: 'stream', resumeSessionId: id, message: text,
+    }, SEND_ANSWER_MS);
+    const now = (out && out.sessionId) || id;
+    if (!(out && out.messageQueued)) await call(qualify(now, 'sessions.sendMessage'), { sessionId: now, text }, SEND_ANSWER_MS);
+    if (now !== id && S.screen === 'chat' && S.sessionId === id) showLaunched(now, { cwd: s.cwd, provider: providerOf(s), transport: 'stream', label: s.label });
+    seed();
   }
   function autosize() { msgEl.style.height = 'auto'; msgEl.style.height = Math.min(msgEl.scrollHeight, 120) + 'px'; }
 
@@ -5349,7 +5380,7 @@
         loadTicketLine();
         renderChrome();
       } else if (f.op === 'result') { const c = calls.get(f.id); if (c) { calls.delete(f.id); c.resolve(f.result); } }
-      else if (f.op === 'error' && f.id) { const c = calls.get(f.id); if (c) { calls.delete(f.id); c.reject(new Error(f.error || 'error')); } }
+      else if (f.op === 'error' && f.id) { const c = calls.get(f.id); if (c) { calls.delete(f.id); c.reject(Object.assign(new Error(f.error || 'error'), { code: f.code })); } }
       else if (f.op === 'event' && f.event) {
         const t = f.event.type || '';
         // Federation: the peer's name rides the ENVELOPE — stamp it onto the

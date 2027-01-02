@@ -143,20 +143,45 @@ export function stickToBottom(scroller) {
  *  whose markup holds more than one element is wrapped in a `display: contents`
  *  run, so it still lays out as siblings. */
 export function patchBlocks(parent, htmls) {
-  const pool = new Map();
-  for (const el of [...parent.children]) {
-    if (el.__html === undefined) { el.remove(); continue; }
-    const same = pool.get(el.__html);
-    if (same) same.push(el); else pool.set(el.__html, [el]);
-  }
+  const had = [];
+  for (const el of [...parent.children]) if (el.__html === undefined) el.remove(); else had.push(el);
+  const kept = sameBlocks(had, htmls), used = new Set(kept);
+  for (const el of had) if (!used.has(el)) el.remove();
   let at = parent.firstElementChild;
-  for (const html of htmls) {
-    const reuse = pool.get(html);
-    const el = (reuse && reuse.shift()) || blockEl(html);
+  htmls.forEach((html, i) => {
+    const el = kept[i] || blockEl(html);
     if (el === at) at = at.nextElementSibling;
     else parent.insertBefore(el, at);
+  });
+}
+/** Which of the elements `had` stays for each of `htmls`. Of several that read
+ *  the same ("Worked for 10 sec") it is the one between the same neighbours:
+ *  the blocks that are there once, both before and now, say where that is. */
+function sameBlocks(had, htmls) {
+  const count = (all) => { const n = new Map(); for (const html of all) n.set(html, (n.get(html) || 0) + 1); return n; };
+  const before = count(had.map((el) => el.__html)), now = count(htmls);
+  const placeOf = new Map(had.map((el, i) => [el.__html, i]));
+  const places = htmls.map((html) => (before.get(html) === 1 && now.get(html) === 1 ? placeOf.get(html) : -1));
+  const used = new Set(places);
+  const take = (i, from, to) => {
+    for (let at = from, step = from < to ? 1 : -1; at !== to; at += step) {
+      if (!used.has(at) && had[at].__html === htmls[i]) { used.add(at); places[i] = at; return at; }
+    }
+    return -1;
+  };
+  // Above the first of those, from there up: blocks join and leave at the top.
+  const first = places.findIndex((at) => at >= 0);
+  for (let i = first - 1, end = places[first]; i >= 0 && end > 0; i--) {
+    const at = take(i, end - 1, -1);
+    if (at >= 0) end = at;
   }
-  for (const left of pool.values()) for (const el of left) el.remove();
+  const next = [];
+  for (let i = htmls.length - 1, end = had.length; i >= Math.max(first, 0); i--) { next[i] = end; if (places[i] >= 0) end = places[i]; }
+  for (let i = Math.max(first, 0), last = -1; i < htmls.length; i++) {
+    const at = places[i] >= 0 ? places[i] : last + 1 < next[i] ? take(i, last + 1, next[i]) : -1;
+    if (at >= 0) last = at;
+  }
+  return places.map((at) => had[at]);
 }
 /** `patchBlocks` for a list of rows: an element `keyOf` still names keeps its
  *  place in the page and only what differs inside it is changed. What a finger

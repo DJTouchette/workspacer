@@ -4,11 +4,13 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde_json::Value;
+use workspacer_kernel::user_request::{claude_command, is_claude_meta};
 
+use crate::session::pasted::without_marks;
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::transcript::{blocks, flatten_tool_result, Block};
 
-use super::ConversationItem;
+use super::{ConversationItem, ErrorScope};
 
 /// Parse one transcript row into zero or more conversation items.
 ///
@@ -18,27 +20,6 @@ use super::ConversationItem;
 /// folded from the transcript itself (`session::usage`), and as items they took
 /// up nearly half of every page.
 /// Thinking blocks and meta rows are skipped.
-/// Injected, non-conversational user blocks Claude Code writes into the
-/// transcript: system reminders, the caveat wrapper around local-command
-/// output, and the background-task notifications workflows emit. They're UI
-/// noise — never what the user typed — so they're filtered out of the
-/// conversation surfaced to clients. Slash-command echoes and local-command
-/// output are NOT dropped here anymore: [`command_items_from_text`] parses
-/// them into `SlashCommand` / `CommandOutput` items first; this filter only
-/// catches the command-shaped tags it didn't recognize (e.g. a stray
-/// `<command-message>`-only row, `<local-command-caveat>`).
-fn is_injected_meta(text: &str) -> bool {
-    const TAGS: [&str; 5] = [
-        "<task-notification",
-        "<system-reminder",
-        "<local-command",
-        "<command-name",
-        "<command-message",
-    ];
-    let t = text.trim_start();
-    TAGS.iter().any(|tag| t.starts_with(tag))
-}
-
 /// Extract the inner text of the first `<tag>…</tag>` pair, if present.
 fn tag_content<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
@@ -126,10 +107,8 @@ fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationI
 /// The marker is a per-turn failure signal and must have exactly ONE producer.
 /// A managed/stream session's driver already emits one (providers/mod.rs folds
 /// `AgentUpdate::Error` into a marked assistant turn from the CLI's `result`
-/// frame), so a second one from the transcript row is not extra safety: the
-/// desktop coalesces a stream session's assistant text into a single bubble, so
-/// the two land as `⚠️ Error: <driver text>⚠️ Error: <row text>` whenever the
-/// two sources word the failure differently.
+/// frame), so a second one from the transcript row is not extra safety: the chat
+/// tells of one failure twice whenever the two sources word it differently.
 ///
 /// A PTY session has no driver: a real terminal produces no AgentUpdate at all,
 /// so there the transcript row is the ONLY signal and the tailer must mark it.
@@ -163,6 +142,11 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
+        return out;
+    }
+    // What a compaction left the model: the CLI does not show it either, only
+    // the `compact_boundary` before it.
+    if value.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
         return out;
     }
     let row_type = value.get("type").and_then(Value::as_str).unwrap_or("");
@@ -222,7 +206,9 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     let Block::Text { text } = b else { continue };
                     // Slash-command traffic first (invocation echoes, local
                     // output) — surfaced as typed items, in timeline order.
-                    let cmd = command_items_from_text(text, &ts);
+                    let cmd = claude_command(text)
+                        .map(|text| command_items_from_text(text, &ts))
+                        .unwrap_or_default();
                     if !cmd.is_empty() {
                         out.extend(cmd);
                         continue;
@@ -231,11 +217,17 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     // blocks (system reminders, command caveats, our
                     // background-task notifications) — transcript plumbing,
                     // not something the user typed.
-                    if !is_injected_meta(text) {
+                    if !is_claude_meta(text) {
                         texts.push(*text);
                     }
                 }
-                let text = texts.join("\n");
+                let mut text = without_marks(&texts.join("\n")).into_owned();
+                let image = |b: &Value| b["type"] == "image";
+                let images = content.as_array().is_some_and(|b| b.iter().any(image));
+                if text.trim().is_empty() && out.is_empty() && images {
+                    // Only pictures were sent.
+                    text = "[Image]".into();
+                }
                 if !text.trim().is_empty() {
                     out.push(ConversationItem::UserMessage {
                         text,
@@ -269,22 +261,35 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     .get("isApiErrorMessage")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-            for b in blocks(msg.get("content").unwrap_or(&Value::Null)) {
+            let own = msg.get("model").and_then(Value::as_str) == Some("<synthetic>");
+            for (nth, b) in blocks(msg.get("content").unwrap_or(&Value::Null))
+                .into_iter()
+                .enumerate()
+            {
                 match b {
+                    // The CLI closes a turn that was cut off with this row
+                    // when it is resumed. Nobody said it.
+                    Block::Text { text } if own && text.trim() == "No response requested." => {}
                     Block::Text { text } if !text.trim().is_empty() => {
-                        let text = if is_api_error {
-                            format!("⚠️ Error: {}\n", text.trim())
-                        } else {
-                            text.trim().to_string()
-                        };
+                        let text = text.trim();
+                        if is_api_error {
+                            out.push(ConversationItem::agent_error(
+                                error_row_id(value, nth, text),
+                                ErrorScope::Turn,
+                                text,
+                                ts.clone(),
+                            ));
+                            continue;
+                        }
                         out.push(ConversationItem::AssistantText {
-                            text,
+                            text: text.to_owned(),
                             message_id: msg
                                 .get("id")
                                 .and_then(Value::as_str)
                                 .filter(|id| !id.is_empty())
                                 .map(str::to_owned),
                             timestamp: ts.clone(),
+                            error: None,
                         });
                     }
                     Block::ToolUse { name, input, id } => {
@@ -336,11 +341,11 @@ fn queued_message(value: &Value, ts: Option<String>) -> Option<ConversationItem>
     let texts: Vec<&str> = blocks(queued.get("prompt")?)
         .into_iter()
         .filter_map(|block| match block {
-            Block::Text { text } if !is_injected_meta(text) => Some(text),
+            Block::Text { text } if !is_claude_meta(text) => Some(text),
             _ => None,
         })
         .collect();
-    let text = texts.join("\n");
+    let text = without_marks(&texts.join("\n")).into_owned();
     (!text.trim().is_empty()).then(|| ConversationItem::UserMessage {
         text,
         // Nothing can fork from or rewind to it: the CLI looks for a message
@@ -456,6 +461,22 @@ fn reasoning_row_id(row: &Value, msg: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// The id of the error that the `nth` block of a transcript row tells of: the
+/// row's own uuid, or what it says and when.
+fn error_row_id(row: &Value, nth: usize, text: &str) -> String {
+    let field = |key: &str| row.get(key).and_then(Value::as_str);
+    match field("uuid").filter(|id| !id.is_empty()) {
+        Some(uuid) if nth == 0 => uuid.to_owned(),
+        Some(uuid) => format!("{uuid}:{nth}"),
+        None => {
+            // `new` has fixed keys: the same id whenever the row is read.
+            let mut hasher = DefaultHasher::new();
+            (text, field("timestamp"), nth).hash(&mut hasher);
+            format!("r-{:016x}", hasher.finish())
+        }
+    }
 }
 
 /// Extract the agent's current plan from a transcript row, if it carries a

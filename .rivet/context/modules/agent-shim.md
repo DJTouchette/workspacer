@@ -80,7 +80,7 @@ is spawned directly, as before.
 | `claude`/`stream` | Claude CLI, stream-json | journal replay (below) |
 | `antigravity`/`acp` | `agy acp` | journal replay |
 | `pi`/`rpc`, Copilot turns | the turn process | journal replay |
-| `codex`/`appserver` | `codex app-server` | reconnect its websocket, rejoin the thread, seed history from the rollout |
+| `codex`/`appserver` | `codex app-server` | reconnect its websocket, rejoin the thread, add what the chat lacks from the rollout |
 | `codex`/`fallback` | Codex TUI (rollout tailing) | the PTY plus the rollout |
 | `opencode`/`serve` | `opencode serve` | reconnect over HTTP, seed history from `GET /session/{id}/message` |
 | `codex`/`tui`, `opencode`/`attach` | companion TUIs | wired to their server's session (`is_companion_shim`) |
@@ -211,10 +211,15 @@ shim's `main.rs`, `journal::plan_trim` in its library):
 
 `daemon::reattach_shims` runs at boot after `hydrate` and before history,
 persistence and readiness, and waits up to 20 s (`REATTACH_LIMIT`) for replays
-from journals. An OpenCode has none: its server must answer, and one that hangs
-or is busy (over a minute on its first use of a config folder) does not. It gets
-3 s (`ANSWER_LIMIT`, `providers::must_answer`) and then goes on behind boot; its
-row meanwhile says what the last engine knew, `responding` when it was at work.
+from journals. An OpenCode and a Codex app-server have none: the server must
+answer, and one that hangs or is busy (OpenCode over a minute on its first use of
+a config folder) does not. It gets 3 s (`ANSWER_LIMIT`, `providers::must_answer`)
+and then goes on behind boot; its row meanwhile says what the last engine knew,
+`responding` when it was at work. A message an OpenCode gets meanwhile is on
+record and in the chat at once. A Codex that has not answered its
+`thread/resume` after 2 s has its chat brought up to its rollout first. The saved
+chats are all read before the first driver starts (`open_picked_up`): each read
+on its own would wait for a `chats.db` that another program keeps.
 The order matters for two reasons:
 - Replay re-runs every frame, so nothing should be subscribed to session
   updates yet.

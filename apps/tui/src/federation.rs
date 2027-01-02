@@ -27,6 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use workspacer_kernel::methods;
+use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
@@ -361,7 +362,8 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         resting_until: field("restingUntil", "resting_until").and_then(Value::as_i64),
         quiet_since: field("quietSince", "quiet_since").and_then(Value::as_i64),
         site: site(row),
-        last_turn: field("lastTurn", "last_turn").and_then(workspacer_kernel::turn::TurnEnd::read),
+        held: held(row),
+        last_turn: field("lastTurn", "last_turn").and_then(TurnEnd::read),
         subagents: children("subagents"),
         background_task_list: children("background_task_list"),
         hub: Some(HostName::from(hub)),
@@ -435,6 +437,25 @@ pub fn past_agent(row: &Value) -> Option<Agent> {
 /// The site a hub row's browser waits to have allowed.
 fn site(row: &Value) -> Option<String> {
     row["browserAsk"]["site"].as_str().map(str::to_owned)
+}
+
+/// What a hub row says of queued messages that go nowhere by themselves.
+fn held(row: &Value) -> Option<String> {
+    let count = row["queuedMessages"].as_array().map_or(0, Vec::len);
+    if row["queuePaused"] != true || count == 0 {
+        return None;
+    }
+    let why = match TurnEnd::read(&row["queueHeld"]).map(|turn| turn.outcome) {
+        None => "Sending is paused",
+        Some(TurnOutcome::Stopped | TurnOutcome::Finished) => "Stopped",
+        Some(TurnOutcome::Interrupted) => "Interrupted",
+        Some(TurnOutcome::Failed) => "The last turn failed",
+        Some(TurnOutcome::Blocked) => "The last turn ended blocked",
+        Some(TurnOutcome::Limit) => "Usage limit reached",
+        Some(TurnOutcome::SignIn) => "A sign-in is needed",
+    };
+    let s = if count == 1 { "" } else { "s" };
+    Some(format!("{why}: {count} message{s} held"))
 }
 
 /// Resolve a hub snapshot's `status` + `ambientState` (+ pending work) into
@@ -529,12 +550,7 @@ pub async fn fetch_remote_conversation(
     limit: usize,
     tx: UnboundedSender<AppMsg>,
 ) {
-    let read = bus
-        .call(
-            &format!("hub:{hub}/{}", methods::SESSIONS_CONVERSATION),
-            json!({ "sessionId": session_id, "limit": limit }),
-        )
-        .await;
+    let read = crate::claudemon::hub_conversation(&bus, Some(&hub), &session_id, limit).await;
     let _ = tx.send(match read {
         Ok(snapshot) => AppMsg::Transcript {
             session_id: session_id.into(),

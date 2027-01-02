@@ -1,6 +1,5 @@
 //! Claude children are provider artifacts, never independently adopted sessions.
 use super::{
-    conversation::{self, ApiErrorMarking, ConversationItem},
     state::{HookEvent, SessionState, SubagentInfo, SubagentStatus},
     transcript,
 };
@@ -16,8 +15,6 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 /// calls. Reads stream line by line and skip attachment rows unparsed, so
 /// memory follows the conversation, not the file.
 pub const MAX_CHILD_BYTES: u64 = 512 * 1024 * 1024;
-/// Newest conversation items a child replay returns.
-const MAX_REPLAY_ITEMS: usize = 2000;
 const MAX_CHILDREN: usize = 128;
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -140,6 +137,8 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
     let Some(id) = frame["task_id"].as_str().filter(|id| valid_id(id)) else {
         return false;
     };
+    // Read back after a restart, a start was not now: its transcript says when.
+    let started_at = if state.replaying { 0 } else { now() };
     let position = state.subagents.iter().position(|s| s.id == id);
     if position.is_none() {
         // Only an agent's start opens a row: shells and workflows are tasks,
@@ -154,7 +153,7 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
             id: id.into(),
             agent_type: "Agent".into(),
             status: SubagentStatus::Running,
-            started_at: now(),
+            started_at,
             completed_at: None,
             description: None,
             tool_use_id: None,
@@ -193,7 +192,7 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
             }
             if child.status == SubagentStatus::Complete {
                 child.status = SubagentStatus::Running;
-                child.started_at = now();
+                child.started_at = started_at;
                 child.completed_at = None;
             }
         }
@@ -362,54 +361,42 @@ impl ChildDir {
     }
 }
 
-async fn child_path(main: &str, id: &str) -> Result<PathBuf> {
-    if !valid_id(id) {
-        bail!("invalid child id");
-    }
-    ChildDir::open(main).await?.child(id).await
+/// Whether one of `mains` has subagents whose transcripts cannot be read now,
+/// which [`child_files`] leaves out (blocking).
+pub(crate) fn is_a_child_shut(mains: &[PathBuf]) -> bool {
+    mains.iter().any(|main| {
+        let folder = main.with_extension("").join("subagents");
+        if transcript::cannot_be_read(&folder) {
+            return true;
+        }
+        let Ok(mut all) = std::fs::read_dir(&folder) else {
+            return false;
+        };
+        all.any(|one| one.map_or(true, |one| transcript::cannot_be_read(&one.path())))
+    })
 }
 
-pub struct Replay {
-    pub items: Vec<ConversationItem>,
-    pub seq: usize,
-    pub first_seq: usize,
-}
-pub async fn replay(state: &SessionState, id: &str) -> Result<Replay> {
-    if !state.provider.is_claude() || !state.subagents.iter().any(|s| s.id == id) {
-        bail!("child not exposed on parent");
-    }
-    let main = state
-        .transcript_path
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("parent transcript unavailable"))?;
-    let path = child_path(main, id).await?;
-    let mut items = std::collections::VecDeque::new();
-    let mut seq = 0usize;
-    // A final line with no newline yet is read as well: a whole-file replay
-    // shows it if it already parses.
-    scan_rows(&path, 0, Vec::new(), |mut row, _complete| {
-        // In the child's own transcript sidechain rows are its main timeline.
-        row["isSidechain"] = Value::Bool(false);
-        for item in conversation::items_from_row(&row, ApiErrorMarking::Tailer) {
-            seq += 1;
-            items.push_back(item);
-            if items.len() > MAX_REPLAY_ITEMS {
-                items.pop_front();
-            }
-        }
-    })
-    .await?;
-    let items = Vec::from(items);
-    let first_seq = if items.is_empty() {
-        0
-    } else {
-        seq - items.len() + 1
+/// The transcripts of the children of the session whose own is `main`, by their
+/// ids.
+pub async fn child_files(main: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(confined) = ChildDir::open(&main.to_string_lossy()).await else {
+        return Vec::new();
     };
-    Ok(Replay {
-        items,
-        seq,
-        first_seq,
-    })
+    let Ok(mut directory) = tokio::fs::read_dir(&confined.directory).await else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    while let Ok(Some(entry)) = directory.next_entry().await {
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("agent-")?.strip_suffix(".jsonl"));
+        let Some(id) = id else { continue };
+        if let Ok(path) = confined.child(id).await {
+            found.push((id.to_owned(), path));
+        }
+    }
+    found
 }
 
 /// One transcript line as a row, or `None` for a blank, malformed or
@@ -652,12 +639,11 @@ impl RowSummary {
     }
 
     fn apply(&self, child: &mut SubagentInfo) {
-        if let Some(stamp) = self.started_at {
-            child.started_at = if child.started_at == 0 {
-                stamp
-            } else {
-                child.started_at.min(stamp)
-            };
+        // A start already told stays: the transcript's own stamp is a little
+        // earlier, or the first run's, and clients take an earlier start for
+        // an older run.
+        if let Some(stamp) = self.started_at.filter(|_| child.started_at == 0) {
+            child.started_at = stamp;
         }
         if let Some(model) = &self.model {
             child.model = Some(model.clone());
@@ -672,7 +658,11 @@ impl RowSummary {
         child.tokens = self.tokens;
         child.cost_usd = self.cost_usd;
         child.tool_calls = Some(self.tool_calls);
-        if let Some(completed_at) = self.completed {
+        // An end before the start is that of the run before.
+        let completed = self
+            .completed
+            .filter(|at| at.is_none_or(|at| at >= child.started_at));
+        if let Some(completed_at) = completed {
             child.status = SubagentStatus::Complete;
             child.completed_at = completed_at.or(child.completed_at);
         }
@@ -795,10 +785,17 @@ async fn read_metadata(transcript_path: &Path, roots: &[PathBuf]) -> Result<Valu
     Ok(value)
 }
 
-pub async fn artifacts(state: &SessionState) -> Result<Vec<SubagentInfo>> {
-    let Some(main) = state.transcript_path.as_deref() else {
-        return Ok(vec![]);
-    };
+/// The children of `state` that have a transcript beside one of its own.
+pub async fn artifacts(state: &SessionState) -> Vec<SubagentInfo> {
+    let mut children = Vec::new();
+    for main in state.transcripts().rev() {
+        children.extend(children_beside(main, state).await.unwrap_or_default());
+    }
+    children.truncate(MAX_CHILDREN);
+    children
+}
+
+async fn children_beside(main: &str, state: &SessionState) -> Result<Vec<SubagentInfo>> {
     let main = tokio::fs::canonicalize(main).await?;
     let roots = trusted_roots();
     if !trusted(&main, &roots) {
@@ -1004,7 +1001,7 @@ mod tests {
         .unwrap();
         let mut state = SessionState::new("parent".into(), Some("/project".into()));
         state.transcript_path = Some(main.canonicalize().unwrap().to_string_lossy().into_owned());
-        let fallback = artifacts(&state).await.unwrap();
+        let fallback = artifacts(&state).await;
         assert_eq!(
             fallback[0].tool_use_id, None,
             "missing metadata must retain usable child fallback"
@@ -1019,7 +1016,7 @@ mod tests {
         );
         let metadata_path = directory.join("agent-child.meta.json");
         std::fs::write(&metadata_path,json!({"agentType":"Explore","description":"Bounded parser audit","toolUseId":"toolu-parent-agent","model":"requested-wrong-model"}).to_string()).unwrap();
-        let child = artifacts(&state).await.unwrap();
+        let child = artifacts(&state).await;
         assert_eq!(child[0].agent_type, "Explore");
         assert_eq!(
             child[0].description.as_deref(),
@@ -1028,7 +1025,7 @@ mod tests {
         assert_eq!(child[0].tool_use_id.as_deref(), Some("toolu-parent-agent"));
         assert_eq!(child[0].model.as_deref(), Some("claude-sonnet-4-6"));
         std::fs::write(&metadata_path,json!({"agentType":"a".repeat(1000),"description":"d".repeat(1000),"toolUseId":"x".repeat(513)}).to_string()).unwrap();
-        let bounded = artifacts(&state).await.unwrap();
+        let bounded = artifacts(&state).await;
         assert_eq!(bounded[0].agent_type.len(), 256);
         assert_eq!(bounded[0].description.as_ref().unwrap().len(), 180);
         assert_eq!(
@@ -1041,7 +1038,7 @@ mod tests {
             .unwrap()
             .set_len(64 * 1024 + 1)
             .unwrap();
-        assert_eq!(artifacts(&state).await.unwrap()[0].tool_use_id, None);
+        assert_eq!(artifacts(&state).await[0].tool_use_id, None);
         #[cfg(unix)]
         {
             std::fs::remove_file(&metadata_path).unwrap();
@@ -1049,7 +1046,7 @@ mod tests {
             std::fs::write(&other, json!({"toolUseId":"wrong-parent-call"}).to_string()).unwrap();
             std::os::unix::fs::symlink(&other, &metadata_path).unwrap();
             assert_eq!(
-                artifacts(&state).await.unwrap()[0].tool_use_id,
+                artifacts(&state).await[0].tool_use_id,
                 None,
                 "same-directory redirect must not attach another child's metadata"
             );
@@ -1058,7 +1055,7 @@ mod tests {
             std::fs::write(&other_transcript, rows[1].to_string()).unwrap();
             std::os::unix::fs::symlink(&other_transcript, &child_path).unwrap();
             assert!(
-                artifacts(&state).await.unwrap().is_empty(),
+                artifacts(&state).await.is_empty(),
                 "a redirected JSONL must not substitute another child's sidecar identity"
             );
         }
@@ -1082,7 +1079,7 @@ mod tests {
         let mut state = SessionState::new("parent".into(), Some("/project".into()));
         state.transcript_path = Some(main.canonicalize().unwrap().to_string_lossy().into_owned());
         assert_eq!(
-            artifacts(&state).await.unwrap()[0].description.as_deref(),
+            artifacts(&state).await[0].description.as_deref(),
             Some("first")
         );
         // Same length and mtime: the cached parse stands in for a re-read.
@@ -1095,12 +1092,12 @@ mod tests {
             .set_modified(stamp)
             .unwrap();
         assert_eq!(
-            artifacts(&state).await.unwrap()[0].description.as_deref(),
+            artifacts(&state).await[0].description.as_deref(),
             Some("first")
         );
         let done = json!({"type":"assistant","timestamp":"2026-10-01T10:00:02Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}});
         std::fs::write(&child_path, format!("{first}\n{done}")).unwrap();
-        let child = &artifacts(&state).await.unwrap()[0];
+        let child = &artifacts(&state).await[0];
         assert_eq!(child.status, SubagentStatus::Complete);
         assert_eq!(child.completed_at.unwrap() - child.started_at, 2000);
         std::fs::remove_dir_all(root).unwrap();
@@ -1250,6 +1247,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_childs_start_stays_as_it_was_told_when_its_transcript_says_another() {
+        let mut state = SessionState::new("parent".into(), None);
+        let start = json!({"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"child"});
+        let finish = json!({"type":"system","subtype":"task_updated","task_id":"child","patch":{"status":"completed"}});
+        let written = |before: i64| RowSummary {
+            started_at: Some(now() - before),
+            completed: Some(Some(now() - before + 1)),
+            ..Default::default()
+        };
+        assert!(stream_frame(&mut state, &start));
+        let told = state.subagents[0].started_at;
+        written(3).apply(&mut state.subagents[0]);
+        assert_eq!(state.subagents[0].started_at, told);
+
+        // Its second run is not over because the first one was.
+        stream_frame(&mut state, &finish);
+        stream_frame(&mut state, &start);
+        let again = state.subagents[0].started_at;
+        assert!(again >= told);
+        written(5_000).apply(&mut state.subagents[0]);
+        assert_eq!(state.subagents[0].started_at, again);
+        assert_eq!(state.subagents[0].status, SubagentStatus::Running);
+
+        // Read back after a restart: when it began is in its transcript only.
+        state.subagents.clear();
+        state.replaying = true;
+        stream_frame(&mut state, &start);
+        let summary = written(5_000);
+        summary.apply(&mut state.subagents[0]);
+        assert_eq!(Some(state.subagents[0].started_at), summary.started_at);
+        assert_eq!(state.subagents[0].status, SubagentStatus::Complete);
+    }
+
     /// Claude Code writes its context attachments into child transcripts; a
     /// `prompt_snapshot` row alone runs to ~250 KB, so a working subagent
     /// passes 4 MB within a few dozen tool calls. Such a child still replays
@@ -1288,7 +1319,7 @@ mod tests {
         assert!(std::fs::metadata(&path).unwrap().len() > 4 * 1024 * 1024);
         let mut state = SessionState::new(parent.clone(), Some(cwd.clone()));
         state.transcript_path = discover_parent(&state).await;
-        state.subagents = artifacts(&state).await.unwrap();
+        state.subagents = artifacts(&state).await;
         let child = &state.subagents[0];
         assert_eq!(child.tool_calls, Some(24));
         assert_eq!(child.tokens, Some(48));
@@ -1302,20 +1333,6 @@ mod tests {
                 )
                 .unwrap()
             )
-        );
-        let replay = replay(&state, "child").await.unwrap();
-        assert_eq!(replay.seq, replay.items.len());
-        assert_eq!(replay.first_seq, 1);
-        assert!(
-            matches!(&replay.items[0], ConversationItem::UserMessage { text, .. } if text == "Audit the parser")
-        );
-        assert_eq!(
-            replay
-                .items
-                .iter()
-                .filter(|item| matches!(item, ConversationItem::ToolResult { .. }))
-                .count(),
-            24
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1357,11 +1374,7 @@ mod tests {
             Path::new(state.transcript_path.as_deref().unwrap()),
             main.canonicalize().unwrap()
         );
-        assert!(
-            replay(&state, "child").await.is_err(),
-            "artifact alone is not replay membership"
-        );
-        state.subagents = artifacts(&state).await.unwrap();
+        state.subagents = artifacts(&state).await;
         assert_eq!(state.subagents.len(), 1);
         assert_eq!(state.subagents[0].tokens, Some(13));
         assert_eq!(
@@ -1375,16 +1388,13 @@ mod tests {
             "an idle parent is not evidence that its child stopped"
         );
         assert_eq!(state.subagents[0].completed_at, None);
-        let replay = replay(&state, "child").await.unwrap();
-        assert!(replay
-            .items
-            .iter()
-            .any(|item| matches!(item,ConversationItem::ToolUse {id,..} if id=="read")));
-        assert!(replay.items.iter().any(|item| matches!(item,ConversationItem::ToolResult {tool_use_id,..} if tool_use_id=="read")));
-        assert!(super::replay(&state, "../child").await.is_err());
+        let files = child_files(&main).await;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "child");
+        assert!(files[0].1.ends_with("subagents/agent-child.jsonl"));
         let zero = json!({"type":"assistant","message":{"id":"zero","model":"claude-sonnet-4-6","usage":{"input_tokens":0,"output_tokens":0},"content":[]}});
         std::fs::write(child_dir.join("agent-child.jsonl"), zero.to_string()).unwrap();
-        let zero = artifacts(&state).await.unwrap();
+        let zero = artifacts(&state).await;
         assert_eq!(zero[0].tokens, Some(0));
         assert_eq!(zero[0].cost_usd, Some(0.0));
         let rows = (0..2005).map(|i| json!({"type":"assistant","message":{"content":[{"type":"text","text":format!("Row {i}")}]}}).to_string()).collect::<Vec<_>>();
@@ -1393,26 +1403,15 @@ mod tests {
             format!("null\n[]\n{}", rows.join("\n")),
         )
         .unwrap();
-        let absent = artifacts(&state).await.unwrap();
+        let absent = artifacts(&state).await;
         assert_eq!(absent[0].tokens, None);
         assert_eq!(absent[0].cost_usd, None);
         assert_eq!(absent[0].started_at, 0);
-        let trimmed = super::replay(&state, "child").await.unwrap();
-        assert_eq!(trimmed.seq, 2005);
-        assert_eq!(trimmed.first_seq, 6);
-        assert_eq!(trimmed.items.len(), 2000);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(child_dir.join("agent-child.jsonl"))
-            .unwrap()
-            .set_len(MAX_CHILD_BYTES + 1)
-            .unwrap();
-        assert!(super::replay(&state, "child").await.is_err());
         #[cfg(unix)]
         {
             std::fs::remove_file(child_dir.join("agent-child.jsonl")).unwrap();
             std::os::unix::fs::symlink(&main, child_dir.join("agent-child.jsonl")).unwrap();
-            assert!(super::replay(&state, "child").await.is_err());
+            assert!(child_files(&main).await.is_empty(), "a link is not a child");
             let other = project.join("other.jsonl");
             std::fs::write(&other, "{}").unwrap();
             std::fs::remove_file(&main).unwrap();

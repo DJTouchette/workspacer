@@ -27,7 +27,13 @@ pub enum AppMsg {
     /// Subagent + workflow progress read off disk for a session.
     Runs {
         session_id: SessionId,
-        runs: Box<crate::runs::SessionRuns>,
+        runs: Vec<crate::runs::WorkflowRun>,
+    },
+    /// The files the agent changed, as the engine says them; `None` when it
+    /// did not.
+    ChangedFiles {
+        session_id: SessionId,
+        answer: Option<Box<crate::changes::Answer>>,
     },
     /// One `conversation.delta` frame from claudemon's SSE feed.
     ConvDelta(Box<crate::claudemon::ConvDelta>),
@@ -50,12 +56,14 @@ pub enum AppMsg {
         agent_id: String,
         session_id: String,
     },
-    /// A session's transcript lines, for the content-search index.
-    SearchEntries {
-        session_id: String,
-        name: String,
-        lines: Vec<String>,
+    /// What a search in chats found; `last`: no more comes for this query.
+    Searched {
+        query: String,
+        reply: Box<Result<serde_json::Value, String>>,
+        last: bool,
     },
+    /// The history's row for a stopped session a search opened.
+    PastSession(Box<Agent>),
     /// The daemon settled a live permission-mode switch — remember it so the
     /// cycle advances from the real current mode next time.
     PermissionMode {
@@ -368,53 +376,6 @@ pub struct PaletteItem {
     pub action: PaletteAction,
 }
 
-/// One indexed transcript line, for cross-agent content search.
-#[derive(Debug, Clone)]
-pub struct SearchHit {
-    pub session_id: String,
-    pub name: String,
-    pub line: String,
-}
-
-/// State of the content-search modal: an index of transcript lines across the
-/// fleet, grep-filtered live by `query`. `pending` counts sessions still being
-/// fetched, so the UI can show that indexing is in progress.
-pub struct SearchState {
-    pub query: String,
-    pub entries: Vec<SearchHit>,
-    /// Indices into `entries` matching `query` (case-insensitive substring).
-    pub matched: Vec<usize>,
-    pub selected: usize,
-    pub pending: usize,
-}
-
-impl SearchState {
-    /// Re-run the grep over the index. An empty query matches nothing (a content
-    /// search dumping the whole corpus isn't useful).
-    pub fn rematch(&mut self) {
-        const MAX_RESULTS: usize = 300;
-        let q = self.query.to_lowercase();
-        self.matched = if q.is_empty() {
-            Vec::new()
-        } else {
-            self.entries
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| h.line.to_lowercase().contains(&q))
-                .map(|(i, _)| i)
-                .take(MAX_RESULTS)
-                .collect()
-        };
-        if self.selected >= self.matched.len() {
-            self.selected = self.matched.len().saturating_sub(1);
-        }
-    }
-
-    pub fn chosen(&self) -> Option<&SearchHit> {
-        self.matched.get(self.selected).map(|&i| &self.entries[i])
-    }
-}
-
 /// One selectable row in a [`Picker`]: a stable `id` (what gets applied) and a
 /// human `label`.
 #[derive(Debug, Clone)]
@@ -563,7 +524,11 @@ pub struct TranscriptCache {
     /// outruns. The renderer appends the tail per frame and slices the viewport
     /// out of the two together.
     pub lines: Vec<ratatui::text::Line<'static>>,
+    pub texts: TextLines,
 }
+
+/// Where each text of a transcript starts: its turn and part, and the line.
+pub type TextLines = Vec<((usize, usize), usize)>;
 
 pub struct QuestionFlow {
     /// The session whose pending question set this tracks.
@@ -605,8 +570,33 @@ impl QuestionFlow {
 /// What a docked side pane is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SideKind {
-    /// The files the agent changed, from the transcript. Read-only.
+    /// The files the agent changed ([`crate::changes`]). Read-only.
     Changes,
+}
+
+/// What the engine was asked of the files of a chat.
+#[derive(Debug)]
+pub struct FilesAsked {
+    /// Where the chat ended then ([`crate::types::ConvFold::seq`]).
+    pub(in crate::app) seq: u64,
+    pub(in crate::app) at: std::time::Instant,
+    pub(in crate::app) waits: bool,
+    /// How often it was asked again with nothing new in the chat.
+    pub(in crate::app) again: usize,
+    pub answer: Option<crate::changes::Answer>,
+}
+
+#[cfg(test)]
+impl FilesAsked {
+    pub fn answered(answer: crate::changes::Answer) -> Self {
+        Self {
+            seq: 0,
+            at: std::time::Instant::now(),
+            waits: false,
+            again: 0,
+            answer: Some(answer),
+        }
+    }
 }
 
 /// A pane docked to the right of (or below) the agent tiles.

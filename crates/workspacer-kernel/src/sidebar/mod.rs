@@ -225,7 +225,8 @@ impl ClearMark {
         }
         !(newer(self.started_at_ms, current.started_at_ms)
             || newer(self.completed_at_ms, current.completed_at_ms)
-            || newer(self.tool_calls, current.tool_calls))
+            // 0 is also what a row has whose agent's calls were not counted yet.
+            || newer(self.tool_calls.filter(|calls| *calls > 0), current.tool_calls))
     }
 }
 

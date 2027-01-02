@@ -20,10 +20,8 @@
 //! We surface them as `Value` and let the renderer interpret. That keeps
 //! us forward-compatible with new block kinds.
 
-use std::fs;
 use std::path::PathBuf;
 
-use anyhow::Result;
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,6 +75,17 @@ pub fn allow_spawn_env(env: &std::collections::HashMap<String, String>) {
         return;
     }
     allow_root(PathBuf::from(dir).join("projects"));
+}
+
+/// Whether there is a file or folder at `path` that nobody gets at now: no
+/// rights, or a disk that gives errors (blocking). Not so for one that is gone.
+pub(crate) fn cannot_be_read(path: &std::path::Path) -> bool {
+    let opened = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => std::fs::File::open(path).map(|_| ()),
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path).map(|_| ()),
+        other => other.map(|_| ()),
+    };
+    opened.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
 }
 
 /// Add one directory to the set [`read_at`] will read from.
@@ -206,10 +215,7 @@ pub fn claude_project_dir_name(cwd: &str) -> Option<String> {
 /// it names the projects dir itself — and `"/"` encodes to `"-"`, which is a
 /// legal component but names no project.
 ///
-/// The two other copies refuse exactly `""`, `"."` and `".."`. This one is only
-/// reachable through [`read_for_cwd`], which currently has no callers, so the
-/// escape was latent rather than live — but "unreachable today" is not a
-/// property a shared encoder should rely on.
+/// The two other copies refuse exactly `""`, `"."` and `".."`.
 pub fn project_dir_name(cwd: &str) -> Option<String> {
     let name = encoded_cwd(cwd);
     if name.is_empty() || name == "." || name == ".." {
@@ -237,147 +243,11 @@ pub struct Transcript {
     pub path: Option<String>,
     #[serde(default)]
     pub messages: Vec<TranscriptMessage>,
-    /// Set when this response is not "no transcript recorded yet" but rather
-    /// "this session's provider never writes a Claude-shaped JSONL transcript
-    /// at all" (codex/opencode/pi). Their history lives elsewhere and is
-    /// served by `get_conversation`/`sessions.conversation` instead, which
-    /// even replays the codex rollout on a restarted daemon. Without this
-    /// flag both cases render as an empty `messages: []`, and empty reads as
-    /// "this session has nothing to show" — which is wrong and unactionable
-    /// for a provider that was never going to have one.
-    #[serde(default)]
-    pub unsupported: bool,
-    /// Human-readable reason, set alongside `unsupported`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
 }
 
 /// Roles we display by default. Everything else (summary, meta entries)
 /// is filtered out unless the client opts in.
 const RENDERABLE_ROLES: &[&str] = &["user", "assistant"];
-
-/// Best-effort: find the most-recently-modified JSONL for a given cwd and
-/// parse it into a flat list of messages. Returns an empty transcript if
-/// nothing is found.
-pub fn read_for_cwd(cwd: &str) -> Result<Transcript> {
-    read_for_cwd_and_session(cwd, None)
-}
-
-/// Find and parse the transcript for a cwd, preferring the exact session
-/// transcript file when the caller knows the Claude session id.
-pub fn read_for_session(cwd: &str, session_id: &str) -> Result<Transcript> {
-    read_for_cwd_and_session(cwd, Some(session_id))
-}
-
-/// Parse the transcript at an exact absolute path (the `transcript_path` from
-/// the hook). The authoritative read — no cwd guessing.
-///
-/// Confined by [`path_is_allowed`], like the cwd-driven lookups below.
-/// `transcript_path` arrives from the (unauthenticated) hook ingress and is
-/// stored verbatim on the session, so without this an attacker who can post one
-/// hook points it at any file on disk and reads it back through
-/// `GET /sessions/:id/transcript`. A path the predicate refuses is not read.
-pub fn read_at(path: &str) -> Result<Transcript> {
-    let path = PathBuf::from(path);
-    if !path_is_allowed(&path) {
-        anyhow::bail!(
-            "refusing to read transcript outside the claude projects root: {}",
-            path.display()
-        );
-    }
-    read_transcript_file(path)
-}
-
-fn read_for_cwd_and_session(cwd: &str, session_id: Option<&str>) -> Result<Transcript> {
-    let Some(root) = projects_dir() else {
-        return Ok(Transcript::default());
-    };
-    // Refuse a cwd that does not encode to one plain component, rather than
-    // joining it: see project_dir_name.
-    let Some(name) = project_dir_name(cwd) else {
-        return Ok(Transcript::default());
-    };
-    let dir = root.join(name);
-
-    if let Some(session_id) = session_id {
-        // Exact match only. We must NOT fall back to "newest jsonl in cwd" here:
-        // when several sessions share a cwd that returns a *different* session's
-        // transcript. Showing nothing beats showing the wrong conversation.
-        let path = dir.join(format!("{session_id}.jsonl"));
-        // Defense-in-depth: the API boundary already rejects traversal-shaped
-        // ids, but never read a path the id pushed outside the projects root.
-        if is_within(&root, &path) && path.exists() {
-            return read_transcript_file(path);
-        }
-        if let Some(path) = find_session_file(&root, session_id)? {
-            return read_transcript_file(path);
-        }
-        return Ok(Transcript::default());
-    }
-
-    // No session id known: best-effort newest jsonl in the cwd dir.
-    if !dir.exists() {
-        return Ok(Transcript::default());
-    }
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let mtime = entry
-            .metadata()?
-            .modified()
-            .unwrap_or(std::time::UNIX_EPOCH);
-        match &newest {
-            Some((best, _)) if *best >= mtime => {}
-            _ => newest = Some((mtime, path)),
-        }
-    }
-
-    let Some((_, path)) = newest else {
-        return Ok(Transcript::default());
-    };
-
-    read_transcript_file(path)
-}
-
-fn read_transcript_file(path: PathBuf) -> Result<Transcript> {
-    let text = fs::read_to_string(&path)?;
-    let messages = parse_jsonl(&text);
-
-    Ok(Transcript {
-        path: Some(path.to_string_lossy().into_owned()),
-        messages,
-        ..Default::default()
-    })
-}
-
-fn find_session_file(root: &std::path::Path, session_id: &str) -> Result<Option<PathBuf>> {
-    let filename = format!("{session_id}.jsonl");
-    // A machine that has never run Claude Code has no projects dir at all —
-    // that's "no transcript", not an error (the API contract is an empty
-    // transcript for sessions with nothing on disk).
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err.into()),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let path = entry.path().join(&filename);
-        // Defense-in-depth: a session id carrying `..`/separators must not let
-        // `join` climb out of the project subdirectory it's scanning.
-        if is_within(root, &path) && path.exists() {
-            return Ok(Some(path));
-        }
-    }
-    Ok(None)
-}
 
 /// True if `path`, resolved lexically (so `..` segments are accounted for),
 /// stays under `root`. Purely lexical — no `canonicalize`, so it doesn't depend
@@ -729,31 +599,24 @@ pub fn flatten_tool_result(content: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     fn line(v: serde_json::Value) -> String {
         serde_json::to_string(&v).unwrap()
     }
 
     #[test]
-    fn read_at_refuses_a_path_outside_the_projects_root() {
+    fn a_path_outside_the_projects_root_is_refused() {
         // `transcript_path` comes off the unauthenticated hook ingress, so a
-        // forged hook must not turn GET /sessions/:id/transcript into an
-        // arbitrary file read.
+        // forged hook must not turn a session's chat into an arbitrary file
+        // read.
         if projects_dir().is_none() {
-            return; // no home dir to confine to; read_at is unrestricted by design
+            return; // no home dir to confine to: unrestricted by design
         }
-        let err = read_at("/etc/passwd").unwrap_err();
-        assert!(
-            err.to_string().contains("refusing to read transcript"),
-            "got: {err}"
-        );
+        assert!(!path_is_allowed("/etc/passwd".as_ref()));
         // Traversal back out of the root is caught lexically too.
-        let escape = projects_dir()
-            .unwrap()
-            .join("../../.ssh/id_rsa")
-            .to_string_lossy()
-            .into_owned();
-        assert!(read_at(&escape).is_err());
+        let escape = projects_dir().unwrap().join("../../.ssh/id_rsa");
+        assert!(!path_is_allowed(&escape));
     }
 
     #[test]
@@ -765,14 +628,13 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let file = root.join("sess.jsonl");
         fs::write(&file, line(json!({ "type": "summary" })) + "\n").unwrap();
-        let path = file.to_string_lossy().into_owned();
 
-        assert!(read_at(&path).is_err(), "unknown root is refused");
+        assert!(!path_is_allowed(&file), "unknown root is refused");
         allow_spawn_env(&std::collections::HashMap::from([(
             "CLAUDE_CONFIG_DIR".to_string(),
             dir.to_string_lossy().into_owned(),
         )]));
-        assert!(read_at(&path).is_ok(), "registered root is readable");
+        assert!(path_is_allowed(&file), "registered root is readable");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -805,17 +667,12 @@ mod tests {
         )
         .unwrap();
 
-        let tx = read_at(&file.to_string_lossy()).expect("profile transcript reads");
-        assert_eq!(tx.messages.len(), 1);
+        assert!(path_is_allowed(&file));
 
         // The shape rule is not a way back out: a real profile must not become a
         // springboard to anything above its projects dir.
-        let escape = dir
-            .join("projects")
-            .join("../../../../etc/passwd")
-            .to_string_lossy()
-            .into_owned();
-        assert!(read_at(&escape).is_err(), "traversal out of a profile root");
+        let escape = dir.join("projects").join("../../../../etc/passwd");
+        assert!(!path_is_allowed(&escape), "traversal out of a profile root");
         // And a claude-shaped dir does not expose the files beside `projects/`.
         assert!(
             !under_a_claude_config_dir(&dir.join("settings.json")),
@@ -1617,23 +1474,5 @@ mod tests {
             refusals > 0,
             "no refusal cases ran — the escape half of this block is not being exercised"
         );
-    }
-
-    /// The WIRING, as far as it can be asserted without repointing $HOME (which
-    /// `projects_dir` reads through `BaseDirs`, and which these tests share a
-    /// process for): `read_for_cwd_and_session` consults `project_dir_name` and
-    /// returns an empty transcript rather than joining a refused name onto the
-    /// projects root.
-    #[test]
-    fn read_for_cwd_returns_nothing_for_a_refused_cwd() {
-        for cwd in ["..", ".", "", "/"] {
-            let t = read_for_cwd(cwd).expect("must not error");
-            if project_dir_name(cwd).is_none() {
-                assert!(
-                    t.messages.is_empty(),
-                    "read_for_cwd({cwd:?}) returned messages for a cwd the encoder refuses — the refusal is not wired into the join"
-                );
-            }
-        }
     }
 }

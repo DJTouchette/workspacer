@@ -4,7 +4,7 @@ use super::models::{
     cached_or_fetch, model_cache_get, model_cache_put, ModelCacheEntry, MODEL_CACHE,
     MODEL_CACHE_TTL,
 };
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, ErrorScope};
 use crate::session::state::{
     Capabilities, Pending, PendingOwner, PendingWrite, Plan, PlanStatus, PlanStep, SessionMode,
     StatusLine,
@@ -656,11 +656,69 @@ fn error_update_surfaces_conversation_item() {
     }
 }
 
+#[test]
+fn an_error_beside_the_turn_is_not_the_one_it_ends_in() {
+    let conv = ConversationStore::new();
+    let error = |scope| ConversationItem::agent_error("e".into(), scope, "lost", None);
+    conv.push("s", vec![error(ErrorScope::Session)]);
+    assert!(!conv.ends_in_error("s", "lost"));
+    conv.push("s", vec![error(ErrorScope::Turn)]);
+    assert!(conv.ends_in_error("s", "lost"));
+}
+
+/// Every provider's errors take this way into the chat.
+#[test]
+fn each_error_is_an_item_of_its_own_that_says_what_failed() {
+    let (store, conv) = (SessionStore::new(), ConversationStore::new());
+    store.register_managed("s", "/tmp", "pi");
+    let mut mode = SessionMode::Responding;
+    for updates in [
+        vec![
+            AgentUpdate::AssistantText("Hm".into()),
+            AgentUpdate::SideError("extension".into()),
+            AgentUpdate::Error("lost".into()),
+        ],
+        // One by one they come this way too.
+        vec![AgentUpdate::Error("lost again".into())],
+        vec![AgentUpdate::AssistantText("Done".into())],
+    ] {
+        apply_updates(&store, &conv, "s", updates, &mut mode, &mut UsageAcc::new());
+    }
+    let items = serde_json::to_value(conv.snapshot("s").unwrap().1).unwrap();
+    let items = items.as_array().unwrap();
+    let said: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let error = &item["error"];
+            let text = item["text"].as_str().unwrap();
+            (text, error["scope"].as_str(), error["message"].as_str())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("Hm", None, None),
+            ("⚠️ Error: extension\n", Some("session"), Some("extension")),
+            ("⚠️ Error: lost\n", Some("turn"), Some("lost")),
+            ("⚠️ Error: lost again\n", Some("turn"), Some("lost again")),
+            ("Done", None, None),
+        ]
+    );
+    let ids: std::collections::HashSet<_> = items[1..4]
+        .iter()
+        .map(|item| item["error"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    for error in &items[1..4] {
+        assert_eq!(error["error"]["by"], serde_json::json!({"who": "agent"}));
+        assert!(error.get("message_id").is_none(), "{error}");
+    }
+}
+
 /// The WRITER half of contracts/agent-error-marker-cases.json.
 ///
-/// There is no structured error field on the wire: an AgentUpdate::Error
-/// becomes an ordinary assistant turn prefixed with a marker (see the arm
-/// in apply_updates for why). The hub's worker-failure reader reads that
+/// An AgentUpdate::Error becomes an assistant turn prefixed with a marker, for
+/// readers that do not know its `error` field. The hub's worker-failure reader reads that
 /// prefix to tell a worker that DIED from one that FINISHED — a manager
 /// that cannot tell those apart records a crash as a landed outcome — so
 /// the prefix is a cross-process contract, and this pins our side of it
@@ -687,7 +745,9 @@ fn error_marker_matches_the_cross_language_contract() {
     );
     let (_seq, items) = conv.snapshot("s-marker").expect("conversation exists");
     match &items[0] {
-        ConversationItem::AssistantText { text, .. } => {
+        ConversationItem::AssistantText { text, error, .. } => {
+            let message = error.as_ref().map(|error| error.message.as_str());
+            assert_eq!(message, Some("Credit balance is too low."));
             assert_eq!(
                 text.as_str(),
                 format!("{marker}Credit balance is too low.\n"),
@@ -752,12 +812,62 @@ fn a_notice_that_the_chat_ends_in_is_not_said_again() {
     assert_eq!(texts(), ["it stopped", "one is lost", "it stopped"]);
 }
 
+/// Reports of background agents each begin a turn, and nobody says anything in
+/// between.
+#[test]
+fn turns_that_fail_in_the_same_words_are_each_in_the_chat() {
+    for busy in [vec![AgentUpdate::Busy], vec![]] {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed("s", "/tmp/proj", "claude");
+        let mut mode = SessionMode::Input;
+        let mut acc = UsageAcc::new();
+        for _ in 0..3 {
+            let end = vec![AgentUpdate::Error("400 no".into()), AgentUpdate::Idle];
+            for updates in [busy.clone(), end] {
+                apply_updates(&store, &conv, "s", updates, &mut mode, &mut acc);
+            }
+        }
+        let chat = serde_json::to_string(&conv.snapshot("s").unwrap().1).unwrap();
+        assert_eq!(chat.matches("Error: 400 no").count(), 3, "{chat}");
+    }
+}
+
+/// Codex may end a turn by asking, without waiting for the answer.
+#[test]
+fn a_turn_that_ends_with_questions_is_answered_with_them() {
+    for (text, reply) in [
+        ("Which one do you want?", "Which one do you want?"),
+        ("", "Blue?"),
+    ] {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp/proj", "codex");
+        let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+        let question = serde_json::json!([{ "title": "Blue?", "options": [] }]);
+        let updates = vec![
+            AgentUpdate::Busy,
+            AgentUpdate::AssistantText("I looked at both.".into()),
+            AgentUpdate::AssistantQuestions {
+                text: text.into(),
+                questions: serde_json::from_value(question).unwrap(),
+                item_id: Some("q".into()),
+            },
+        ];
+        for updates in [updates, vec![AgentUpdate::Idle]] {
+            apply_updates(&store, &conv, "s", updates, &mut mode, &mut acc);
+        }
+        let turn = store.get("s").unwrap().last_turn.unwrap();
+        assert_eq!(turn.reply.as_deref(), Some(reply));
+    }
+}
+
 #[test]
 fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
     use crate::session::state::TurnOutcome;
     for (reason, words) in [
         ("refusal", Some("refused")),
         ("max_tokens", Some("token limit")),
+        ("length", Some("token limit")),
         ("max_turn_requests", Some("model requests")),
         ("end_turn", None),
         ("cancelled", None),
@@ -1081,29 +1191,22 @@ fn apply_updates_plan_stores_state_and_pushes_conversation_item() {
         .any(|i| matches!(i, ConversationItem::Plan { steps, .. } if steps.len() == 2)));
 }
 
-/// Reasoning lands as its own items; a provider's completed copy of a
-/// block that already streamed is dropped.
+/// Reasoning lands as its own items, one for each block.
 #[test]
-fn apply_updates_reasoning_streams_and_never_repeats_a_block() {
+fn apply_updates_reasoning_streams_into_an_item_for_each_block() {
     let store = SessionStore::new();
     let conv = ConversationStore::new();
     store.register_managed("s-r", "/tmp/proj", "codex");
     let mut mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
-    let reasoning = |id: &str, text: &str, complete| AgentUpdate::Reasoning {
+    let reasoning = |id: &str, text: &str| AgentUpdate::Reasoning {
         item_id: id.into(),
         text: text.into(),
-        complete,
     };
     let mut apply = |updates| apply_updates(&store, &conv, "s-r", updates, &mut mode, &mut acc);
-    apply(vec![
-        reasoning("r1", "Plan", false),
-        reasoning("r1", "ning.", false),
-    ]);
-    apply(vec![reasoning("r1", "Planning.", true)]);
-    // A block that never streamed is shown from its completed item.
-    apply(vec![reasoning("r2", "Whole block.", true)]);
-    apply(vec![reasoning("r3", "", false)]);
+    apply(vec![reasoning("r1", "Plan"), reasoning("r1", "ning.")]);
+    apply(vec![reasoning("r2", "Whole block.")]);
+    apply(vec![reasoning("r3", "")]);
     let (_, items) = conv.snapshot("s-r").unwrap();
     let texts: Vec<_> = items
         .iter()
@@ -1128,23 +1231,18 @@ fn apply_updates_compaction_flag_and_single_boundary() {
     store.register_managed("s-c", "/tmp/proj", "codex");
     let mut mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
-    let boundary = |legacy| AgentUpdate::Compacted {
+    let boundary = AgentUpdate::Compacted {
         trigger: None,
         pre_tokens: None,
         post_tokens: None,
-        legacy,
     };
     let mut apply = |updates| apply_updates(&store, &conv, "s-c", updates, &mut mode, &mut acc);
     apply(vec![AgentUpdate::Compacting(true)]);
     assert!(store.get("s-c").unwrap().compacting);
-    apply(vec![boundary(false)]);
-    apply(vec![boundary(true)]);
+    apply(vec![boundary]);
     let row = store.get("s-c").unwrap();
     assert!(!row.compacting);
-    assert_eq!(
-        row.compaction_count, 1,
-        "the deprecated duplicate is not a second compaction"
-    );
+    assert_eq!(row.compaction_count, 1);
     assert!(row.last_compact_at.is_some());
     let boundaries = conv
         .snapshot("s-c")
@@ -1154,18 +1252,6 @@ fn apply_updates_compaction_flag_and_single_boundary() {
         .filter(|i| matches!(i, ConversationItem::Compaction { .. }))
         .count();
     assert_eq!(boundaries, 1);
-    // An old server that only sends the deprecated notification still
-    // gets its boundary.
-    let conv = ConversationStore::new();
-    apply_updates(
-        &store,
-        &conv,
-        "s-c",
-        vec![boundary(true)],
-        &mut mode,
-        &mut acc,
-    );
-    assert_eq!(store.get("s-c").unwrap().compaction_count, 2);
     // A failed compaction only clears the flag.
     apply_updates(
         &store,
@@ -1185,7 +1271,7 @@ fn apply_updates_compaction_flag_and_single_boundary() {
     );
     let row = store.get("s-c").unwrap();
     assert!(!row.compacting);
-    assert_eq!(row.compaction_count, 2);
+    assert_eq!(row.compaction_count, 1);
 }
 
 /// An interrupted compaction never sends its closing status: the turn's
@@ -1232,7 +1318,6 @@ fn an_interrupted_compaction_does_not_leave_compacting_up() {
                 trigger: Some("manual".into()),
                 pre_tokens: None,
                 post_tokens: None,
-                legacy: false,
             },
             AgentUpdate::Idle,
         ],
@@ -1320,4 +1405,40 @@ fn usage_acc_takes_max_and_latest_model() {
     assert_eq!(acc.input, Some(100));
     assert_eq!(acc.output, Some(20));
     assert_eq!(acc.cost, Some(0.2));
+}
+
+#[test]
+fn a_resumed_sessions_usage_counts_on() {
+    use crate::session::state::Used;
+    let earlier = |cost_usd| Used {
+        model: Some("m".into()),
+        input_tokens: Some(100),
+        output_tokens: Some(10),
+        cached_input_tokens: None,
+        cost_usd,
+    };
+    let mut acc = UsageAcc::new();
+    acc.additive();
+    acc.count_on_from(earlier(Some(3.5)));
+    assert_eq!(acc.status_line().total_input_tokens, Some(100));
+    assert_eq!(acc.status_line().cost_usd, Some(3.5));
+    acc.merge(None, Some(5), Some(1), None, Some(0.5), None, None);
+    let line = acc.status_line();
+    assert_eq!(
+        (line.total_input_tokens, line.total_output_tokens),
+        (Some(105), Some(11))
+    );
+    assert_eq!(line.cost_usd, Some(4.0));
+
+    // What has no price earlier leaves the whole without one.
+    acc.count_on_from(earlier(None));
+    assert_eq!(acc.status_line().cost_usd, None);
+}
+
+#[test]
+fn a_session_that_ended_takes_no_message_it_would_lose() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send("one".to_owned()).unwrap();
+    assert_eq!(left_in(&mut rx).collect::<Vec<_>>(), ["one"]);
+    assert!(tx.send("two".to_owned()).is_err());
 }

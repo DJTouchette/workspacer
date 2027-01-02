@@ -9,19 +9,35 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod amend;
+mod beside;
+pub mod changed_files;
+mod children;
+mod claude_file;
+mod codex_file;
+mod counts;
 mod decisions;
-mod head;
+mod doubles;
+mod file;
+mod follow;
 mod idle;
+mod import;
+mod linked;
+mod links;
 mod reactions;
 mod replay;
+pub mod retention;
 mod rows;
 mod saving;
+mod search;
 mod source;
 mod stored;
 mod tail;
 mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
+mod trim;
+mod turns;
 
 use std::sync::Arc;
 
@@ -30,26 +46,38 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+use super::evidence::SessionUse;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
-pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
-pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
-pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
-pub(crate) use replay::{cached_replay, remember_replay, REPLAY_TAIL_BYTES};
-pub use replay::{
-    items_before_user, replay_transcript, replay_transcript_before, replay_transcript_plan,
-    replay_transcript_shared, transcript_parent_of, Replay, ReplayedLog,
+pub use crate::store::chats::child_chat;
+pub use claude_file::{by_last_words, claude_says_anything, ClaudeFile, StillThere};
+pub use codex_file::{
+    call_key, codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end,
+    CodexFile, CodexTurns, Told,
 };
+pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
+pub use file::{record_id, FileReader, Record, TakenBack};
+pub use follow::{Following, News, ReadsAlong};
+pub use import::{History, Imported};
+pub use linked::{
+    By, ChatError, ErrorScope, FileChange, Link, Linked, Opens, PullRequestAction, TicketAction,
+    Via, Who,
+};
+pub(crate) use links::is_told_by_message;
+pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
+pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
 pub use saving::{Deleted, SavedChat, WholeChat};
+#[cfg(test)]
+pub(crate) use search::tests::{index_all_for_good, search_differs};
+pub(crate) use search::{said, Found, Hit, Place, Stop};
 pub use source::Step;
-/// A replayed file's (path, length, mtime).
-pub type ReplayKeyOf = replay::ReplayKey;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
+pub use turns::{Settled, MISSING};
 
 const CONV_BROADCAST_CAPACITY: usize = 1024;
 /// Cap on the conversation items retained in memory per session. A live
@@ -62,9 +90,7 @@ const CONV_BROADCAST_CAPACITY: usize = 1024;
 /// the true total so gap detection / resync stay correct — a late joiner
 /// adopting the snapshot simply gets the most-recent window.
 const MAX_CONVERSATION_ITEMS: usize = 5000;
-/// How far back from the newest item the dedupe lookups
-/// ([`ConversationStore::has_reasoning`], [`ConversationStore::compacted_this_turn`])
-/// look. A completed item lands within a turn of its deltas.
+/// How far back from the newest item one is looked for that more is heard of.
 const RECENT_SCAN: usize = 200;
 
 /// A bounded tail of one session's log; see [`ConversationStore::snapshot_window`].
@@ -124,6 +150,14 @@ pub enum ConversationItem {
         message_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
+        /// Set when this tells of an error. Such a text is whole: no other is
+        /// added to it, nor it to another.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "linked::known_error"
+        )]
+        error: Option<Box<ChatError>>,
     },
     /// Assistant text that also asks the user questions WITHOUT blocking the
     /// turn — Codex's `request_user_input_async` (an `agentMessage` item with
@@ -257,6 +291,58 @@ pub enum ConversationItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
+    /// A page an agent published.
+    Board {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        revision: u64,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// A pull request an agent made, or one that was attached to the session or
+    /// mentioned in a message. Whether it is open is not kept here.
+    PullRequest {
+        /// `owner/name`.
+        repo: String,
+        number: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        action: PullRequestAction,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// The same for an issue in Jira, Linear or GitHub.
+    Ticket {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        action: TicketAction,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// A file that changed.
+    File {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_path: Option<String>,
+        change: FileChange,
+        /// Other agents worked in the folder too: it may have been one of them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shared: bool,
+        /// On the last one of many: how many more there were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<u64>,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// Another agent was started from this chat.
+    Agent {
+        label: String,
+        provider: String,
+        #[serde(flatten)]
+        linked: Linked,
+    },
 }
 
 /// One non-blocking question inside [`ConversationItem::AssistantQuestions`]
@@ -273,7 +359,9 @@ pub struct ConversationDelta {
     pub session_id: String,
     /// Per-session sequence of the *last* item in this delta (1-based, counts
     /// items since the log was (re)built). Clients detect gaps by checking
-    /// `seq == last_seq + items.len()` and resync from the snapshot endpoint.
+    /// `seq == last_seq + items.len()` and resync from the snapshot endpoint:
+    /// also once after an engine picked the chat up, whose numbers begin anew
+    /// further up (see [`saving::Before`]).
     pub seq: u64,
     /// Which sequence space `seq` counts in: see [`LogEpoch`].
     pub epoch: u64,
@@ -313,15 +401,14 @@ impl Default for LogEpoch {
 
 #[derive(Default)]
 struct TailLog {
-    path: String,
-    offset: u64,
-    /// Bytes after the last newline — kept as raw bytes so a UTF-8 sequence
-    /// split across reads survives intact.
-    partial: Vec<u8>,
     items: Vec<ConversationItem>,
     seq: u64,
     /// The sequence space `seq` currently counts in; new with every rebuild.
     epoch: LogEpoch,
+    /// What comes after the first item is numbered above this, where an
+    /// engine before this one may have given numbers that were never written
+    /// (see [`saving::Before`]).
+    counts_from: u64,
     /// The sequence each retained item carries — parallel to `items`.
     ///
     /// `seq` counts everything ever pushed, including fragments coalesced into
@@ -346,24 +433,42 @@ struct TailLog {
     /// only: a rebuild numbers from 1 again.
     item_ids: Vec<u64>,
     history_truncated: bool,
-    /// Folded TaskCreate/TaskUpdate state — the task-tool counterpart of the
-    /// TodoWrite plan, carried across batches because task edits are
-    /// incremental (unlike TodoWrite's full rewrites).
-    tasks: TaskFold,
-    /// The tailer's place in the rows, to tell a message written twice.
-    rows: rows::RowReader,
-    main_backlog: bool,
-    /// When this session's sub-agent transcripts were last looked over for
-    /// their cards.
-    children_scanned_at: Option<std::time::Instant>,
     /// Set for a session opened by [`ConversationStore::open_chat`]: such a
     /// log is there before anything is in it.
     opened: bool,
     /// The log is saved as it grows (see [`saving`]).
     saved: Option<saving::Saved>,
+    /// What was counted as it entered the log (see [`counts`]).
+    used: SessionUse,
     /// What comes next is from another life of the agent than the last item:
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
+    most: Most,
+    /// See [`beside`].
+    beside: beside::Beside,
+}
+
+/// How many items a log holds: [`MAX_CONVERSATION_ITEMS`], but in tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Most(usize);
+
+impl Default for Most {
+    fn default() -> Self {
+        Self(MAX_CONVERSATION_ITEMS)
+    }
+}
+
+impl Most {
+    /// What is read of a file, or written, at once.
+    fn part(self) -> usize {
+        self.0 / 10
+    }
+
+    /// What a saved one holds at most while nothing can be written: beyond it,
+    /// its oldest unsaved items are lost.
+    fn unsaved(self) -> usize {
+        4 * self.0
+    }
 }
 
 /// Whether a tool call's `input` does not say yet what it does. OpenCode says
@@ -379,60 +484,62 @@ impl TailLog {
         self.seq > 0 || !self.opened
     }
 
+    /// Nobody runs it: it is being read from its files.
+    fn is_importing(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| saved.importing)
+    }
+
+    /// Items of the chat below this id are only in the store.
+    fn held_from(&self) -> u64 {
+        let first = self.item_ids.first().copied().unwrap_or(self.seq + 1);
+        let cut = self.saved.as_ref().and_then(saving::Saved::cut);
+        first.min(cut.unwrap_or(u64::MAX))
+    }
+
     /// The retained items the agent's present life added.
     fn this_life(&self) -> &[ConversationItem] {
         let from = self.saved.as_ref().map_or(0, |saved| saved.life_from);
         &self.items[self.item_ids.partition_point(|id| *id <= from)..]
     }
 
+    /// The sequences of the next `count` items, which `seq` now stands behind.
+    /// A chat's first item is always 1: readers take a higher `first_seq` for
+    /// a beginning that is lost.
+    fn number(&mut self, count: usize) -> Vec<u64> {
+        let mut next = || {
+            self.seq = match self.seq {
+                0 => 1,
+                seq => seq.max(self.counts_from) + 1,
+            };
+            self.seq
+        };
+        (0..count).map(|_| next()).collect()
+    }
+
     /// Append items to the in-memory log, enforcing [`MAX_CONVERSATION_ITEMS`]
-    /// by draining the oldest. Preserves ordering and the newest items. Note it
-    /// does NOT touch `seq`: the caller bumps that by the number of items pushed
-    /// so it stays a true running count even as older items are dropped.
-    /// Append items, stamping each with its own sequence, and evict from the
-    /// front past the cap. `first_of` is the sequence of the first appended item.
-    fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, first_of: u64) {
-        let before = self.items.len();
+    /// by draining the oldest. Preserves ordering and the newest items. Each
+    /// has its sequence of `numbers` ([`Self::number`]).
+    fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, numbers: &[u64]) {
         self.items.extend(new);
-        for i in 0..(self.items.len() - before) {
-            self.item_seqs.push(first_of + i as u64);
-            self.item_ids.push(first_of + i as u64);
-        }
+        self.item_seqs.extend(numbers);
+        self.item_ids.extend(numbers);
         self.let_go_of_oldest();
     }
 
     /// Of a saved log only items that are on disk go, and readers find them
     /// there; anything else is gone, and said to be.
     fn let_go_of_oldest(&mut self) {
-        let overflow = self.items.len().saturating_sub(MAX_CONVERSATION_ITEMS);
+        let saved = self.saved.as_ref();
+        let keeps = saved.map_or(self.most.0, |saved| saved.keeps(self.most));
+        let overflow = self.items.len().saturating_sub(keeps);
         let (overflow, lost) = match &mut self.saved {
-            Some(saved) => saved.evictable(overflow, &self.item_seqs),
+            Some(saved) => saved.evictable(overflow, &self.item_seqs, self.most),
             None => (overflow, overflow > 0),
         };
         self.history_truncated |= lost;
         self.items.drain(0..overflow);
         self.item_seqs.drain(0..overflow);
         self.item_ids.drain(0..overflow);
-    }
-
-    /// Start the log over: a resume re-tails from a new transcript path, so the
-    /// previous life's items are void.
-    ///
-    /// `item_seqs` must go with `items`. Clearing one without the other leaves
-    /// `first_seq()` reporting a sequence from the previous life — larger than
-    /// the `seq` we just restarted at, which is incoherent. `items_skip` then
-    /// saturates to zero and `?since=` hands back the whole retained window on
-    /// every poll: the exact symptom the per-item sequences exist to remove.
-    /// `extend_bounded` drains both vectors equally, so the skew never heals.
-    fn reset_log(&mut self) {
-        self.items.clear();
-        self.item_seqs.clear();
-        self.item_ids.clear();
-        self.seq = 0;
-        self.epoch = LogEpoch::default();
-        self.history_truncated = false;
-        // Another transcript has other children.
-        self.children_scanned_at = None;
     }
 
     /// The sequence of the first item there is, retained here or saved, or
@@ -472,37 +579,51 @@ impl TailLog {
                 ..
             }
         );
-        if self.sealed && !named {
-            return false;
-        }
-        match (item, self.items.last_mut()) {
-            (
-                ConversationItem::AssistantText {
-                    text, message_id, ..
-                },
-                Some(ConversationItem::AssistantText {
-                    text: prev,
-                    message_id: prev_id,
-                    ..
-                }),
-            ) if message_id == prev_id => {
-                prev.push_str(text);
-                true
-            }
-            (
-                ConversationItem::Reasoning { item_id, text, .. },
-                Some(ConversationItem::Reasoning {
-                    item_id: prev_id,
-                    text: prev,
-                    ..
-                }),
-            ) if item_id == prev_id => {
-                prev.push_str(text);
-                true
-            }
-            _ => false,
-        }
+        !(self.sealed && !named) && self.try_coalesce(item)
     }
+
+    /// The same whatever life of the agent it is from.
+    fn try_coalesce(&mut self, item: &ConversationItem) -> bool {
+        let last = self.items.last_mut();
+        last.is_some_and(|last| coalesce(last, item))
+    }
+}
+
+/// Whether `item` is more of the message or thought `last`.
+fn goes_on(last: &ConversationItem, item: &ConversationItem) -> bool {
+    use ConversationItem as I;
+    match (last, item) {
+        (
+            I::AssistantText {
+                message_id: last,
+                error: None,
+                ..
+            },
+            I::AssistantText {
+                message_id,
+                error: None,
+                ..
+            },
+        ) => last == message_id,
+        (I::Reasoning { item_id: last, .. }, I::Reasoning { item_id, .. }) => last == item_id,
+        _ => false,
+    }
+}
+
+/// Add `item` to the message or thought `last`, if it goes on there.
+pub(crate) fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
+    use ConversationItem as I;
+    if !goes_on(last, item) {
+        return false;
+    }
+    if let (
+        I::AssistantText { text: so_far, .. } | I::Reasoning { text: so_far, .. },
+        I::AssistantText { text, .. } | I::Reasoning { text, .. },
+    ) = (last, item)
+    {
+        so_far.push_str(text);
+    }
+    true
 }
 
 /// Stores a decision made on a session.
@@ -516,6 +637,18 @@ pub struct ConversationStore {
     /// Sessions whose transcript the tailer has not found yet, and when it may
     /// next look through every project folder (see [`tail`]).
     searches: Arc<DashMap<String, tail::Search>>,
+    /// The sessions whose chat is read from their file as they run.
+    reading: follow::AllAlong,
+    /// Where the tailer is in the transcript of each terminal session.
+    tails: Arc<DashMap<String, tail::Tail>>,
+    /// When each session's sub-agent transcripts were last looked over for
+    /// their cards.
+    children_scanned: Arc<DashMap<String, std::time::Instant>>,
+    /// Sessions whose chat is being imported: one import at a time each.
+    imports: import::Holds,
+    all_imports: Arc<import::All>,
+    /// How long chats are kept (see [`retention`]).
+    keeper: Arc<retention::Keeper>,
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
@@ -524,6 +657,8 @@ pub struct ConversationStore {
     decisions: Arc<DashMap<String, Vec<Decision>>>,
     /// See [`Self::set_decision_store`].
     decision_store: Arc<std::sync::OnceLock<KeepDecision>>,
+    /// See [`Self::set_use_store`].
+    use_store: Arc<std::sync::OnceLock<counts::KeepUse>>,
     /// Per session, the reactions on its messages: all the store holds, so
     /// they are known for a session with no live log too.
     reactions: Arc<DashMap<String, Vec<Reaction>>>,
@@ -532,6 +667,8 @@ pub struct ConversationStore {
     /// The file each session's last read with no live log replayed, for the
     /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
     idle: idle::IdleMemo,
+    /// What was there when this engine began, once it is known.
+    before: Arc<std::sync::OnceLock<saving::Before>>,
     /// The saved chats, once an engine opened them (see [`saving`]).
     chats: Arc<std::sync::OnceLock<saving::Chats>>,
     /// Sessions whose saved chat was deleted: a driver still winding down must
@@ -540,6 +677,10 @@ pub struct ConversationStore {
     /// This handle is a driver's, and what it pushes comes from its agent
     /// (see [`source`]).
     source: Option<Arc<source::Source>>,
+    most: Most,
+    derive: beside::Derive,
+    /// Per session, the folder it runs in: a tool may name a file by it.
+    folders: Arc<DashMap<String, String>>,
 }
 
 impl ConversationStore {
@@ -549,42 +690,65 @@ impl ConversationStore {
             logs: Arc::new(DashMap::new()),
             tx,
             searches: Arc::new(DashMap::new()),
+            reading: Default::default(),
+            tails: Arc::new(DashMap::new()),
+            children_scanned: Arc::new(DashMap::new()),
+            imports: Default::default(),
+            all_imports: Default::default(),
+            keeper: Default::default(),
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
             decision_store: Default::default(),
+            use_store: Default::default(),
             reactions: Arc::new(DashMap::new()),
             writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
+            before: Default::default(),
             chats: Default::default(),
             deleted: Arc::new(DashMap::new()),
             source: None,
+            most: Most::default(),
+            derive: beside::Derive::default(),
+            folders: Arc::default(),
+        }
+    }
+
+    /// A store whose logs hold no more than `items`.
+    #[cfg(test)]
+    pub(crate) fn that_holds(items: usize) -> Self {
+        Self {
+            most: Most(items),
+            ..Self::new()
         }
     }
 
     /// The name of what a conversation read of `session_id` would serve now
     /// with no live log, or `None` when it has a live log or the engine
     /// cannot say. Equal to the `idle_epoch` of an earlier (or later) such
-    /// read only when the row facts and the replayed file's (path, length,
-    /// mtime) are the same, so when that read served what one now would; a
-    /// log that begins afterwards arrives as its first, `reset`, delta. See
-    /// the `idle` module.
+    /// read only when that read served what one now would; a log that begins
+    /// afterwards arrives as its first, `reset`, delta.
     ///
-    /// A saved chat is named by its revision. Of any other session, only one a
-    /// read has replayed a file for can be named: the memo holds that file's
-    /// path, never the choice a read would make.
-    pub fn idle_epoch(&self, store: &super::SessionStore, session_id: &str) -> Option<u64> {
+    /// It names the saved chat's revision, unless the file that was read from
+    /// has more by now (blocking: a small read).
+    pub fn idle_epoch(&self, session_id: &str) -> Option<u64> {
         if self.logs.get(session_id).is_some_and(|log| log.begun()) {
             return None;
         }
-        if let Some(name) = self.saved_name(session_id) {
-            return Some(name);
-        }
-        let facts = RowFacts::of(store, session_id);
-        let path = self.idle.path(session_id)?;
-        let source = idle::stamp(std::path::Path::new(&path))?;
-        // A log that began after the check above makes this name moot: the
-        // ready then reports that log, and its first fragment follows.
-        Some(idle_name(session_id, &facts, &source))
+        let name = self.saved_name(session_id)?;
+        let read = self
+            .saved_place(session_id)
+            .is_some_and(|place| place.file.is_some());
+        let current = || {
+            let paths = self.idle.paths(session_id)?;
+            let path = paths.last()?;
+            // A Codex thread can go on in another file.
+            let thread = crate::providers::codex_rollout::thread_in(path);
+            let goes_on = thread.is_none_or(|thread| {
+                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(path)
+            });
+            Some(goes_on && self.is_up_to_all(session_id, &paths))
+        };
+        (!read || current() == Some(true)).then_some(name)
     }
 
     #[cfg(test)]
@@ -592,16 +756,10 @@ impl ConversationStore {
         self.idle.len()
     }
 
-    /// A read with no live log served a replay of `source` with the row as
-    /// `facts`: remember the file for the `ready`, and name the reply.
-    pub fn note_replayed(
-        &self,
-        session_id: &str,
-        facts: &RowFacts,
-        source: &replay::ReplayKey,
-    ) -> u64 {
-        self.idle.note(session_id, &source.0);
-        idle_name(session_id, facts, source)
+    /// The saved chat of `session_id` has all of the files at `paths`, the
+    /// one it is in last.
+    pub fn note_read(&self, session_id: &str, paths: &[std::path::PathBuf]) {
+        self.idle.note(session_id, paths);
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources
@@ -648,6 +806,18 @@ impl ConversationStore {
             .map(|l| (l.seq, l.items.clone()))
     }
 
+    /// Look at what [`Self::snapshot`] has, from the last item back for as long
+    /// as `goes_on` says.
+    pub(crate) fn look_back(
+        &self,
+        session_id: &str,
+        goes_on: impl FnMut(&ConversationItem) -> bool,
+    ) {
+        if let Some(log) = self.logs.get(session_id).filter(|log| log.begun()) {
+            let _ = log.items.iter().rev().all(goes_on);
+        }
+    }
+
     /// The agent's last message, when nothing but its own notes came after the
     /// last thing the user said. Of its present life: an earlier one's was
     /// noted then.
@@ -661,6 +831,13 @@ impl ConversationStore {
                 ConversationItem::AssistantText { text, .. } if !text.trim().is_empty() => {
                     Some(text.clone())
                 }
+                // A turn may end with questions, which are the answer then.
+                ConversationItem::AssistantQuestions {
+                    text, questions, ..
+                } => match text.trim() {
+                    "" => questions.first().map(|asked| asked.title.clone()),
+                    _ => Some(text.clone()),
+                },
                 _ => None,
             })
     }
@@ -708,32 +885,6 @@ impl ConversationStore {
             .map(|l| (l.seq, l.first_seq(), l.items.clone()))
     }
 
-    /// Whether the retained log already holds reasoning for `item_id`, so a
-    /// provider's completed reasoning item does not repeat what its deltas
-    /// already streamed.
-    pub fn has_reasoning(&self, session_id: &str, item_id: &str) -> bool {
-        self.logs.get(session_id).is_some_and(|l| {
-            l.this_life().iter().rev().take(RECENT_SCAN).any(
-                |i| matches!(i, ConversationItem::Reasoning { item_id: id, .. } if id == item_id),
-            )
-        })
-    }
-
-    /// Whether a compaction boundary was recorded since the latest user
-    /// message, so a provider that reports one compaction twice (Codex's
-    /// deprecated `thread/compacted` beside its `contextCompaction` item)
-    /// leaves a single boundary.
-    pub fn compacted_this_turn(&self, session_id: &str) -> bool {
-        self.logs.get(session_id).is_some_and(|l| {
-            l.items
-                .iter()
-                .rev()
-                .take(RECENT_SCAN)
-                .take_while(|i| !matches!(i, ConversationItem::UserMessage { .. }))
-                .any(|i| matches!(i, ConversationItem::Compaction { .. }))
-        })
-    }
-
     /// The sequence of the last item pushed to `session_id`'s live log; 0
     /// when it has none. Every later push is broadcast with a higher one.
     pub fn seq(&self, session_id: &str) -> u64 {
@@ -763,9 +914,14 @@ impl ConversationStore {
     /// `reset` so late joiners adopt history wholesale. No-op for empty items,
     /// and on a driver's handle for what is saved already (see [`source`]).
     ///
-    /// Never waits for the disk: a saved log is written behind it.
+    /// Does not wait for the disk: a saved log is written behind it. Only a link
+    /// has it look up what the store alone has of the chat's links.
     pub fn push(&self, session_id: &str, mut items: Vec<ConversationItem>) {
-        if items.is_empty() || self.replays_what_is_saved(session_id) {
+        if items.is_empty() {
+            return;
+        }
+        if self.replays_what_is_saved(session_id) {
+            self.heard_again(session_id, &items);
             return;
         }
         if let Some(at) = self.said_at() {
@@ -775,24 +931,30 @@ impl ConversationStore {
         let fresh = self.seq(session_id) == 0 && !self.has_saved(session_id);
         self.restore_decisions(session_id, &mut items, fresh);
         let writing = self.writing.get(session_id).map(|id| id.clone());
-        let delta = {
+        let (owner, child) = crate::store::chats::owner(session_id);
+        let (delta, used) = {
             let mut log = self
                 .logs
                 .entry(session_id.to_string())
                 .or_insert_with(|| self.log_to_append_to(session_id));
             // Looked at under the log's lock: a delete takes it after the mark.
-            if self.deleted.contains_key(session_id) {
+            if self.deleted.contains_key(owner) {
                 drop(log);
                 self.logs
-                    .remove_if(session_id, |_, _| self.deleted.contains_key(session_id));
+                    .remove_if(session_id, |_, _| self.deleted.contains_key(owner));
                 return;
             }
             let reset = log.seq == 0;
             let at = (log.epoch.0, log.seq);
             let last = log.items.last().filter(|_| !log.sealed);
             reactions::name_live(&mut items, writing.as_deref(), last, at);
-            let first_of = log.seq + 1;
-            log.seq += items.len() as u64;
+            self.add_beside(session_id, &mut log, &mut items);
+            if items.is_empty() {
+                // The chat knows it all. A log made for it goes again.
+                self.save_soon(session_id, &mut log, None);
+                return;
+            }
+            let numbers = log.number(items.len());
             // The delta broadcast below is unchanged either way — live clients
             // still stream token by token. Only the retained log folds, so an
             // item means a message again for anything adopting the snapshot.
@@ -805,20 +967,29 @@ impl ConversationStore {
                     *last = now;
                 }
             } else {
-                log.extend_bounded(items.iter().cloned(), first_of);
+                log.extend_bounded(items.iter().cloned(), &numbers);
             }
             log.sealed = false;
+            let before = counts::numbers(&log.used);
             self.save_soon(session_id, &mut log, Some(&items));
-            ConversationDelta {
+            let used = (counts::numbers(&log.used) != before).then(|| log.used.clone());
+            let delta = ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
                 epoch: log.epoch.0,
                 reset,
                 items,
                 reactions: None,
-            }
+            };
+            (delta, used)
         };
-        let _ = self.tx.send(delta);
+        if let Some(used) = used {
+            self.tell_use(session_id, &used);
+        }
+        // A subagent's chat is read, not followed.
+        if child.is_empty() {
+            let _ = self.tx.send(delta);
+        }
     }
 
     /// The tool call `call` of the agent's present life was put in the chat
@@ -859,11 +1030,11 @@ impl ConversationStore {
         true
     }
 
-    /// Whether the log ends in assistant text, which more would fold into.
+    /// Whether assistant text is the last that was said, which more would go on.
     pub fn ends_in_assistant_text(&self, session_id: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
-                log.items.last(),
+                beside::last_said(&log.items),
                 Some(ConversationItem::AssistantText { .. })
             )
         })
@@ -880,13 +1051,15 @@ impl ConversationStore {
         })
     }
 
-    /// Whether the log ends in the error `why`, as a driver reports one.
+    /// Whether the log ends in the error `why`, as a driver reports one of a
+    /// turn.
     pub fn ends_in_error(&self, session_id: &str, why: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
-                log.items.last(),
-                Some(ConversationItem::AssistantText { text, message_id: None, .. })
+                beside::last_said(&log.items),
+                Some(ConversationItem::AssistantText { text, message_id: None, error, .. })
                     if text.ends_with(&format!("{why}\n"))
+                        && error.as_ref().is_none_or(|e| e.scope == ErrorScope::Turn)
             )
         })
     }
@@ -894,12 +1067,96 @@ impl ConversationStore {
     /// Whether `notice` is among the notices that the log ends in.
     pub fn ends_in_notice(&self, session_id: &str, notice: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
-            let notices = log.items.iter().rev().map_while(|item| match item {
+            let said = log.items.iter().rev().filter(|i| i.linked().is_none());
+            let notices = said.map_while(|item| match item {
                 ConversationItem::AssistantNotice { text, .. } => Some(text),
                 _ => None,
             });
             notices.into_iter().any(|text| text == notice)
         })
+    }
+
+    /// What the user said last.
+    pub fn last_user_message(&self, session_id: &str) -> Option<String> {
+        let log = self.logs.get(session_id)?;
+        log.items.iter().rev().find_map(|item| match item {
+            ConversationItem::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    /// Add `items` before the message or thought `id` that is being written at
+    /// the log's end: more of it goes on where it is then (`reset`). Messages
+    /// of the user's may wait behind it; results that got behind it, as nobody
+    /// knew yet that it goes on, are put before it too. Whether it is there.
+    pub fn push_before(&self, session_id: &str, id: &str, items: Vec<ConversationItem>) -> bool {
+        if self.replays_what_is_saved(session_id) {
+            return false;
+        }
+        let (delta, used) = {
+            let Some(mut log) = self.logs.get_mut(session_id) else {
+                return false;
+            };
+            let is_it = |item: &ConversationItem| match item {
+                ConversationItem::AssistantText { message_id, .. } => {
+                    message_id.as_deref() == Some(id)
+                }
+                ConversationItem::Reasoning { item_id, .. } => {
+                    item_id.split(':').next() == Some(id)
+                }
+                _ => false,
+            };
+            let waits =
+                |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { .. });
+            // With what came of them.
+            let is_result = |item: &ConversationItem| {
+                matches!(item, ConversationItem::ToolResult { .. }) || item.linked().is_some()
+            };
+            let end = log.items.iter().rev();
+            let end = end.take_while(|item| is_it(item) || waits(item) || is_result(item));
+            let mut end = log
+                .items
+                .iter()
+                .enumerate()
+                .skip(log.items.len() - end.count());
+            let Some((kept, _)) = end.find(|(_, item)| is_it(item)) else {
+                return false;
+            };
+            // A link stays with the message of the user's that it follows from.
+            // Right behind the one being written it would split that.
+            let mut stays = false;
+            let end = log.items[kept..].iter().cloned();
+            let (results, behind): (Vec<_>, Vec<_>) = end.partition(|item| {
+                if item.linked().is_none() {
+                    stays = waits(item);
+                }
+                !stays && is_result(item)
+            });
+            if results.is_empty() && items.is_empty() {
+                return true;
+            }
+            // The others were counted as they came.
+            log.count(&items);
+            let items = self.with_derived(session_id, &log.items, items);
+            let mut items: Vec<_> = results.into_iter().chain(items).collect();
+            self.keep_first(session_id, &mut log, kept);
+            self.keep_news(session_id, &mut log, &mut items);
+            let numbers = log.number(items.len() + behind.len());
+            log.extend_bounded(items.into_iter().chain(behind), &numbers);
+            self.save_soon(session_id, &mut log, None);
+            let delta = ConversationDelta {
+                session_id: session_id.to_string(),
+                seq: log.seq,
+                epoch: log.epoch.0,
+                reset: true,
+                items: log.items.clone(),
+                reactions: None,
+            };
+            (delta, log.used.clone())
+        };
+        self.tell_use(session_id, &used);
+        let _ = self.tx.send(delta);
+        true
     }
 
     /// Cut a managed session's log just before the user message whose `uuid`
@@ -909,43 +1166,87 @@ impl ConversationStore {
     /// found (nothing changes otherwise). A saved chat is cut in the store too,
     /// and its numbers go on from where they were: they name its items for good.
     pub fn truncate_before_user(&self, session_id: &str, uuid: &str) -> bool {
-        let delta = {
-            let Some(mut log) = self.logs.get_mut(session_id) else {
-                return false;
-            };
-            let Some(kept) = items_before_user(&log.items, uuid) else {
-                return false;
-            };
-            log.items = kept;
-            let kept = log.items.len();
-            if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
-                log.item_seqs.truncate(kept);
-                log.item_ids.truncate(kept);
-                if let Some(saved) = &mut log.saved {
-                    saved.cut_from(cut);
-                }
-                self.save_soon(session_id, &mut log, None);
-            } else {
-                // A reset restarts the sequence space at the retained items,
-                // the way a transcript rebuild (`reset_log`) does.
-                let kept = kept as u64;
-                log.seq = kept;
-                log.item_seqs = (1..=kept).collect();
-                log.item_ids = (1..=kept).collect();
+        let at = |items: &[ConversationItem]| Some(items_before_user(items, uuid)?.len());
+        self.cut(session_id, false, at).is_some()
+    }
+
+    /// Say something before the user's message `message_id` that became known
+    /// only after it: `say` says it, and what was cut for that comes after it
+    /// again. At the end if the log has no such message.
+    pub(crate) fn before_message(&self, session_id: &str, message_id: &str, say: impl FnOnce()) {
+        let is_it = |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { message_id: Some(id), .. } if id == message_id);
+        let later = self.cut(session_id, true, |items| items.iter().position(is_it));
+        say();
+        let Some((later, writing, waiting)) = later else {
+            return;
+        };
+        self.end_message(session_id, true);
+        let back = self.logs.get_mut(session_id).map(|mut log| {
+            // What follows from these is among them.
+            let delta = self.let_in(session_id, &mut log, later);
+            log.beside.writing = writing;
+            log.beside.waiting = waiting;
+            (delta, log.used.clone())
+        });
+        let Some((delta, used)) = back else { return };
+        self.tell_use(session_id, &used);
+        if let Some(delta) = delta {
+            self.broadcast(delta);
+        }
+    }
+
+    /// Cut a log before the item `at` names. Returns what it loses, whether
+    /// that ends in a message that is being written, and what waited for it.
+    /// `again`: what it loses enters again, and is not to count twice.
+    fn cut(
+        &self,
+        session_id: &str,
+        again: bool,
+        at: impl FnOnce(&[ConversationItem]) -> Option<usize>,
+    ) -> Option<(Vec<ConversationItem>, bool, Vec<ConversationItem>)> {
+        let (delta, lost) = {
+            let mut log = self.logs.get_mut(session_id)?;
+            let kept = at(&log.items)?;
+            let lost = log.items[kept..].to_vec();
+            if again {
+                log.uncount(&lost);
             }
-            // The same count may come round again with different items.
-            log.epoch = LogEpoch::default();
-            ConversationDelta {
-                session_id: session_id.to_string(),
-                seq: log.seq,
-                epoch: log.epoch.0,
-                reset: true,
-                items: log.items.clone(),
-                reactions: None,
-            }
+            let writing = std::mem::take(&mut log.beside.writing);
+            let waiting = std::mem::take(&mut log.beside.waiting);
+            let delta = self.keep_first(session_id, &mut log, kept);
+            (delta, (lost, writing, waiting))
         };
         let _ = self.tx.send(delta);
-        true
+        Some(lost)
+    }
+
+    /// Cut the log, its lock held by the caller, after its first `kept` items.
+    fn keep_first(&self, session_id: &str, log: &mut TailLog, kept: usize) -> ConversationDelta {
+        log.items.truncate(kept);
+        if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
+            log.item_seqs.truncate(kept);
+            log.item_ids.truncate(kept);
+            if let Some(saved) = &mut log.saved {
+                saved.cut_from(cut);
+            }
+            self.save_soon(session_id, log, None);
+        } else if log.saved.is_none() {
+            // A reset restarts the sequence space at the retained items.
+            let kept = kept as u64;
+            log.seq = kept;
+            log.item_seqs = (1..=kept).collect();
+            log.item_ids = (1..=kept).collect();
+        }
+        // The same count may come round again with different items.
+        log.epoch = LogEpoch::default();
+        ConversationDelta {
+            session_id: session_id.to_string(),
+            seq: log.seq,
+            epoch: log.epoch.0,
+            reset: true,
+            items: log.items.clone(),
+            reactions: None,
+        }
     }
 
     /// Drop a session's accumulated conversation log. Called when a session ends
@@ -954,13 +1255,21 @@ impl ConversationStore {
     /// read from the store from then on; one with something not written yet
     /// keeps its log until it is. Of any other nothing is left here.
     pub fn forget(&self, session_id: &str) {
+        self.forget_children(session_id);
+        // An import lets go of its log itself.
+        if self.is_importing(session_id) {
+            return;
+        }
+        self.end_message(session_id, false);
         if !self.end_saved(session_id) && self.logs.remove(session_id).is_some() {
             crate::memory::release_soon();
         }
+        self.tails.remove(session_id);
         // A later replay or resume reads them back from the store.
         self.preambles.remove(session_id);
         self.decisions.remove(session_id);
         self.writing.remove(session_id);
+        self.folders.remove(session_id);
     }
 }
 

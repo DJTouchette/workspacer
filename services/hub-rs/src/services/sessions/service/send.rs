@@ -3,6 +3,7 @@
 //! that must not replay an uncertain send (the queue) decide from structure,
 //! never from error wording.
 use super::Sessions;
+use crate::services::launch::spawn_plan::can_start;
 use crate::services::sessions::fleet_hooks::{HubSent, TrackedSend};
 use anyhow::anyhow;
 use claudemon::{
@@ -57,6 +58,15 @@ impl Resumes {
             Arc::strong_count(flight) > 1 || flight.try_lock().is_ok_and(|at| recent(*at))
         });
         flights.entry(id.to_owned()).or_default().clone()
+    }
+
+    /// The sessions being resumed, or resumed a moment ago.
+    pub(super) fn under_way(&self) -> std::collections::BTreeSet<String> {
+        let flights = self.0.lock().unwrap();
+        let under_way = flights
+            .iter()
+            .filter(|(_, flight)| flight.try_lock().map_or(true, |at| recent(*at)));
+        under_way.map(|(id, _)| id.clone()).collect()
     }
 }
 
@@ -400,6 +410,11 @@ impl Sessions {
                     .await,
             );
         };
+        if let Err(why) = can_start(row["provider"].as_str().unwrap_or("claude")) {
+            return Some(MessageOutcome::Rejected(anyhow!(
+                "the paused session cannot be resumed: {why}"
+            )));
+        }
         let mut params = resume_params(id, &row);
         if images.is_empty() {
             params["message"] = json!(text);

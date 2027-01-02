@@ -6,7 +6,7 @@ use wks_native::{
     requests::SessionsRequest, sessions::requests::TriageChange, shell::navigation::SessionSection,
 };
 
-fn triage(value: serde_json::Value) -> Option<wks_native::sessions::sets::TriageSet> {
+pub(super) fn triage(value: serde_json::Value) -> Option<wks_native::sessions::sets::TriageSet> {
     Some(wks_native::wire::dto::session_sets::triage_set(&value).unwrap())
 }
 
@@ -451,7 +451,7 @@ fn the_open_lineage_stays_listed_in_a_collapsed_section(cx: &mut TestAppContext)
             (done.collapsed, done.count, done.rows.len()),
             (Some(true), 2, 2)
         );
-        assert_eq!(this.listed_count(cx), 4, "the header counts collapsed rows");
+        assert_eq!(this.listed_count(cx), 1, "Later and Done have their own");
     });
     view.sessions.selected = Some("a".into());
     show(&workspace, &mut visual, view);

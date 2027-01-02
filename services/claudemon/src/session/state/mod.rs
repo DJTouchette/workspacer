@@ -19,7 +19,7 @@ pub use hooks::{HookEvent, HookEventKind};
 pub use pending::{Pending, PendingOption, PendingOwner, PendingQuestion, PendingWrite};
 pub use plan::{Plan, PlanStatus, PlanStep};
 pub use status_line::{
-    ContextHealth, ContextUsageState, StatusLine, CLAUDE_FIVE_HOUR_WINDOW_MINUTES,
+    ContextHealth, ContextUsageState, StatusLine, Used, CLAUDE_FIVE_HOUR_WINDOW_MINUTES,
     CLAUDE_SEVEN_DAY_WINDOW_MINUTES,
 };
 pub use subagents::{SubagentInfo, SubagentStatus, SubagentUpdate};
@@ -195,6 +195,18 @@ pub struct SessionState {
     /// we expose (a spawn UUID) differs from Claude's own id that names the file.
     #[serde(default)]
     pub transcript_path: Option<String>,
+    /// The session's other transcripts, each once, in the order Claude left
+    /// them: after a `/clear` it goes on in another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_transcripts: Vec<String>,
+    /// An engine that kept no such list left the session in the transcript
+    /// `transcript_path`, which may be another's.
+    #[serde(skip)]
+    pub may_be_anothers: bool,
+    /// That one, if something says that it is another session's: what the chat
+    /// has of it goes once the session is known to be in one of its own.
+    #[serde(skip)]
+    pub anothers_transcript: Option<String>,
     /// The Claude config root this session was SPAWNED with — the value of
     /// `CLAUDE_CONFIG_DIR` in its spawn env, or the daemon's own default when
     /// the spawn set none. Absolute and un-normalized; `None` means the daemon
@@ -304,7 +316,7 @@ pub struct SessionState {
     /// The compaction under way was asked for (`/compact`), so the prompt
     /// comes back after it. An automatic one goes on with its turn.
     #[serde(skip)]
-    compact_asked: bool,
+    pub(super) compact_asked: bool,
     /// The turn seen to begin next has been running all along: the engine
     /// restarted beneath it.
     #[serde(skip)]
@@ -377,6 +389,10 @@ pub struct SessionState {
     /// mode to `Input`. Cleared on a new turn / session boundary.
     #[serde(skip)]
     pub parent_turn_ended: bool,
+    /// When the last hook came that tells where a turn begins or ends, or a
+    /// compaction begins (epoch ms); see [`super::missed_ends`].
+    #[serde(skip)]
+    pub(crate) heard_at: i64,
     /// The model string this session was *asked* for at spawn — the alias the
     /// caller picked (`opus[1m]`, `gpt-5-codex`), not the concrete id the
     /// provider ends up reporting. Recorded because Claude Code strips the
@@ -446,6 +462,22 @@ fn now_ms() -> i64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
 
+/// `transcripts` but the one `now`, each conversation once, where it is last.
+pub(crate) fn all_but(transcripts: Vec<String>, now: Option<&str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    seen.extend(now.and_then(transcript_id).map(str::to_owned));
+    let mut others = transcripts;
+    others.reverse();
+    others.retain(|path| transcript_id(path).is_none_or(|id| seen.insert(id.to_owned())));
+    others.reverse();
+    others
+}
+
+/// The id of the conversation in the transcript at `path`.
+pub(crate) fn transcript_id(path: &str) -> Option<&str> {
+    std::path::Path::new(path).file_stem()?.to_str()
+}
+
 impl SessionState {
     pub fn new(session_id: String, cwd: Option<String>) -> Self {
         let now = OffsetDateTime::now_utc();
@@ -468,6 +500,9 @@ impl SessionState {
             never_written: false,
             last_event: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
+            anothers_transcript: None,
             config_root: None,
             status_line: None,
             // The un-managed PTY path is always Claude, and old persisted
@@ -503,6 +538,7 @@ impl SessionState {
             slash_commands: Vec::new(),
             live_subagents: 0,
             parent_turn_ended: false,
+            heard_at: 0,
             requested_model: None,
             requested_selection: None,
             model_selection_epoch: 0,
@@ -761,7 +797,17 @@ impl SessionState {
         if self.subagents.is_empty() || self.provider.is_claude() {
             return false;
         }
-        let completed_at = OffsetDateTime::now_utc().unix_timestamp() * 1000;
+        let changed = self.close_subagents(OffsetDateTime::now_utc().unix_timestamp() * 1000);
+        if changed {
+            // Same derivation `apply_subagent_update` uses, so the wire count
+            // and the rows can never disagree.
+            self.background_tasks = self.managed_background_count();
+        }
+        changed
+    }
+
+    /// No subagent of it runs any more. Whether one seemed to.
+    pub(super) fn close_subagents(&mut self, completed_at: i64) -> bool {
         let mut changed = false;
         for sub in &mut self.subagents {
             if sub.status == SubagentStatus::Running {
@@ -769,11 +815,6 @@ impl SessionState {
                 sub.completed_at.get_or_insert(completed_at);
                 changed = true;
             }
-        }
-        if changed && !self.provider.is_claude() {
-            // Same derivation `apply_subagent_update` uses, so the wire count
-            // and the rows can never disagree.
-            self.background_tasks = self.managed_background_count();
         }
         changed
     }
@@ -843,6 +884,38 @@ impl SessionState {
             Some(path) => super::account_usage::attribute_transcript(path, roots),
             None => super::account_usage::RootAttribution::Unknown,
         }
+    }
+
+    /// Claude writes the conversation to the transcript at `path` from now on.
+    pub fn goes_on_in(&mut self, path: &str) {
+        let before = self.transcript_path.replace(path.to_owned());
+        let now = transcript_id(path);
+        // What was not known for its own is left, or its Claude is in there.
+        let was_anothers = std::mem::take(&mut self.may_be_anothers);
+        self.anothers_transcript
+            .take_if(|path| transcript_id(path) == now);
+        let Some(before) = before.filter(|before| transcript_id(before) != now) else {
+            return;
+        };
+        if !was_anothers {
+            self.earlier_transcripts.push(before);
+        }
+        let all = std::mem::take(&mut self.earlier_transcripts);
+        self.earlier_transcripts = all_but(all, Some(path));
+    }
+
+    /// Whether the session has been in the transcript at `path` all along, now
+    /// that a hook names that in the middle of its conversation: it is its
+    /// first, and no hook tells that it came back to it.
+    fn never_left(&self, path: &str) -> bool {
+        let first = self.earlier_transcripts.first();
+        self.may_be_anothers
+            && first.is_some_and(|first| transcript_id(first) == transcript_id(path))
+    }
+
+    /// All of its transcripts, as far as they are known, the one it is in last.
+    pub fn transcripts(&self) -> impl DoubleEndedIterator<Item = &String> {
+        self.earlier_transcripts.iter().chain(&self.transcript_path)
     }
 
     /// Whether this session should be hidden from the default session list. A
@@ -1006,7 +1079,16 @@ impl SessionState {
         // Every Claude Code hook carries `transcript_path` — capture it so the
         // transcript endpoint reads the right file regardless of id aliasing.
         if let Some(tp) = event.payload.get("transcript_path").and_then(Value::as_str) {
-            self.transcript_path = Some(tp.to_string());
+            let never_left = event.event != "SessionStart" && self.never_left(tp);
+            // A Claude that finds no conversation to resume ends and was in none.
+            let was_in_none =
+                never_left && event.event == "SessionEnd" && !std::path::Path::new(tp).is_file();
+            if !was_in_none {
+                if never_left {
+                    self.anothers_transcript = self.transcript_path.clone();
+                }
+                self.goes_on_in(tp);
+            }
         }
 
         // Parse the event name into a typed enum; unrecognised events are a no-op.
@@ -1015,6 +1097,18 @@ impl SessionState {
         else {
             return;
         };
+
+        if matches!(
+            kind,
+            HookEventKind::SessionStart
+                | HookEventKind::UserPromptSubmit
+                | HookEventKind::PreCompact
+                | HookEventKind::Stop
+                | HookEventKind::StopFailure
+        ) {
+            let at = event.timestamp.unwrap_or(self.updated_at);
+            self.heard_at = (at.unix_timestamp_nanos() / 1_000_000) as i64;
+        }
 
         match kind {
             // Compacting restarts the CLI's session in the middle of a turn,
@@ -1048,6 +1142,7 @@ impl SessionState {
                 self.note_message();
                 self.release_hook_pending(SessionMode::Responding);
                 // A fresh user turn supersedes any prior turn's background work.
+                self.compacting = false;
                 self.live_subagents = 0;
                 self.background_tasks = 0;
                 self.parent_turn_ended = false;
@@ -1135,6 +1230,15 @@ impl SessionState {
                 {
                     self.turn.reply = Some(reply.to_owned());
                 }
+                // No hook tells of a compaction that failed.
+                self.compacting = false;
+                if let Some(interrupt) = event.payload.get(super::missed_ends::MISSED) {
+                    self.turn.stopped |= interrupt == true;
+                    // Subagents it seemed to wait for ended unheard as well.
+                    self.live_subagents = 0;
+                    self.background_tasks = 0;
+                    self.parent_turn_ended = false;
+                }
                 if self.live_subagents > 0 {
                     // The parent's own turn ended while a background subagent is
                     // still running — hold `Responding` rather than showing idle
@@ -1166,6 +1270,7 @@ impl SessionState {
                     .or_else(|| text("error_details"))
                     .or(kind)
                     .or_else(|| Some("the turn failed".into()));
+                self.compacting = false;
                 self.live_subagents = 0;
                 self.background_tasks = 0;
                 self.parent_turn_ended = false;

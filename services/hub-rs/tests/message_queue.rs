@@ -889,7 +889,20 @@ async fn gone_on_with_another_account(root: &Path, project: &Path, client: &Clie
     assert!(row.get("continuesAt").is_none(), "{row}");
 
     // Back, with what was said there; no turn was cut short, so none is sent.
-    let back = go_on(json!("default")).await.unwrap();
+    // The row above can still be of the turn before "then this": the hub's copy
+    // follows the engine, which is asked here and refuses while that one runs.
+    let mut back = Value::Null;
+    until("the last turn ended", async || {
+        match go_on(json!("default")).await {
+            Ok(went) => back = went,
+            Err(error) => assert!(
+                format!("{error:#}").contains("the agent is working"),
+                "{error:#}"
+            ),
+        }
+        !back.is_null()
+    })
+    .await;
     assert_eq!(back["continued"], false, "{back}");
     until("back home", async || resumed(&id).len() == 3).await;
     let home = resumed(&id).pop().unwrap();
@@ -925,6 +938,14 @@ async fn ended_and_resumed(root: &Path, project: &Path, client: &Client) {
     .await;
     let queued = json!({"sessionId":id,"text":"after"});
     client.call("sessions.queueAdd", queued).await.unwrap();
+    // Nowhere to start it again: it is not ended.
+    let away = project.with_extension("away");
+    std::fs::rename(project, &away).unwrap();
+    let again = client.call("sessions.endAndResume", json!({"sessionId":id}));
+    let why = again.await.unwrap_err().to_string();
+    assert!(why.contains("no longer exists"), "{why}");
+    assert_ne!(snapshot(client, &id).await["mode"], json!("stopped"));
+    std::fs::rename(&away, project).unwrap();
     client
         .call("sessions.endAndResume", json!({"sessionId":id}))
         .await

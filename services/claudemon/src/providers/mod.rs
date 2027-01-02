@@ -33,11 +33,13 @@ pub(crate) mod elicitation;
 mod models;
 pub mod opencode;
 pub mod pi;
+pub(crate) mod port;
 mod spawn;
 #[cfg(test)]
 mod tests;
 mod updates;
 mod usage_acc;
+mod yielding;
 
 /// Workspacer MCP facade wiring for a managed supervisor: the facade MCP server
 /// URL to register with the provider, and the launch's role instructions (a
@@ -58,7 +60,7 @@ pub(crate) use spawn::spawn_attach_pty;
 pub use spawn::SpawnExtras;
 pub(crate) use spawn::{spawn_attach_pty_with, wire_attach_pty};
 pub use updates::{apply_updates, conversation_item, AgentUpdate};
-pub(crate) use updates::{note_user_send, plan_from_value, set_mode};
+pub(crate) use updates::{note_user_send, plan_from_value, rfc3339_of_ms, set_mode};
 pub use usage_acc::UsageAcc;
 pub(crate) use usage_acc::{rate_limits_from, WindowReading};
 
@@ -163,7 +165,10 @@ pub fn reattach_session(
 /// Whether picking up such an agent takes an answer of its own, not only what
 /// its shim kept.
 pub fn must_answer(provider: &str, transport: &str) -> bool {
-    matches!((provider, transport), ("opencode", "serve"))
+    matches!(
+        (provider, transport),
+        ("opencode", "serve") | ("codex", "appserver")
+    )
 }
 
 /// Whether the state of such an agent's shim holds something the chat still
@@ -212,10 +217,19 @@ pub(crate) fn never_got(label: &str, unread: usize) -> Option<String> {
     (unread > 0).then(|| format!("{label} did not get {what}. Send again what you still need."))
 }
 
-/// The messages that a driver whose session was ended had not come to.
-pub(crate) fn left_in(
-    messages: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-) -> impl Iterator<Item = String> + '_ {
+/// What the chat says when nobody can tell whether the agent got its last
+/// `count` messages.
+pub(crate) fn may_not_have_got(label: &str, count: usize) -> Option<String> {
+    let what = last_messages(count);
+    (count > 0).then(|| format!("{label} may not have got {what}."))
+}
+
+/// The messages that a driver whose session was ended had not come to. None is
+/// taken in after them, which nobody would read.
+pub(crate) fn left_in<T>(
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
+) -> impl Iterator<Item = T> + '_ {
+    messages.close();
     std::iter::from_fn(|| messages.try_recv().ok())
 }
 
@@ -233,6 +247,57 @@ pub(crate) const SLOW_START: std::time::Duration = std::time::Duration::from_sec
 
 pub(crate) fn still_starting(label: &str) -> String {
     format!("{label} is still starting. It gets the message when it is ready.")
+}
+
+/// How a TUI begins the title it gives its terminal.
+pub(crate) const TITLE: &[u8] = b"\x1b]0;";
+
+/// Wait until the TUI whose `output` this is takes what is typed: while it
+/// starts it shows its editor, but a message submitted there stays in it. Pi and
+/// Codex give their terminal a title once that is over.
+pub(crate) async fn started(mut output: tokio::sync::broadcast::Receiver<Vec<u8>>) {
+    let mut shown = Vec::new();
+    loop {
+        match output.recv().await {
+            Ok(chunk) => shown.extend(chunk),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+        if find(&shown, TITLE).is_some() {
+            return;
+        }
+        // A title may come in two chunks.
+        shown.drain(..shown.len().saturating_sub(TITLE.len()));
+    }
+}
+
+/// What the chat says when a message waits because an Enter would answer the
+/// question that a TUI has on its screen with `answer`.
+pub(crate) fn asks_something(label: &str, answer: &str) -> String {
+    format!(
+        "{label} asks something in its terminal (“{answer}” is one answer). \
+         It gets the message when you have answered there."
+    )
+}
+
+/// What the chat says when a message waits for a TUI that shows no prompt.
+pub(crate) fn shows_no_prompt(label: &str) -> String {
+    format!(
+        "{label} does not show its prompt. It gets the message when it does: \
+         look in its terminal if that takes long."
+    )
+}
+
+/// What the chat says when a message goes to a TUI that never said it is up.
+pub(crate) fn unready(label: &str) -> String {
+    format!(
+        "{label} did not say that it is ready. The message was typed into its terminal: \
+         look there if nothing happens."
+    )
+}
+
+pub(crate) fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|at| at == what)
 }
 
 /// [`CUT_OFF`], unless the chat has it at its end: an engine that was killed right
@@ -262,6 +327,18 @@ pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, no
     );
 }
 
+/// Whether the chat holds `text` among the agent's words or its driver's.
+pub(crate) fn says(conv: &crate::session::ConversationStore, session_id: &str, text: &str) -> bool {
+    use crate::session::conversation::ConversationItem as Item;
+    let (_, items) = conv.snapshot(session_id).unwrap_or_default();
+    items.iter().any(|item| match item {
+        Item::AssistantText { text: said, .. } | Item::AssistantNotice { text: said, .. } => {
+            said.contains(text)
+        }
+        _ => false,
+    })
+}
+
 /// An agent could not even be started: the chat gets the `messages` for it,
 /// and why it has none of them.
 pub(crate) async fn failed_to_start(
@@ -272,7 +349,6 @@ pub(crate) async fn failed_to_start(
     error: &anyhow::Error,
     mut messages: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    messages.close();
     let mut updates: Vec<_> = left_in(&mut messages).map(AgentUpdate::UserText).collect();
     let unread = updates.len();
     updates.push(AgentUpdate::Error(format!(
@@ -298,7 +374,7 @@ pub(crate) async fn failed_to_start(
 pub(crate) fn cut_short(label: &str, reason: &str) -> Option<AgentUpdate> {
     Some(AgentUpdate::CutShort(match reason {
         "refusal" => format!("{label} refused to continue this turn."),
-        "max_tokens" => {
+        "max_tokens" | "length" => {
             format!("{label} stopped: the turn reached its token limit.")
         }
         "max_turn_requests" => {
@@ -345,17 +421,7 @@ pub fn revive_dormant(
 }
 
 /// Whether `text` sent to an agent is the user's own words, not the hub's or
-/// another agent's (as the hub words them: its `sessions::user_request`).
+/// another agent's. Pictures alone are theirs.
 pub(crate) fn from_the_user(text: &str) -> bool {
-    const NOT_THE_USER: [&str; 7] = [
-        "[fleet]",
-        "[supervisor]",
-        "[Message from the assistant on",
-        "[pull request] New review comments on ",
-        "[pull request] Updates on ",
-        "[ticket] Updates on ",
-        "[ticket proposal] The user decided on ",
-    ];
-    let text = text.trim_start();
-    !NOT_THE_USER.iter().any(|mark| text.starts_with(mark))
+    text.trim().is_empty() || workspacer_kernel::user_request::is_user_request(text)
 }

@@ -444,6 +444,7 @@ pub struct Catalog {
     /// Saved project links (`projectLinks.set`), as `project-links.json`.
     links: Vec<Value>,
     tickets: super::tickets::Tickets,
+    chats: super::saved_chats::SavedChats,
 }
 
 impl Catalog {
@@ -512,6 +513,7 @@ impl Catalog {
             overloaded: None,
             heaviest: Vec::new(),
             tickets: Default::default(),
+            chats: Default::default(),
             links: vec![json!({"localPath": NATIVE, "peer": PEER_MAC,
                 "peerPath": MAC_NATIVE, "createdAt": now - 3 * DAY})],
         };
@@ -525,6 +527,9 @@ impl Catalog {
     /// `live` is the fixture's `sessions.snapshots` rows.
     pub fn call(&mut self, method: &str, params: &Value, live: &[Value]) -> Option<Value> {
         if let Some(answer) = self.tickets.call(method, params) {
+            return Some(answer.unwrap_or_else(|error| json!({"ok": false, "error": error})));
+        }
+        if let Some(answer) = self.chats.call(method, params) {
             return Some(answer.unwrap_or_else(|error| json!({"ok": false, "error": error})));
         }
         // A forwarded read: the linked peers answer for their own machine.
@@ -556,6 +561,7 @@ impl Catalog {
             methods::PROJECT_LINKS_SET => self.set_link(params),
             methods::PROJECT_LINKS_REMOVE => self.remove_link(params),
             methods::SESSIONS_HISTORY => self.history(params, live),
+            methods::SESSIONS_CHAT_IMPORT | methods::SESSIONS_IMPORT_CHATS => Ok(chat_import()),
             methods::SESSIONS_FORGET => self.forget(params, live),
             _ => return None,
         };
@@ -1634,6 +1640,12 @@ fn seed_runs(now: i64) -> Vec<Value> {
     ];
     runs.sort_by_key(|r| std::cmp::Reverse(r["startedAt"].as_i64()));
     runs
+}
+
+/// The chats of all but two earlier sessions are saved.
+fn chat_import() -> Value {
+    json!({"running": false, "saved": 128, "gone": 2, "waiting": 0, "failed": [], "problem": null,
+        "summary": "The chats of 128 sessions are saved. 2 sessions had no transcript left to read."})
 }
 
 #[cfg(test)]

@@ -550,12 +550,21 @@ impl App {
         });
     }
 
+    pub(in crate::app) fn default_profile(&self) -> Option<profiles::Profile> {
+        let chosen = self.profiles.iter().find(|p| p.is_default);
+        chosen.or_else(|| self.profiles.first()).cloned()
+    }
+
     /// Restart a stopped agent in its folder by resuming its conversation,
     /// under its own session id and on its own provider.
     pub(in crate::app) fn respawn(&mut self) {
         let Some(agent) = self.target_agent() else {
             return;
         };
+        if let Some(notice) = agent.read_only_notice() {
+            self.set_toast(notice);
+            return;
+        }
         if self.failed_launch(agent.session_id.as_str()).is_some() {
             let id = agent.session_id.to_string();
             self.relaunch(&id);
@@ -577,13 +586,7 @@ impl App {
             self.set_toast("no working directory");
             return;
         }
-        let Some(profile) = self
-            .profiles
-            .iter()
-            .find(|p| p.is_default)
-            .or_else(|| self.profiles.first())
-            .cloned()
-        else {
+        let Some(profile) = self.default_profile() else {
             self.set_toast("no profile available");
             return;
         };

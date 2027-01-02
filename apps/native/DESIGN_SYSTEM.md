@@ -38,6 +38,10 @@ Tonal fills (a wash of `text` that works on any surface) go through
 `chrome::tonal(p, alpha::…)`; status washes use the same `alpha::TONE*` steps over the
 status color.
 
+Small text on the sidebar or a selected row goes through `p.legible(role, fill)`: the role's
+color where that reads at 4.5:1 on `fill`, else with just enough `text` in it. A sidebar row's
+times, states and model names do; `disabled` and some status colors alone are too faint there.
+
 Exceptions (do not "fix"): `CLAUDE_CLAY` for the Claude mark (brand color); the Windows
 caption close button's `0xc42b1c` hover (platform convention); syntax colors in
 `syntax.rs` (per-theme tables).
@@ -124,16 +128,17 @@ then regenerate.
 | On/off preference | `Switch` (gpui-component) | |
 | Raised group | `chrome::card(p)` | |
 | Card in the chat | `chrome::chat_card(p)` | Tool activity, receipts, changes, wakes, updates, sub-agents |
+| What the agent made or attached | `conversation::made` | A board, pull request, ticket or agent the engine names in the chat. Icon, name, a `CAPTION` line of what happened then, and after it how it stands now, in its colour, only where the app follows it. One button, Open: inside the app when it has a page for it, else on the web. Something only mentioned has no card |
 | Moving through a long chat | `conversation::turn_rail` | One mark per message you sent, in the chat's left gutter: `disabled` out of view, `text` in view, `accent` under the pointer. Its card waits 120 ms, so crossing it flashes nothing. One canvas painted after the list: add to what it paints, not elements per turn |
 | Where a day, or what is unseen, starts | `conversation::lines` | One line, `chat::MARKER_HEIGHT` high, with `CAPTION` words. A day stands in the middle of its rule, in `border` and `muted`; what is unseen at the right end, in `accent`, its rule at `alpha::RULE`. Where both start it is one line, "Today · 3 new", at the right end. Drawn inside the row it stands over, so rows keep their list indices |
-| Files a turn changed | `changes_card` | One line closed (count, `+a −d`, a five-mark bar); open, one row per file, name before folder. Same surface as the tool activity cards |
+| Files a turn changed | `changes_card` | One line closed (count, `+a −d`, a five-mark bar); open, one row per file, name before folder. Same surface as the tool activity cards. A turn with no recording lists what the engine told of in the chat, without counts (`conversation::turn_files`). A file no tool call names reads "changed during this turn", `muted` |
 | What the agent waits on | `render_decision_in_chat` | The question or approval card, last in the chat, never over the composer (the dock takes it only when there is no chat to end, or a subagent is open). `render_waiting_pill` leads back to it when it is out of view |
 | Chats side by side | `conversation::split` | Each chat keeps its own title row and composer. The one in use has a thin `accent` line on top; the others have none and are never dimmed. A 1 px `border` divider, its hit area wider. No chat under 400 px: the sidebar becomes its rail first, then one chat shows under a strip of names. One panel (file, browser, tasks) at the window's edge, never one per chat |
-| A split in the sidebar | `render_split_rows` | One bordered row, a segment for each chat with its status dot; the chat in use reads in `text`, `SEMIBOLD`. Sessions shown beside it are washed with `alpha::TONE` in the list; the rail marks only the one in use |
+| A split in the sidebar | `render_split_rows` | Their heading folds them, and in a low window they take at most a fifth of its height, so the sessions keep theirs; past four, the rail counts the rest. One bordered row, a segment for each chat with its status dot; the chat in use reads in `text`, `SEMIBOLD`. Sessions shown beside it are washed with `alpha::TONE` in the list; the rail marks only the one in use |
 | An agent's browser at work | `render_browser_chip`, `sidebar_browser_mark` | A quiet entry, never a pane that opens itself: `busy` dot while the agent drives, `warning` and "asks" while a site waits on you |
 | Where an agent acted | `ui::browser::page::agent_pointer` | Pointer in `accent` with one ring that grows and fades; no ring with reduced motion. Live page and player draw the same one |
 | What was decided | `conversation::decisions` | A question set or plan: a receipt that opens. A permission: `decision_chip` on its tool row, `muted`; a denial: the chip in `error` with its note, in view even in closed work (`decision_line`). Never says who decided |
-| The machine is overloaded | `topology::overload` | A card under the sidebar search with a `warning` border, and a mark in the rail: what is short, the heaviest agents with their use, Stop for each. Stop asks in place, and nothing is stopped without that click. "Not now" closes it until the next overload |
+| The machine is overloaded | `topology::overload` | A card under the sidebar search with a `warning` border, and a mark in the rail: what is short, the heaviest agents with their use, Stop for each (a window under 700 px leaves the agents to the Hosts page). Stop asks in place, and nothing is stopped without that click. "Not now" closes it until the next overload |
 | Status line | `chrome::notice_line(text, Tone, p)` | `Tone` picks color *and* icon; `notice_tone` classifies hub text |
 | A 0–100% metric over time | `sparkline::sparkline` | Fixed scale, so graphs compare; gaps where unknown. `accent` while normal, `warning`/`error` for its state, with the state also in words beside the name |
 | Page | `page_view` + `page_header` | Back action, overline, title, description, trailing actions |
@@ -142,7 +147,9 @@ then regenerate.
 | Shortcut hint | `keycap` | |
 
 All interactive controls go through `chrome::interactive_control`, which reserves the
-2 px focus ring (keyboard-only) so focus never shifts layout.
+2 px focus ring (keyboard-only) so focus never shifts layout. A right-click menu of the sidebar
+holds the keyboard while it is open (`sessions::menu_keys`): build its list with
+`with_menu_keys` and its rows with `menu_stop`.
 
 ### Sidebar controls
 

@@ -230,7 +230,13 @@ impl Resume {
             _ if never_written && claude && self.launch => Fate::Unread,
             _ if never_written && claude => Fate::NoConversation,
             // Refused, wherever its message is.
-            _ if rows.back().is_some_and(|row| is_refusal(row)) => Fate::NoConversation,
+            _ if rows
+                .iter()
+                .rfind(|row| row.made.is_none())
+                .is_some_and(|row| is_refusal(row)) =>
+            {
+                Fate::NoConversation
+            }
             // Commands are recorded in the CLI's own words, under its own id.
             Some(false) if !elsewhere && !self.message.trim_start().starts_with('/') => {
                 Fate::Unread

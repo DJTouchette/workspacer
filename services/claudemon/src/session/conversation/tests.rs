@@ -26,14 +26,42 @@ impl Drop for Scratch {
     }
 }
 
+/// Puts something at `path` that is there and cannot be read.
+pub(crate) fn cannot_be_read(path: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(path, path).unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir(path).unwrap();
+}
+
+/// Takes away what is at `path`, if there is anything.
+pub(crate) fn is_away(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+}
+
 pub(crate) fn transcript_fixture(rows: &[Value]) -> (Scratch, String) {
+    transcript_of("resumable", rows)
+}
+
+/// A session that is looked for in every test's folder needs an `id` of its own.
+pub(crate) fn transcript_of(id: &str, rows: &[Value]) -> (Scratch, String) {
     let dir = Scratch::new();
     let project = dir.0.join(".claude/projects/-work");
     std::fs::create_dir_all(&project).unwrap();
-    let path = project.join("resumable.jsonl");
+    let path = project.join(format!("{id}.jsonl"));
     let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
     std::fs::write(&path, body).unwrap();
     (dir, path.to_string_lossy().into_owned())
+}
+
+/// Two turns in the folder `/work` of the session `id`, which is found there by
+/// its id alone: no other test may have a transcript of that name.
+pub(crate) fn found_by_id(id: &str) -> Scratch {
+    let (dir, path) = transcript_fixture(&two_turn_rows());
+    let named = std::path::Path::new(&path).with_file_name(format!("{id}.jsonl"));
+    std::fs::rename(&path, named).unwrap();
+    crate::session::transcript::allow_root(dir.0.join(".claude/projects"));
+    dir
 }
 
 pub(crate) fn two_turn_rows() -> Vec<Value> {
@@ -41,6 +69,41 @@ pub(crate) fn two_turn_rows() -> Vec<Value> {
         json!({"type":"user","message":{"role":"user","content":"pick this up later"},"timestamp":"2026-10-07T10:00:00Z"}),
         json!({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Noted where we left off."}]},"timestamp":"2026-10-07T10:00:05Z"}),
     ]
+}
+
+/// How long this thread has worked so far. The time that passes meanwhile tells
+/// as much of the tests that run beside it: 7 seconds of work took 35.
+pub(crate) fn worked() -> std::time::Duration {
+    #[cfg(unix)]
+    {
+        let clock = nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID;
+        clock.now().unwrap().into()
+    }
+    #[cfg(not(unix))]
+    {
+        static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        BEGAN.get_or_init(std::time::Instant::now).elapsed()
+    }
+}
+
+/// What a transcript says, as an import reads it.
+pub(crate) fn chat_in(path: &str) -> Vec<ConversationItem> {
+    let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
+    let body = std::fs::read_to_string(path).unwrap();
+    let mut end = 0;
+    let lines = body.lines().map(|line| {
+        end += line.len() as u64 + 1;
+        (line.as_bytes(), end)
+    });
+    let lines: Vec<_> = lines.collect();
+    for (line, end) in &lines {
+        file.look_over(line, *end);
+    }
+    file.looked_over();
+    let items = lines
+        .iter()
+        .flat_map(|(line, end)| file.read(line, *end).items);
+    items.collect()
 }
 
 /// Everything that enters a log loses the launch preamble: a resume or
@@ -83,158 +146,6 @@ fn pushed_user_messages_lose_the_recorded_launch_preamble() {
     assert!(conv.launch_preambles("s1").is_none());
 }
 
-#[tokio::test]
-async fn replay_transcript_rebuilds_the_timeline_and_refuses_foreign_paths() {
-    let (_dir, path) = transcript_fixture(&two_turn_rows());
-    let items = replay_transcript(&path).await.unwrap();
-    let text = serde_json::to_string(&items).unwrap();
-    assert!(text.contains("pick this up later"));
-    assert!(text.contains("Noted where we left off."));
-    let outside = Scratch::new();
-    let foreign = outside.0.join("notes.jsonl");
-    std::fs::write(&foreign, format!("{}\n", two_turn_rows()[0])).unwrap();
-    let refused = replay_transcript(&foreign.to_string_lossy()).await;
-    assert_eq!(
-        refused.unwrap_err().kind(),
-        std::io::ErrorKind::PermissionDenied
-    );
-}
-
-#[tokio::test]
-async fn replay_transcript_is_cached_until_the_file_changes() {
-    let (_dir, path) = transcript_fixture(&two_turn_rows());
-    let first = serde_json::to_string(&replay_transcript(&path).await.unwrap()).unwrap();
-    // Same length and mtime: the cached replay answers, not a re-read.
-    let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let body = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, body.replace("later", "LATER")).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(stamp)
-        .unwrap();
-    let cached = serde_json::to_string(&replay_transcript(&path).await.unwrap()).unwrap();
-    assert_eq!(cached, first);
-    // Growth is a new key.
-    let more = json!({"type":"user","message":{"role":"user","content":"one more thing"},"timestamp":"2026-10-07T10:01:00Z"});
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap();
-    std::io::Write::write_all(&mut file, format!("{more}\n").as_bytes()).unwrap();
-    drop(file);
-    let grown = serde_json::to_string(&replay_transcript(&path).await.unwrap()).unwrap();
-    assert!(grown.contains("one more thing"));
-    assert!(grown.contains("pick this up LATER"));
-}
-
-#[tokio::test]
-async fn a_cached_replay_is_shared_not_copied() {
-    let (_dir, path) = transcript_fixture(&two_turn_rows());
-    let first = replay_transcript_shared(&path).await.unwrap();
-    let again = replay_transcript_shared(&path).await.unwrap();
-    assert!(Arc::ptr_eq(&first.items, &again.items));
-    // The owned form is a copy of the same items.
-    assert_eq!(
-        serde_json::to_string(&replay_transcript(&path).await.unwrap()).unwrap(),
-        serde_json::to_string(first.items.as_ref()).unwrap()
-    );
-}
-
-#[test]
-fn the_replay_cache_drops_the_least_recently_read_past_either_bound() {
-    use super::replay::{trim_replays, CachedReplay, MAX_CACHED_REPLAYS, MAX_CACHED_REPLAY_BYTES};
-    let entry = |name: usize, bytes: u64| CachedReplay {
-        key: (name.to_string(), bytes, std::time::UNIX_EPOCH),
-        bytes,
-        replay: Default::default(),
-    };
-    let names = |cache: &std::collections::VecDeque<CachedReplay>| -> Vec<String> {
-        cache.iter().map(|cached| cached.key.0.clone()).collect()
-    };
-    // By count: the oldest go.
-    let mut cache: std::collections::VecDeque<_> =
-        (0..MAX_CACHED_REPLAYS + 2).map(|n| entry(n, 1)).collect();
-    trim_replays(&mut cache);
-    assert_eq!(cache.len(), MAX_CACHED_REPLAYS);
-    assert_eq!(names(&cache)[0], "2");
-    // By bytes: three half-budget tails do not fit, two do.
-    let mut cache: std::collections::VecDeque<_> = (0..3)
-        .map(|n| entry(n, MAX_CACHED_REPLAY_BYTES / 2))
-        .collect();
-    trim_replays(&mut cache);
-    assert_eq!(names(&cache), ["1", "2"]);
-    // One entry over the budget on its own is still kept: it was just read.
-    let mut cache: std::collections::VecDeque<_> =
-        [entry(0, 1), entry(1, MAX_CACHED_REPLAY_BYTES + 1)].into();
-    trim_replays(&mut cache);
-    assert_eq!(names(&cache), ["1"]);
-}
-
-/// A stopped session's view reads its replay in place. Every answer must be
-/// the one a store holding the same items gives: clients page and resync by
-/// these sequences.
-#[test]
-fn a_replayed_log_answers_like_a_store_holding_the_same_items() {
-    let preamble = "Role note.";
-    let preambles = Preambles {
-        exact: vec![preamble.into()],
-        origins: vec![],
-    };
-    let items: Vec<ConversationItem> = (0..7)
-        .map(|n| ConversationItem::UserMessage {
-            text: if n % 3 == 0 {
-                format!("{preamble}\n\nask {n}")
-            } else {
-                format!("ask {n}")
-            },
-            uuid: None,
-            receipt_uuid: None,
-            // One without a name gets a different one in each.
-            message_id: Some(format!("m{n}")),
-            timestamp: None,
-        })
-        .collect();
-    let store = ConversationStore::new();
-    store.set_launch_preambles("s1", preambles.clone());
-    store.push("s1", items.clone());
-    let log = ReplayedLog::new(Arc::new(items), preambles);
-    let text = |items: &[ConversationItem]| serde_json::to_string(items).unwrap();
-    let cursors = || std::iter::once(None).chain((0..10).map(Some));
-    for since in cursors() {
-        for before in cursors() {
-            for limit in [None, Some(1), Some(3), Some(100)] {
-                let want = store.snapshot_window("s1", since, before, limit).unwrap();
-                let got = log.snapshot_window("s1", since, before, limit);
-                assert_eq!(
-                    (
-                        got.seq,
-                        got.first_seq,
-                        got.window_first_seq,
-                        text(&got.items)
-                    ),
-                    (
-                        want.seq,
-                        want.first_seq,
-                        want.window_first_seq,
-                        text(&want.items)
-                    ),
-                    "since {since:?} before {before:?} limit {limit:?}"
-                );
-            }
-        }
-    }
-    let (seq, all) = log.snapshot("s1");
-    let (want_seq, want_all) = store.snapshot("s1").unwrap();
-    assert_eq!((seq, text(&all)), (want_seq, text(&want_all)));
-    assert!(!text(&all).contains(preamble), "preambles are taken off");
-    assert_eq!(
-        serde_json::to_string(&log.summary_source("s1")).unwrap(),
-        serde_json::to_string(&store.summary_source("s1").unwrap()).unwrap()
-    );
-}
-
 #[test]
 fn stopped_backlog_drain_has_a_deadline_even_if_its_file_never_recovers() {
     assert!(!stopped_drain_finished(STOPPED_DRAIN_SECS, false));
@@ -263,6 +174,12 @@ fn drained_stopped_sessions_without_a_log_are_skipped_before_any_io() {
     store.register_managed("live", "/project", "claude");
     assert_eq!(store.list_where(|s| s.session_id == "live").len(), 1);
     assert!(store.list_where(|_| false).is_empty());
+}
+
+/// Whether the tailer stopped at the end of the row its budget ended in, with
+/// rows as long as these tests write them.
+fn is_one_read(offset: u64) -> bool {
+    (MAX_TAIL_READ_BYTES..MAX_TAIL_READ_BYTES + 50 * 1024).contains(&offset)
 }
 
 /// A transcript many reads long (a resumed PTY session's whole history) is
@@ -306,8 +223,9 @@ async fn a_pass_keeps_reading_a_transcript_that_is_behind() {
     tail_catching_up(&store, &conv, "long", &path, std::time::Instant::now())
         .await
         .unwrap();
-    assert_eq!(conv.logs.get("long").unwrap().offset, MAX_TAIL_READ_BYTES);
-    assert!(conv.logs.get("long").unwrap().main_backlog);
+    let offset = conv.tails.get("long").unwrap().offset;
+    assert!(is_one_read(offset), "{offset}");
+    assert!(conv.tails.get("long").unwrap().behind);
 
     tail_catching_up(
         &store,
@@ -318,10 +236,10 @@ async fn a_pass_keeps_reading_a_transcript_that_is_behind() {
     )
     .await
     .unwrap();
-    let log = conv.logs.get("long").unwrap();
-    assert!(!log.main_backlog, "read to the end in the one pass");
-    assert_eq!(log.offset, body.len() as u64);
-    drop(log);
+    let tail = conv.tails.get("long").unwrap();
+    assert!(!tail.behind, "read to the end in the one pass");
+    assert_eq!(tail.offset, body.len() as u64);
+    drop(tail);
     let (_, items) = conv.snapshot("long").unwrap();
     let users: Vec<&str> = items
         .iter()
@@ -342,7 +260,7 @@ async fn a_pass_keeps_reading_a_transcript_that_is_behind() {
 }
 
 #[tokio::test]
-async fn bounded_tail_reads_preserve_split_rows_and_make_incremental_progress() {
+async fn a_tail_read_ends_with_a_whole_row_and_the_next_one_goes_on_there() {
     let dir = crate::testtmp::dir().join(format!("tail-budget-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     super::super::transcript::allow_root(&dir);
@@ -352,36 +270,33 @@ async fn bounded_tail_reads_preserve_split_rows_and_make_incremental_progress() 
         json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
             + "\n"
     };
-    std::fs::write(&path, row(&text) + &row("last")).unwrap();
+    // Half of a row is there at first.
+    let (first, rest) = (row(&text), row("next") + &row("last"));
+    let half = first.len() / 2;
+    std::fs::write(&path, &first[..half]).unwrap();
     let store = SessionStore::new();
     let conv = ConversationStore::new();
     let mut deltas = conv.subscribe();
-    tail_one(&store, &conv, "large", &path.to_string_lossy())
-        .await
-        .unwrap();
-    assert_eq!(conv.logs.get("large").unwrap().offset, MAX_TAIL_READ_BYTES);
-    assert!(conv.logs.get("large").unwrap().main_backlog);
-    assert!(deltas.try_recv().unwrap().reset);
-    assert!(
-        conv.snapshot("large").unwrap().1.is_empty(),
-        "split JSON row is carried, not parsed prematurely"
-    );
-    tail_one(&store, &conv, "large", &path.to_string_lossy())
-        .await
-        .unwrap();
-    assert!(!conv.logs.get("large").unwrap().main_backlog);
+    let path_text = path.to_string_lossy().to_string();
+    let tail = || tail_one(&store, &conv, "large", &path_text);
+    tail().await.unwrap();
+    assert!(!conv.has_conversation("large") && deltas.try_recv().is_err());
+    std::fs::write(&path, first.clone() + &rest).unwrap();
+    tail().await.unwrap();
+    {
+        let tail = conv.tails.get("large").unwrap();
+        assert_eq!(tail.offset, first.len() as u64);
+        assert!(tail.behind);
+    }
+    let delta = deltas.try_recv().unwrap();
+    assert!(delta.reset, "it is the start of the log");
+    assert_eq!(said(&delta.items), [text.as_str()]);
+    tail().await.unwrap();
+    assert!(!conv.tails.get("large").unwrap().behind);
     let delta = deltas.try_recv().unwrap();
     assert!(!delta.reset);
-    assert_eq!(delta.seq, 2);
-    assert!(
-        matches!(&delta.items[0], ConversationItem::UserMessage { text: got, .. } if got == &text)
-    );
-    assert!(
-        matches!(&delta.items[1], ConversationItem::UserMessage { text, .. } if text == "last")
-    );
-    tail_one(&store, &conv, "large", &path.to_string_lossy())
-        .await
-        .unwrap();
+    assert_eq!((said(&delta.items), delta.seq), (vec!["next", "last"], 3));
+    tail().await.unwrap();
     assert!(
         deltas.try_recv().is_err(),
         "unchanged file emits no duplicates"
@@ -460,7 +375,7 @@ async fn finished_children_leave_a_resumed_chat_and_a_tailed_one_alone() {
         let mut deltas = conv.subscribe();
         if transport == Transport::Stream {
             // What a resume seeds; the driver narrates the rest.
-            conv.push("parent", replay_transcript(&path).await.unwrap());
+            conv.push("parent", chat_in(&path));
         }
         tail_passes(&store, &conv, &state, 8).await;
         let window = conv
@@ -495,42 +410,8 @@ async fn child_usage_alone_is_no_conversation() {
     assert_eq!(conv.seq("parent"), 0);
     assert!(deltas.try_recv().is_err());
     // The first thing the log holds is still announced as its beginning.
-    conv.push("parent", replay_transcript(&path).await.unwrap());
+    conv.push("parent", chat_in(&path));
     assert!(deltas.try_recv().unwrap().reset);
-}
-
-#[test]
-fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
-    let conv = ConversationStore::new();
-    for _ in 0..5 {
-        conv.push(
-            "stream",
-            vec![ConversationItem::AssistantText {
-                text: "chunk".into(),
-                message_id: None,
-                timestamp: None,
-            }],
-        );
-    }
-    let source = serde_json::to_value(conv.summary_source("stream").unwrap()).unwrap();
-    assert_eq!(source["headTruncated"], false);
-    conv.push(
-        "retained",
-        (0..MAX_CONVERSATION_ITEMS + 1)
-            .map(|_| ConversationItem::UserMessage {
-                text: "task".into(),
-                uuid: None,
-                receipt_uuid: None,
-                message_id: None,
-                timestamp: None,
-            })
-            .collect(),
-    );
-    let source = serde_json::to_value(conv.summary_source("retained").unwrap()).unwrap();
-    assert_eq!(source["headTruncated"], true);
-    conv.logs.get_mut("retained").unwrap().reset_log();
-    let source = serde_json::to_value(conv.summary_source("retained").unwrap()).unwrap();
-    assert_eq!(source["headTruncated"], false);
 }
 
 #[test]
@@ -542,6 +423,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "hi".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert!(conv.snapshot("s1").is_some(), "log present after push");
@@ -554,6 +436,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "again".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert_eq!(conv.snapshot("s1").map(|(seq, _)| seq), Some(1));
@@ -621,6 +504,7 @@ fn push_bounds_the_in_memory_log() {
             text: format!("m{i}"),
             message_id: None,
             timestamp: None,
+            error: None,
         })
         .collect();
     conv.push("s", items);
@@ -689,6 +573,56 @@ fn injected_meta_user_rows_are_dropped() {
             "expected {content:?} to be filtered out"
         );
     }
+}
+
+/// The user's own XML, and a tag copied out of a transcript to ask about it.
+#[test]
+fn a_message_that_is_not_all_the_clis_is_the_users() {
+    for content in [
+        "<command-line>make zqaax</command-line>",
+        "<command-name-list>a</command-name-list>",
+        "<local-command-runner>make</local-command-runner>",
+        "<command-args>-v</command-args>",
+        "<skill-format>true</skill-format>",
+        "<command-name>/x</command-name><command-line>make</command-line>",
+        "<command-name>/clear</command-name> shows up, why?",
+        "<system-reminder>be kind</system-reminder> why <b>this</b>",
+        "<local-command-stdout>done</local-command-stdout>\nwhat is <this>",
+        "<task-notification>x</task-notification> and </task-notification>",
+    ] {
+        let row = json!({ "type": "user", "message": { "role": "user", "content": content } });
+        let items = items_from_row(&row, ApiErrorMarking::Tailer);
+        assert!(
+            matches!(&items[..], [ConversationItem::UserMessage { text, .. }] if text == content),
+            "{content}: {items:?}"
+        );
+    }
+}
+
+#[test]
+fn a_slash_command_between_reminders_stays_in_the_chat() {
+    let content = "<system-reminder>not <command-name>/y</command-name></system-reminder>\n<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>-v</command-args>\n<skill-format>true</skill-format>\n<system-reminder>y</system-reminder>";
+    let row = json!({ "type": "user", "message": { "role": "user", "content": content } });
+    let items = items_from_row(&row, ApiErrorMarking::Tailer);
+    assert!(
+        matches!(&items[..], [ConversationItem::SlashCommand { name, args: Some(args), .. }] if name == "x" && args == "-v"),
+        "{items:?}"
+    );
+}
+
+/// Such a row is always the CLI's, whatever a newer one puts beside the command.
+#[test]
+fn a_system_rows_command_is_read_beside_what_is_not_known() {
+    let row = json!({
+        "type": "system",
+        "subtype": "local_command",
+        "content": "<command-name>/x</command-name>\n<mood>calm</mood>",
+    });
+    let items = items_from_row(&row, ApiErrorMarking::Tailer);
+    assert!(
+        matches!(&items[..], [ConversationItem::SlashCommand { name, .. }] if name == "x"),
+        "{items:?}"
+    );
 }
 
 #[test]
@@ -937,6 +871,59 @@ fn api_error_row_gets_the_shared_agent_error_marker() {
         }
         other => panic!("expected AssistantText, got {other:?}"),
     }
+}
+
+#[test]
+fn an_api_error_has_the_same_id_whenever_its_row_is_read() {
+    let row = |uuid: Option<&str>, at: &str| {
+        let mut row = json!({
+            "type": "assistant", "isApiErrorMessage": true, "timestamp": at,
+            "message": {"id": "m", "role": "assistant", "content": [
+                {"type": "text", "text": " rate limited "},
+                {"type": "text", "text": "try later"}
+            ]}
+        });
+        if let Some(uuid) = uuid {
+            row["uuid"] = json!(uuid);
+        }
+        row
+    };
+    let errors = |row: &serde_json::Value| -> Vec<ChatError> {
+        let items = items_from_row(row, ApiErrorMarking::Tailer).into_iter();
+        let errors = items.map(|item| match item {
+            ConversationItem::AssistantText {
+                error: Some(error),
+                message_id: None,
+                timestamp: Some(_),
+                ..
+            } => *error,
+            other => panic!("{other:?}"),
+        });
+        errors.collect()
+    };
+    let named = errors(&row(Some("u1"), "2026-01-02T03:04:05Z"));
+    let told: Vec<_> = named
+        .iter()
+        .map(|error| (error.id.as_str(), error.message.as_str(), error.scope))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("u1", "rate limited", ErrorScope::Turn),
+            ("u1:1", "try later", ErrorScope::Turn)
+        ]
+    );
+    let unnamed = row(None, "2026-01-02T03:04:05Z");
+    assert_eq!(errors(&unnamed), errors(&unnamed));
+    let later = errors(&row(None, "2026-01-02T03:04:06Z"));
+    assert_ne!(errors(&unnamed)[0].id, later[0].id);
+    assert_ne!(errors(&unnamed)[0].id, errors(&unnamed)[1].id);
+
+    let driven = items_from_row(&unnamed, ApiErrorMarking::Driver);
+    assert!(driven.iter().all(
+        |item| matches!(item, ConversationItem::AssistantText { text, error: None, .. }
+            if !text.contains("Error"))
+    ));
 }
 
 #[tokio::test]
@@ -1478,6 +1465,7 @@ fn streamed_assistant_text_folds_into_one_item() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1500,6 +1488,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "before".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1517,6 +1506,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "after".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     let (_, items) = conv.snapshot("s1").expect("log present");
@@ -1532,6 +1522,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
             text: "reply".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1560,6 +1551,7 @@ fn a_multi_item_batch_is_appended_whole() {
             text: "one".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1569,11 +1561,13 @@ fn a_multi_item_batch_is_appended_whole() {
                 text: "two".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
             ConversationItem::AssistantText {
                 text: "three".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
         ],
     );
@@ -1593,6 +1587,7 @@ fn each_chunk_is_still_broadcast_as_its_own_delta() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1686,6 +1681,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
                 text: format!("chunk{i}"),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1712,60 +1708,26 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
     assert_eq!(skip_wrong, 0, "the old formula re-sent everything");
 }
 
-/// A reset restarts the sequence counter, so the retained per-item sequences
-/// must go with it.
-///
-/// The invariant is `item_seqs.len() == items.len()` — they are parallel, and
-/// `item_seqs[i]` describes `items[i]`. Leaving the old sequences behind
-/// breaks that correspondence permanently: `extend_bounded` drains equal
-/// counts from both, so the stale prefix shifts every later item's label by
-/// however many entries were stranded, and `first_seq()` ends up describing
-/// an item that no longer exists.
+/// What a rewind takes off a log goes with its sequence. The two are
+/// parallel: `item_seqs[i]` describes `items[i]`, and one left behind would
+/// shift the label of every later item for good.
 #[test]
-fn a_reset_clears_the_item_sequences_with_the_items() {
+fn a_rewind_takes_the_item_sequences_with_the_items() {
     let conv = ConversationStore::new();
     let lens = |c: &ConversationStore| -> (usize, usize) {
         let log = c.logs.get("s1").expect("log");
         (log.items.len(), log.item_seqs.len())
     };
-
     for i in 0..5 {
-        conv.push(
-            "s1",
-            vec![ConversationItem::UserMessage {
-                text: format!("m{i}"),
-                uuid: None,
-                receipt_uuid: None,
-                message_id: None,
-                timestamp: None,
-            }],
-        );
+        conv.push("s1", vec![user_with(&format!("u{i}"), "m")]);
     }
-    assert_eq!(lens(&conv), (5, 5), "parallel before the reset");
-
-    // A resume re-tails from a new transcript path and resets the log.
-    conv.logs.get_mut("s1").expect("log").reset_log();
-    assert_eq!(lens(&conv), (0, 0), "and empty straight after it");
-
-    conv.push(
-        "s1",
-        vec![ConversationItem::UserMessage {
-            text: "after".into(),
-            uuid: None,
-            receipt_uuid: None,
-            message_id: None,
-            timestamp: None,
-        }],
-    );
-
-    let (items, seqs) = lens(&conv);
-    assert_eq!(
-        items, seqs,
-        "item_seqs[i] must still describe items[i] — a stranded prefix shifts \
-             every later label and never heals"
-    );
+    assert_eq!(lens(&conv), (5, 5), "parallel before the rewind");
+    assert!(conv.truncate_before_user("s1", "u2"));
+    assert_eq!(lens(&conv), (2, 2), "and straight after it");
+    conv.push("s1", vec![user_with("u9", "after")]);
+    assert_eq!(lens(&conv), (3, 3));
     let (seq, first_seq, _) = conv.snapshot_windowed("s1").unwrap();
-    assert_eq!((seq, first_seq), (1, 1), "the new life starts from one");
+    assert_eq!((seq, first_seq), (3, 1));
 }
 
 fn reasoning(item_id: &str, text: &str) -> ConversationItem {
@@ -1849,8 +1811,6 @@ fn reasoning_fragments_fold_per_block() {
         texts,
         vec!["r1=Let me think.", "r2=Next block.", "Answer", "r2= Late."]
     );
-    assert!(conv.has_reasoning("s", "r1"));
-    assert!(!conv.has_reasoning("s", "r9"));
     // Reasoning never joins assistant text, either way round.
     conv.push("t", vec![assistant("text")]);
     conv.push("t", vec![reasoning("r", "thought")]);
@@ -1862,28 +1822,8 @@ fn assistant(text: &str) -> ConversationItem {
         text: text.into(),
         message_id: None,
         timestamp: None,
+        error: None,
     }
-}
-
-#[test]
-fn a_boundary_counts_once_per_turn() {
-    let conv = ConversationStore::new();
-    assert!(!conv.compacted_this_turn("s"));
-    conv.push("s", vec![user_with("u1", "go")]);
-    assert!(!conv.compacted_this_turn("s"));
-    conv.push(
-        "s",
-        vec![ConversationItem::Compaction {
-            trigger: None,
-            pre_tokens: None,
-            post_tokens: None,
-            timestamp: None,
-        }],
-    );
-    conv.push("s", vec![assistant("done")]);
-    assert!(conv.compacted_this_turn("s"));
-    conv.push("s", vec![user_with("u2", "again")]);
-    assert!(!conv.compacted_this_turn("s"), "a new user turn resets it");
 }
 
 /// A revert cuts the log before the dropped turn's user message and
@@ -1973,19 +1913,6 @@ fn item_ids_are_first_push_sequences() {
         .unwrap();
     assert_eq!(older.item_ids, vec![1, 2]);
     assert_eq!(older.items.len(), older.item_ids.len());
-
-    let replayed = ReplayedLog::new(
-        Arc::new(vec![assistant("x"), assistant("y"), assistant("z")]),
-        Default::default(),
-    );
-    assert_eq!(
-        replayed.snapshot_window("s", None, None, Some(2)).item_ids,
-        vec![2, 3]
-    );
-    assert_eq!(
-        replayed.snapshot_window("s", Some(1), None, None).item_ids,
-        vec![2, 3]
-    );
 }
 
 /// Transcript rows carry what the stream frames do: the user row's uuid,
@@ -2037,7 +1964,7 @@ async fn transcript_parent_names_the_entry_before_a_message() {
     assert_eq!(transcript_parent_of(&path, "u1").await.unwrap(), Some(None));
     assert_eq!(transcript_parent_of(&path, "zz").await.unwrap(), None);
     assert!(transcript_parent_of("/etc/passwd", "u1").await.is_err());
-    let items = replay_transcript(&path).await.unwrap();
+    let items = chat_in(&path);
     let before = items_before_user(&items, "u2").expect("u2 is a user message");
     assert_eq!(before.len(), 2);
     assert!(
@@ -2088,15 +2015,6 @@ fn a_rebuilt_log_counts_in_a_new_epoch_even_at_the_same_sequence() {
     conv.push("s", vec![user_with("u1", "first")]);
     let (_, reborn) = conv.position("s").unwrap();
     assert!(reborn != epoch && reborn != reverted);
-
-    // A transcript rebuild (the tailer's reset) is a new epoch too.
-    conv.logs.get_mut("s").unwrap().reset_log();
-    assert_ne!(conv.position("s").unwrap(), (0, reborn));
-    assert_eq!(conv.position("s").unwrap().0, 0);
-
-    // A read-only replay is no live log: it names no epoch.
-    let replayed = ReplayedLog::new(Arc::new(vec![assistant("old")]), Default::default());
-    assert_eq!(replayed.snapshot_window("s", None, None, None).epoch, None);
 }
 
 /// A transcript several bounded reads long, for the pass tests.
@@ -2142,9 +2060,9 @@ async fn a_spent_pass_budget_leaves_each_session_one_read() {
 
     tail_pass(&store, &conv, targets.clone(), std::time::Instant::now(), 0).await;
     for target in &targets {
-        let log = conv.logs.get(&target.session_id).unwrap();
-        assert_eq!(log.offset, MAX_TAIL_READ_BYTES, "{}", target.session_id);
-        assert!(log.main_backlog);
+        let tail = conv.tails.get(&target.session_id).unwrap();
+        assert!(is_one_read(tail.offset), "{}", target.session_id);
+        assert!(tail.behind);
     }
 
     // With time to spare the same pass reads them all to the end.
@@ -2157,7 +2075,7 @@ async fn a_spent_pass_budget_leaves_each_session_one_read() {
     )
     .await;
     for target in &targets {
-        assert!(!conv.logs.get(&target.session_id).unwrap().main_backlog);
+        assert!(!conv.tails.get(&target.session_id).unwrap().behind);
     }
 }
 
@@ -2174,7 +2092,7 @@ async fn a_pass_serves_sessions_that_are_not_behind_first() {
     tail_catching_up(&store, &conv, "a", &path, std::time::Instant::now())
         .await
         .unwrap();
-    assert!(conv.logs.get("a").unwrap().main_backlog);
+    assert!(conv.tails.get("a").unwrap().behind);
     // Two that are caught up: a short transcript read to its end.
     let short = dir.join("short.jsonl");
     std::fs::write(
@@ -2190,7 +2108,7 @@ async fn a_pass_serves_sessions_that_are_not_behind_first() {
         tail_catching_up(&store, &conv, id, &short, std::time::Instant::now())
             .await
             .unwrap();
-        assert!(!conv.logs.get(id).unwrap().main_backlog);
+        assert!(!conv.tails.get(id).unwrap().behind);
     }
 
     let mut targets = vec![a, b, c];
@@ -2393,6 +2311,7 @@ fn replayed_logs_get_their_decisions_back() {
         text: text.into(),
         message_id: None,
         timestamp: at(when),
+        error: None,
     };
     let items = vec![
         said("running", "00"),
@@ -2412,99 +2331,15 @@ fn replayed_logs_get_their_decisions_back() {
     };
     let want = ["text", "t1", "r1", "t2", "r2", "text"];
 
-    let shared = Arc::new(items.clone());
-    let log = ReplayedLog::new(shared.clone(), Preambles::default()).with_decisions(&known);
-    assert_eq!(order(&log.snapshot("s").1), want);
-    assert_eq!(shared.len(), 4, "the cached replay is untouched");
-    let window = log.snapshot_window("s", None, None, Some(2));
-    assert_eq!((window.seq, window.window_first_seq), (6, Some(5)));
+    let mut read = items.clone();
+    super::decisions::place(&mut read, &known);
+    assert_eq!(order(&read), want);
 
     let conv = ConversationStore::new();
     conv.set_decisions("s", known);
     conv.push("s", items);
     let (seq, live) = conv.snapshot("s").unwrap();
     assert_eq!((order(&live), seq), (want.map(String::from).to_vec(), 6));
-}
-
-/// Decisions in the part of a long transcript that is read a page at a time
-/// stand where they would were every item at hand, and are numbered with them.
-#[tokio::test]
-async fn a_long_replay_places_decisions_as_if_it_held_every_item() {
-    let time = |n: usize| format!("2026-10-07T{:02}:{:02}:30Z", n / 60, n % 60);
-    let filler = "y".repeat(60 * 1024);
-    let rows: Vec<Value> = (0..200)
-        .map(|n| {
-            json!({"type":"assistant","timestamp":time(n),"message":{"role":"assistant","content":[
-                {"type":"text","text":format!("{n} {filler}")},
-                {"type":"tool_use","id":format!("t{n}"),"name":"Bash","input":{}}]}})
-        })
-        .collect();
-    let (_dir, path) = transcript_fixture(&rows);
-    let all: Vec<ConversationItem> = rows
-        .iter()
-        .flat_map(|row| items_from_row(row, ApiErrorMarking::Tailer))
-        .collect();
-    let replay = replay_transcript_shared(&path).await.unwrap();
-    let seam = all.len() - replay.items.len();
-    assert!(seam > 20 && replay.items.len() > 20, "held from {seam}");
-    let decision = |id: String, call: Option<usize>, at: usize| Decision {
-        subject: Subject::Approval,
-        outcome: Outcome::Allowed,
-        request_id: Some(id),
-        tool_use_id: call.map(|n| format!("t{n}")),
-        tool: None,
-        summary: None,
-        rule: None,
-        note: None,
-        questions: vec![],
-        // Between this turn and the next.
-        timestamp: Some(time(at).replace(":30Z", ":45Z")),
-    };
-    let last_before = seam / 2 - 1;
-    let known: Vec<Decision> = [
-        (Some(3), 3),
-        (None, 3),
-        (Some(3), 5),
-        (None, 3),
-        (None, 0),
-        (Some(last_before), last_before),
-        (None, last_before),
-        (Some(last_before + 1), last_before + 1),
-        (Some(199), 199),
-        (None, 180),
-        (Some(999), 7),
-        (None, 500),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(n, (call, at))| decision(format!("r{n}"), call, at))
-    .collect();
-    let whole = ReplayedLog::new(Arc::new(all), Preambles::default()).with_decisions(&known);
-    let paged = ReplayedLog::new(replay, Preambles::default()).with_decisions(&known);
-    let text = |items: &[ConversationItem]| serde_json::to_string(items).unwrap();
-    for (since, before, limit) in [
-        (None, None, None),
-        (None, None, Some(7)),
-        (None, Some(seam as u64 + 9), Some(12)),
-        (None, Some(seam as u64 + 6), Some(1)),
-        (None, Some(20), Some(13)),
-        (None, Some(9), Some(1)),
-        (None, Some(4), Some(50)),
-        (Some(5), Some(12), None),
-        (Some(1000), None, None),
-    ] {
-        let (want, got) = (
-            whole.snapshot_window("s", since, before, limit),
-            paged.snapshot_window("s", since, before, limit),
-        );
-        let place = |w: &ConversationWindow| (w.seq, w.first_seq, w.window_first_seq);
-        assert_eq!(place(&got), place(&want), "{since:?} {before:?} {limit:?}");
-        assert!(
-            text(&got.items) == text(&want.items),
-            "{since:?} {before:?} {limit:?}"
-        );
-        assert_eq!(got.item_ids, want.item_ids);
-    }
 }
 
 /// A live decision is one item whichever client answers twice, and a card that
@@ -2571,7 +2406,7 @@ fn user_texts(items: &[ConversationItem]) -> Vec<String> {
 #[tokio::test]
 async fn a_message_sent_while_claude_worked_stays_in_the_transcript() {
     let (_dir, path) = transcript_fixture(&queued_rows());
-    let items = replay_transcript(&path).await.unwrap();
+    let items = chat_in(&path);
     let some = |s: &str| Some(s.to_owned());
     assert_eq!(
         user_messages(&items),
@@ -2651,7 +2486,7 @@ async fn a_queued_message_that_also_has_a_user_row_is_shown_once() {
         "continue",
     ];
     let (_dir, path) = transcript_fixture(&rows);
-    assert_eq!(user_texts(&replay_transcript(&path).await.unwrap()), want);
+    assert_eq!(user_texts(&chat_in(&path)), want);
 
     // The tailer reads them a pass at a time.
     let all: String = rows.iter().map(|row| format!("{row}\n")).collect();
@@ -2666,44 +2501,4 @@ async fn a_queued_message_that_also_has_a_user_row_is_shown_once() {
     std::fs::write(&path, &all).unwrap();
     tail_one(&store, &conv, "s", &path).await.unwrap();
     assert_eq!(user_texts(&conv.snapshot("s").unwrap().1), want);
-}
-
-/// A repeat in the part of a long transcript that is read a page at a time,
-/// where the page does not reach back to the message it repeats.
-#[tokio::test]
-async fn a_long_transcript_leaves_out_the_same_repeats() {
-    let filler = "y".repeat(100 * 1024);
-    let said_at = |n: usize| {
-        json!({"type":"assistant","message":{"role":"assistant","content":[
-            {"type":"text","text":format!("{n} {filler}")}]}})
-    };
-    let mut rows = queued_rows();
-    rows.extend((0..20).map(said_at));
-    rows.push(
-        json!({"type":"user","uuid":"22222222-2222-4222-8222-222222222222",
-        "message":{"role":"user","content":"also fix the docs"}}),
-    );
-    rows.extend((20..140).map(said_at));
-    let (_dir, path) = transcript_fixture(&rows);
-    let replay = replay_transcript_shared(&path).await.unwrap();
-    assert!(replay.head.is_some(), "longer than what a replay holds");
-    let log = ReplayedLog::new(replay, Preambles::default());
-    let all = log.snapshot_window("s", None, None, Some(1000));
-    assert_eq!(
-        user_texts(&all.items),
-        ["run the tests", "also fix the docs", "and this block"]
-    );
-    // Three messages, two calls and their results, a reply, 140 answers.
-    assert_eq!(all.seq, 148);
-    for before in [26, 29, 31] {
-        let page = log.snapshot_window("s", None, Some(before), Some(3));
-        assert_eq!(user_texts(&page.items), [""; 0]);
-        let last = serde_json::to_string(page.items.last().unwrap()).unwrap();
-        let n = before - 10;
-        assert!(
-            last.contains(&format!("\"{n} yy")),
-            "{before}: {}",
-            &last[..80]
-        );
-    }
 }

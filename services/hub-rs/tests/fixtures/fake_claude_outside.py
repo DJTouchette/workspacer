@@ -4,13 +4,15 @@
 # `--fork-session` only reads it and writes a copy under `--session-id` with
 # the first message. Also like it, every start deletes the transcripts older
 # than `cleanupPeriodDays` (30 unless set; of several `--settings` only the
-# last one counts), whoever wrote them.
+# last one counts), whoever wrote them. After a `/clear` it goes on in another
+# transcript, here with rows as in a terminal.
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import time
+import uuid
 
 root = Path(os.environ["WKS_OUTSIDE_FIXTURE"])
 args = sys.argv[1:]
@@ -55,6 +57,7 @@ for old in base.glob("projects/*/*.jsonl"):
         old.unlink()
 session = pinned if "--fork-session" in args or source is None else source
 transcript = folder / (session + ".jsonl")
+entrypoint = "sdk-cli"
 
 
 def emit(row):
@@ -76,6 +79,11 @@ for line in sys.stdin:
         sys.exit(1)
     content = frame["message"]["content"]
     prompt = content if isinstance(content, str) else "\n".join(b.get("text", "") for b in content)
+    if prompt == "/clear":
+        session, entrypoint, rows = str(uuid.uuid4()), "cli", []
+        transcript = folder / (session + ".jsonl")
+        emit({"type": "result", "subtype": "success", "is_error": False, "session_id": session, "usage": {}})
+        continue
     if kept and not transcript.exists():
         folder.mkdir(parents=True, exist_ok=True)
         transcript.write_text("".join(
@@ -86,7 +94,7 @@ for line in sys.stdin:
     with transcript.open("a") if kept else open(os.devnull, "a") as out:
         for row in ({"type": "user", "uuid": frame.get("uuid"), "message": {"role": "user", "content": prompt}},
                     {"type": "assistant", "uuid": "a-new", "message": reply}):
-            out.write(json.dumps(dict(row, sessionId=session, cwd=os.getcwd(), entrypoint="sdk-cli")) + "\n")
+            out.write(json.dumps(dict(row, sessionId=session, cwd=os.getcwd(), entrypoint=entrypoint)) + "\n")
     emit({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
           "parent_tool_use_id": None, "uuid": frame.get("uuid"), "isReplay": True})
     for event in ({"type": "message_start", "message": {"id": reply["id"], "model": reply["model"]}},

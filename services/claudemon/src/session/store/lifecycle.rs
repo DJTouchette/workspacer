@@ -112,8 +112,7 @@ impl SessionStore {
         const LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
         let saves = |id: &&String| {
             let provider = self.get(id).map(|state| state.provider);
-            { provider.and_then(|id| crate::providers::adapter::managed_adapter(&id)) }
-                .is_some_and(|adapter| adapter.saves_chats())
+            { provider.and_then(|id| crate::providers::adapter::managed_adapter(&id)) }.is_some()
         };
         let mut waiting: Vec<&String> = sessions.iter().filter(saves).collect();
         let until = tokio::time::Instant::now() + LIMIT;
@@ -524,12 +523,7 @@ impl SessionStore {
                 &mut entry.background_task_list,
                 completed_at,
             );
-            for sub in &mut entry.subagents {
-                if sub.status == SubagentStatus::Running {
-                    sub.status = SubagentStatus::Complete;
-                    sub.completed_at.get_or_insert(completed_at);
-                }
-            }
+            entry.close_subagents(completed_at);
             entry.updated_at = OffsetDateTime::now_utc();
             let state = entry.clone();
             drop(entry);
@@ -774,6 +768,9 @@ impl SessionStore {
         let now = now_millis();
         let state = {
             let mut entry = self.states.get_mut(session_id)?;
+            // An engine that did not know whom a call started listed the call.
+            (entry.subagents)
+                .retain(|s| s.id == update.id || Some(&s.id) != update.tool_use_id.as_ref());
             if let Some(sub) = entry.subagents.iter_mut().find(|s| s.id == update.id) {
                 if let Some(agent_type) = update.agent_type {
                     sub.agent_type = agent_type;

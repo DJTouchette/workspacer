@@ -1257,6 +1257,68 @@ fn a_session_with_no_conversation_reads_ended_in_the_list_and_the_pane(cx: &mut 
     );
 }
 
+/// Read and empty, a stopped session of an agent whose chats are only in
+/// Workspacer may be from before it saved them. It resumes as before.
+#[gpui::test]
+fn an_empty_chat_from_before_chats_were_saved_says_so(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    for (provider, state) in [
+        (Provider::Copilot, "state-session-paused"),
+        (Provider::Pi, "state-session-ended"),
+        (Provider::Antigravity, "state-session-paused"),
+        (Provider::Claude, "state-session-paused"),
+    ] {
+        let mut old = session("a", "stopped");
+        old.provider = provider.clone();
+        let mut view = fleet(vec![old], "a");
+        let says = |workspace: &Entity<Workspace>, visual: &VisualTestContext| {
+            workspace.read_with(visual, |this, _| {
+                this.empty_chat(&this.view.sessions.roster[0])
+            })
+        };
+        view.conversation.loading = true;
+        show(&workspace, &mut visual, view.clone());
+        assert_eq!(says(&workspace, &visual), None, "not read yet");
+        view.conversation.loading = false;
+        read_conversation(&mut view, &[]);
+        show(&workspace, &mut visual, view.clone());
+        assert_eq!(says(&workspace, &visual), provider.empty_chat());
+        assert!(visual.debug_bounds(state).is_some(), "{provider}");
+        read_conversation(&mut view, &["hello"]);
+        show(&workspace, &mut visual, view);
+        assert_eq!(says(&workspace, &visual), None, "it has a chat");
+    }
+}
+
+/// Opened from an old list of matches: whatever its agent, the pane says that
+/// the session is gone, and a message neither resumes nor starts one.
+#[gpui::test]
+fn a_session_deleted_from_history_says_so_and_offers_no_resume(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    for provider in [Provider::Claude, Provider::Codex] {
+        let mut gone = session("a", "stopped");
+        gone.provider = provider;
+        let mut view = fleet(vec![gone], "a");
+        read_conversation(&mut view, &[]);
+        view.conversation.transcript.deleted = true;
+        show(&workspace, &mut visual, view);
+        assert!(visual.debug_bounds("state-session-deleted").is_some());
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let a = this.view.sessions.roster[0].clone();
+                assert!(!this.paused(&a) && !this.resumable(&a));
+                assert_eq!(this.stopped_hint(&a), crate::ui::sessions::kept::DELETED);
+                this.composer
+                    .update(cx, |input, cx| input.set_value("hello", window, cx));
+                this.send(&SendMessage, window, cx);
+                assert_eq!(this.extras.notice, crate::ui::sessions::kept::DELETED);
+            })
+        });
+        let (acts, creates) = sent(&mut commands);
+        assert!(acts.is_empty() && creates.is_empty());
+    }
+}
+
 /// The engine says on the row itself that a session was never used: the list
 /// reads Ended without it ever being opened, and so does the pane while its
 /// conversation loads. A row that shows a conversation is not one of them,

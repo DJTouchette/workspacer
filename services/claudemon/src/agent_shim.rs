@@ -795,6 +795,19 @@ pub fn recorded_sessions(state_root: &Path) -> std::io::Result<std::collections:
     Ok(sessions)
 }
 
+/// The agents that run on with no engine beside the database `db_path`: the
+/// session and process id of each. It leaves all as it is, so a command can
+/// ask while an engine may be there.
+pub fn left_running(db_path: &Path) -> Vec<(String, u32)> {
+    let entries = db_path
+        .parent()
+        .map(|dir| dir.join("agent-shims").read_dir());
+    let found = entries.into_iter().flatten().flatten().flatten();
+    found
+        .filter_map(|entry| shim::running(&entry.path()))
+        .collect()
+}
+
 fn sanitize(id: &str) -> String {
     let clean: String = id
         .chars()
@@ -1489,6 +1502,15 @@ pub mod shim {
         found
     }
 
+    /// The session and process id of the agent that runs under the shim of
+    /// `dir`.
+    pub(super) fn running(dir: &Path) -> Option<(String, u32)> {
+        let info = read_info(dir).filter(|info| process_alive(info.shim_pid) && listens(info))?;
+        let record = std::fs::read(dir.join(ENGINE_FILE)).ok()?;
+        let record = serde_json::from_slice::<EngineRecord>(&record).ok()?;
+        (!record.is_prewarm()).then_some((record.session_id, info.child_pid))
+    }
+
     fn read_info(dir: &Path) -> Option<ShimInfo> {
         let bytes = std::fs::read(dir.join(SHIM_FILE)).ok()?;
         serde_json::from_slice(&bytes).ok()
@@ -1539,7 +1561,7 @@ pub mod shim {
     }
 
     #[cfg(windows)]
-    fn process_alive(pid: u32) -> bool {
+    pub(crate) fn process_alive(pid: u32) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1559,7 +1581,7 @@ pub mod shim {
     }
 
     #[cfg(unix)]
-    fn process_alive(pid: u32) -> bool {
+    pub(crate) fn process_alive(pid: u32) -> bool {
         use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
         matches!(
             kill(Pid::from_raw(pid as i32), None),

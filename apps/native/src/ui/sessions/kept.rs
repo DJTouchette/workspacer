@@ -21,6 +21,10 @@ pub(in crate::ui) const RESUME_FAILED: &str = "Could not resume this session: ";
 pub(in crate::ui) const NOTHING_TO_RESUME: &str =
     "Ended before its first message: nothing to resume. Start a new session instead.";
 
+/// What a session deleted from History says of a message.
+pub(in crate::ui) const DELETED: &str =
+    "This session was deleted from History. Start a new session instead.";
+
 /// What a session the provider found no conversation for says: it reads
 /// Ended, its draft kept.
 pub(in crate::ui) const NO_CONVERSATION_FOUND: &str =
@@ -239,18 +243,46 @@ impl Workspace {
     /// conversation is read; one never opened is not known yet then. Never
     /// one that shows a conversation, or was opened from History's Resume.
     pub(in crate::ui) fn nothing_to_resume(&self, session: &Session) -> bool {
-        session.provider == Provider::Claude
-            && session.stopped()
-            && self.start_failed(session).is_none()
-            && self.extras.resume_open.as_deref() != Some(session.id.as_str())
-            && (self.refused(session)
-                || self.shown_read(session).map_or_else(
-                    || {
-                        session.status.never_written
-                            || self.extras.no_conversation.contains(session.id.as_str())
-                    },
-                    |(has, never_written)| !has && (never_written || session.status.never_written),
-                ))
+        self.deleted(session)
+            || session.provider == Provider::Claude
+                && session.stopped()
+                && self.start_failed(session).is_none()
+                && self.extras.resume_open.as_deref() != Some(session.id.as_str())
+                && (self.refused(session)
+                    || self.shown_read(session).map_or_else(
+                        || {
+                            session.status.never_written
+                                || self.extras.no_conversation.contains(session.id.as_str())
+                        },
+                        |(has, never_written)| {
+                            !has && (never_written || session.status.never_written)
+                        },
+                    ))
+    }
+
+    /// The session shown was opened from a list read before it was deleted
+    /// from History.
+    pub(in crate::ui) fn deleted(&self, session: &Session) -> bool {
+        session.stopped()
+            && self.view.conversation.transcript.deleted
+            && self.shown_read(session).is_some_and(|(has, _)| !has)
+    }
+
+    /// What the pane says of a stopped session whose chat was read and holds
+    /// nothing, where that may be for its age ([`Provider::empty_chat`]).
+    pub(in crate::ui) fn empty_chat(&self, session: &Session) -> Option<&'static str> {
+        let (has, _) = self.shown_read(session)?;
+        session.provider.empty_chat().filter(|_| !has)
+    }
+
+    /// What a message to a session with [nothing to
+    /// resume](Self::nothing_to_resume) says.
+    pub(in crate::ui) fn why_nothing_to_resume(&self, session: &Session) -> &'static str {
+        if self.deleted(session) {
+            DELETED
+        } else {
+            NOTHING_TO_RESUME
+        }
     }
 
     /// The provider refused the session's last resume as having no
@@ -447,7 +479,7 @@ impl Workspace {
         if self.refused(session) && self.nothing_to_resume(session) {
             NO_CONVERSATION_FOUND
         } else if self.nothing_to_resume(session) {
-            NOTHING_TO_RESUME
+            self.why_nothing_to_resume(session)
         } else if resumes {
             "Ready · sending resumes this session"
         } else if self.hub_resumes(session) && !session.lookout {

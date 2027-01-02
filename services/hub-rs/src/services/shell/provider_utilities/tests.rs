@@ -559,6 +559,46 @@ async fn handoff_summaries_use_the_title_target_and_report_failures_by_reason() 
         Err("empty")
     );
 }
+#[tokio::test]
+async fn a_turn_of_an_agent_that_writes_no_summaries_is_summed_up_by_the_lookouts_provider() {
+    for (config, agent, by) in [
+        (json!({}), "pi", "pi"),
+        (json!({}), "acp", "claude"),
+        (json!({"provider": "codex"}), "acp", "codex"),
+    ] {
+        let config = json!({"agents": {"lookout": config}});
+        let (_root, service, _) = titled(config, Ok("It built the shed".into()));
+        let outcome = service.summarize_turn(None, None, agent, "p").await;
+        assert_eq!(outcome.text, Ok("It built the shed".into()));
+        assert_eq!(outcome.provider, by);
+    }
+}
+#[tokio::test]
+async fn an_agent_that_writes_no_text_for_us_is_titled_and_summed_up_by_the_lookouts_provider() {
+    for (lookout, agent, by) in [
+        (json!({}), "pi", "pi"),
+        (json!({}), "acp", "acp"),
+        (json!({"provider": "codex"}), "acp", "codex"),
+        (
+            json!({"provider": "codex", "summaryProvider": "claude"}),
+            "acp",
+            "claude",
+        ),
+        (
+            json!({"provider": "codex", "summaryProvider": " "}),
+            "acp",
+            "codex",
+        ),
+    ] {
+        let config = json!({"agents": {"lookout": lookout}});
+        let (_root, service, _) = titled(config, Ok("Build the shed".into()));
+        let title = service.suggest(agent, "a shed please", "", true).await;
+        assert_eq!((title.source, &*title.provider), ("model", by));
+        let brief = service.summarize_handoff(agent, "p").await;
+        assert_eq!(brief.text, Ok("Build the shed".into()));
+        assert_eq!(brief.provider, by);
+    }
+}
 #[test]
 fn brief_limits_are_wider_than_titles_but_bounded() {
     let (title, brief) = (completion::Limits::TITLE, completion::Limits::BRIEF);

@@ -215,6 +215,16 @@ impl Service {
         )
     }
 
+    /// The page of the ticket `key`, as far as the settings say where it is.
+    pub(crate) fn page(&self, key: &str) -> Option<String> {
+        let (on, key) = self.route(&tracker::key(key).ok()?).ok()?;
+        let site = match on {
+            TrackerId::Jira => self.settings().site?,
+            _ => self.forge(on).site().ok()?,
+        };
+        Some(on.page(&site, &key))
+    }
+
     /// The key of the ticket a session has attached, if its changes are read
     /// from `on`: its web address must be on the configured site, and only
     /// Jira's keys are known without one.

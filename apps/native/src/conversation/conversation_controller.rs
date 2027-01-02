@@ -69,6 +69,16 @@ impl LogMark {
                 .map(Self::Idle),
         }
     }
+
+    /// Whether what came after `self` is all there is between it and `now`:
+    /// not in a log that was begun anew, which may have some of it again.
+    fn goes_on_to(self, now: Self) -> bool {
+        match (self, now) {
+            (Self::Live { epoch, .. }, Self::Live { epoch: now, .. }) => epoch == now,
+            (Self::Idle(_), Self::Idle(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The read the transcript shown was folded from: what it named, the
@@ -639,10 +649,7 @@ impl ControllerLoop {
             // Echoed when these are only the items after it: a hub or engine
             // that does not know `sinceSeq` sends the whole transcript.
             let since = value.get("since").and_then(Value::as_u64);
-            Ok((
-                since,
-                serde_json::from_value::<ConversationSnapshot>(value)?,
-            ))
+            Ok((since, ConversationSnapshot::from_reply(value)?.0))
         });
         match snapshot {
             Ok((Some(_), rest)) => {
@@ -785,11 +792,20 @@ impl ControllerLoop {
         {
             self.resync_after_read = true;
         }
-        let header = result.as_ref().ok().map(PageHeader::parse);
+        // What came after the rows held, but of another log than theirs.
+        if since.is_some()
+            && let (Some(held), Some(now)) = (self.read_mark, read_at)
+            && held.selection == self.selection
+            && !held.mark.goes_on_to(now)
+        {
+            self.remote_resync = true;
+            self.fetch_conversation();
+            return false;
+        }
+        let header = result.as_ref().map(PageHeader::parse).unwrap_or_default();
         let reactions = result.as_ref().map(ReactionList::of).unwrap_or_default();
         let reactions = self.ready_reactions.take().unwrap_or(reactions);
-        let window_first_seq = header.as_ref().and_then(|h| h.window_first_seq);
-        let never_written = header.is_some_and(|h| h.never_written);
+        let window_first_seq = header.window_first_seq;
         match result.and_then(|v| {
             ConversationSnapshot::from_reply(v)
                 .map(|(snapshot, _)| snapshot)
@@ -818,7 +834,8 @@ impl ControllerLoop {
                             window_first_seq,
                             streaming,
                         );
-                        self.view.conversation.transcript.never_written = never_written;
+                        self.view.conversation.transcript.never_written = header.never_written;
+                        self.view.conversation.transcript.deleted = header.deleted;
                         self.transcript_epoch = self.epoch;
                         self.mark_read(read_at);
                         if self
@@ -865,7 +882,8 @@ impl ControllerLoop {
                     }
                     None => {
                         transcript.snapshot_page(snapshot, window_first_seq, streaming);
-                        transcript.never_written = never_written;
+                        transcript.never_written = header.never_written;
+                        transcript.deleted = header.deleted;
                     }
                 }
                 self.transcript_epoch = self.epoch;

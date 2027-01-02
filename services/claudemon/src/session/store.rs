@@ -37,6 +37,7 @@ use crate::protocol::WrapperMessage;
 
 mod account_usage;
 mod channels;
+mod composer;
 mod hooks;
 mod lifecycle;
 mod messages;
@@ -65,6 +66,7 @@ use pending::{
 };
 use pty::PtyHub;
 pub use pty::{OutputBuffer, WrapperHandle};
+pub(crate) use registry::ReadBack;
 
 const BROADCAST_CAPACITY: usize = 256;
 const HOOK_BROADCAST_CAPACITY: usize = 256;
@@ -142,12 +144,8 @@ pub struct SessionStore {
     /// Currently-parked decision for a session, keyed by session_id.
     /// At most one is outstanding because Claude Code is blocked on it.
     decisions: Arc<DashMap<String, oneshot::Sender<Value>>>,
-    /// Pending in-daemon spawns indexed by cwd: when claude's `SessionStart`
-    /// hook arrives with a matching cwd, we rewrite the hook's session_id to
-    /// the spawn's pre-assigned UUID and stash an alias so subsequent hook
-    /// events resolve to the same entry.
-    pending_spawns_by_cwd: Arc<DashMap<String, String>>,
-    /// Alias map: claude's hook session_id → our canonical (spawn) session_id.
+    /// Alias map: claude's hook session_id → our canonical (spawn) session_id,
+    /// for hooks that do not say their terminal (see `left_for`).
     aliases: Arc<DashMap<String, String>>,
     /// Chat messages received via `/message` while the session wasn't yet in
     /// `Input` mode — cold-start `Unknown`, or mid-turn `Responding`. Flushed
@@ -156,6 +154,8 @@ pub struct SessionStore {
     /// after spawn reliable instead of racing a raw PTY write against the TUI's
     /// cold-start render (the "typed but not sent" bug).
     pending_messages: Arc<DashMap<String, Vec<PendingMessage>>>,
+    /// Claude's and Codex's messages on their way to the agent.
+    unsent: super::unsent::Unsent,
     /// The message each session was spawned with, for as long as the session
     /// lives. Its driver records it in the conversation only once it has
     /// started, so until then this is all there is of the conversation (see
@@ -190,6 +190,9 @@ pub struct SessionStore {
     /// The generation of each session whose driver has put its last word into
     /// the chat, see [`SessionStore::said_last_words`].
     last_words: Arc<DashMap<String, u64>>,
+    /// Who was put in a conversation that may be another's, and its
+    /// transcript: see [`SessionStore::was_put_in`].
+    put_in: Arc<DashMap<String, (String, String)>>,
     /// The generation of each session whose driver winds down and may still
     /// add to the chat, see [`SessionStore::is_ending`].
     ending: Arc<DashMap<String, u64>>,
@@ -253,15 +256,16 @@ impl SessionStore {
             status_tx,
             gates: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
-            pending_spawns_by_cwd: Arc::new(DashMap::new()),
             aliases: Arc::new(DashMap::new()),
             pending_messages: Arc::new(DashMap::new()),
+            unsent: Default::default(),
             first_messages: Arc::new(DashMap::new()),
             input_since: Arc::new(DashMap::new()),
             flush_epochs: Arc::new(DashMap::new()),
             client_input_at: Arc::new(DashMap::new()),
             generations: Arc::new(DashMap::new()),
             last_words: Arc::new(DashMap::new()),
+            put_in: Arc::new(DashMap::new()),
             ending: Arc::new(DashMap::new()),
             context_telemetry_epochs: Arc::new(AtomicU64::new(context_epoch_seed())),
             status_publishes: Arc::new(DashSet::new()),
@@ -280,6 +284,9 @@ impl SessionStore {
     /// The turn checkpoint service (see [`super::checkpoints`]).
     pub fn checkpoints(&self) -> &super::checkpoints::Checkpoints {
         &self.checkpoints
+    }
+    pub(crate) fn unsent(&self) -> &super::unsent::Unsent {
+        &self.unsent
     }
     /// The pid-proof retries in flight for this store's sessions.
     pub(crate) fn proof_retries(&self) -> &super::background_tasks::ProofRetries {

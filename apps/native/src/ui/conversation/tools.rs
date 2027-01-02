@@ -10,7 +10,10 @@ pub(in crate::ui) fn identity(row: &Row) -> String {
     row.tool
         .as_ref()
         .filter(|tool| !tool.id.is_empty())
-        .map(|tool| format!("call:{}", tool.id))
+        .map(|tool| match row.id_again {
+            true => format!("call:{}:{}", tool.id, row.key),
+            false => format!("call:{}", tool.id),
+        })
         .unwrap_or_else(|| format!("row:{}", row.key))
 }
 

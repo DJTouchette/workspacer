@@ -20,7 +20,7 @@ use crate::app::{App, ChatMode, SplitDir, TabKind, View};
 use crate::keys::{Action, Context};
 use crate::theme::Theme;
 use crate::types::{
-    cache_report, derive_stats, fmt_tokens, window_short, Agent, DerivedStats, Part, Role,
+    cache_report, derive_stats, fmt_tokens, window_short, Agent, DerivedStats, ItemLine, Part, Role,
 };
 use serde_json::Value;
 use tui_term::widget::PseudoTerminal;

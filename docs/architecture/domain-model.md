@@ -90,6 +90,7 @@ dedicated rename PRs listed in §7.
 | **Message** / **Message queue** | Text sent to a Session. The Hub holds the per-Session **Message queue** until the turn ends. | bare `queue` |
 | **Turn** | One user message plus the agent's response, up to stop. | |
 | **Conversation** | The Session's item timeline as the engine captures it (`ConversationItem`). | `transcript` for the timeline |
+| **Linked item** | What an agent made or touched, as an item of the Conversation: `board`, `pull_request`, `ticket`, `file` or `agent`. Has an `id`, a `link` that opens it, `by` (who) and `via` (how the engine knows). Stands beside what was said: it never ends or splits a message. `Linked` in the engine, `contracts/schemas/chat-item.schema.json`. | `artifact`, `card` for the item, `mention` (that is one action of a pull request or ticket) |
 | **Transcript** | The provider's own on-disk log (Claude JSONL) that the engine reads. In native, the bounded rendered list stays `Transcript`, inside `conversation/`. | |
 | **Plan** | The agent's to-do list; made of **Steps**. | `task list`, `tasks` |
 | **Background task** | Work the provider reports running beside a turn (shell, async agent, teammate). | |
@@ -156,7 +157,7 @@ which is how the split is enforced at the Hub.
 | 9 | **Workspace** | Projects, groups, links, files, git, worktrees, pull requests, tickets, search, library | `worktree_admission.rs` | `files`, `filewatch`, `git`, `worktrees`, `pull_requests`, `tickets`, `project_groups`, project links from `work_queue`, `search`, `library*`, `paths` | `projects`, `project_groups`, `project_links`, `pull_requests`, `tickets` | `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`, `git.*`, `worktrees.*`, `pr.*`, `tickets.*`, `library.*` |
 | 10 | **Topology** | Hosts, Peers, nodes, pairing and remote access, push, machine power, quiescence | — | `nodes`, `machine_power`, `quiescence`, `host_status`, `host_chores`, `remote_admin`, `remote_dispatch`, `session_move`, `push`, `federation`, `provider_relay` | `hosts` (host half), `remote`, `host/` (embedded backend) | `hosts.*`, `nodes.*`, `federation.*`, `remote.*`, `push.*`, `machine.*` |
 | — | **Browser** ([browser.md](browser.md)) | Browsers, Tabs, Sites, Recordings | — | `browser` | `browser` | `browser.*` |
-| — | **Boards** ([boards.md](boards.md)) | pages agents publish, their pictures, the design and its server | — | `boards` | `conversation::boards`, `shell::boards` | `boards.*` |
+| — | **Boards** ([boards.md](boards.md)) | pages agents publish, their pictures, the design and its server | — | `boards` | `conversation::made`, `shell::boards` | `boards.*` |
 | — | **App shell** (generic, not a domain) | config, layout and presets, appearance, updates, diagnostics, UI assets | — | `config`, `layout`, `stores`, `ui_assets`, `html_card`, `provider_utilities`, `capability_inventory` | `appearance`, `navigation::Settings`, `updates`, `diagnose`, `instance`, `data_dir`, `perf` | `config.*`, `layout.*`, `layoutPresets.*`, `ui.*`, `app.*` |
 
 **Relationships** (upstream → downstream):

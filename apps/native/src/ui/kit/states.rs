@@ -278,6 +278,20 @@ impl Workspace {
                     "Nothing was sent. Send a message to start it again.",
                     false,
                 )
+            } else if self.deleted(stopped) {
+                (
+                    "state-session-deleted",
+                    "This session was deleted",
+                    "It is not in History any more. Start a new session to carry on.",
+                    false,
+                )
+            } else if let Some(words) = self.empty_chat(stopped) {
+                let (key, title) = if self.paused(stopped) {
+                    ("state-session-paused", "This session is paused")
+                } else {
+                    ("state-session-ended", "This session has ended")
+                };
+                (key, title, words, false)
             } else if self.paused(stopped) {
                 (
                     "state-session-paused",

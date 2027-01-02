@@ -9,7 +9,7 @@
 //! rolling lineage summaries are, under the same hourly budget and one
 //! summary at a time. A lineage with no stored summary (a thread from
 //! before summaries) is rebuilt from richer input: every user request in
-//! the thread, the root's last few exchanges and the files edited. With
+//! the thread, the root's last few exchanges and the files changed. With
 //! summaries off a catch-up is a mechanical digest: no model call.
 use super::{
     Lookout, Part, REBUILD_EXCHANGES, SUMMARY_INPUT, SUMMARY_MEMBERS, base, clip, millis, now_ms,
@@ -549,7 +549,7 @@ impl Lookout {
         )?;
         if id.starts_with("hub:") || id.contains(['/', '\\']) {
             bail!(
-                "{METHOD}: a Peer's sessions are summarised on their own hub; ask its Lookout with ask_peer_lookout"
+                "{METHOD}: a Peer's sessions are summarised on their own hub. Read one you started with get_conversation (its hub, lastMessage:true); for others ask its Lookout with ask_peer_lookout"
             );
         }
         if !valid_id(id) {
@@ -688,10 +688,11 @@ impl Lookout {
                     whole: is_root,
                 }
             } else {
+                let since = cursors.get(member).copied();
                 Read {
-                    since: cursors.get(member).copied(),
+                    since,
                     exchanges: 1,
-                    whole: false,
+                    whole: is_root && since.is_none(),
                 }
             };
             let reading = source
@@ -713,7 +714,7 @@ impl Lookout {
             let task = if is_root {
                 // Only a rebuild that reached the start read the whole
                 // thread; otherwise its newest pages.
-                let heading = match (rebuild, reading.unread) {
+                let heading = match (read.whole, reading.unread) {
                     (true, 0) => "in the whole thread",
                     (true, _) => "made most recently",
                     (false, _) => "since the last summary",
@@ -727,12 +728,7 @@ impl Lookout {
                 root: is_root,
                 name: label.clone(),
                 task,
-                files: reading
-                    .files
-                    .iter()
-                    .map(|path| reading::relative(path, project.as_deref()))
-                    .collect(),
-                files_more: reading.files_more,
+                files: reading.files.relative(project.as_deref()),
                 exchanges: reading.exchanges,
                 unread: reading.unread,
             }
@@ -827,7 +823,7 @@ impl Lookout {
     /// A catch-up with summaries off: what the hub can say about `root`'s
     /// lineage with no model at all. The user's requests (the root's own
     /// messages), each member's state, last request, the start of its last
-    /// reply and the files it edited, read from the newest page of each
+    /// reply and the files that changed, read from the newest page of each
     /// conversation, credentials masked. No summary kept from before is
     /// shown: with summaries off none is.
     async fn mechanical_catch_up(
@@ -892,16 +888,7 @@ impl Lookout {
                     member["lastReply"] = json!(clip(&exchange.reply, MECHANICAL_REPLY));
                 }
                 let project = row.and_then(|r| r.project.as_deref());
-                member["files"] = json!(
-                    reading
-                        .files
-                        .iter()
-                        .map(|path| reading::relative(path, project))
-                        .collect::<Vec<_>>()
-                );
-                if reading.files_more > 0 {
-                    member["filesMore"] = json!(reading.files_more);
-                }
+                reading.files.relative(project).put_into(&mut member);
             }
             if index == 0
                 && let Some(source) = &source
@@ -921,7 +908,7 @@ impl Lookout {
             "cached": false,
             "requests": requests,
             "members": out_members,
-            "note": "Running summaries are off on this hub, so this is the hub's mechanical digest, written without a model: the user's requests, each session's state, the start of its last reply and the files it edited. Read the conversation itself with get_conversation (lastMessage, or sinceSeq) when you need more.",
+            "note": "Running summaries are off on this hub, so this is the hub's mechanical digest, written without a model: the user's requests, each session's state, the start of its last reply, the files it edited and those that changed during its turns. Read the conversation itself with get_conversation (lastMessage, or sinceSeq) when you need more.",
         });
         if let Some(state) = state {
             out["state"] = json!(state);

@@ -42,42 +42,20 @@ use crate::{
 
 pub(crate) const MAX_SESSIONS: usize = 10_000;
 
-/// How a request that cannot serve a linked machine's session is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// Sent on the user's behalf (a turn's changes, a seen mark): skipped.
-    Quiet,
-    /// The user asked: its slot says why.
-    Explained,
-}
-
 /// A request that would run on this machine (a file saved, its uploads, its
-/// archive and seen marks, a fork launched here) for a linked machine's
+/// archive, a fork launched here) for a linked machine's
 /// session. Calls that name the session, or read a folder or file keyed to
 /// its machine, reach that machine through
 /// [`crate::topology::federation::route`]; these name a path or run a local
 /// method, so they are refused here instead. A read whose path is not on its
 /// session's machine is refused too.
-pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
+pub(crate) fn remote_runs_here(request: &ContextRequest) -> bool {
     use crate::requests::LaunchRequest;
-    // Triage, like the archive, is this hub's view state.
-    if let ContextRequest::Sessions(SessionsRequest::ChangeTriage { change }) = request {
-        return change
-            .session()
-            .and_then(crate::topology::federation::host_of)
-            .map(|_| Refusal::Explained);
-    }
     let elsewhere =
         |session: &str, path: &str| !crate::topology::federation::same_machine(session, path);
-    let (session, refusal) = match request {
-        ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, cwd, .. }) => {
-            return elsewhere(session, cwd).then_some(Refusal::Quiet);
-        }
+    let session = match request {
         ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target }) => {
-            return elsewhere(session, &target.path).then_some(Refusal::Explained);
-        }
-        ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
-            (session, Refusal::Quiet)
+            return elsewhere(session, &target.path);
         }
         ContextRequest::Workspace(
             WorkspaceRequest::SaveFile { session, .. }
@@ -87,12 +65,10 @@ pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
         | ContextRequest::Sessions(
             SessionsRequest::Upload { session, .. } | SessionsRequest::SetArchive { session, .. },
         )
-        | ContextRequest::Launch(LaunchRequest::Fork { session, .. }) => {
-            (session, Refusal::Explained)
-        }
-        _ => return None,
+        | ContextRequest::Launch(LaunchRequest::Fork { session, .. }) => session,
+        _ => return false,
     };
-    crate::topology::federation::host_of(session).map(|_| refusal)
+    crate::topology::federation::host_of(session).is_some()
 }
 /// The session a request would change, when it is one of that session's
 /// controls (not a read): refused for a linked machine's Lookout, which its
@@ -154,6 +130,9 @@ pub enum Command {
         action: Action,
     },
     Refresh,
+    /// Keep linked machines' rows in this file, and list what it has of
+    /// those that are away (see [`crate::sessions::linked_rows`]).
+    KeepLinked(std::path::PathBuf),
     /// Widen the selected conversation's window by one page of older items.
     LoadOlder,
     /// Widen it until it holds the item at `place`, however far back (see
@@ -316,6 +295,11 @@ pub(crate) struct ControllerLoop {
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
     pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
+    /// Their rows kept on this device, where the window asked for that.
+    pub(crate) linked_rows: Option<crate::sessions::linked_rows::LinkedRows>,
+    /// Linked machines whose roster was read since the start: their rows held
+    /// now are all there is, even when that is none.
+    pub(crate) linked_heard: std::collections::BTreeSet<String>,
     /// Counts what events said of the links, so a `federation.peers` answer
     /// can tell that it is older than some of it.
     pub(crate) peers_news: u64,
@@ -390,6 +374,9 @@ pub(crate) struct ControllerLoop {
     /// later send to it that goes through clears that warning, while a
     /// notice another action wrote stays.
     pub(crate) send_notice: Option<SessionId>,
+    /// What rows asked of chats that are not open and the hub has not answered
+    /// yet: (action number, session). They never hold the open chat.
+    pub(crate) beside_out: Vec<(u64, SessionId)>,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
     /// The moves changed after the read in flight was asked for.
@@ -523,6 +510,8 @@ impl ControllerLoop {
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeMap::new(),
+            linked_rows: None,
+            linked_heard: Default::default(),
             peers_news: 0,
             resumes: Vec::new(),
             conversation_pending: false,
@@ -554,6 +543,7 @@ impl ControllerLoop {
             frame_interval: FRAME_INTERVAL,
             action_number: 0,
             send_notice: None,
+            beside_out: Vec::new(),
             groups_watch: false,
             moves_again: false,
             moves_failed: None,
@@ -743,6 +733,7 @@ impl ControllerLoop {
                 self.tell_beside(Some(detach));
             }
             Command::RefreshUsage => self.fetch_usage(true),
+            Command::KeepLinked(path) => self.keep_linked(path),
             Command::WatchHosts(watch) => {
                 if watch != self.hosts_watch {
                     self.hosts_watch = watch;
@@ -1024,6 +1015,7 @@ impl ControllerLoop {
             return;
         }
         self.copy_window_reads();
+        self.save_linked();
         if self.last_fleet.elapsed() >= Duration::from_secs(30) {
             self.fetch_fleet();
         }
@@ -1154,12 +1146,9 @@ impl ControllerLoop {
         let key = request.key();
         // Files, git and uploads of a linked machine's session are on that
         // machine: never read or write this one's under its paths.
-        if let Some(local) = remote_runs_here(&request) {
+        if remote_runs_here(&request) {
             self.action_number += 1;
             let number = self.action_number;
-            if local == Refusal::Quiet {
-                return;
-            }
             if let Some(slot) = self.view.slot_mut(key) {
                 slot.finish(
                     number,
@@ -1324,7 +1313,21 @@ impl ControllerLoop {
             }
             FollowUp::PeersChanged => self.fetch_peers(),
             FollowUp::MovesChanged => self.read_moves(),
+            FollowUp::LookoutClosed => {
+                // A read of the roster keeps the open chat whatever it says,
+                // and this one takes no message any more.
+                let open = self.view.sessions.selected.as_ref();
+                let gone = open.and_then(|id| self.sessions.get(id)).is_some_and(|s| {
+                    let here = crate::topology::federation::host_of(s.id.as_str()).is_none();
+                    s.lookout && here && !s.stopped()
+                });
+                if gone {
+                    self.select(None).await;
+                }
+                self.fetch_fleet_fresh();
+            }
             FollowUp::TriageStale => self.request(SessionsRequest::Triage),
+            FollowUp::AskLinked(request) => self.request(request),
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
                     self.sessions.remove(id.as_str());
@@ -1988,4 +1991,8 @@ impl ControllerLoop {
 }
 
 #[cfg(test)]
+mod linked_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unopened_tests;

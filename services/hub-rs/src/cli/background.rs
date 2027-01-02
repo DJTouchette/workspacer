@@ -376,6 +376,25 @@ pub(super) async fn run_detached(
     Ok(0)
 }
 
+/// The agents of the last hub that run on without one, as the end of a
+/// sentence: a hub that could not start leaves them to the next.
+fn agents_left() -> String {
+    let home = super::identity::home_directory();
+    let database = home.and_then(|home| super::serve::database(None, &home));
+    let left = database.map(|path| claudemon::agent_shim::left_running(&path));
+    let left = left.unwrap_or_default();
+    if left.is_empty() {
+        return String::new();
+    }
+    let named = left
+        .iter()
+        .map(|(session, pid)| format!("{session} (pid {pid})"));
+    format!(
+        ", but these agents of the last one still run: {}. They stop by themselves when no hub comes back for them",
+        named.collect::<Vec<_>>().join(", ")
+    )
+}
+
 /// `shutdown [--force]`: stop the background hub, never another one.
 pub(super) async fn shutdown(args: &CommandLine, force: bool, out: &mut dyn Write) -> Result<i32> {
     let config = args.directory()?;
@@ -387,9 +406,9 @@ pub(super) async fn shutdown(args: &CommandLine, force: bool, out: &mut dyn Writ
         return Err(stop(
             exit::NO_HUB,
             if other {
-                "the running hub was not started in the background; stop it where `workspacer serve` runs (its terminal or service)"
+                "the running hub was not started in the background; stop it where `workspacer serve` runs (its terminal or service)".into()
             } else {
-                "no background hub is running"
+                format!("no background hub is running{}", agents_left())
             },
         ));
     };

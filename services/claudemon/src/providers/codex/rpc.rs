@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use workspacer_kernel::CodexAccess;
 
+use super::turns::Prompt;
 use crate::session::codex_access::LiveCodexAccess;
 
 /// Codex's own words for one access level: the sandbox a thread or a turn
@@ -324,7 +325,7 @@ pub(super) fn turn_start_request(
     text: &str,
     policy: &TurnPolicy,
 ) -> Value {
-    turn_start_request_with(id, thread_id, text, &[], policy)
+    turn_start_request_with(id, thread_id, &text.into(), &[], policy)
 }
 
 /// The two levels there were before the sandboxed ones, for tests.
@@ -343,13 +344,14 @@ pub(super) fn policy_for(headless: bool, yolo: bool) -> TurnPolicy {
 pub(super) fn turn_start_request_with(
     id: u64,
     thread_id: &str,
-    text: &str,
+    prompt: &Prompt,
     images: &[crate::session::images::ImageInput],
     policy: &TurnPolicy,
 ) -> Value {
     let mut params = json!({
         "threadId": thread_id,
-        "input": crate::session::images::codex_input(text, images)
+        "clientUserMessageId": prompt.uuid,
+        "input": crate::session::images::codex_input(&prompt.text, images)
     });
     if let Some(posture) = policy.turn_posture() {
         posture.stamp(&mut params);
@@ -359,14 +361,13 @@ pub(super) fn turn_start_request_with(
 }
 
 /// `turn/steer`: add input to the RUNNING turn. `expectedTurnId` is a
-/// precondition the server checks; a fresh `clientUserMessageId` lets codex
-/// tie the echoed user message back to this send.
+/// precondition the server checks.
 /// Attached uploads ride as `localImage` items ahead of the text.
 pub(super) fn turn_steer_request_with(
     id: u64,
     thread_id: &str,
     turn_id: &str,
-    text: &str,
+    prompt: &Prompt,
     images: &[crate::session::images::ImageInput],
 ) -> Value {
     json!({
@@ -374,8 +375,8 @@ pub(super) fn turn_steer_request_with(
         "params": {
             "threadId": thread_id,
             "expectedTurnId": turn_id,
-            "clientUserMessageId": uuid::Uuid::new_v4().to_string(),
-            "input": crate::session::images::codex_input(text, images)
+            "clientUserMessageId": prompt.uuid,
+            "input": crate::session::images::codex_input(&prompt.text, images)
         }
     })
 }
@@ -687,9 +688,12 @@ mod tests {
     fn a_never_bypassed_session_is_never_stamped() {
         let live = LiveCodexAccess::new(full_if(false));
         let p = TurnPolicy::new(true, live.clone());
+        let mut sent = turn_start_request(1, "th", "a", &p)["params"].take();
+        assert!(sent["clientUserMessageId"].take().is_string());
         assert_eq!(
-            turn_start_request(1, "th", "a", &p)["params"],
-            json!({ "threadId": "th", "input": [ { "type": "text", "text": "a" } ] })
+            sent,
+            json!({ "threadId": "th", "clientUserMessageId": null,
+                "input": [ { "type": "text", "text": "a" } ] })
         );
 
         // Granted live: now — and only now — we own the posture, in both

@@ -4,7 +4,6 @@ use serde_json::Value;
 
 pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     let texts: &[&str] = match method {
-        "sessions.transcript" => &["cwd"],
         "sessions.approve" => &["reason", "alwaysOption", "requestId"],
         "sessions.sendMessage" => &["fromSessionId", "callerSessionId"],
         "sessions.answer" => &["text", "requestId"],
@@ -100,6 +99,16 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
             .is_some_and(|value| !value.is_null() && value.as_i64().is_none())
     {
         bail!("{key} must be an integer");
+    }
+    if method == "sessions.changedFiles" {
+        for key in ["sinceSeq", "beforeSeq", "limit"] {
+            if params
+                .get(key)
+                .is_some_and(|value| !value.is_null() && value.as_u64().is_none())
+            {
+                bail!("{key} must be a non-negative integer");
+            }
+        }
     }
     if method == "sessions.taskOutput" {
         for key in ["offset", "maxBytes"] {
@@ -283,6 +292,19 @@ mod tests {
         }
         // The field means nothing to other methods and is not policed there.
         assert!(validate("sessions.approve", &mut json!({"delivery":"later"})).is_ok());
+    }
+
+    #[test]
+    fn a_part_of_a_chat_is_named_by_whole_numbers() {
+        let check = |mut params: serde_json::Value| validate("sessions.changedFiles", &mut params);
+        let part = json!({"sessionId":"s","sinceSeq":0,"beforeSeq":9,"limit":null});
+        assert!(check(part).is_ok());
+        for key in ["sinceSeq", "beforeSeq", "limit"] {
+            for bad in [json!(-1), json!("1"), json!(1.5)] {
+                let error = check(json!({"sessionId":"s",key:bad})).unwrap_err();
+                assert!(error.to_string().starts_with(key), "{error}");
+            }
+        }
     }
 
     #[test]

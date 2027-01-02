@@ -7,11 +7,9 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::protocol::WrapperMessage;
 use crate::session::conversation::{ConversationStore, Decision};
 use crate::session::{SessionMode, SessionStore};
 use crate::store::Db;
@@ -349,17 +347,10 @@ pub(super) async fn post_answer(
             .into_response();
     }
 
-    if handle
-        .tx
-        .send(WrapperMessage::Input {
-            bytes: B64.encode(&bytes),
-        })
-        .is_err()
-    {
+    // Picker keystrokes count as client input for the submit-verify ladder.
+    if !store.write_client_input(&id, &handle, &bytes) {
         return (StatusCode::GONE, "wrapper disconnected").into_response();
     }
-    // Picker keystrokes count as client input for the submit-verify ladder.
-    store.note_client_input(&id);
     keep(&conv, &db, &id, decided);
     Json(json!({ "ok": true, "bytes": bytes.len() })).into_response()
 }

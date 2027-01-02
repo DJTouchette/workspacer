@@ -34,8 +34,11 @@ pub struct Splits {
     pub all: Vec<Split>,
     /// The one on screen; `None` while a chat is open by itself.
     pub open: Option<u64>,
-    /// The highest number of a split that a chat was taken out of, and may
-    /// go back to.
+    /// The chat last open by itself, which the next start opens again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alone: Option<String>,
+    /// The highest number of a split that was separated or had a chat taken
+    /// out, and may come back.
     #[serde(skip)]
     last_taken: u64,
 }
@@ -75,6 +78,16 @@ pub struct Taken {
     open: bool,
 }
 
+/// A split whose chats were separated, to be put back if that is undone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Separated {
+    pub split: Split,
+    /// Its place in the list.
+    at: usize,
+    /// It was on screen.
+    open: bool,
+}
+
 /// Where this device keeps them. Not in the settings: which chat is in use
 /// changes with every click, and an older version drops what it does not
 /// know from that file.
@@ -102,7 +115,7 @@ pub fn load(path: &Path, hub: &str) -> Splits {
 /// Write `hub`'s splits; the other hubs' stay as the file has them.
 pub fn save(path: &Path, hub: &str, splits: &Splits) -> anyhow::Result<()> {
     let mut all = read(path);
-    if splits.is_empty() {
+    if splits.is_empty() && splits.alone.is_none() {
         if all.remove(hub).is_none() {
             return Ok(());
         }
@@ -110,6 +123,14 @@ pub fn save(path: &Path, hub: &str, splits: &Splits) -> anyhow::Result<()> {
         all.insert(hub.to_owned(), serde_json::to_value(splits)?);
     }
     crate::sessions::kept_drafts::write_private(path, &serde_json::to_vec_pretty(&all)?)
+}
+
+/// Write only which chat was open by itself. Another copy of the app may have
+/// written `hub`'s splits since they were read here: those stay.
+pub fn save_alone(path: &Path, hub: &str, alone: Option<String>) -> anyhow::Result<()> {
+    let mut splits = load(path, hub);
+    splits.alone = alone;
+    save(path, hub, &splits)
 }
 
 impl Split {
@@ -398,8 +419,29 @@ impl Splits {
             }
             return false;
         }
-        let mut split = was;
-        while let Some(ix) = split.chats.iter().position(|id| *id != session && away(id)) {
+        let open = open && shown != Some(&session);
+        let was = Separated {
+            split: was,
+            at,
+            open,
+        };
+        self.rejoin(was, shown, |id| *id != session && away(id))
+    }
+
+    /// Undo [`Self::separate`], without the chats that are `away`. `true`
+    /// when the split is open again, as it was: `shown` is one of its chats.
+    pub fn rejoin(
+        &mut self,
+        separated: Separated,
+        shown: Option<&str>,
+        away: impl Fn(&str) -> bool,
+    ) -> bool {
+        let Separated {
+            mut split,
+            at,
+            open,
+        } = separated;
+        while let Some(ix) = split.chats.iter().position(|id| away(id)) {
             split.remove(ix);
         }
         let again = |other: &Split| {
@@ -414,7 +456,7 @@ impl Splits {
         if let Some(ix) = on_screen {
             split.active = ix;
         }
-        let reopen = open && self.open.is_none() && on_screen.is_some() && shown != Some(&session);
+        let reopen = open && self.open.is_none() && on_screen.is_some();
         if reopen {
             self.open = Some(split.id);
         }
@@ -429,11 +471,15 @@ impl Splits {
     }
 
     /// Undo a split: its chats stay, each by itself.
-    pub fn separate(&mut self, id: u64) {
-        self.all.retain(|split| split.id != id);
-        if self.open == Some(id) {
+    pub fn separate(&mut self, id: u64) -> Option<Separated> {
+        let at = self.all.iter().position(|split| split.id == id)?;
+        let open = self.open == Some(id);
+        if open {
             self.open = None;
         }
+        self.last_taken = self.last_taken.max(id);
+        let split = self.all.remove(at);
+        Some(Separated { split, at, open })
     }
 }
 
@@ -495,6 +541,32 @@ mod tests {
     /// Nothing else is archived.
     fn none(_: &str) -> bool {
         false
+    }
+
+    #[test]
+    fn a_separated_split_comes_back_as_it_was() {
+        let mut splits = pair();
+        splits.shown_mut().unwrap().name = Some("Login".into());
+        splits.shown_mut().unwrap().shares = vec![0.3, 0.7];
+        let before = splits.clone();
+        let separated = splits.separate(1).unwrap();
+        assert!(splits.is_empty() && splits.open.is_none());
+        assert!(splits.rejoin(separated.clone(), Some("b"), none));
+        assert_eq!((&splits.all, splits.open), (&before.all, before.open));
+        // It does not push aside what was opened since, nor take its number.
+        let mut splits = pair();
+        splits.separate(1);
+        splits.beside("c", "d");
+        assert!(!splits.rejoin(separated.clone(), Some("c"), none));
+        assert_eq!(splits.open, Some(2));
+        assert_eq!(splits.all.len(), 2);
+        // Nor does it come back with one chat, or twice.
+        let mut splits = Splits::default();
+        assert!(!splits.rejoin(separated.clone(), Some("b"), |id| id == "a"));
+        assert!(splits.is_empty());
+        let mut splits = pair();
+        assert!(!splits.rejoin(separated, Some("b"), none));
+        assert_eq!(splits.all.len(), 1);
     }
 
     #[test]

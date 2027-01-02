@@ -5,7 +5,12 @@ use std::{collections::VecDeque, sync::Arc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::reactions::{Reaction, ReactionList, Reactor};
+use super::{
+    changed::ChangedFiles,
+    made::Made,
+    reactions::{Reaction, ReactionList, Reactor},
+};
+use crate::kernel::chat_item::is_beside;
 
 pub const MAX_ROWS: usize = 2_000;
 pub const MAX_TRANSCRIPT_BYTES: usize = 4 * 1024 * 1024;
@@ -115,6 +120,43 @@ pub struct Item {
     pub rule: String,
     #[serde(default)]
     pub note: String,
+    /// What is known of the error an `assistant_text` item tells of: such a
+    /// text is a row of its own.
+    #[serde(default)]
+    pub error: Value,
+    /// Of what an agent made or touched: see [`Made`]. Of any shape, since
+    /// one field that does not fit loses the whole page.
+    #[serde(default)]
+    pub title: Value,
+    #[serde(default)]
+    pub revision: Value,
+    #[serde(default)]
+    pub repo: Value,
+    #[serde(default)]
+    pub number: Value,
+    #[serde(default)]
+    pub key: Value,
+    #[serde(default)]
+    pub action: Value,
+    #[serde(default)]
+    pub label: Value,
+    #[serde(default)]
+    pub provider: Value,
+    #[serde(default)]
+    pub link: Value,
+    /// Of a file that changed: see [`ChangedFiles`].
+    #[serde(default)]
+    pub path: Value,
+    #[serde(default)]
+    pub old_path: Value,
+    #[serde(default)]
+    pub change: Value,
+    #[serde(default)]
+    pub via: Value,
+    #[serde(default)]
+    pub shared: Value,
+    #[serde(default)]
+    pub more: Value,
 }
 
 /// What one or more adjacent `model_switch` items set: the divider's label
@@ -264,8 +306,23 @@ impl Item {
                 "Decision",
                 crate::conversation::decision::Decision::from_item(&self)?.copy_text(),
             ),
-            _ => return None,
+            _ => {
+                let made = Made::from_item(&self)?;
+                (made.role(), made.copy_text())
+            }
         })
+    }
+
+    /// Whether two reads tell of the same item of the same log.
+    fn same_as(&self, other: &Self) -> bool {
+        let epoch = |item: &Self| item.origin.map(|(epoch, _)| epoch);
+        // A stopped session's chat has none, and goes on when it is resumed.
+        let apart = epoch(self).zip(epoch(other)).is_some_and(|(a, b)| a != b);
+        !apart
+            && self.place == other.place
+            && self.kind == other.kind
+            && self.id == other.id
+            && self.message_id == other.message_id
     }
 }
 
@@ -359,6 +416,9 @@ pub struct Row {
     pub timestamp: Option<String>,
     pub timestamp_ms: Option<i64>,
     pub tool: Option<crate::conversation::presentation::Tool>,
+    /// An earlier call has the same id: some models name each turn's first
+    /// call alike.
+    pub id_again: bool,
     pub result_id: String,
     /// A `Questions` row's questions, and the provider item they belong to.
     pub questions: Vec<crate::sessions::questions::AsyncQuestion>,
@@ -381,6 +441,13 @@ pub struct Row {
     pub message_id: String,
     /// The reactions its message carries.
     pub reactions: Vec<Reaction>,
+    /// An error the engine marked as one: whole, nothing goes on it.
+    pub is_error: bool,
+    /// What an agent made or touched: the row is its card, and nobody's
+    /// words.
+    pub made: Option<Box<Made>>,
+    /// The files that changed here, which the turn's card lists.
+    pub files: Option<Box<ChangedFiles>>,
 }
 
 impl Row {
@@ -404,6 +471,8 @@ impl Row {
             && self.decision == other.decision
             && self.message_id == other.message_id
             && self.reactions == other.reactions
+            && self.made == other.made
+            && self.files == other.files
     }
 
     /// What a `You` row's delivery receipts name it by: the uuid it was
@@ -456,6 +525,8 @@ impl Row {
             + self.uuid.len()
             + self.message_id.len()
             + self.decision.as_ref().map_or(0, |d| d.bytes())
+            + self.made.as_ref().map_or(0, |made| made.bytes())
+            + self.files.as_ref().map_or(0, |files| files.bytes())
             + self
                 .questions
                 .iter()
@@ -522,6 +593,9 @@ pub struct Transcript {
     /// its first message, with nothing to `--resume`. An empty read alone
     /// never says so (a transcript only not found reads empty too).
     pub never_written: bool,
+    /// The engine said so of the last whole read: the session was deleted
+    /// from History.
+    pub deleted: bool,
     reactions: ReactionList,
 }
 
@@ -665,25 +739,40 @@ impl Transcript {
     /// first returned item (absent from daemons without paging, whose reads
     /// are complete). Older retained items exist while it exceeds `first_seq`;
     /// paging stops at the client budget, past which History owns the rest.
+    ///
+    /// What was read back to further up stays, before what this read holds.
     pub fn snapshot_page(
         &mut self,
-        snapshot: ConversationSnapshot,
+        mut snapshot: ConversationSnapshot,
         window_first_seq: Option<u64>,
         streaming: bool,
     ) {
         let first_seq = snapshot.first_seq.max(1);
-        let window_first_seq = window_first_seq.filter(|w| *w > first_seq);
-        // Only a window with older items behind it is worth holding.
-        let raw = window_first_seq.map(|_| snapshot.items.iter().cloned().map(Arc::new).collect());
+        let mut from = window_first_seq.unwrap_or(first_seq);
+        let mut raw: Vec<Arc<Item>> = Vec::new();
+        if self.wide
+            && let Some(held) = self.window_first_seq
+            && let Some(first) = snapshot.items.first().filter(|item| item.place.is_some())
+            && let Some(at) = self.raw.iter().position(|item| item.same_as(first))
+            && at > 0
+        {
+            raw = std::mem::take(&mut self.raw);
+            raw.truncate(at);
+            from = held;
+        }
+        raw.extend(snapshot.items.drain(..).map(Arc::new));
+        snapshot.items = raw.iter().map(|item| Item::clone(item)).collect();
         self.snapshot_for_transport(snapshot, streaming);
-        self.hold_window(raw, window_first_seq);
+        self.hold_window(raw, from, from > first_seq);
     }
 
-    fn hold_window(&mut self, raw: Option<Vec<Arc<Item>>>, window_first_seq: Option<u64>) {
-        self.has_older = !self.trimmed && window_first_seq.is_some();
-        if self.has_older {
-            self.raw = raw.unwrap_or_default();
-            self.window_first_seq = window_first_seq;
+    /// Hold the items the rows are of while there are older ones to put before
+    /// them, and those of a [`Self::widen`]ed chat for the next whole read.
+    fn hold_window(&mut self, raw: Vec<Arc<Item>>, window_first_seq: u64, has_older: bool) {
+        self.has_older = !self.trimmed && has_older;
+        if self.has_older || self.wide && !self.trimmed {
+            self.raw = raw;
+            self.window_first_seq = Some(window_first_seq);
         } else {
             self.raw = Vec::new();
             self.window_first_seq = None;
@@ -718,7 +807,8 @@ impl Transcript {
         }
         let Some(page_first) = window_first_seq.filter(|_| !page.items.is_empty()) else {
             // Nothing precedes the window after all.
-            self.hold_window(None, None);
+            let raw = std::mem::take(&mut self.raw);
+            self.hold_window(raw, before, false);
             self.revision += 1;
             return true;
         };
@@ -738,7 +828,7 @@ impl Transcript {
         self.seq = seq;
         // The page starts at `page_first`, so that is where the rows start.
         self.omitted = page_first > 1 || self.trimmed;
-        self.hold_window(Some(raw), Some(page_first).filter(|w| *w > first_seq));
+        self.hold_window(raw, page_first, page_first > first_seq);
         true
     }
 
@@ -771,7 +861,8 @@ impl Transcript {
         let holding = self.window_first_seq.is_some();
         for (ix, item) in page.items.into_iter().enumerate() {
             if ix == 0 && self.grow_tail(&item) {
-                if holding && let Some(last) = self.raw.last_mut() {
+                let mut raw = self.raw.iter_mut().rev();
+                if holding && let Some(last) = raw.find(|held| !is_beside(&held.kind)) {
                     *last = Arc::new(item);
                 }
                 continue;
@@ -797,16 +888,25 @@ impl Transcript {
     /// [`MAX_ROW_BYTES`] cannot be matched by prefix, and only the newest
     /// item grows, so a clipped newest row of the same kind is that item.
     fn grow_tail(&mut self, item: &Item) -> bool {
+        if !item.error.is_null() {
+            return false;
+        }
         let Some((role, text)) = item.clone().display() else {
             return false;
         };
         let item_id = crate::conversation::presentation::head(&item.item_id, 256);
-        let Some(last) = self.rows.back_mut() else {
+        let message_id = item.message_id.as_deref().unwrap_or_default();
+        let Some(ix) = self.last_said(match role {
+            "Thinking" => &item_id,
+            _ => message_id,
+        }) else {
             return false;
         };
+        let last = &mut self.rows[ix];
         let same = last.role == role
+            && !last.is_error
             && match role {
-                "Assistant" => last.message_id == item.message_id.as_deref().unwrap_or_default(),
+                "Assistant" => last.message_id == message_id,
                 "Thinking" => last.item_id == item_id,
                 _ => false,
             };
@@ -821,6 +921,15 @@ impl Transcript {
         self.bytes += last.bytes();
         self.enforce_bounds();
         true
+    }
+
+    /// The newest row that is no card, for more of the message (or thought)
+    /// `id`. A card can stand between two pieces of one, as an engine of
+    /// another version may have put it there; only an id then says that they
+    /// belong together.
+    fn last_said(&self, id: &str) -> Option<usize> {
+        let ix = self.rows.iter().rposition(|row| row.made.is_none())?;
+        (ix + 1 == self.rows.len() || !id.is_empty()).then_some(ix)
     }
 
     pub fn delta(&mut self, mut delta: Delta, streaming: bool) -> Fold {
@@ -917,6 +1026,7 @@ impl Transcript {
             return;
         }
         let mut decision = crate::conversation::decision::Decision::from_item(&item).map(Box::new);
+        let mut files = None;
         if let Some(settled) = &decision {
             // On the call it settled, or replacing the same card's own row:
             // a decision told twice shows once.
@@ -947,6 +1057,7 @@ impl Transcript {
             // A terminal agent writes a call down only after it was allowed.
             self.bytes -= early.bytes();
             decision = early.decision.clone();
+            files = early.files.clone();
         }
         let tool = (item.kind == "tool_use").then(|| {
             let mut tool = crate::conversation::presentation::Tool::from_item(&item);
@@ -972,11 +1083,36 @@ impl Transcript {
         };
         let receipt = item.receipt_uuid.clone();
         let message_id = item.message_id.clone().unwrap_or_default();
+        let is_error = !item.error.is_null();
         let switch = (item.kind == "model_switch").then(|| Switch {
             model: item.model.clone().unwrap_or_default(),
             context_window: item.context_window,
             effort: item.effort.clone().unwrap_or_default(),
         });
+        if let Some(files) = ChangedFiles::from_item(&item) {
+            self.put_files(files, &item);
+            return;
+        }
+        let made = Made::from_item(&item).map(Box::new);
+        // Told again in the same turn, or told better: one card.
+        if let Some(made) = &made
+            && let Some(row) = self
+                .rows
+                .iter_mut()
+                .rev()
+                .take_while(|r| !matches!(r.role.as_str(), "You" | "Command"))
+                .find(|r| r.made.as_ref().is_some_and(|old| old.same_thing(made)))
+        {
+            self.bytes -= row.bytes();
+            let row = Arc::make_mut(row);
+            if let Some(old) = &mut row.made {
+                old.take((**made).clone());
+                row.text = old.copy_text();
+            }
+            self.bytes += row.bytes();
+            self.enforce_bounds();
+            return;
+        }
         let Some((role, text)) = item.display() else {
             return;
         };
@@ -1078,11 +1214,13 @@ impl Transcript {
         // already complete. Accumulated provider chunks replace their prefix.
         if streaming
             && role == "Assistant"
+            && !is_error
             // Another message starts its own row, reacted to on its own.
+            && let Some(ix) = self.last_said(&message_id)
             && let Some(last) = self
                 .rows
-                .back_mut()
-                .filter(|r| r.role == role && r.message_id == message_id)
+                .get_mut(ix)
+                .filter(|r| r.role == role && r.message_id == message_id && !r.is_error)
         {
             self.bytes -= last.bytes();
             let last = Arc::make_mut(last);
@@ -1098,6 +1236,10 @@ impl Transcript {
         } else {
             let mut text = text;
             let truncated = !self.history && truncate(&mut text, MAX_ROW_BYTES);
+            let id_again = tool.as_ref().is_some_and(|tool| {
+                let earlier = self.rows.iter().filter_map(|row| row.tool.as_ref());
+                !tool.id.is_empty() && earlier.into_iter().any(|e| e.id == tool.id)
+            });
             let row = Row {
                 key: self.next_key,
                 role: role.into(),
@@ -1110,6 +1252,7 @@ impl Transcript {
                 timestamp,
                 timestamp_ms,
                 tool,
+                id_again,
                 result_id,
                 questions,
                 item_id,
@@ -1119,11 +1262,47 @@ impl Transcript {
                 decision,
                 reactions: self.reactions.on(&message_id),
                 message_id,
+                is_error,
+                made,
+                files,
             };
             self.bytes += row.bytes();
             self.rows.push_back(Arc::new(row));
             self.next_key += 1;
         }
+        self.enforce_bounds();
+    }
+
+    /// Files that changed go with what was there when they did, and make no
+    /// row: the newest row, or for what the folder showed after a turn, which
+    /// can come behind the next message, that turn's last one.
+    fn put_files(&mut self, files: ChangedFiles, item: &Item) {
+        let mut end = self.rows.len();
+        let at = item
+            .timestamp
+            .as_deref()
+            .and_then(crate::conversation::timing::parse_timestamp);
+        if let Some(at) = at.filter(|_| item.via == "folder") {
+            let later = |row: &Arc<Row>| {
+                let sent = row.timestamp_ms;
+                let sent = sent.or_else(|| {
+                    row.timestamp
+                        .as_deref()
+                        .and_then(crate::conversation::timing::parse_timestamp)
+                });
+                row.role == "You" && sent.is_some_and(|sent| sent > at)
+            };
+            while let Some(next) = self.rows.range(..end).rposition(later) {
+                end = next;
+            }
+        }
+        let Some(row) = end.checked_sub(1).and_then(|ix| self.rows.get_mut(ix)) else {
+            return;
+        };
+        self.bytes -= row.bytes();
+        let row = Arc::make_mut(row);
+        row.files.get_or_insert_default().append(files);
+        self.bytes += row.bytes();
         self.enforce_bounds();
     }
 
@@ -1172,6 +1351,168 @@ mod tests {
         serde_json::from_value(values).unwrap()
     }
 
+    /// What an agent made or touched, and kinds of a later version, come
+    /// anywhere: `contracts/schemas/chat-item-cases.json`.
+    #[test]
+    fn nothing_beside_what_is_said_changes_it() {
+        let cases = include_str!("../../../../contracts/schemas/chat-item-cases.json");
+        let cases: Value = serde_json::from_str(cases).unwrap();
+        let all = |key: &str| cases[key].as_array().unwrap().clone();
+        let known: Vec<Value> = all("cases").iter().map(|c| c["item"].clone()).collect();
+        // One item that does not fit the struct loses its whole page.
+        items(json!(
+            [known.clone(), all("unknown"), all("unknownFields")].concat()
+        ));
+
+        let mut beside: Vec<Value> = known;
+        beside.retain(|item| item["link"].is_object());
+        beside.extend(all("unknown"));
+        assert!(beside.len() > 5);
+        for stream in all("streams") {
+            let says = stream["says"].as_array().unwrap();
+            let says: Vec<_> = says
+                .iter()
+                .map(|said| {
+                    let by = if said["by"] == "user" {
+                        "You"
+                    } else {
+                        "Assistant"
+                    };
+                    (by, said["text"].as_str().unwrap().to_owned())
+                })
+                .collect();
+            for beside in &beside {
+                let of = stream["items"].as_array().unwrap().iter();
+                let of = of.map(|item| if item["kind"] == "*" { beside } else { item });
+                let of = items(of.cloned().collect());
+                let seq = of.len() as u64;
+                let mut live = Transcript::default();
+                live.snapshot(ConversationSnapshot {
+                    seq: 0,
+                    first_seq: 0,
+                    items: Vec::new(),
+                });
+                for (nth, item) in of.iter().enumerate() {
+                    let delta =
+                        json!({"session_id": "s", "seq": nth + 1, "epoch": 1, "items": [item]});
+                    live.delta(serde_json::from_value(delta).unwrap(), true);
+                }
+                let mut read = Transcript::default();
+                read.snapshot_for_transport(
+                    ConversationSnapshot {
+                        seq,
+                        first_seq: 1,
+                        items: of,
+                    },
+                    true,
+                );
+                for transcript in [live, read] {
+                    // What has a card says nothing.
+                    let cards = transcript.rows.iter().filter(|row| row.made.is_some());
+                    let carded = Made::from_item(&items(json!([beside]))[0]).is_some();
+                    let wildcards = stream["items"].as_array().unwrap().iter();
+                    let wildcards = wildcards.filter(|item| item["kind"] == "*").count();
+                    assert_eq!(cards.count(), if carded { wildcards } else { 0 });
+                    let rows = transcript.rows.iter().filter(|row| row.made.is_none());
+                    let rows: Vec<_> = rows
+                        .map(|row| match row.role.as_str() {
+                            // Theirs too, with a card.
+                            "Questions" => ("Assistant", row.text.clone()),
+                            role => (role, row.text.clone()),
+                        })
+                        .collect();
+                    assert_eq!(rows, says, "{} {}", stream["name"], beside["kind"]);
+                }
+            }
+        }
+    }
+
+    /// One card for a pull request however often a turn tells of it; another
+    /// where a later turn does.
+    #[test]
+    fn a_turn_has_one_card_for_each_thing() {
+        let pull_request = |action: &str, title: &str| {
+            json!({"kind": "pull_request", "id": "h/o/r#1", "repo": "o/r", "number": 1,
+                "title": title, "action": action,
+                "link": {"open": "url", "target": "https://h/o/r/pull/1"}})
+        };
+        let board = |revision: u64| {
+            json!({"kind": "board", "id": "b", "title": "T", "revision": revision,
+                "link": {"open": "board", "target": "b"}})
+        };
+        let mut transcript = Transcript::default();
+        transcript.snapshot(ConversationSnapshot {
+            seq: 9,
+            first_seq: 1,
+            items: items(json!([
+                {"kind": "user_message", "text": "Go"},
+                pull_request("mentioned", "Of a link"),
+                pull_request("attached", "Faster"),
+                {"kind": "assistant_text", "text": "Made it."},
+                pull_request("created", ""),
+                board(1),
+                board(2),
+                {"kind": "user_message", "text": "Again"},
+                pull_request("attached", "Faster"),
+            ])),
+        });
+        let rows: Vec<_> = transcript.rows.iter().map(|r| r.role.as_str()).collect();
+        let wanted = [
+            "You",
+            "Pull request",
+            "Assistant",
+            "Board",
+            "Board",
+            "You",
+            "Pull request",
+        ];
+        assert_eq!(rows, wanted);
+        let made = transcript.rows[1].made.as_deref().unwrap();
+        assert!(matches!(
+            &made.what,
+            crate::conversation::made::What::PullRequest { created: true, title, .. }
+                if title == "Faster"
+        ));
+        let bytes: usize = transcript.rows.iter().map(|row| row.bytes()).sum();
+        assert_eq!(transcript.bytes, bytes);
+    }
+
+    /// A poll brings the last message grown, with a card already below it.
+    #[test]
+    fn a_since_poll_grows_the_message_above_a_card() {
+        let card = json!({"kind": "agent", "id": "s", "label": "Review", "provider": "codex",
+            "link": {"open": "session", "target": "s"}});
+        for (id, grows) in [("m1", true), ("", false)] {
+            let said =
+                |text: &str| json!({"kind": "assistant_text", "text": text, "message_id": id});
+            let mut transcript = Transcript::default();
+            transcript.snapshot_page(
+                ConversationSnapshot {
+                    seq: 7,
+                    first_seq: 1,
+                    items: items(json!([said("Hel"), card])),
+                },
+                Some(6),
+                true,
+            );
+            let grown = ConversationSnapshot {
+                seq: 8,
+                first_seq: 1,
+                items: items(json!([said("Hello")])),
+            };
+            assert!(transcript.fold_since(grown, 7, 50, true));
+            assert_eq!(transcript.rows.len(), if grows { 2 } else { 3 });
+            // The items held for paging back say the same.
+            let held: Vec<_> = transcript.raw.iter().map(|i| i.kind.as_str()).collect();
+            let wanted = ["assistant_text", "agent", "assistant_text"];
+            assert_eq!(held, wanted[..transcript.rows.len()]);
+            if grows {
+                assert_eq!(transcript.rows[0].text, "Hello");
+                assert_eq!(transcript.raw[0].text, "Hello");
+            }
+        }
+    }
+
     #[test]
     fn a_decision_lands_on_the_call_it_settled_in_either_order() {
         let call = json!({"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}});
@@ -1212,6 +1553,94 @@ mod tests {
         });
         let texts: Vec<_> = transcript.rows.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(texts, ["Allowed once · Bash · ls", "Denied · Bash"]);
+    }
+
+    /// A terminal agent writes a call down only after it was allowed, and what
+    /// the call before it changed can come in between.
+    #[test]
+    fn a_call_keeps_the_files_that_came_on_its_decision() {
+        let mut transcript = Transcript::default();
+        transcript.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items: items(json!([
+                {"kind": "user_message", "text": "Go"},
+                {"kind": "decision", "subject": "approval", "outcome": "allowed",
+                    "tool_use_id": "b", "tool": "Bash"},
+                {"kind": "file", "id": "/w/a", "path": "/w/a", "change": "added", "via": "tool"},
+                {"kind": "tool_use", "id": "b", "name": "Bash", "input": {"command": "ls"}},
+            ])),
+        });
+        let call = transcript.rows.back().unwrap();
+        assert!(call.role == "Tool" && call.decision.is_some());
+        assert_eq!(call.files.as_ref().unwrap().files[0].path, "/w/a");
+    }
+
+    #[test]
+    fn changed_files_go_with_their_turn_wherever_they_come() {
+        let file = |path: &str, via: &str, at: u32| {
+            json!({"kind": "file", "id": path, "path": path, "change": "modified", "via": via,
+                "timestamp": format!("2027-01-01T10:00:{at:02}Z")})
+        };
+        let said = |kind: &str, text: &str, at: u32| {
+            json!({"kind": kind, "text": text,
+                "timestamp": format!("2027-01-01T10:00:{at:02}Z")})
+        };
+        let all = json!([
+            // Its turn is not in reach, and nothing holds it.
+            file("/w/lost", "tool", 0),
+            said("user_message", "Write it", 1),
+            {"kind": "tool_use", "id": "t", "name": "Edit", "input": {"file_path": "a"}},
+            {"kind": "tool_result", "tool_use_id": "t", "content": "ok"},
+            file("/w/a", "tool", 3),
+            said("assistant_text", "Done.", 4),
+            said("user_message", "Again", 10),
+            // The folder was looked at after the next message was sent.
+            file("/w/b", "folder", 5),
+            file("/w/c", "folder", 12),
+        ]);
+        let mut whole = Transcript::default();
+        whole.snapshot(ConversationSnapshot {
+            seq: 9,
+            first_seq: 1,
+            items: items(all.clone()),
+        });
+        let held = |transcript: &Transcript| -> Vec<(String, Vec<String>)> {
+            let rows = transcript.rows.iter().map(|row| {
+                let files = row.files.iter().flat_map(|files| &files.files);
+                (row.role.clone(), files.map(|f| f.path.clone()).collect())
+            });
+            rows.collect()
+        };
+        let want = [
+            ("You", vec![]),
+            ("Tool", vec!["/w/a"]),
+            ("Assistant", vec!["/w/b"]),
+            ("You", vec!["/w/c"]),
+        ];
+        let want = want.map(|(role, files)| {
+            let files = files.into_iter().map(str::to_owned).collect();
+            (role.to_owned(), files)
+        });
+        assert_eq!(held(&whole), want);
+        // The same, told one by one.
+        let mut live = Transcript::default();
+        live.snapshot(ConversationSnapshot {
+            seq: 0,
+            first_seq: 1,
+            items: vec![],
+        });
+        for (ix, item) in items(all).into_iter().enumerate() {
+            let delta = Delta {
+                seq: ix as u64 + 1,
+                items: vec![item],
+                ..Default::default()
+            };
+            live.delta(delta, false);
+        }
+        assert_eq!(held(&live), want);
+        let counted = whole.rows.iter().map(|row| row.bytes()).sum::<usize>();
+        assert_eq!(whole.bytes, counted);
     }
 
     #[test]
@@ -1401,6 +1830,44 @@ mod tests {
             transcript.bytes,
             transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
         );
+    }
+
+    /// A chat read back to its first message, and then whole again by size: the
+    /// shorter read takes the place of what it holds only. Of another log, it
+    /// is all there is.
+    #[test]
+    fn a_shorter_read_of_a_chat_read_back_keeps_what_was_further_up() {
+        let page = |from: u64, to: u64, epoch: Option<u64>| {
+            let ids: Vec<u64> = (from..=to).collect();
+            let items = ids
+                .iter()
+                .map(|n| json!({"kind":"user_message","text":format!("m{n}")}));
+            let items: Vec<_> = items.collect();
+            let reply = json!({"seq":to,"first_seq":1,"item_ids":ids,"items":items,"epoch":epoch});
+            ConversationSnapshot::from_reply(reply).unwrap().0
+        };
+        let shown = |t: &Transcript| {
+            let text = |at: usize| t.rows[at].text.clone();
+            (t.rows.len(), text(0), text(t.rows.len() - 1))
+        };
+        let mut t = Transcript::default();
+        t.snapshot_page(page(7, 9, Some(1)), Some(7), false);
+        t.widen();
+        assert!(t.prepend_page(page(1, 6, Some(1)), 7, Some(1), false));
+        assert!(!t.has_older);
+        t.snapshot_page(page(5, 12, Some(1)), Some(5), false);
+        assert_eq!(shown(&t), (12, "m1".into(), "m12".into()));
+        assert!(!t.has_older);
+        // Stopped since: its chat has no live log.
+        t.snapshot_page(page(11, 12, None), Some(11), false);
+        assert_eq!(shown(&t), (12, "m1".into(), "m12".into()));
+        // Gone back to m8, and on from there.
+        t.snapshot_page(page(6, 8, None), Some(6), false);
+        assert_eq!(shown(&t), (8, "m1".into(), "m8".into()));
+        t.snapshot_page(page(6, 9, Some(2)), Some(6), false);
+        t.snapshot_page(page(7, 9, Some(3)), Some(7), false);
+        assert_eq!(shown(&t), (3, "m7".into(), "m9".into()));
+        assert!(t.has_older);
     }
 
     /// A held transcript of eight tool rows and a reply streamed as
@@ -1887,6 +2354,37 @@ mod tests {
             Fold::Changed
         );
         assert_eq!(t.rows.back().unwrap().text, "Still visible");
+    }
+
+    #[test]
+    fn a_later_call_under_the_id_of_an_earlier_one_is_told_apart() {
+        let turn = |n: &str| {
+            [
+                Item {
+                    kind: "tool_use".into(),
+                    id: "call_0".into(),
+                    name: "Bash".into(),
+                    ..Default::default()
+                },
+                Item {
+                    kind: "tool_result".into(),
+                    tool_use_id: "call_0".into(),
+                    content: n.into(),
+                    ..Default::default()
+                },
+            ]
+        };
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items: [turn("one"), turn("two")].concat(),
+        });
+        let calls = t.rows.iter().map(|row| {
+            let output = row.tool.as_ref().unwrap().output.as_str();
+            (output, row.id_again)
+        });
+        assert!(calls.eq([("one", false), ("two", true)]));
     }
 
     #[test]

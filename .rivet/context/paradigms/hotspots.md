@@ -87,8 +87,9 @@ change-detected; regressions here slow the whole machine, not just the app):
 - Native: looping indicators redraw the whole Workspace at 12.5 fps (2 fps
   while the window is inactive); views publish at 20 Hz. Reduced motion stops
   the loop redraws.
-- claudemon: Codex rollout discovery lists only the plausible UTC day dirs,
-  reads one bounded line per candidate, off the async workers, backing off
-  250 ms to 2 s (full walk every 30 s); subagent summaries fold incrementally;
-  stopped-session replays are cached by (path, len, mtime); `claudemon wrap`
-  polls child exit every 100 ms.
+- claudemon: the search for a Codex terminal's rollout backs off 250 ms to 2 s,
+  off the async workers, and goes on until the first message. It looks at what
+  that terminal's processes have open (`lsof` on macOS, about 20 ms a pass); on
+  Windows it lists the plausible UTC day dirs, and all every 30 s. Subagent
+  summaries fold incrementally;
+  `claudemon wrap` polls child exit every 100 ms.

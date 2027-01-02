@@ -103,6 +103,13 @@ impl Outbox {
         self.unread.remove(id);
     }
 
+    /// Do not send what waits. Returns how many that were.
+    pub(super) fn drop_waiting(&mut self) -> usize {
+        let waiting = std::mem::take(&mut self.waiting);
+        waiting.iter().for_each(|message| self.told(&message.id));
+        waiting.len()
+    }
+
     /// How many messages the agent has not begun to answer.
     pub(super) fn unread(&self) -> usize {
         self.unread.len()

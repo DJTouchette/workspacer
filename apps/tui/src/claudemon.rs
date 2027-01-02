@@ -6,14 +6,14 @@
 //! `/events` SSE stream. Since it's all localhost we hand-roll the requests
 //! over a TCP socket rather than pull in a full HTTP stack.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use workspacer_kernel::{methods, CodexAccess};
+use workspacer_kernel::{methods, CodexAccess, HostName};
 
 use crate::types::{Agent, SessionId, SessionMode};
 
@@ -125,38 +125,85 @@ impl Claudemon {
         Ok(serde_json::from_value(v)?)
     }
 
-    /// Parsed conversation (`{ items: [...] }`) — richer than `/transcript`
-    /// (carries tool results / work-log items joined to their calls).
-    pub async fn conversation(&self, session_id: &str) -> Result<Value> {
+    /// What was said in any chat (`GET /search`); with `linked` on the hub's
+    /// linked machines too.
+    pub async fn search(&self, query: &str, limit: usize, linked: bool) -> Result<Value> {
         if let Some(hub) = &self.hub {
-            return hub
-                .call(
-                    methods::SESSIONS_CONVERSATION,
-                    json!({ "sessionId": session_id }),
-                )
-                .await;
+            let mut params = json!({ "query": query, "limit": limit });
+            if linked {
+                params["linked"] = json!(true);
+            }
+            return hub.call(methods::SESSIONS_SEARCH, params).await;
         }
-        self.get_json(&format!("/sessions/{session_id}/conversation"))
+        let query = encode(query);
+        self.get_json(&format!("/search?q={query}&limit={limit}"))
             .await
     }
 
+    /// The history's row of one session, on the hub's machine or on `hub`.
+    /// Without a hub nothing has one.
+    pub async fn past_session(&self, session_id: &str, hub: Option<&HostName>) -> Option<Agent> {
+        let mut method = methods::SESSIONS_HISTORY.to_owned();
+        if let Some(hub) = hub {
+            method = format!("hub:{hub}/{method}");
+        }
+        let params = json!({ "query": session_id, "limit": 5 });
+        let page = self.hub.as_ref()?.call(&method, params).await.ok()?;
+        let mut rows = page["sessions"].as_array()?.iter();
+        let mut row = rows.find(|row| row["sessionId"] == session_id)?.clone();
+        if row["mode"] == "stopped" {
+            row["status"] = json!("ended");
+        }
+        match hub {
+            Some(hub) => crate::federation::agent_from_snapshot(hub.as_str(), &row),
+            None => crate::federation::past_agent(&row),
+        }
+    }
+
     /// The newest `limit` items of a session's conversation, in the same shape
-    /// as [`Self::conversation`]. The reply's `window_first_seq` exceeding its
+    /// as the conversation. The reply's `window_first_seq` exceeding its
     /// `first_seq` says older retained items exist; a daemon too old to know
     /// `limit` ignores it and answers whole, which reads as "nothing older".
     pub async fn conversation_window(&self, session_id: &str, limit: usize) -> Result<Value> {
         if let Some(hub) = &self.hub {
-            return hub
-                .call(
-                    methods::SESSIONS_CONVERSATION,
-                    json!({ "sessionId": session_id, "limit": limit }),
-                )
-                .await;
+            return hub_conversation(hub, None, session_id, limit).await;
+        }
+        if let Some((session, agent)) = crate::app::subagent(session_id) {
+            let path = format!("/sessions/{session}/subagents/{agent}/conversation?limit={limit}");
+            return self.get_json(&path).await.map(as_window);
         }
         self.get_json(&format!(
             "/sessions/{session_id}/conversation?limit={limit}"
         ))
         .await
+    }
+
+    /// The files an agent changed in all of its chat, on the hub's machine or
+    /// on the one `linked` to it. An older engine has no such answer.
+    pub async fn changed_files(
+        &self,
+        session_id: &str,
+        linked: Option<&HostName>,
+    ) -> Result<crate::changes::Answer> {
+        /// The most the engine gives: fewer, and the chat's own items would be
+        /// among those it only counts.
+        const LIMIT: usize = 1_000;
+        let reply = match (&self.hub, linked) {
+            (Some(hub), linked) => {
+                let on = linked.map_or(String::new(), |linked| format!("hub:{linked}/"));
+                let method = format!("{on}{}", methods::SESSIONS_CHANGED_FILES);
+                let params = json!({ "sessionId": session_id, "limit": LIMIT });
+                hub.call(&method, params).await?
+            }
+            (None, Some(_)) => bail!("a linked machine is asked through the hub"),
+            (None, None) => {
+                self.get_json(&format!(
+                    "/sessions/{session_id}/changed-files?limit={LIMIT}"
+                ))
+                .await?
+            }
+        };
+        crate::changes::Answer::of(&reply).context("not an answer")
     }
 
     /// The session's current mode (unknown/input/responding/approval/...), or
@@ -360,10 +407,14 @@ impl Claudemon {
         provider: &str,
         cwd: &str,
         session_id: &str,
+        model: Option<&str>,
     ) -> Result<SessionId> {
-        let body = json!({
+        let mut body = json!({
             "provider": provider, "cwd": cwd, "resume": session_id, "session_id": session_id,
         });
+        if let Some(model) = model {
+            add_model_wire_fields(&mut body, provider, model);
+        }
         let resp = self.post_json("/sessions/spawn-managed", &body).await?;
         spawned_id(resp, "spawn-managed")
     }
@@ -804,6 +855,33 @@ pub fn spawn_status_lines(base: String) -> mpsc::UnboundedReceiver<StatusLineMsg
 /// `on_data`. Returns `Ok(())` on a clean EOF; errors on a non-2xx status or a
 /// transport failure, so the caller's reconnect loop can back off.
 ///
+/// [`Claudemon::conversation_window`] through a hub, of a session on it or on
+/// the machine `linked` to it.
+pub async fn hub_conversation(
+    hub: &crate::bus::BusClient,
+    linked: Option<&HostName>,
+    session_id: &str,
+    limit: usize,
+) -> Result<Value> {
+    let on = linked.map_or(String::new(), |linked| format!("hub:{linked}/"));
+    if let Some((session, agent)) = crate::app::subagent(session_id) {
+        let params = json!({ "sessionId": session, "agentId": agent, "limit": limit });
+        let method = format!("{on}{}", methods::SESSIONS_SUBAGENT_CONVERSATION);
+        return hub.call(&method, params).await.map(as_window);
+    }
+    let params = json!({ "sessionId": session_id, "limit": limit });
+    let method = format!("{on}{}", methods::SESSIONS_CONVERSATION);
+    hub.call(&method, params).await
+}
+
+/// A subagent's chat, whose `first_seq` is that of what was read, as a
+/// session's.
+fn as_window(mut chat: Value) -> Value {
+    chat["window_first_seq"] = chat["first_seq"].take();
+    chat["first_seq"] = json!(1);
+    chat
+}
+
 /// Shared by the statusline and conversation feeds — they differ only in the
 /// path and what they do with a payload, and a third hand-rolled copy of the
 /// header/buffer/frame dance was one too many.
@@ -893,6 +971,9 @@ pub struct ConvDelta {
     /// The log life `seq` counts in; absent from a daemon that predates it.
     #[serde(default)]
     pub epoch: Option<u64>,
+    /// The session's reactions, when they changed.
+    #[serde(default)]
+    pub reactions: Option<serde_json::Value>,
 }
 
 /// Subscribe to `/conversation/stream` — the delta feed that replaces
@@ -1543,6 +1624,29 @@ mod tests {
         (base, handle)
     }
 
+    /// An engine that is too old answers 404: then there is no answer.
+    #[tokio::test]
+    async fn changed_files_are_asked_of_the_engine() {
+        let found = r#"{"files":[{"path":"/w/a.rs","change":"added","via":"tool"}],"more":0}"#;
+        for (status, body, is_answer) in [
+            (200, found, true),
+            (200, "{}", false),
+            (404, "not found", false),
+        ] {
+            let (base, srv) = mock_server(status, "Said", body).await;
+            let answer = Claudemon::new(base).changed_files("s1", None).await;
+            assert_eq!(answer.is_ok(), is_answer, "{status} {body}: {answer:?}");
+            let (method, path, _) = srv.await.unwrap();
+            assert_eq!(
+                (method.as_str(), path.as_str()),
+                ("GET", "/sessions/s1/changed-files?limit=1000")
+            );
+        }
+        let linked = HostName::from("den");
+        let claudemon = Claudemon::new("http://127.0.0.1:9".into());
+        assert!(claudemon.changed_files("s1", Some(&linked)).await.is_err());
+    }
+
     #[tokio::test]
     async fn set_model_posts_body_and_succeeds() {
         let (base, srv) = mock_server(200, "OK", r#"{"ok":true,"model":"gpt-5"}"#).await;
@@ -1750,6 +1854,40 @@ mod tests {
             let (_, _, body) = srv.await.unwrap();
             assert_eq!(body["permission_mode"], sent);
             assert_eq!(body["yolo"], json!(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_without_a_hub_keeps_the_chosen_model() {
+        let profile = crate::profiles::Profile::default_profile();
+        for (provider, window, model) in [
+            ("claude", json!(1_000_000), "chosen[1m]"),
+            ("pi", json!(null), "chosen"),
+            ("acp", json!(null), ""),
+        ] {
+            let (base, srv) = mock_server(200, "OK", r#"{"session_id":"s"}"#).await;
+            let driver = crate::bus::Driver {
+                claudemon: Claudemon::new(base),
+                bus: None,
+                transport: crate::config::Transport::Stream,
+                hub: None,
+                worktree: false,
+            };
+            let row = json!({"session_id": "s", "mode": "stopped", "provider": provider,
+                "requested_selection": {"model": "chosen", "context_window": window}});
+            let agent = serde_json::from_value(row).unwrap();
+            let resumed = driver.spawn_as("/w".into(), &profile, Some(agent), None);
+            if provider == "acp" {
+                let why = resumed.await.err().unwrap().to_string();
+                assert!(why.contains("--direct"), "{why}");
+                continue;
+            }
+            assert!(resumed.await.is_ok());
+            let (_, _, body) = srv.await.unwrap();
+            assert_eq!(
+                (&body["model"], &body["resume"]),
+                (&json!(model), &json!("s"))
+            );
         }
     }
 

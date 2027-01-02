@@ -34,7 +34,7 @@ announced callback base uses `127.0.0.1`.
 - `services/claudemon/src/daemon/hook.rs` — hook-port router: `POST /hook`, `POST /hook/:kind` (mapped via `subroute_to_event`), `POST /statusline`, `GET /health`; same 16MB `DefaultBodyLimit`. Holds `DECISION_TIMEOUT = 30s` for the PreToolUse gate.
 - `services/claudemon/src/daemon/wrapper_ws.rs` — `GET /wrapper/:id` WS upgrade; wrapper sends `Register` first, then `Output`/`Exited` frames; daemon pumps `Input`/`Signal`/`Resize` back over an unbounded mpsc.
 - `services/claudemon/src/daemon/mcp_ask.rs` — one-tool MCP streamable-HTTP server (`POST /mcp/ask/:session_id`; GET 405s).
-- `services/claudemon/src/daemon/init.rs` — `launch_settings` builds each PTY Claude launch's `--settings` file (the launch's own `--settings` merged with our hooks for all 12 events plus the statusLine forwarder; content-addressed under `<db dir>/claude-settings/`); `strip_legacy_at`/`strip_legacy_global` remove entries earlier versions merged into user settings (once per file per process, writing through profile symlinks). The standalone CLI `claudemon init` / `run_overlay` still merge for a hand-run daemon.
+- `services/claudemon/src/daemon/init.rs` — `launch_settings` builds each PTY Claude launch's `--settings` file (the launch's own `--settings` merged with our hooks for all 12 events plus the statusLine forwarder, each with `?terminal=<session id>` in its address; content-addressed under `<db dir>/claude-settings/`); `strip_legacy_at`/`strip_legacy_global` remove entries earlier versions merged into user settings (once per file per process, writing through profile symlinks). The standalone CLI `claudemon init` / `run_overlay` still merge for a hand-run daemon.
 - `services/claudemon/src/daemon/mod.rs` — `run`, `ServeConfig`, `API_BASE`, graceful shutdown (`wait_for_parent_exit`, `kill_all_ptys`); out of scope for this doc beyond the two-listener bind.
 
 ## Failure modes
@@ -117,19 +117,10 @@ of a Claude chat and no client read them. An engine before this one still sends
 Context size, cost and spend are folded from the transcripts by
 `session::usage`, child agents' included.
 
-A stopped Claude chat is served from its transcript, numbered from 1 at the
-start of the file. The last 8 MiB are parsed and cached; the rest is walked once
-to index it (`session/conversation/head.rs`), and a `before` page parses only the
-rows around it. Decisions take part in the numbering on both sides of that seam.
+A stopped chat is served from the saved chat ([saved chats](../modules/claudemon-chat-store.md)),
+first brought up to its provider's file, under the numbers it had while it ran.
 A read without `limit` gets at most the 5,000 items a live log would hold, so
-`window_first_seq`, not `first_seq`, says where it starts. Resuming, forking and
-searching still use the last 2,000 items of that tail, so they never pay for the
-walk; a fork from before an older message streams the file for its seed. A long
-Codex rollout is not indexed: it is its tail, with `older_omitted`.
-
-`GET /search` parses a stopped session's transcript only when its raw rows could
-match (`daemon/api/search/prefilter.rs`). Text an item adds, joins or rewrites
-relative to its row must be accounted for in `Prefilter::doubtful`.
+`window_first_seq`, not `first_seq`, says where it starts.
 
 Approval and answer endpoints still require their corresponding pending mode
 and can reject stale actions with 409. Treat each endpoint's response contract
@@ -202,15 +193,41 @@ current caller.
 
 ## Searching what was said
 
-`GET /search` looks through every session and `GET /sessions/:id/find` through all
-of one. Both match by `workspacer_kernel::search_text::Words` (any order, any
-case, quotes for a phrase, whole numbers), which clients use to mark the words
+`GET /search` looks through every saved chat, by an index
+([saved chats](../modules/claudemon-chat-store.md)), for what people and agents
+said. `GET /sessions/:id/find` looks through all of one chat, what tools did too.
+Both match by `workspacer_kernel::search_text::Words` (any order, any case or
+accent, quotes for a phrase, whole numbers), which clients use to mark the words
 too. A match of `find` names an item by its sequence, as `/conversation`'s
 `item_ids` do, so the desktop app can read back to it (`Command::LoadBack`,
-`Transcript::row_at`). `row` is the item a client draws the match with: a tool
-result is folded into its call. Sequences of a stopped session are positions in
-its transcript and change when it starts again, so a client that keeps a match
-across that compares kind, time and snippet instead.
+`Transcript::row_at`). It names the newest 500, and the one asked for with `item`.
+A match of `/search` has its session's `cwd`, `title` and `provider`, to open and resume one
+no list has. A match in a subagent's chat has `agent_id`: that chat is
+`/sessions/:id/subagents/:agent/conversation`, which pages with `before` and `limit`
+like `/conversation`. `row` is the item a client draws the match with: a tool
+result is folded into its call. A saved chat keeps its sequences for good. An
+engine without saved chats numbers a resumed session anew, so a client that keeps
+a match across that compares kind, time and snippet instead.
+
+An empty `/conversation` with `deleted: true` is of a session that neither runs nor is in
+History: it was deleted there. A client that opened it from an older list says so and offers no
+resume. An older engine does not say it.
+
+## Which files an agent changed
+
+`GET /sessions/:id/changed-files` (`sessions.changedFiles` on the bus, VIEW tier) gives the files
+changed in a chat, or in the part of it after `since` and before `before`: each once, in the
+order they were last changed, the newest `limit` (100; `more` counts the rest). It reads the chat
+and runs no git. An old chat has no `file` items, so its saved tool calls are looked through with
+the same function (`session/conversation/changed_files.rs`). Easy to get wrong:
+
+- A call counts where its **result** is. One that waited for an approval before the cursor is
+  found by the read after it.
+- `via: "folder"`: no tool call names it, the turn checkpoint saw it. `shared: true`: other
+  sessions worked in that folder at the time, so do not say that this agent did it.
+- `commands.checked` is false when a command's changes could not be seen (`reason`), and null when
+  that is not known, as for a stopped chat. Then no files does not mean that none changed.
+- An older linked hub answers "no provider for sessions.changedFiles".
 
 ## Route contracts and validation
 

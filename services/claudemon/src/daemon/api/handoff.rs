@@ -25,24 +25,27 @@ async fn part(
     db: &Db,
     id: &str,
 ) -> anyhow::Result<handoff::Part> {
-    // A paused/stopped session hands off from what its transcript retains:
-    // all of it, where a view would read only the end.
-    let source = whole_conversation(store, conv, db, id).await;
+    let source = retained_conversation(store, conv, db, id).await;
     let items = source.snapshot(id).await?.unwrap_or_default();
-    let provider = match store.get(id) {
-        Some(state) => Some(state.provider.to_string()),
-        None => db
-            .history_row(id)
-            .ok()
-            .flatten()
-            .map(|row| row.provider().to_string()),
+    let (provider, cwd) = match store.get(id) {
+        Some(state) => (Some(state.provider.to_string()), state.cwd),
+        None => match db.history_row(id).ok().flatten() {
+            Some(row) => (Some(row.provider().to_string()), Some(row.cwd)),
+            None => (None, None),
+        },
     };
     Ok(handoff::Part {
         session_id: id.to_owned(),
         provider,
+        cwd,
         truncated: source.truncated(id),
         items,
     })
+}
+
+/// Nothing was written, so nothing is left in doubt.
+fn not_read(err: &anyhow::Error) -> Response {
+    (StatusCode::UNPROCESSABLE_ENTITY, format!("{err:#}")).into_response()
 }
 
 /// Build a cross-provider handoff brief from the session's conversation —
@@ -64,7 +67,7 @@ pub(super) async fn post_handoff(
     }
     let mut own = match part(&store, &conv, &db, &id).await {
         Ok(own) => own,
-        Err(err) => return unreadable(&err),
+        Err(err) => return not_read(&err),
     };
     if own.items.is_empty() {
         // A session that is still starting has not recorded the message it was
@@ -85,7 +88,7 @@ pub(super) async fn post_handoff(
     for earlier in &payload.earlier {
         match part(&store, &conv, &db, earlier).await {
             Ok(part) => parts.push(part),
-            Err(err) => return unreadable(&err),
+            Err(err) => return not_read(&err),
         }
     }
     parts.push(own);
@@ -160,6 +163,7 @@ mod tests {
                     text: "done".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

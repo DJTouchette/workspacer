@@ -40,8 +40,6 @@
 //! summaries, handoff briefs, native, the TUI, `/remote` and `/m` all read),
 //! `/transcript`, and History's first prompt.
 
-use serde_json::Value;
-
 use super::conversation::ConversationItem;
 
 /// Between the instructions and the user's text, in every prepending driver.
@@ -93,27 +91,6 @@ impl Preambles {
                 if let Some(user) = self.strip(session_id, text) {
                     *text = user.to_owned();
                 }
-            }
-        }
-    }
-
-    /// The same for a raw transcript message's `content`: a plain string, or
-    /// blocks whose first text block carries the prefix.
-    pub fn strip_content(&self, session_id: &str, content: &mut Value) {
-        let text = match content {
-            Value::String(text) => Some(text),
-            Value::Array(blocks) => blocks
-                .iter_mut()
-                .find(|block| block["type"] == "text")
-                .and_then(|block| match block.get_mut("text") {
-                    Some(Value::String(text)) => Some(text),
-                    _ => None,
-                }),
-            _ => None,
-        };
-        if let Some(text) = text {
-            if let Some(user) = self.strip(session_id, text) {
-                *text = user.to_owned();
             }
         }
     }
@@ -250,6 +227,7 @@ mod tests {
                 text: "hi".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
             // A resumed life prepends to its own first prompt again.
             user(&format!("{preamble}\n\nand again\n\nwith a gap")),
@@ -341,23 +319,6 @@ mod tests {
             texts(&items),
             ["You are running inside Workspacer session s1 today"]
         );
-    }
-
-    #[test]
-    fn transcript_content_strips_in_either_shape() {
-        let known = Preambles {
-            exact: vec!["PRE".into()],
-            origins: vec![],
-        };
-        let mut plain = Value::String("PRE\n\nhi".into());
-        known.strip_content("s", &mut plain);
-        assert_eq!(plain, "hi");
-        let mut blocks = serde_json::json!([
-            {"type": "image", "source": {}},
-            {"type": "text", "text": "PRE\n\nhi"}
-        ]);
-        known.strip_content("s", &mut blocks);
-        assert_eq!(blocks[1]["text"], "hi");
     }
 
     #[test]

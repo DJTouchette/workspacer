@@ -643,11 +643,11 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContext) {
+fn a_started_agents_card_opens_only_an_available_child(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("a");
     view.conversation.transcript.snapshot(ConversationSnapshot {
-        seq: 2,
+        seq: 3,
         first_seq: 1,
         items: vec![
             Item {
@@ -663,6 +663,10 @@ fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContex
                 content: serde_json::json!({"sessionId":"b"}).to_string(),
                 ..Default::default()
             },
+            serde_json::from_value(serde_json::json!({"kind": "agent", "id": "b",
+                "label": "Review parsing", "provider": "codex",
+                "link": {"open": "session", "target": "b"}}))
+            .unwrap(),
         ],
     });
     visual.update(|window, cx| {
@@ -859,4 +863,56 @@ fn worktree_workers_stay_nested_under_their_manager_when_its_project_is_open(
             assert_eq!(this.visible_sessions(cx), vec![4, 1]);
         })
     });
+}
+
+/// A child is cleared with what is nested in it. While an agent of its own
+/// works its row would stay, so Clear is not offered.
+#[gpui::test]
+fn clearing_a_child_takes_its_own_children_along(cx: &mut TestAppContext) {
+    for button in ["sidebar-clear-1", "sidebar-clear-finished-0"] {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        let with_grandchild = |mode: &str| {
+            let mut next = state("b");
+            let worker = |id: &str, parent: &str, mode: &str| Session {
+                id: id.into(),
+                parent_session_id: parent.into(),
+                mode: Some(mode.into()),
+                ..Default::default()
+            };
+            Arc::make_mut(&mut next.sessions.roster)
+                .extend([worker("c", "a", "input"), worker("g", "c", mode)]);
+            Arc::new(next)
+        };
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(with_grandchild("responding"), window, cx);
+                let child = this.view.sessions.roster[2].clone();
+                assert!(!this.clearable_child(&child));
+                let menu = this.session_menu_items(&child, "a", cx);
+                assert!(!menu.iter().any(|i| ["clear", "archive"].contains(&i.id())));
+            })
+        });
+        visual.run_until_parked();
+        for id in [
+            "sidebar-clear-1",
+            "sidebar-archive-1",
+            "sidebar-clear-finished-0",
+        ] {
+            assert!(visual.debug_bounds(id).is_none(), "{id}");
+        }
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(with_grandchild("input"), window, cx);
+            })
+        });
+        visual.run_until_parked();
+        // Rows: a, c, g, b.
+        click(&mut visual, button);
+        workspace.read_with(&visual, |this, cx| {
+            let roster = &this.view.sessions.roster;
+            let listed = this.visible_sessions(cx).into_iter();
+            let listed: Vec<_> = listed.map(|ix| roster[ix].id.to_string()).collect();
+            assert_eq!(listed, ["a", "b"], "{button}");
+        });
+    }
 }
