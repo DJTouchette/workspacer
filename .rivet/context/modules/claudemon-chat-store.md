@@ -571,7 +571,19 @@ of what was asked for, that is served.
 the questions an agent put with their answers and notes (`search::said`; a `decision` item,
 but not one that says a question was stopped before anyone saw it). Not what tools did,
 notices, reasoning or context the hub adds, and not titles: `sessions.history` with a `query`
-finds those. Questions in a chat that was imported from a transcript are tool calls there, and
+finds those. Nor what Workspacer wrote in the user's place, such as a `[fleet]` report or
+`[Request interrupted by user]`: `user_request::is_generated` in the kernel. It takes a message
+for that only when all of it is, or when it can tell where that part ends, so what the user wrote
+after it, or about it, is found. A message quotes others, so the last line that ends like one of its
+kind ends it, and when in doubt it is ours. Claude's elements go by whole names, here and in
+`conversation/rows.rs`: the user's own XML (`<command-line>`) is theirs. (`is_user_request` asks less, as it decides who acts on a
+message.) Messages are not marked when they are sent: a chat read again from its provider's file
+would lose the mark. A new text the hub sends needs its first and last line there; the hub's tests
+ask `is_generated` of each. Of a message from another agent its text is found, as that agent's
+words. So is the task an agent was started with by another: a hit that is the first message of its
+chat says how that begins (`opening`), and the hub's record a hash of how the task did (`agentTask`, `launch/agent_task.rs`; also for
+what the assistant or a linked hub's agent starts, and for a fork). After a revert another message
+may be the first, and is the user's. Questions in a chat that was imported from a transcript are tool calls there, and
 are not found. `GET /sessions/:id/find` looks through all of one chat, tools too, and uses no
 index; with `item` it names that match however many came after it.
 
@@ -582,12 +594,16 @@ streamed reply is never indexed twice.
 
 Only saved chats are searched, no provider's file. So a search first has the 300 sessions used
 last brought up to their files, and the subagents of those used in the last two hours, if that
-was not done within 5 s (`chat_import::is_ready_to_search`). It waits half a second for that,
-then goes on and says `importing`. It says so too while sessions of History still wait for
+was not done within 5 s (`chat_import::is_ready_to_search`). One look serves every search that
+waits for it, takes eight chats at a time, and asks for the times of Codex's day folders once. It waits half a second for that,
+then goes on and says `importing`. Sessions that run are looked at with every search. What a
+stopped session, continued in a terminal of its own, said less than 5 s ago can be missing
+without the answer saying so: to know it costs as much as to find it. It says `importing` too while sessions of History still wait for
 their first import, and starts that if it has not begun. Older sessions that went on outside of
 Workspacer are found after the next import of all, which a search asks for when the last is
-five minutes old. A chat whose import failed is not searched, and Session history says which
-ones those are. Rules:
+five minutes old. A chat whose file could not be read is missing what is new in it, and Session
+history says which ones those are. A search reads that file again when it has changed since the
+last try, or after five minutes (`tries_again`). Rules:
 
 - **SQLite's FTS5 is not used.** Measured with 3.46.0: `secure-delete` with three-character
   tokens is slow and ends in a "malformed" index. A contentless table (`contentless_delete`,
@@ -606,12 +622,23 @@ ones those are. Rules:
   new ones made. Until the new index is whole, chats are read instead, so nothing is missed.
   `Writer::clear_old_indexes` takes a deleted chat out of the old tables too. Where it cannot,
   the delete keeps the chat's row as a note (`PiecesLeft`, `chat_left` in the reply), and each
-  start tries again. Once everything is in the new index the old tables are dropped if they can be.
+  start tries again. Once everything is in the new index the old tables go (`drop_old_indexes`).
+  One that cannot be dropped is taken off `sqlite_master`, and a `VACUUM` writes the file anew
+  without its pages. Nothing is saved meanwhile, and it needs about twice the file's size free:
+  the log is emptied before, and after one that failed, so a disk that got full has its room
+  back. An engine that stops gives it up before its agents end (`ChatDb::stop_rewriting`).
+  `search_rebuild` is there until it worked, so the next start tries again.
 - Rows of `chats` are reused: a part also compares `created_at`.
 - What writes items past `Writer::save` (`name`, `copy`) has to call `Index::written`. The
   triggers and `seq` keep a search right without it, but nobody would index what is new.
-- What was taken back is in the file until the next write. Until then `search` leaves out what
-  is at or after `Saved::cut`.
+- What a subagent said in a turn that was taken back is still found: nothing says which turn
+  began a subagent's chat.
+- An item keeps its id, and none is ever put between two others: where a chat is put in order
+  (`turns.rs`, `amend.rs`) everything from there on is deleted and comes again with new ids. The
+  triggers do not see a new item below `search_chats.upto`. A list of matches that is still open
+  then names ids that are gone; the apps go by the time and the words instead.
+- What was taken back is in the file until the next write is through. Until then `search` and
+  every other read leave out what is at or after `Saved::cut()`.
 - Clearing or cutting a tool's output in place (`UPDATE items`) does not touch the index: the
   trigger looks at the kinds that are said.
 
@@ -635,13 +662,21 @@ request goes. That works for whoever asks the engine itself: a search through th
 end, as the hub does not hear that nobody waits any more.
 
 Matching is `workspacer_kernel::search_text`: case, accents, how Unicode spells a character
-(NFC; NFKC for full- and half-width letters and ligatures) and ß or ss do not matter, every word
+(NFC; NFKC for full- and half-width letters and ligatures), ß or ss, and which hyphen or dash it
+is do not matter. What cannot be seen (soft hyphens, zero-width characters, variation selectors) is
+left out, so a joined emoji (👩‍💻) is also found by its first one. Every word
 must be in one message, a digit at a word's edge matches whole numbers only. `m-next/js/search.js` has
 the same rule to mark the words. A hit has `item` (the id `find` uses), `seq` and `rank`; the
 order is `search_text::rank`, how well it matches and then how recent it is. `next` is a cursor.
 
-The hub adds the linked machines (`live_controls/linked.rs`, see the
-[remote page](../domains/remote-mobile.md)).
+It takes two characters, or one from U+2000 on (a CJK character, a kana, an emoji, a sign):
+`Words::is_enough`. The index has such a character by the pairs that begin with it, and for
+the last one of a message as a pair with nothing. For less the answer is `incomplete: {too_short}`, and
+every client says `search_text::TOO_SHORT`.
+
+The hub adds the linked machines and, first, the sessions with a matching ticket or pull request
+attached. While there are more of those its cursor is `r<how many were listed>.<the engine's>`
+(`live_controls/linked.rs`, see the [remote page](../domains/remote-mobile.md)).
 
 ## Deleting
 
@@ -656,7 +691,7 @@ start a new one meanwhile. `Deletion::finish` takes it out of the file:
 |---|---|---|
 | the disk or another writer refuses | fails with 500, the session stays in History | is back |
 | `chats.db` cannot be opened, or is damaged there | goes on; the reply has `chat_left`, which the hub turns into a message | is noted and goes at the next start that can |
-| its words are in a damaged part of the search index | goes on; `chat_left` | is gone, and those pieces are tried again at each start |
+| its words are in a damaged part of the search index | goes on; `chat_left` | is gone, and those pieces go once there is a whole new index |
 | another process is reading | goes on | is gone, its text leaves the `-wal` when the reader is done |
 
 The rows are blanked (`secure_delete`), and the text is out of the files once

@@ -5,6 +5,8 @@
 use serde::de::Deserializer;
 use serde::Deserialize;
 
+use crate::search_text::TOO_SHORT;
+
 /// What of an answer says how far it reaches.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -32,6 +34,8 @@ struct Incomplete {
     importing: bool,
     /// None could be searched.
     problem: Option<String>,
+    /// None was: nobody finds anything by so little.
+    too_short: bool,
 }
 
 impl Reach {
@@ -56,12 +60,20 @@ impl Reach {
     /// whole.
     pub fn missing(&self, done: &str) -> Option<String> {
         let mut lines = Vec::new();
+        let asked = self.machines.iter().map(|m| &m.incomplete);
+        if { asked.chain([&self.incomplete]) }
+            .flatten()
+            .any(|some| some.too_short)
+        {
+            lines.push(TOO_SHORT.to_owned());
+        }
         let away = self.machines.iter().filter_map(|machine| {
             let why = match machine.state.as_str() {
                 "ok" | "partly" | "unasked" => return None,
                 "off" => "not connected",
                 "slow" => "did not answer in time",
                 "old" => "needs an update",
+                "unlinked" => "no longer linked",
                 _ => "could not answer",
             };
             Some(format!("{} ({why})", machine.hub))
@@ -140,6 +152,14 @@ mod tests {
         for older in [json!({}), json!([]), json!({"machines": 3})] {
             assert_eq!(Reach::of(&older).missing("searched"), None);
         }
+        let short = json!({"too_short": true});
+        let short = Reach::of(json!({"incomplete": short, "machines": [
+            {"hub": "studio", "state": "ok", "incomplete": short},
+            {"hub": "barn", "state": "unlinked"}]}));
+        assert_eq!(
+            short.missing("searched").unwrap(),
+            "Type at least two characters to search in chats. Not searched: barn (no longer linked)."
+        );
         let unread = Reach::of(json!({"incomplete": {"problem": "it is damaged"},
             "machines": [{"hub": "studio", "state": "ok", "incomplete": {"problem": "no room"}}]}));
         assert_eq!(

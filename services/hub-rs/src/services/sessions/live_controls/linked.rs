@@ -6,14 +6,15 @@
 //! [`WAIT`] is one list: a match or row of another machine has its name in
 //! `hub`, and `machines` says how each of them went. One that is off or slow is
 //! only named there; if it answered a page before, it is asked again with the
-//! next ones. An older release has a search that only looks at a part of what there is:
+//! next ones. One that was unlinked in between is named with the rest of them.
+//! An older release has a search that only looks at a part of what there is:
 //! what it finds is listed, and it is named as well.
 //!
 //! `next` of such a list has where each machine goes on. A machine only answers
 //! for itself (federation is one hop), so nothing is asked twice.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
@@ -119,6 +120,7 @@ where
         }
     };
     let peers = routes.map(Routes::peers).unwrap_or_default();
+    let linked: HashSet<_> = peers.iter().map(|peer| peer.name.clone()).collect();
     let others = join_all(peers.into_iter().filter_map(|peer| {
         let from = on(&peer.name)?;
         if from.starts_with(GONE) {
@@ -162,9 +164,11 @@ where
     let (mut machines, mut next) = (Vec::new(), Cursors::default());
     let is_first = from.is_none();
     for (hub, at) in from.iter().flat_map(|from| &from.at) {
-        if let Some(state) = at.strip_prefix(GONE) {
+        let is_linked = hub.is_empty() || linked.contains(hub);
+        let gone = at.strip_prefix(GONE);
+        if let Some(state) = gone.or((!is_linked).then_some("unlinked")) {
             machines.push(json!({"hub": hub, "state": state}));
-            next.at.insert(hub.clone(), at.clone());
+            next.at.insert(hub.clone(), format!("{GONE}{state}"));
         }
     }
     for (hub, from, answer) in others {

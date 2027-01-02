@@ -51,3 +51,31 @@ fn workflow_instructions_follow_full_result_and_are_manager_only() {
     assert!(ordinary.contains("complete reply"));
     assert!(!ordinary.contains("NEXT PINNED STEP"));
 }
+
+/// Search leaves these out, but for what the user wrote after one. A kind, or a
+/// tail with a new ending, has to be known to `is_generated`.
+#[test]
+fn every_fleet_message_is_told_from_the_users_words() {
+    use workspacer_kernel::user_request::is_generated;
+    let assets: Value =
+        serde_json::from_str(include_str!("../assets/fleet-messages.json")).unwrap();
+    let row = serde_json::json!({"sessionId":"w","label":"W","cwd":"/p","fullReply":"done\n\nall of it",
+        "workflowInstructions":"Next: step two."});
+    let mut rows = vec![row.clone()];
+    for (key, value) in [("failed", "credit balance is too low"), ("ended", "killed")] {
+        let mut row = row.clone();
+        row[key] = value.into();
+        rows.push(row);
+    }
+    for kind in assets["headers"].as_object().unwrap().keys() {
+        for row in &rows {
+            for ordinary in [false, true] {
+                let text =
+                    fleet_messages::build(kind, std::slice::from_ref(row), ordinary).unwrap();
+                assert!(is_generated(&text), "{text}");
+                let asked = format!("{text}\nwhat did it do?");
+                assert!(!is_generated(&asked), "{asked}");
+            }
+        }
+    }
+}

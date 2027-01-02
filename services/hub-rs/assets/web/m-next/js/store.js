@@ -516,14 +516,18 @@ export const restingLeft = (s) => {
   const until = s && (s.restingUntil ?? s.resting_until);
   return isWorking(s) && typeof until === 'number' ? Math.max(0, until - Date.now()) : 0;
 };
+/** Deleted from History, as its chat said when it was read: a list read before
+ *  that still has it. */
+export const isDeleted = (s) => !isLive(s) && !!conv.get(s.sessionId)?.deleted;
 /** Stopped by the host closing rather than ended: resumable from the composer.
  *  A linked machine's row says so itself: `kept` is this hub's own set. */
 export const isPaused = (s) =>
-  !!s && !isLive(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
+  !!s && !isLive(s) && !isDeleted(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
 /** The providers whose conversation the hub can resume (native's `resumable`). */
-const RESUMABLE = new Set(['claude', 'codex', 'copilot', 'antigravity', 'acp']);
-/** A stopped session of one of them can be resumed by sending. */
-export const canResume = (s) => !!s && !isLive(s) && RESUMABLE.has(s.provider || 'claude') && !!s.cwd;
+const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
+/** A stopped session of one of them can be resumed by sending. Copilot too,
+ *  though it is never paused: a stopped one is started again only on request. */
+export const canResume = (s) => !!s && !isLive(s) && !isDeleted(s) && (RESUMABLE.has(s.provider || 'claude') || s.provider === 'copilot') && !!s.cwd;
 export const providerOf = (s) => (s && s.provider) || 'claude';
 
 /** What a session is doing, in the words the session list uses. The snapshot
@@ -1150,9 +1154,8 @@ export async function searchHistory(query) {
   } catch { /* the page's own search still applies */ }
 }
 /** The history row of `id` on `hub`, whichever page it is on; null when there is none. */
-export async function historyRow(id, hub = '') {
-  const held = [...recents, ...(historySearch ? historySearch.rows : [])].find((r) => r && r.sessionId === id);
-  return held || (historyRows(await call(hub ? `hub:${hub}/sessions.history` : 'sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
+async function historyRow(id, hub) {
+  return (historyRows(await call(hub ? `hub:${hub}/sessions.history` : 'sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
 }
 // Delete a stopped session from history for good (row, events, transcript
 // copy). The hub refuses a live one. Returns an error string, or null.
@@ -1307,6 +1310,8 @@ export function watchConversation(id, hub = '') {
   pastMissing = '';
   if (id) { fetchConv(id); findPast(); }
 }
+/** What a chat that was deleted says in place of its messages. */
+export const DELETED = 'This session is not in History any more: it was deleted.';
 /** The open chat's id, when no list and no history has it. */
 export let pastMissing = '';
 /** The open chat is of a session in no list: it stopped long since. The
@@ -1317,6 +1322,7 @@ async function findPast() {
   if (!id || !seeded || sessions.has(id) || !can('sessions.history')) return;
   let r;
   const hub = sessionHub.get(id) || '';
+  // Asked anew: it may have been deleted since a list showed it.
   try { r = await historyRow(id, hub); } catch { return; /* the next list read asks again */ }
   if (watching !== id || sessions.has(id)) return;
   // One that runs is on its way in a list.
@@ -1429,6 +1435,7 @@ async function fetchConv(id) {
       st.hasOlder = items.length > 0 && st.windowFirst > first && st.items.length < CONV_MAX && st.turns.length < MAX_TURNS;
     } else if (full) {
       st.items = items;
+      st.deleted = !!r && r.deleted === true;
       st.windowFirst = windowFirst;
       refold(id, st, s);
       st.hasOlder = windowFirst > first && st.turns.length < MAX_TURNS &&

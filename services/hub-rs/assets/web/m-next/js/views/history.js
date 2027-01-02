@@ -11,7 +11,7 @@ import {
 } from '../store.js';
 import { esc, ic, mark, spinner, when, basename, modelName, errText } from '../util.js';
 import { notice, setHtml } from '../ui.js';
-import { searchable, searchMessages, speaker, marked, matchHash, chatHash, queryOf } from '../search.js';
+import { searchable, tooShort, searchMessages, speaker, marked, matchHash, chatHash, queryOf } from '../search.js';
 
 let tab = 'all';
 let query = '';
@@ -89,12 +89,12 @@ export function mount(root, ctx, params) {
     if (found === held && root.isConnected) update();
   }
   function foundHtml() {
-    if (!searchable(query) || tab === 'hidden') return '';
+    if (tab === 'hidden' || !searchable(query)) return tab === 'hidden' || !tooShort(query) ? '' : `<div class="hnote">${esc(tooShort(query))}</div>`;
     const done = found && found.query === query;
     const missed = done && found.missing ? `<div class="hnote" data-missing>${esc(found.missing)}</div>` : '';
     const body = !done ? `<div class="hnote">${spinner()}Searching messages…</div>`
       : found.error ? `<div class="hnote">Could not search messages: ${esc(found.error)}<button class="btn sm" data-search-again>Try again</button></div>`
-        : !found.hits.length ? `<div class="hnote">${found.going ? spinner() + 'Searching the other machines…' : 'Not said in any message.'}</div>${missed}`
+        : !found.hits.length ? `${found.going ? `<div class="hnote">${spinner()}Searching the other machines…</div>` : tooShort(query) ? '' : '<div class="hnote">Not said in any message.</div>'}${missed}`
           : `<div class="group">${found.hits.map((h, i) => {
             const s = sessions.get(h.id), title = (s && titleOf(s)) || h.title || basename(h.cwd) || h.id.slice(0, 8);
             return `<button class="hhit" data-hit="${i}"><span class="n">${marked(h.snippet, queryOf(query)).map(([text, on]) => (on ? `<mark>${esc(text)}</mark>` : esc(text))).join('')}</span>` +

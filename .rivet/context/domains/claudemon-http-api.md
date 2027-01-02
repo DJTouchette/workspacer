@@ -201,12 +201,17 @@ accent, quotes for a phrase, whole numbers), which clients use to mark the words
 too. A match of `find` names an item by its sequence, as `/conversation`'s
 `item_ids` do, so the desktop app can read back to it (`Command::LoadBack`,
 `Transcript::row_at`). It names the newest 500, and the one asked for with `item`.
-A match in a subagent's chat has `agent_id`: that chat is
+A match of `/search` has its session's `cwd`, `title` and `provider`, to open and resume one
+no list has. A match in a subagent's chat has `agent_id`: that chat is
 `/sessions/:id/subagents/:agent/conversation`, which pages with `before` and `limit`
 like `/conversation`. `row` is the item a client draws the match with: a tool
 result is folded into its call. A saved chat keeps its sequences for good. An
 engine without saved chats numbers a resumed session anew, so a client that keeps
 a match across that compares kind, time and snippet instead.
+
+An empty `/conversation` with `deleted: true` is of a session that neither runs nor is in
+History: it was deleted there. A client that opened it from an older list says so and offers no
+resume. An older engine does not say it.
 
 ## Route contracts and validation
 

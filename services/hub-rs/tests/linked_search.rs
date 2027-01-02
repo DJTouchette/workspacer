@@ -163,6 +163,7 @@ async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
     options.token = "owner".into();
     options.listen = Some("127.0.0.1:0".parse().unwrap());
     options.config_dir = Some(root.join("config"));
+    options.peers_file = Some(root.join("config/peers.json"));
     options.data_dir = Some(root.join("data"));
     options.home_dir = Some(root.join("home"));
     options.federation_peers = vec![
@@ -315,6 +316,30 @@ async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
     let count = |hub: &str| seen.iter().filter(|(_, of)| of == hub).count();
     assert_eq!([count("studio"), count("attic"), count("")], [25, 2, 2]);
     assert!(seen.is_sorted_by(|a, b| a.0 >= b.0), "{seen:?}");
+
+    // One that is unlinked between two pages is named from then on.
+    std::fs::write(root.join("config/shed.token"), "linked").unwrap();
+    let shed = json!({"name": "shed", "url": studio_url, "tokenFile": "shed.token"});
+    call("federation.addPeer", shed).await;
+    let mut params = json!({"query": "walrus", "limit": 2, "linked": true});
+    let page = tokio::time::timeout(LONG, async {
+        loop {
+            let page = call("sessions.search", params.clone()).await;
+            if state(&page, "shed") == "ok" {
+                return page;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    call("federation.removePeer", json!({"name": "shed"})).await;
+    params["cursor"] = page["next"].clone();
+    while !params["cursor"].is_null() {
+        let page = call("sessions.search", params.clone()).await;
+        assert_eq!(state(&page, "shed"), "unlinked");
+        params["cursor"] = page["next"].clone();
+    }
 
     for bad in [
         json!({"linked": 1}),

@@ -5,11 +5,11 @@
 //! returns has been redacted: [`Reading::redacted`] masks credentials before
 //! any of it is rendered for a model or shown.
 use super::{SUMMARY_MESSAGE, clip};
-pub use crate::services::sessions::user_request::is_user_request;
 use crate::{client::Client, services::sessions::live_controls::summary::redact};
 use serde_json::{Value, json};
 use std::time::Duration;
 use workspacer_kernel::methods;
+pub use workspacer_kernel::user_request::is_user_request;
 
 /// Files one member's reading lists at most; the rest are counted.
 pub const SUMMARY_FILES: usize = 20;

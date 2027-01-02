@@ -19,7 +19,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use workspacer_kernel::{CodexAccess, linked::Reach, methods};
+use workspacer_kernel::{CodexAccess, linked::Reach, methods, search_text::Words};
 
 /// Characters of an id shown, as many as tell the listed sessions apart.
 const SHORT: usize = 8;
@@ -1103,10 +1103,16 @@ pub(super) async fn search(
         let said = hit["snippet"].as_str().unwrap_or("");
         writeln!(out, "    {}", transcript::line(said, 400))?;
     }
-    if hits.is_empty() {
+    let missing = Reach::of(&reply).missing("searched");
+    if reply["truncated"] == true {
+        writeln!(
+            err,
+            "There are more: -n lists up to 100, and more words find fewer."
+        )?;
+    } else if hits.is_empty() && Words::new(&query).is_enough() {
         writeln!(err, "Nothing found.")?;
     }
-    if let Some(missing) = Reach::of(&reply).missing("searched") {
+    if let Some(missing) = missing {
         writeln!(err, "{}", transcript::clean(&missing))?;
     }
     Ok(0)

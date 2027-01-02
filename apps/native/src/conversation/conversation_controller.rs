@@ -649,10 +649,7 @@ impl ControllerLoop {
             // Echoed when these are only the items after it: a hub or engine
             // that does not know `sinceSeq` sends the whole transcript.
             let since = value.get("since").and_then(Value::as_u64);
-            Ok((
-                since,
-                serde_json::from_value::<ConversationSnapshot>(value)?,
-            ))
+            Ok((since, ConversationSnapshot::from_reply(value)?.0))
         });
         match snapshot {
             Ok((Some(_), rest)) => {
@@ -805,11 +802,10 @@ impl ControllerLoop {
             self.fetch_conversation();
             return false;
         }
-        let header = result.as_ref().ok().map(PageHeader::parse);
+        let header = result.as_ref().map(PageHeader::parse).unwrap_or_default();
         let reactions = result.as_ref().map(ReactionList::of).unwrap_or_default();
         let reactions = self.ready_reactions.take().unwrap_or(reactions);
-        let window_first_seq = header.as_ref().and_then(|h| h.window_first_seq);
-        let never_written = header.is_some_and(|h| h.never_written);
+        let window_first_seq = header.window_first_seq;
         match result.and_then(|v| {
             ConversationSnapshot::from_reply(v)
                 .map(|(snapshot, _)| snapshot)
@@ -838,7 +834,8 @@ impl ControllerLoop {
                             window_first_seq,
                             streaming,
                         );
-                        self.view.conversation.transcript.never_written = never_written;
+                        self.view.conversation.transcript.never_written = header.never_written;
+                        self.view.conversation.transcript.deleted = header.deleted;
                         self.transcript_epoch = self.epoch;
                         self.mark_read(read_at);
                         if self
@@ -885,7 +882,8 @@ impl ControllerLoop {
                     }
                     None => {
                         transcript.snapshot_page(snapshot, window_first_seq, streaming);
-                        transcript.never_written = never_written;
+                        transcript.never_written = header.never_written;
+                        transcript.deleted = header.deleted;
                     }
                 }
                 self.transcript_epoch = self.epoch;

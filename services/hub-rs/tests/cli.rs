@@ -2080,14 +2080,19 @@ async fn import_chats_waits_for_the_end_and_names_what_could_not_be_read() {
 #[tokio::test]
 async fn search_prints_each_match_and_names_what_was_not_searched() {
     let mut options = Options::default().handler("sessions.search", |_, params| async move {
+        if params["query"] == "a" {
+            return Ok(json!({"query": "a", "results": [], "incomplete": {"too_short": true}}));
+        }
         assert_eq!(
             params,
             json!({"query": "the \"flaky test\"", "limit": 5, "linked": true})
         );
-        Ok(json!({"query": "x", "results": [
+        Ok(
+            json!({"query": "x", "truncated": true, "next": "1.2.3", "results": [
             {"session_id": "s1", "hub": "studio", "title": "Login", "kind": "assistant",
                 "timestamp": "2026-02-03T04:05:06Z", "snippet": "the\u{1b}[31m flaky\ntest"},
-        ], "machines": [{"hub": "studio", "state": "ok"}, {"hub": "barn", "state": "off"}]}))
+        ], "machines": [{"hub": "studio", "state": "ok"}, {"hub": "barn", "state": "off"}]}),
+        )
     });
     options.token = "host-fixture".into();
     options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -2111,7 +2116,16 @@ async fn search_prints_each_match_and_names_what_was_not_searched() {
     );
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "Not searched: barn (not connected).\n"
+        "There are more: -n lists up to 100, and more words find fewer.\n\
+         Not searched: barn (not connected).\n"
+    );
+    let short = ["workspacer", "search", "a", "--hub-port", &port];
+    let short = CommandLine::try_parse_from(short.into_iter().chain(["--token", "host-fixture"]));
+    let (mut out, mut err) = (vec![], vec![]);
+    execute(&short.unwrap(), &mut out, &mut err).await.unwrap();
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "Type at least two characters to search in chats.\n"
     );
     hub.shutdown().unwrap();
 }

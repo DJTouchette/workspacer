@@ -23,7 +23,8 @@ use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
 use crate::providers::{apply_updates, say, UsageAcc};
 use crate::session::conversation::tests::{cannot_be_read, is_away};
 use crate::session::conversation::{
-    coalesce, turn_end, CodexFile, ConversationDelta, ConversationItem, FileReader, History,
+    coalesce, index_all_for_good, search_differs, turn_end, CodexFile, ConversationDelta,
+    ConversationItem, FileReader, History,
     Settled, Step, MISSING,
 };
 use crate::session::state::SessionMode;
@@ -615,6 +616,8 @@ struct Session<'a> {
     reading: Random,
     /// What happens to the files.
     spoils: Random,
+    /// When somebody searches.
+    searches: Random,
     /// What a driver is told next.
     told: VecDeque<Value>,
     /// The turns that an engine was not there for all of.
@@ -633,6 +636,8 @@ struct Session<'a> {
     poll: Poll,
     /// What the page had as it was not what the chat has.
     page_lacks: Option<(Vec<Shown>, Vec<Shown>)>,
+    /// What a search did not find, or found where it is not.
+    unfound: Option<String>,
     forks: Vec<Session<'a>>,
 }
 
@@ -643,6 +648,7 @@ impl<'a> Session<'a> {
             random: Random::new(world.kind.seed + 1_000_000 * (1 + key.len() as u64)),
             reading: Random::new(world.kind.seed),
             spoils: Random::new(world.kind.seed + 1_000_000 * (100 + key.len() as u64)),
+            searches: Random::new(world.kind.seed + 1_000_000 * (200 + key.len() as u64)),
             key,
             lives: plan.lives.into(),
             want: plan.want,
@@ -661,6 +667,7 @@ impl<'a> Session<'a> {
             page: Page::default(),
             poll: Poll::default(),
             page_lacks: None,
+            unfound: None,
             forks: Vec::new(),
         }
     }
@@ -909,8 +916,16 @@ impl<'a> Session<'a> {
                 }
             }
         }
-        if let Some(engine) = self.engine.as_ref().filter(|_| self.random.percent(15)) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        if self.random.percent(15) {
             assert!(engine.conv.flush_chats(LONG));
+            // What is settled then may take back what has an index.
+            index_all_for_good(&engine.conv);
+        }
+        if self.unfound.is_none() && self.searches.percent(5) {
+            self.unfound = search_differs(&engine.conv, &self.key);
         }
         if self.reading.percent(10) {
             self.read_along(50);
@@ -985,8 +1000,10 @@ impl<'a> Session<'a> {
         let (had, named) = imported(&self.world.chats);
         let (again, _) = imported(&self.world.chats);
         let mut poll = self.poll.clone();
-        let conv = chats_in(&self.world.chats, state, kind.holds);
+        let conv = chats_in(&self.world.chats, state, None);
         poll.asks(&conv, &self.key);
+        index_all_for_good(&conv);
+        let unfound = search_differs(&conv, &self.key);
         conv.close_chats(false, LONG);
         let is_it = |one: &Shown, other: &Shown| {
             let same_id = one.1 == other.1 || one.1 == "?" || other.1 == "?";
@@ -1006,6 +1023,7 @@ impl<'a> Session<'a> {
             false => vec!["the rollout is not what this test takes it to be".to_owned()],
         };
         wrong.extend(self.lost.iter().map(|lost| format!("lost {lost}")));
+        wrong.extend(self.unfound.iter().chain(&unfound).cloned());
         if had != again {
             wrong.push(format!("the next import has {again:?}"));
         }
