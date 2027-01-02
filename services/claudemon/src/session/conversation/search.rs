@@ -397,7 +397,7 @@ fn look_in(
     let mut end = chat.upto;
     for first in snapshot.parts(chat)? {
         for id in snapshot.having(chat, (first, end), pieces)? {
-            best.add(snapshot.item(chat, id)?.and_then(&hit));
+            best.add(snapshot.item(chat, id)?.and_then(hit));
             if best.is_enough() {
                 return Ok(whole);
             }
