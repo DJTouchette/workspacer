@@ -103,6 +103,7 @@ impl Rig {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         });
         Ok(Self {
             sessions,
@@ -421,7 +422,7 @@ async fn linking_again_does_not_swallow_waiting_comments() -> Result<()> {
         .pull_request(&service.parse(GITHUB_PR, None)?)
         .await?;
     rig.sessions
-        .link_opened_pull_request("a".into(), pr, Source::User)
+        .link_opened_pull_request("a".into(), pr, Source::User, true)
         .await?;
     let told = rig.pass(&service).await;
     assert_eq!(told.len(), 1);
@@ -982,7 +983,7 @@ async fn a_pull_request_opened_here_is_the_sessions_own() -> Result<()> {
         .pull_request(&service.parse(GITHUB_PR, None)?)
         .await?;
     rig.sessions
-        .link_opened_pull_request("a".into(), pr, Source::User)
+        .link_opened_pull_request("a".into(), pr, Source::User, true)
         .await?;
     let told = rig.pass(&service).await;
     assert!(told[0].1.contains("(event ci-failed)"));
