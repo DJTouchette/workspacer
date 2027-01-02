@@ -439,13 +439,24 @@ impl Saver {
                 // It was replaced by a new one, or somebody was faster.
                 return Ok(true);
             }
-            let done = match writer.delete_part(session, DELETE_BYTES) {
-                Ok(true) => None,
-                Ok(false) => {
-                    began = true;
-                    Some(writer.delete(session))
+            let mut go_on =
+                |writer: &mut Writer<'_>| match writer.delete_part(session, DELETE_BYTES) {
+                    Ok(true) => None,
+                    Ok(false) => {
+                        began = true;
+                        Some(writer.delete(session))
+                    }
+                    Err(err) => Some(Err(err)),
+                };
+            let done = match go_on(&mut writer) {
+                Some(Err(err))
+                    if is_damage(&err)
+                        && !err.is::<PiecesLeft>()
+                        && self.renew_damaged_index(&mut writer) =>
+                {
+                    go_on(&mut writer)
                 }
-                Err(err) => Some(Err(err)),
+                done => done,
             };
             match done {
                 None => began = true,
@@ -462,10 +473,6 @@ impl Saver {
                     self.tidy_in(TIDY_AGAIN);
                     return Ok(false);
                 }
-                Some(Err(err))
-                    if is_damage(&err)
-                        && !err.is::<PiecesLeft>()
-                        && self.renew_damaged_index(&mut writer) => {}
                 Some(Err(err)) => {
                     if !writer.empty_log() {
                         self.tidy_in(TIDY_AGAIN);
