@@ -576,7 +576,7 @@ pub(super) fn unreadable(err: &anyhow::Error) -> Response {
 
 /// Why nothing is shown of stopped session `id`, when its chat may well be
 /// saved in a file that cannot be opened now.
-fn withheld(
+pub(super) fn withheld(
     store: &SessionStore,
     conv: &ConversationStore,
     db: &Db,
@@ -1803,7 +1803,8 @@ mod tests {
         };
         let (_, v) = read("?result_chars=4&input_chars=8&clip=end").await;
         assert_eq!(v["items"][1]["content"], "örld");
-        assert_eq!(v["items"][2]["output"], "ok", "short enough: whole");
+        // Behind the result is the file that the call changed.
+        assert_eq!(v["items"][3]["output"], "ok", "short enough: whole");
         // Inputs are always cut at their start; the entry counts the strings.
         assert_eq!(v["items"][0]["input"]["new_string"], "ijklmnop");
         assert_eq!(

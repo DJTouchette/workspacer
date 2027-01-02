@@ -254,6 +254,7 @@ impl Workspace {
                     added: file.added.unwrap_or(0),
                     removed: file.deleted.unwrap_or(0),
                     binary: false,
+                    note: None,
                     open: Some(open),
                 },
                 p,

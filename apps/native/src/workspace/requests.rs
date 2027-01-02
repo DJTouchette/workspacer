@@ -488,11 +488,6 @@ pub enum Request {
     },
     /// Stage, unstage, commit or push. Never superseded while in flight.
     Git(GitAction),
-    TurnChanges {
-        session: String,
-        turn: String,
-        cwd: String,
-    },
     CardDiff {
         session: String,
         path: String,
@@ -540,7 +535,6 @@ impl Policy for Request {
             | Self::AttachReference { session, .. }
             | Self::DetachReference { session, .. }
             | Self::SetReferenceNotify { session, .. }
-            | Self::TurnChanges { session, .. }
             | Self::CardDiff { session, .. }
             | Self::FilePreview { session, .. }
             | Self::SaveFile { session, .. } => vec![session.as_str()],
@@ -672,7 +666,6 @@ impl Policy for Request {
             Self::Diff { .. } | Self::CommitDiff { .. } | Self::BranchDiff { .. } => "diff",
             Self::Log { .. } => "git-log",
             Self::Git(_) => "git-action",
-            Self::TurnChanges { .. } => "turn-changes",
             Self::CardDiff { .. } => "card-diff",
             Self::FilePreview { .. } => "file-preview",
             Self::SaveFile { .. } => "file-save",
@@ -1272,14 +1265,6 @@ impl Request {
                 let value = backend.call(method, params).await?;
                 Ack::parse(&value).check("The hub did not apply the git change.")?;
                 Ok(value)
-            }
-            Self::TurnChanges { cwd, .. } => {
-                let (status, staged, unstaged) = tokio::join!(
-                    backend.call(methods::GIT_STATUS, json!({"cwd":cwd})),
-                    backend.call(methods::GIT_NUMSTAT, json!({"cwd":cwd,"staged":true})),
-                    backend.call(methods::GIT_NUMSTAT, json!({"cwd":cwd,"staged":false}))
-                );
-                Ok(json!({"status":status?,"staged":staged?,"unstaged":unstaged?}))
             }
             Self::CardDiff { session, path } => {
                 backend

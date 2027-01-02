@@ -737,8 +737,9 @@ Captured during a real Codex round trip through an isolated backend:
   work tree, a card says **N files changed +a −d**. It opens to the turn's
   files, and each file opens its own diff (a small turn shows them at once),
   from the snapshots the engine took when the turn started and ended. A turn
-  the engine did not record has the same card with the tools' own estimate
-  and no diffs. **Restore files to before this turn** first shows what would
+  the engine did not record has the same card with the files it told of in the
+  chat, without counts or diffs; a click opens the file. A file that no tool
+  call names (a command wrote it) says **changed during this turn** in both. **Restore files to before this turn** first shows what would
   be put back, removed or recreated (and warns about files edited again
   later), then restores on confirm and offers **Undo**. It waits while the
   agent works. A snapshot is of the whole folder: when another session worked
@@ -968,10 +969,9 @@ Transcript rendering is described below.
 - Opening or switching to a conversation lands on the latest message and follows
   new output; scrolling up pauses following and **Jump to latest** resumes it.
   Reading positions are not remembered between visits (matching desktop).
-- Each turn has a changed-files summary. Observed live turn completion captures
-  repository counts; historical turns and unavailable/committed files use clearly
-  labelled estimates from successful tool calls. Captures are client-local and
-  bounded, like Electron's transient snapshot cache.
+- Each turn has a changed-files summary (see **Turn checkpoints**). A turn from
+  before the engine wrote changed files into the chat is asked about once, when
+  its end comes into view (`sessions.changedFiles`).
 - Fleet wakes show worker links, reply prefills and result/escalation blocks,
   with the complete original wake available. Reply actions preserve your draft.
 - Closed assistant `wks-html-card` fences render inert native text/tables and
@@ -1668,9 +1668,6 @@ cargo fmt --check
 
 # Optimized reducer + immutable-frame handoff measurement, JSON output.
 cargo run --locked --release --no-default-features --bin native-harness -- bench --events 20000
-
-# Turn-footer parsing/aggregation, JSON output; no GUI, models, or network.
-cargo run --locked --release --no-default-features --bin native-harness -- bench-turn-summary --tools 200 --lines 80 --iterations 200
 
 # Separate fixture process for measuring the UI's own RSS/CPU.
 cargo run --locked --no-default-features --bin native-harness -- serve --sessions 1000 --turns 5000

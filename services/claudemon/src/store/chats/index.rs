@@ -32,7 +32,7 @@
 //! old one ([`Writer::drop_old_indexes`]), as it may have words of chats that
 //! are deleted since.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -608,7 +608,7 @@ impl Reader {
         let sql = "SELECT chat, first, items FROM search_index";
         let mut rows = now.prepare(sql).unwrap();
         let mut rows = rows.query([]).unwrap();
-        let mut indexed = HashSet::new();
+        let mut indexed = std::collections::HashSet::new();
         while let Some(row) = rows.next().unwrap() {
             let (chat, first): (i64, i64) = (row.get(0).unwrap(), row.get(1).unwrap());
             let (items, mut ids): (Vec<u8>, _) = (row.get(2).unwrap(), Vec::new());
@@ -817,10 +817,24 @@ impl ChatDb {
     }
 
     /// The chats that were given something said earlier at or after `since`
-    /// (Unix ms).
-    pub fn brought_up_since(&self, since: i64) -> HashSet<i64> {
-        let chats = self.brought_up.iter().filter(|at| *at.value() >= since);
-        chats.map(|at| *at.key()).collect()
+    /// (Unix ms), and the first item that came by that.
+    pub fn brought_up_since(&self, since: i64) -> HashMap<i64, u64> {
+        let first = |times: &[(i64, u64)]| {
+            let later = times.iter().filter(|(at, _)| *at >= since);
+            later.map(|(_, first)| *first).min()
+        };
+        let chats = self.brought_up.iter();
+        chats
+            .filter_map(|chat| Some((*chat.key(), first(chat.value())?)))
+            .collect()
+    }
+
+    /// The items of `chat` from `first` on were said earlier and came `now`.
+    pub(super) fn note_brought_up(&self, chat: i64, now: i64, first: u64) {
+        let mut times = self.brought_up.entry(chat).or_default();
+        // Nobody pages through a search for longer.
+        times.retain(|(at, _)| *at > now - 24 * 60 * 60 * 1000);
+        times.push((now, first));
     }
 }
 
