@@ -166,6 +166,10 @@ pub struct Watch {
     /// Sent messages when the watch was armed.
     #[serde(skip)]
     prompts: u64,
+    /// `prompts` is from a version that counted only Claude's: the count of any
+    /// other agent may jump to what its chat holds without a new message.
+    #[serde(skip)]
+    uncounted: bool,
     /// The session has worked since the watch was armed, so going idle is a
     /// finish and not just a session that has not started.
     #[serde(skip)]
@@ -191,6 +195,9 @@ struct SavedWatch {
     watch: Watch,
     #[serde(default)]
     prompts: u64,
+    /// Not there in what an older version saved (see [`Watch::uncounted`]).
+    #[serde(default)]
+    counted: bool,
     #[serde(default)]
     worked: bool,
     #[serde(default)]
@@ -203,6 +210,7 @@ impl From<&Watch> for SavedWatch {
         Self {
             watch: watch.clone(),
             prompts: watch.prompts,
+            counted: !watch.uncounted,
             worked: watch.worked,
             blocked_since: watch.blocked_since,
             busy: watch.busy,
@@ -213,6 +221,7 @@ impl From<SavedWatch> for Watch {
     fn from(saved: SavedWatch) -> Self {
         Self {
             prompts: saved.prompts,
+            uncounted: !saved.counted,
             worked: saved.worked,
             blocked_since: saved.blocked_since,
             busy: saved.busy,
@@ -243,7 +252,8 @@ impl Watch {
             return None;
         }
         let prompts = row["user_prompts"].as_u64().unwrap_or(0);
-        self.worked |= working(row) || prompts > self.prompts;
+        let tells = !self.uncounted || provider(text(row, "provider")) == "claude";
+        self.worked |= working(row) || (tells && prompts > self.prompts);
         // A restarted engine counts again from the start.
         self.prompts = self.prompts.min(prompts);
         let Some(waiting) = waiting_for(row) else {
@@ -635,6 +645,7 @@ impl Thresholds {
             context_epoch: None,
             state: String::new(),
             prompts: target["user_prompts"].as_u64().unwrap_or(0),
+            uncounted: false,
             worked: working(&target),
             blocked_since: None,
             busy: !matches!(text(&target, "ambientState"), "" | "idle"),
@@ -1486,6 +1497,44 @@ mod tests {
         rows.lock().unwrap().get_mut("worker").unwrap()["user_prompts"] = json!(1);
         service.sweep(now()).await;
         assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn a_count_that_an_older_version_did_not_keep_is_no_finish() {
+        let (service, rows, _) = fixture(false);
+        rows.lock().unwrap().get_mut("worker").unwrap()["ambientState"] = json!("idle");
+        service
+            .arm(&json!({"sessionId":"worker","on":["finished"]}), now())
+            .unwrap();
+        let watch = service
+            .state
+            .lock()
+            .unwrap()
+            .watches
+            .values()
+            .next()
+            .cloned();
+        let now_saved = serde_json::to_value(SavedWatch::from(&watch.unwrap())).unwrap();
+        let mut before = now_saved.clone();
+        before.as_object_mut().unwrap().remove("counted");
+        for (saved, provider, finished) in [
+            (&before, "codex", false),
+            (&before, "claude", true),
+            (&now_saved, "codex", true),
+        ] {
+            let mut watch: Watch = serde_json::from_value::<SavedWatch>(saved.clone())
+                .unwrap()
+                .into();
+            let row = json!({"provider":provider,"ambientState":"idle","user_prompts":4});
+            let told = watch.moment(&row, now(), false).is_some();
+            assert_eq!(told, finished, "{provider} {saved}");
+            // It still is not after the next restart, but work it is seen at is.
+            let mut watch: Watch = SavedWatch::from(&watch).into();
+            let told = watch.moment(&row, now(), false).is_some();
+            assert_eq!(told, finished, "{provider} {saved}");
+            let busy = json!({"provider":provider,"ambientState":"streaming"});
+            watch.moment(&busy, now(), false);
+            assert!(watch.moment(&row, now(), false).is_some());
+        }
     }
     #[tokio::test]
     async fn a_watch_on_a_session_that_ends_is_reported_unless_its_parent_is_told_anyway() {
