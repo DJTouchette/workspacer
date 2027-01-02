@@ -1713,6 +1713,71 @@ async fn a_claude_terminal_goes_on_where_it_was_after_a_clear() {
     a_clear(TERMINAL).await;
 }
 
+/// A backup knows which conversation a session was in last, also where the
+/// account's folder is another one by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_from_a_backup_goes_on_behind_its_clear() {
+    for agent in [CLAUDE, TERMINAL] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        engine.launch(agent, home, false, "please 1").await;
+        shows(&engine, "t1-a2").await;
+        sends(&engine, "/clear").await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        sends(&engine, "please 2").await;
+        shows(&engine, "t2-a2").await;
+        let rests = async |e: &Engine| e.mode().await == "input";
+        engine.until("it rests", rests).await;
+        engine.stop().await;
+        let before = engine.chat().await;
+        let row = engine.get(&format!("/sessions/{SESSION}")).await;
+        let last = PathBuf::from(row["transcript_path"].as_str().unwrap());
+        assert!(!last.ends_with(format!("{SESSION}.jsonl")));
+
+        let backups = home.join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        let idle = async |e: &Engine| e.get("/chats/retention").await["work"].is_null();
+        let (ok, why) = engine
+            .post("/chats/backup", json!({ "folder": backups }))
+            .await;
+        assert!(ok, "{why}");
+        let file = || {
+            let mut files = std::fs::read_dir(&backups).unwrap().flatten();
+            let file = files.find(|file| file.path().extension().is_some_and(|it| it == "db"));
+            file.map(|file| file.path())
+        };
+        let is_there = async |_: &Engine| file().is_some();
+        engine.until("it is backed up", is_there).await;
+        engine.until("that is over", idle).await;
+        let forget = format!("/sessions/{SESSION}/forget");
+        assert!(engine.post(&forget, json!({})).await.0);
+        engine.kill();
+
+        let engine = Engine::start(home, &shim).await;
+        let import = json!({ "path": file().unwrap() });
+        let (ok, why) = engine.post("/chats/backup/import", import).await;
+        assert!(ok, "{why}");
+        let is_back = async |e: &Engine| !e.chat().await.is_empty();
+        engine.until("it is back", is_back).await;
+        engine.until("that is over", idle).await;
+        assert_eq!(engine.chat().await, before);
+        engine.launch(agent, home, true, "please 3").await;
+        shows(&engine, "t3-a2").await;
+        let said = std::fs::read_to_string(&last).unwrap();
+        assert!(said.contains("please 3"), "it went on before the /clear");
+        let said = |chat: &[(String, String)], text: &str| {
+            chat.iter().filter(|(_, said)| said == text).count()
+        };
+        let chat = engine.chat().await;
+        for n in 1..=3 {
+            assert_eq!(said(&chat, &format!("please {n}")), 1, "{chat:?}");
+        }
+        engine.stop().await;
+        engine.kill();
+    }
+}
+
 /// What a chat of `ask <n>` has, without what the agent knew of.
 async fn asks_in(engine: &Engine) -> Vec<String> {
     let chat = engine.chat().await.into_iter();

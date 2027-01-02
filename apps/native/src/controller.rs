@@ -42,15 +42,6 @@ use crate::{
 
 pub(crate) const MAX_SESSIONS: usize = 10_000;
 
-/// How a request that cannot serve a linked machine's session is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// Sent on the user's behalf (a turn's changes): skipped.
-    Quiet,
-    /// The user asked: its slot says why.
-    Explained,
-}
-
 /// A request that would run on this machine (a file saved, its uploads, its
 /// archive, a fork launched here) for a linked machine's
 /// session. Calls that name the session, or read a folder or file keyed to
@@ -58,16 +49,13 @@ pub(crate) enum Refusal {
 /// [`crate::topology::federation::route`]; these name a path or run a local
 /// method, so they are refused here instead. A read whose path is not on its
 /// session's machine is refused too.
-pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
+pub(crate) fn remote_runs_here(request: &ContextRequest) -> bool {
     use crate::requests::LaunchRequest;
     let elsewhere =
         |session: &str, path: &str| !crate::topology::federation::same_machine(session, path);
-    let (session, refusal) = match request {
-        ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, cwd, .. }) => {
-            return elsewhere(session, cwd).then_some(Refusal::Quiet);
-        }
+    let session = match request {
         ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, target }) => {
-            return elsewhere(session, &target.path).then_some(Refusal::Explained);
+            return elsewhere(session, &target.path);
         }
         ContextRequest::Workspace(
             WorkspaceRequest::SaveFile { session, .. }
@@ -77,12 +65,10 @@ pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
         | ContextRequest::Sessions(
             SessionsRequest::Upload { session, .. } | SessionsRequest::SetArchive { session, .. },
         )
-        | ContextRequest::Launch(LaunchRequest::Fork { session, .. }) => {
-            (session, Refusal::Explained)
-        }
-        _ => return None,
+        | ContextRequest::Launch(LaunchRequest::Fork { session, .. }) => session,
+        _ => return false,
     };
-    crate::topology::federation::host_of(session).map(|_| refusal)
+    crate::topology::federation::host_of(session).is_some()
 }
 /// The session a request would change, when it is one of that session's
 /// controls (not a read): refused for a linked machine's Lookout, which its
@@ -1160,12 +1146,9 @@ impl ControllerLoop {
         let key = request.key();
         // Files, git and uploads of a linked machine's session are on that
         // machine: never read or write this one's under its paths.
-        if let Some(local) = remote_runs_here(&request) {
+        if remote_runs_here(&request) {
             self.action_number += 1;
             let number = self.action_number;
-            if local == Refusal::Quiet {
-                return;
-            }
             if let Some(slot) = self.view.slot_mut(key) {
                 slot.finish(
                     number,

@@ -274,6 +274,14 @@ impl ProviderAdapter for CodexAdapter {
         })
     }
 
+    fn is_shut(&self, state: &SessionState, mains: &[PathBuf], others: &[String]) -> bool {
+        let recorded = state.transcript_path.as_deref().map(Path::new);
+        let mut threads = others.to_vec();
+        threads.extend(state.subagents.iter().map(|sub| sub.id.clone()));
+        threads.extend(codex_rollout::thread_of(&state.session_id, recorded));
+        codex_rollout::is_shut(mains, threads)
+    }
+
     /// The driver hears of a subagent before the rollout of its parent names it.
     fn children_of<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         let ids: Vec<String> = state.subagents.iter().map(|sub| sub.id.clone()).collect();

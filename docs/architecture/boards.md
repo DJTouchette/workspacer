@@ -103,7 +103,7 @@ expires. Agents can publish and update, not delete, rename or keep.
 
 ## In the app
 
-`publish_board`'s reply is read into a card (`conversation::boards`)
+The chat's `board` item is drawn as a card (`conversation::made`)
 that stands on its own, also in Simplified chat. **Open** asks for the address
 and shows it in the user's own browser, so the agent's page is not disturbed. It
 takes over the tab in front if that shows a board or nothing, else opens a new one. With

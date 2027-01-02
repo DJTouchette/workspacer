@@ -271,6 +271,13 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
+    /// Whether something the chat of `state` is read from is there and cannot be
+    /// read now, and was left out for that (blocking). `mains`: the files of it
+    /// that were found; `others`: the names of what those build on.
+    fn is_shut(&self, _state: &SessionState, _mains: &[PathBuf], _others: &[String]) -> bool {
+        false
+    }
+
     /// [`Self::child_chat_files`] of a session as its row has it.
     fn children_of<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         Box::pin(async move {

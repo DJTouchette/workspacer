@@ -1458,6 +1458,13 @@ impl crate::requests::Reply for crate::sessions::checkpoints::TurnDiff {
     }
 }
 
+/// `sessions.changedFiles`.
+impl crate::requests::Reply for crate::conversation::changed::ChangedFiles {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
 /// `sessions.restoreCheckpoint` (a preview, a restore or an Undo).
 impl crate::requests::Reply for crate::sessions::checkpoints::RestorePlan {
     fn parse(reply: &Value) -> Option<Self> {

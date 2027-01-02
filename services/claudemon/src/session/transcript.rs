@@ -77,6 +77,17 @@ pub fn allow_spawn_env(env: &std::collections::HashMap<String, String>) {
     allow_root(PathBuf::from(dir).join("projects"));
 }
 
+/// Whether there is a file or folder at `path` that nobody gets at now: no
+/// rights, or a disk that gives errors (blocking). Not so for one that is gone.
+pub(crate) fn cannot_be_read(path: &std::path::Path) -> bool {
+    let opened = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => std::fs::File::open(path).map(|_| ()),
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path).map(|_| ()),
+        other => other.map(|_| ()),
+    };
+    opened.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
+}
+
 /// Add one directory to the set [`read_at`] will read from.
 pub fn allow_root(root: impl Into<PathBuf>) {
     let root = root.into();

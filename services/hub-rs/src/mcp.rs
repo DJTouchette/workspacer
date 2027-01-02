@@ -613,6 +613,16 @@ impl ServerHandler for Adapter {
             return Ok(CallToolResult::error(vec![Content::text(error)]).into());
         }
         let conversation = request.name == "get_conversation";
+        let files = if conversation {
+            match conversation::changed_files(&mut params) {
+                Ok(files) => files,
+                Err(error) => {
+                    return Ok(CallToolResult::error(vec![Content::text(error)]).into());
+                }
+            }
+        } else {
+            false
+        };
         let kinds = if conversation {
             match conversation::of_kinds(&mut params) {
                 Ok(kinds) => kinds,
@@ -623,9 +633,10 @@ impl ServerHandler for Adapter {
         } else {
             None
         };
-        // A subagent's chat has a method of its own.
-        let method = if conversation && params["agentId"].as_str().is_some_and(|id| !id.is_empty())
-        {
+        // The files and a subagent's chat have methods of their own.
+        let method = if files {
+            workspacer_kernel::methods::SESSIONS_CHANGED_FILES.into()
+        } else if conversation && params["agentId"].as_str().is_some_and(|id| !id.is_empty()) {
             workspacer_kernel::methods::SESSIONS_SUBAGENT_CONVERSATION.into()
         } else {
             method
@@ -871,16 +882,26 @@ impl ServerHandler for Adapter {
                 };
                 let mut value = client
                     .call_with_timeout(&method, params.clone(), budget)
-                    .await?;
+                    .await
+                    .map_err(|error| match files {
+                        true => conversation::files_error(&method, error),
+                        false => error,
+                    })?;
                 if stopped {
                     crate::services::sessions::agent_ops::stopped_first(&mut value);
                 }
                 value
             };
+            let empty = files && value["seq"] == 0;
+            let mut value = value;
+            if empty {
+                conversation::no_files(&client, &method, &session, &mut value).await?;
+            }
             // A place kept from before its engine counted the conversation as
             // it does now: what came since cannot be told from it.
             let since = params["sinceSeq"].as_u64();
             let lost = conversation
+                && !empty
                 && since.is_some_and(|since| value["seq"].as_u64().is_some_and(|seq| seq < since));
             let value = if lost {
                 if let Some(params) = params.as_object_mut() {

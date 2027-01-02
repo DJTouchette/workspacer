@@ -115,6 +115,67 @@ impl OfKinds {
     }
 }
 
+/// Whether `params` ask for the files a session changed instead of its chat.
+/// Takes the option out: the method that answers has no such parameter.
+pub(super) fn changed_files(params: &mut Value) -> Result<bool, String> {
+    let Some(params) = params.as_object_mut() else {
+        return Ok(false);
+    };
+    if params.remove("changedFiles") != Some(Value::Bool(true)) {
+        return Ok(false);
+    }
+    let set = |key: &str| {
+        let value = params.get(key);
+        value.is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+    };
+    if ["kinds", "lastMessage", "textOnly"].into_iter().any(set) {
+        return Err("give either changedFiles, or kinds, lastMessage or textOnly".into());
+    }
+    if params
+        .get("agentId")
+        .is_some_and(|id| id.as_str().is_some_and(|id| !id.is_empty()))
+    {
+        return Err("changedFiles is of a whole session. What one subagent edited is in the tool calls of its chat: give agentId with kinds:[\"tool_use\",\"tool_result\"]".into());
+    }
+    params.remove("agentId");
+    Ok(true)
+}
+
+/// Say in `value`, a list of no files that `method` gave of an empty chat, when
+/// there is no such chat. Fails as a read of the chat does, if it is there but
+/// cannot be read.
+pub(super) async fn no_files(
+    client: &Client,
+    method: &str,
+    session: &Value,
+    value: &mut Value,
+) -> anyhow::Result<()> {
+    let hub = method.strip_suffix(methods::SESSIONS_CHANGED_FILES);
+    let read = format!("{}{}", hub.unwrap_or(""), methods::SESSIONS_CONVERSATION);
+    let chat = client
+        .call(&read, json!({ "sessionId": session, "limit": 1 }))
+        .await?;
+    for why_empty in ["deleted", "never_written"] {
+        if chat[why_empty] == true {
+            value[why_empty] = true.into();
+        }
+    }
+    Ok(())
+}
+
+/// Why `method` could not say which files a session changed.
+pub(super) fn files_error(method: &str, error: anyhow::Error) -> anyhow::Error {
+    let why = error.to_string();
+    // Every link may use it where it is known, a view one too.
+    let unknown = why.contains("no provider for") || why.contains("outside this token's");
+    if method.starts_with("hub:") && unknown {
+        return anyhow::anyhow!(
+            "this session's machine cannot list the files an agent changed: it runs an older Workspacer, or its sessions cannot be reached now. Its chat may be readable: try without changedFiles"
+        );
+    }
+    error
+}
+
 /// Put `note` in `reply`, behind one that is there.
 pub(super) fn add_note(reply: &mut Value, note: &str) {
     let Some(reply) = reply.as_object_mut() else {
@@ -231,6 +292,40 @@ mod tests {
         for both in ["lastMessage", "textOnly"] {
             assert!(of_kinds(&mut json!({"kinds":["plan"],both:true})).is_err());
         }
+    }
+
+    #[test]
+    fn changed_files_are_asked_for_alone() {
+        let mut params =
+            json!({"sessionId":"s","changedFiles":true,"sinceSeq":4,"agentId":"","textOnly":false});
+        assert_eq!(changed_files(&mut params), Ok(true));
+        assert_eq!(params["sinceSeq"], 4);
+        assert!(params.get("changedFiles").is_none() && params.get("agentId").is_none());
+        let mut params = json!({"changedFiles":false,"textOnly":true,"agentId":"a"});
+        assert_eq!(changed_files(&mut params), Ok(false));
+        assert_eq!(params, json!({"textOnly":true,"agentId":"a"}));
+        for (key, value) in [
+            ("kinds", json!(["plan"])),
+            ("lastMessage", json!(true)),
+            ("textOnly", json!(true)),
+            ("agentId", json!("a")),
+        ] {
+            let error = changed_files(&mut json!({"changedFiles":true,key:value})).unwrap_err();
+            assert!(error.contains(key), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_a_linked_machine_is_called_older() {
+        let error = || anyhow::anyhow!("no provider for sessions.changedFiles");
+        let of = |method| files_error(method, error()).to_string();
+        let scope = "not authorized: method \"sessions.changedFiles\" is outside this token's \"view\" scope";
+        let scope = files_error("hub:a/sessions.changedFiles", anyhow::anyhow!(scope));
+        assert!(scope.to_string().contains("older Workspacer"));
+        assert!(of("hub:a/sessions.changedFiles").contains("older Workspacer"));
+        assert_eq!(of("sessions.changedFiles"), error().to_string());
+        let gone = files_error("hub:a/sessions.changedFiles", anyhow::anyhow!("offline"));
+        assert_eq!(gone.to_string(), "offline");
     }
 
     /// The schema's own names tell every case apart.
