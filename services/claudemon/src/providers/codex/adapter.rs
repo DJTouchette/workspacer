@@ -258,7 +258,7 @@ impl ProviderAdapter for CodexAdapter {
         let recorded = state.transcript_path.clone().map(PathBuf::from);
         Box::pin(async move {
             let find = move || codex_rollout::rollout_of(&id, recorded.as_deref());
-            tokio::task::spawn_blocking(find).await.ok().flatten()
+            codex_rollout::blocking(find).await.flatten()
         })
     }
 
@@ -270,7 +270,7 @@ impl ProviderAdapter for CodexAdapter {
         let main = main.to_owned();
         Box::pin(async move {
             let find = move || codex_rollout::child_rollouts(&main);
-            tokio::task::spawn_blocking(find).await.unwrap_or_default()
+            codex_rollout::blocking(find).await.unwrap_or_default()
         })
     }
 
@@ -289,7 +289,7 @@ impl ProviderAdapter for CodexAdapter {
                 }
                 found
             };
-            tokio::task::spawn_blocking(find).await.unwrap_or_default()
+            codex_rollout::blocking(find).await.unwrap_or_default()
         })
     }
 }

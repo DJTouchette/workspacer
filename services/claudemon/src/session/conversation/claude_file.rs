@@ -551,7 +551,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::session::conversation::ConversationItem;
+    use crate::session::conversation::{tests::worked, ConversationItem};
 
     /// Rows as the CLI (2.1.358) writes them, one after the other.
     pub(super) fn user(uuid: &str, parent: Option<&str>, text: &str) -> Value {
@@ -777,7 +777,7 @@ mod tests {
     /// takes a second then, and not minutes and gigabytes.
     #[test]
     fn a_file_of_many_rewinds_is_read_in_little_time() {
-        let started = std::time::Instant::now();
+        let before = worked();
         let messages = 20_000;
         let mut rows = many(messages);
         // All of them go on once more, so the conversation was open that often.
@@ -797,6 +797,7 @@ mod tests {
             let items: usize = read.map(|record| record.items.len()).sum();
             assert_eq!(items / messages, shown);
         }
-        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+        let took = worked() - before;
+        assert!(took.as_secs() < 30, "{took:?}");
     }
 }

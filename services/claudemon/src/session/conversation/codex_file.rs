@@ -31,6 +31,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
+use workspacer_kernel::user_request::is_only_tags;
 
 use super::file::{for_each_line, record_id, FilePlace, FileReader, Record, TakenBack};
 use super::import::PART_BYTES;
@@ -1289,12 +1290,11 @@ pub fn injected_context(text: &str) -> bool {
         "<environment_context",
         "<user_instructions",
         "# AGENTS.md instructions for",
-        "<turn_aborted>",
-        "<skill>",
-        "<subagent_notification>",
     ]
     .iter()
     .any(|start| text.trim_start().starts_with(start))
+        // One the user typed goes on after it.
+        || is_only_tags(text, &["turn_aborted", "skill", "subagent_notification"])
 }
 
 mod tools;

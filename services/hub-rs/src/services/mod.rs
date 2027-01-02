@@ -137,6 +137,8 @@ pub struct Services {
     /// What each drops of a linked machine's session (`hub:<name>/<id>`) when
     /// that is deleted there.
     pub(crate) linked_forgetters: sessions::forget::Forgetters,
+    /// The way to the linked machines, once they are known.
+    pub(crate) linked_machines: Arc<std::sync::OnceLock<crate::federation::Routes>>,
 
     // Browser
     pub(crate) browsers: Option<Arc<browser::Browsers>>,
@@ -579,6 +581,7 @@ impl Services {
             live_streams,
             forgetters: Default::default(),
             linked_forgetters: Default::default(),
+            linked_machines: Default::default(),
             browsers,
             boards,
             work_queue,

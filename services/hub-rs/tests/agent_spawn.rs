@@ -14,6 +14,7 @@ use workspacer_hub::services::{
     fleet::workflows::WorkflowStore,
     launch::agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
     launch::agent_spawn::SpawnCoordinator,
+    launch::agent_task::mark,
     launch::spawn_plan::Plan,
     shell::config::Config,
     workspace::worktrees::Worktrees,
@@ -406,7 +407,7 @@ async fn acknowledged_tracking_can_recover_without_launching_another_process() {
 #[tokio::test]
 async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_omitted() {
     let fixture = Fixture::new();
-    let first=fixture.coordinator.spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","label":"Keep me","parentSessionId":"manager","jobId":"job-7","resultSchema":{"type":"object"}})).await.unwrap();
+    let first=fixture.coordinator.spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","label":"Keep me","parentSessionId":"manager","jobId":"job-7","message":"count them","resultSchema":{"type":"object"}})).await.unwrap();
     let id = first["sessionId"].as_str().unwrap();
     // Clients see which job launched a session on its row.
     let row = fixture
@@ -426,7 +427,7 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
         .unwrap();
     fixture
         .coordinator
-        .spawn_sanitized(json!({"resumeSessionId":id}))
+        .spawn_sanitized(json!({"resumeSessionId":id,"message":"and now?"}))
         .await
         .unwrap();
     let plans = fixture.fake.plans.lock().unwrap();
@@ -435,12 +436,53 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
     assert_eq!(plan.metadata["label"], "Keep me");
     assert_eq!(plan.metadata["parentSessionId"], "manager");
     assert_eq!(plan.metadata["jobId"], "job-7");
+    // The first message of its chat, not the one it is resumed with.
+    assert_eq!(plan.metadata["agentTask"], mark("count them"));
     assert!(
         plan.request["instructions"]
             .as_str()
             .unwrap()
             .contains("wks-result")
     );
+}
+/// A fork has the source's chat, and with it the task an agent gave that.
+#[tokio::test]
+async fn a_fork_knows_which_message_an_agent_wrote() {
+    let fixture = Fixture::new();
+    for (parent, task) in [
+        (json!("manager"), json!(mark("count them"))),
+        (json!(null), json!(null)),
+    ] {
+        let source = json!({"cwd":fixture.project,"provider":"codex","parentSessionId":parent,
+            "message":"count them"});
+        let source = fixture.coordinator.spawn_sanitized(source).await.unwrap();
+        let fork = json!({"sessionId":source["sessionId"]});
+        let by = workspacer_hub::Caller {
+            call_id: 1,
+            activity_seq: 0,
+            connection_id: 1,
+            federated: false,
+            authenticated_host: true,
+            trusted: true,
+            scope: "operator".into(),
+            plugin_id: String::new(),
+            token_id: "owner".into(),
+            relay_scope: None,
+            shows_browsers: false,
+            decider: None,
+            hub_service: false,
+        };
+        fixture.coordinator.fork_for(by, fork).await.unwrap();
+        let plan = fixture.fake.plans.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            plan.metadata["forkedFrom"]["sessionId"],
+            source["sessionId"]
+        );
+        assert_eq!(plan.metadata["agentTask"], task);
+        // It stays when the source is deleted, so it says nothing of the task.
+        let record = json!(fixture.coordinator.lifecycle.records()[&plan.session_id]);
+        assert!(!record.to_string().contains("count them"), "{record}");
+    }
 }
 /// A session that reads what strangers wrote passes that on, and with it that
 /// its tools ask.
@@ -900,6 +942,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
         plan.metadata["remoteOrigin"],
         json!({"protocol":2,"dispatchId":"abcdefghijklmnop"})
     );
+    assert_eq!(plan.metadata["agentTask"], mark("remote work"));
     assert!(
         plan.request["instructions"]
             .as_str()
@@ -1626,8 +1669,11 @@ async fn what_the_assistant_starts_is_marked_as_reporting_to_it() {
         async move { lifecycle.stopped(&id, &generation).await.unwrap() }
     };
     for provider in ["codex", "claude"] {
-        let (id, plan) = launch(json!({"provider":provider,"parentSessionId":"lookout-1"})).await;
+        let task =
+            json!({"provider":provider,"parentSessionId":"lookout-1","message":"count\nthem"});
+        let (id, plan) = launch(task).await;
         assert_eq!(plan.metadata[MARK], true, "{provider}");
+        assert_eq!(plan.metadata["agentTask"], mark("count them"));
         assert!(plan.metadata["parentSessionId"].is_null());
         assert!(told(&plan), "{}", plan.request);
         assert!(plan.request.to_string().contains("wks-escalation"));

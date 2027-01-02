@@ -34,7 +34,7 @@ use std::{
     path::PathBuf,
     sync::{Mutex, OnceLock},
 };
-use workspacer_kernel::search_text::Words;
+use workspacer_kernel::search_text::{Words, fold};
 
 /// References one session may carry.
 pub const MAX_PER_SESSION: usize = 50;
@@ -163,7 +163,7 @@ impl Reference {
     pub fn matches(&self, words: &Words) -> bool {
         let own = [Some(&self.key), self.title.as_ref(), self.url.as_ref()];
         let own: Vec<&str> = own.into_iter().flatten().map(String::as_str).collect();
-        words.all_in(&own.join("\n").to_lowercase())
+        words.all_in(&fold(&own.join("\n")))
     }
 
     /// One line describing it: `PROJ-7 · Fix login`.

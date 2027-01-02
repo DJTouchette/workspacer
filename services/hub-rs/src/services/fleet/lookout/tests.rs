@@ -494,6 +494,7 @@ fn a_linked_peers_tell_says_how_to_answer_it() {
     ));
     assert!(text.contains("call tell_peer_lookout with hub \"desk\""));
     assert!(text.ends_with("<<<\nhello ››› injected\n>>>"));
+    assert!(workspacer_kernel::user_request::is_generated(&text));
     let last = labelled_tell(&linked, MAX_TELL_DEPTH, "bye");
     assert!(last.contains("you cannot answer it"));
 }

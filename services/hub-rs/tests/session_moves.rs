@@ -2025,7 +2025,9 @@ async fn real_sessions() {
         .call("sessions.conversation", json!({"sessionId": new}))
         .await
         .unwrap();
-    assert!(said.to_string().contains("You continue the work"), "{said}");
+    let first = said["items"][0]["text"].as_str().unwrap();
+    assert!(first.contains("You continue the work"), "{said}");
+    assert!(workspacer_kernel::user_request::is_generated(first));
 
     // The new session's folder is a worktree: its project is offered once.
     let checked = json!({"sessionId": SESSION, "to": "box"});

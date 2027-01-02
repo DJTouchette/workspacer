@@ -58,6 +58,7 @@ fn find(query: &str) -> ContextRequest {
     ConversationRequest::Find {
         session: "a".into(),
         parts: Vec::new(),
+        item: None,
         query: query.into(),
     }
     .into()
@@ -445,6 +446,7 @@ fn goes_to_an_earlier_part(cx: &mut TestAppContext) {
     let request = ConversationRequest::Find {
         session,
         parts: vec![part.as_str().into()],
+        item: None,
         query: "needle".into(),
     };
     let reply = answer(&part, &[(22, 59, "An old needle")]);
@@ -478,6 +480,52 @@ fn an_older_hub_finds_in_what_is_loaded(cx: &mut TestAppContext) {
     });
     redraw(&workspace, &mut visual);
     assert!(visual.debug_bounds("find-note").is_some());
+}
+
+/// A subagent's chat is only looked through as far as it is read here, and its
+/// parent's is on screen on the way to it.
+#[gpui::test]
+fn a_palette_hit_in_a_subagents_chat_opens_that_at_the_message(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    show(&workspace, &mut visual, state("b"));
+    let mut items = turns(30);
+    items[9].text = "The first needle".into();
+    items[9].timestamp = Some("2026-06-01T10:00:00Z".into());
+    items[41].text = "A later needle".into();
+    let hit = SearchHit {
+        session_id: "a".into(),
+        agent: "kid".into(),
+        kind: "assistant".into(),
+        snippet: "The first needle".into(),
+        timestamp: items[9].timestamp.clone(),
+        item: Some(10),
+        ..Default::default()
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_search_hit(hit, "needle", window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let child = effects(&mut commands).into_iter().find_map(|c| match c {
+        Command::ViewChild(child) => child,
+        _ => None,
+    });
+    assert!(
+        child
+            .as_ref()
+            .is_some_and(|c| c.parent == "a" && c.agent == "kid")
+    );
+    show(&workspace, &mut visual, state("a"));
+    let mut view = conversation(items, 1);
+    view.sessions.child = child;
+    show(&workspace, &mut visual, view);
+    redraw(&workspace, &mut visual);
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.found_row(&this.view.conversation.transcript.rows[9]));
+    });
+    found_in_view(&workspace, &mut visual);
 }
 
 /// A Messages hit opens its session with the bar at that message, not at the

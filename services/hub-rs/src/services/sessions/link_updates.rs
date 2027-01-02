@@ -47,17 +47,6 @@ fn assets() -> &'static Value {
     })
 }
 
-/// Whether `text` is one of the hub's own link updates, from any source.
-pub(crate) fn is_link_update(text: &str) -> bool {
-    assets()["headers"].as_object().is_some_and(|sources| {
-        sources
-            .values()
-            .filter_map(Value::as_object)
-            .flat_map(|headers| headers.values())
-            .any(|h| text.starts_with(h.as_str().unwrap()))
-    })
-}
-
 /// Characters some reader treats as the end of a line.
 fn breaks_line(c: char) -> bool {
     matches!(

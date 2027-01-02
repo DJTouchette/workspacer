@@ -151,6 +151,29 @@ async fn read_found_and_handed_on(backend: &Backend, project: &Path) {
     assert!(listed.to_string().contains(id), "{listed}");
     let found = call("sessions.search", json!({"query":"walrus is fixed"})).await;
     assert_eq!(found["results"][0]["session_id"], id, "{found}");
+    // What the user asked, and what another agent did.
+    let given = json!({"cwd":project,"provider":"acp","acpAgent":"walrus",
+        "parentSessionId":id,"message":"count the herons"});
+    let child = call("launch.spawn", given).await;
+    for (query, of, kind) in [
+        ("fix the walrus", id, "user"),
+        (
+            "count herons",
+            child["sessionId"].as_str().unwrap(),
+            "assistant",
+        ),
+    ] {
+        until("it is found", async || {
+            let found = call("sessions.search", json!({"query":query})).await;
+            let hit = found["results"][0].clone();
+            if hit.is_object() {
+                let said = (&hit["session_id"], &hit["kind"], &hit["opening"]);
+                assert_eq!(said, (&json!(of), &json!(kind), &Value::Null), "{found}");
+            }
+            hit.is_object()
+        })
+        .await;
+    }
     // Nothing here has a transcript an earlier chat could be read from.
     for method in ["sessions.chatImport", "sessions.importChats"] {
         let import = call(method, json!({})).await;
@@ -160,4 +183,19 @@ async fn read_found_and_handed_on(backend: &Backend, project: &Path) {
     let brief = call("launch.handoffBrief", named).await;
     let brief = std::fs::read_to_string(brief["path"].as_str().unwrap()).unwrap();
     assert!(brief.contains("The walrus is fixed"), "{brief}");
+
+    // Claude's own files stay after a delete.
+    let folder = claudemon::session::transcript::project_dir_name(&project.to_string_lossy());
+    let files = { project.parent().unwrap() }
+        .join("home/.claude/projects")
+        .join(folder.unwrap());
+    std::fs::create_dir_all(&files).unwrap();
+    let asked = json!({"type":"user","message":{"content":"fix the walrus"}}).to_string();
+    for id in [id, "from-a-terminal"] {
+        std::fs::write(files.join(format!("{id}.jsonl")), &asked).unwrap();
+    }
+    call("sessions.forget", json!({"sessionId":id})).await;
+    let listed = call("sessions.forDirectory", json!({"cwd":project})).await;
+    assert!(listed.to_string().contains("from-a-terminal"), "{listed}");
+    assert!(!listed.to_string().contains(id), "{listed}");
 }

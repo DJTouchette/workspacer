@@ -12,8 +12,11 @@ use wks_native::{
     kernel::{Provider, SessionId, methods, sidebar::menu},
     requests::{SessionsRequest, WorkspaceRequest},
     sessions::terminal::SavedRun,
+    topology::federation::host_of,
     workspace::tickets::Summary as TicketSummary,
 };
+
+use workspacer_kernel::search_text::{TOO_SHORT, Words};
 
 const PLACEHOLDER: &str = "Search sessions, files, messages, tickets, PRs, projects, commands…";
 const BESIDE: &str = "Open a chat beside this one…";
@@ -102,6 +105,8 @@ enum OmniAction {
     /// A Messages hit: its session, from the roster or (history only) as
     /// the hub named it.
     OpenSearchHit(wks_native::sessions::search::SearchHit),
+    /// List every match the hub sent, not the first few.
+    MoreMessages,
     /// A file of the project, by its absolute path.
     OpenFile(String),
     OpenScreen(Screen),
@@ -149,6 +154,8 @@ pub(in crate::ui) struct OmniUi {
     scroll: gpui::ScrollHandle,
     pending: Option<Task<()>>,
     searched: Option<(String, String)>,
+    /// All matches in messages are listed, not the first few.
+    all_messages: bool,
     /// The settings there are to find, as of when the palette opened.
     settings: Vec<super::settings::SettingHit>,
 }
@@ -186,6 +193,7 @@ impl OmniUi {
             scroll: gpui::ScrollHandle::new(),
             pending: None,
             searched: None,
+            all_messages: false,
             settings: Vec::new(),
         }
     }
@@ -344,7 +352,7 @@ impl Workspace {
     fn omni_messages_ready(&self, query: &str) -> bool {
         self.view.shell.connected
             && self.view.may_call(methods::SESSIONS_SEARCH)
-            && query.trim().chars().count() >= wks_native::sessions::search::MIN_QUERY_CHARS
+            && wks_native::sessions::search::is_asked(query.trim())
     }
 
     fn omni_pr_cwd(&self) -> Option<String> {
@@ -359,6 +367,7 @@ impl Workspace {
     fn schedule_omni_search(&mut self, cx: &mut Context<Self>) {
         let raw = self.omni.query.read(cx).value().trim().to_owned();
         let search_q = raw.trim_start_matches('#').trim().to_owned();
+        self.omni.all_messages = false;
         if search_q.is_empty() || self.omni.beside {
             self.omni.pending = None;
             return;
@@ -403,7 +412,13 @@ impl Workspace {
                 this.omni.searched = Some((cwd.clone().unwrap_or_default(), said.clone()));
                 this.search_omni_files(&said, cx);
                 if this.omni_messages_ready(&said) {
-                    this.request(SessionsRequest::Search { query: said }, cx);
+                    this.request(
+                        SessionsRequest::Search {
+                            query: said,
+                            linked: false,
+                        },
+                        cx,
+                    );
                 }
                 if let Some(cwd) = cwd {
                     this.request(
@@ -600,11 +615,15 @@ impl Workspace {
         if searching
             && matches!(
                 &self.view.sessions.search.request,
-                Some(SessionsRequest::Search { query: q }) if q.trim() == query
+                Some(SessionsRequest::Search { query: q, .. }) if q.trim() == query
             )
             && let Some(found) = self.view.sessions.search.ready()
         {
-            for (ix, hit) in found.hits.iter().take(FILTERED_CAP).enumerate() {
+            let cap = match self.omni.all_messages {
+                true => found.hits.len(),
+                false => FILTERED_CAP,
+            };
+            for (ix, hit) in found.hits.iter().take(cap).enumerate() {
                 let known = self
                     .view
                     .sessions
@@ -616,6 +635,10 @@ impl Workspace {
                     None if !hit.title.is_empty() => hit.title.clone(),
                     None => folder_of(&hit.cwd),
                 };
+                let title = match hit.agent.as_str() {
+                    "" => title,
+                    _ => format!("Subagent of {title}"),
+                };
                 items.push(OmniItem {
                     id: format!("message-{ix}-{}", hit.session_id),
                     section: OmniSection::Messages,
@@ -624,7 +647,14 @@ impl Workspace {
                         title
                     } else {
                         format!("{title} · {}", folder_of(&hit.cwd))
-                    },
+                    } + &host_of(&hit.session_id)
+                        .map(|host| format!(" · on {host}"))
+                        .unwrap_or_default()
+                        + if hit.more {
+                            " · more in this chat"
+                        } else {
+                            ""
+                        },
                     badge: hit.speaker().into(),
                     key_prefix: String::new(),
                     icon: match known {
@@ -632,6 +662,19 @@ impl Workspace {
                         None => OmniIcon::Name(IconName::BookOpen),
                     },
                     action: OmniAction::OpenSearchHit(hit.clone()),
+                    rank: 1,
+                });
+            }
+            if found.hits.len() > cap {
+                items.push(OmniItem {
+                    id: "messages-more".into(),
+                    section: OmniSection::Messages,
+                    title: format!("Show {} more messages", found.hits.len() - cap),
+                    subtitle: String::new(),
+                    badge: String::new(),
+                    key_prefix: String::new(),
+                    icon: OmniIcon::Name(IconName::ChevronDown),
+                    action: OmniAction::MoreMessages,
                     rank: 1,
                 });
             }
@@ -1434,6 +1477,7 @@ impl Workspace {
                     id,
                     cwd: hit.cwd.as_str().into(),
                     label: hit.title.clone(),
+                    provider: hit.provider.clone(),
                     mode: Some("stopped".into()),
                     ..Default::default()
                 })),
@@ -1448,12 +1492,20 @@ impl Workspace {
             });
         } else {
             self.with_chat_in_use(window, cx, |chat, window, cx| {
+                if !hit.agent.is_empty() {
+                    chat.view_child(&hit.session_id, &hit.agent, cx);
+                }
                 chat.find_hit(hit, query, window, cx)
             });
         }
     }
 
     fn run_omni_action(&mut self, action: OmniAction, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(action, OmniAction::MoreMessages) {
+            self.omni.all_messages = true;
+            cx.notify();
+            return;
+        }
         self.omni.open = false;
         self.omni.pending = None;
         self.omni.searched = None;
@@ -1483,6 +1535,7 @@ impl Workspace {
                 let query = found.map_or_else(String::new, |found| found.query.clone());
                 self.open_search_hit(hit, &query, window, cx)
             }
+            OmniAction::MoreMessages => {}
             OmniAction::OpenFile(path) => self.open_omni_file(path, window, cx),
             OmniAction::OpenScreen(screen) => match screen {
                 Screen::Projects | Screen::Settings | Screen::DesignSystem => {
@@ -1554,7 +1607,16 @@ impl Workspace {
             && (self.omni.pending.is_some()
                 || self.view.workspace.ticket_search.is_loading()
                 || self.view.workspace.pr_search.is_loading()
+                || self.view.sessions.search.is_loading()
                 || self.view.workspace.file_search.is_loading());
+        let searched = Words::new(&query);
+        let found = self.view.sessions.search.ready();
+        let missing =
+            (found.filter(|found| found.query == query)).and_then(|found| found.missing.clone());
+        let is_short = items.is_empty() && !query.is_empty() && !searched.is_enough();
+        let missing = missing.or_else(|| {
+            (is_short && self.view.may_call(methods::SESSIONS_SEARCH)).then(|| TOO_SHORT.to_owned())
+        });
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last_section: Option<OmniSection> = None;
         for (ix, item) in items.into_iter().enumerate() {
@@ -1655,7 +1717,22 @@ impl Workspace {
                                         FontWeight::NORMAL
                                     })
                                     .text_color(rgb(p.text))
-                                    .child(item.title),
+                                    .child(match item.section {
+                                        OmniSection::Messages => {
+                                            let mark = gpui::HighlightStyle {
+                                                background_color: Some(chrome::tonal(
+                                                    p,
+                                                    alpha::RULE,
+                                                )),
+                                                ..Default::default()
+                                            };
+                                            let marks = searched.places(&item.title).into_iter();
+                                            gpui::StyledText::new(item.title)
+                                                .with_highlights(marks.map(|at| (at, mark)))
+                                                .into_any_element()
+                                        }
+                                        _ => item.title.into_any_element(),
+                                    }),
                             )
                             .when(!item.subtitle.is_empty(), |d| {
                                 d.child(
@@ -1766,6 +1843,15 @@ impl Workspace {
                     .child(keycap("Esc", p)),
             )
             .child(body)
+            .children(missing.map(|missing| {
+                div()
+                    .debug_selector(|| "omni-missing".into())
+                    .px_3()
+                    .py_2()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(missing)
+            }))
             .child(
                 div()
                     .px_3()

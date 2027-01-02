@@ -32,6 +32,7 @@ use dashmap::DashMap;
 use time::OffsetDateTime;
 
 use super::decisions::time_of;
+use super::search::Index;
 use super::source::Cursor;
 use super::{
     stored, ConversationDelta, ConversationItem, ConversationStore, ConversationWindow, LogEpoch,
@@ -40,6 +41,7 @@ use super::{
 use crate::providers::adapter::managed_adapter;
 use crate::session::summary_source::{project, SummarySource};
 use crate::session::{SessionMode, SessionState};
+use crate::store::chats::index::{is_index_damage, PiecesLeft};
 use crate::store::chats::{is_damage, owner, About, Batch, ChatDb, Head, Select, Writer, Written};
 use crate::store::{history::HistoryFacts, Db};
 
@@ -55,6 +57,10 @@ const WRITE_NOW_ITEMS: usize = 1000;
 /// The first pause before a delete that is not finished is tried again; it
 /// doubles up to [`RETRY_AT_MOST`].
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
+/// How long the engine's stop waits for the index thread to let go of the file.
+const INDEX_STOPS: Duration = Duration::from_secs(2);
+/// How much longer it waits for its chats while their file is written anew.
+const REWRITE_ENDS: Duration = Duration::from_secs(20);
 /// How often a [`ConversationStore::flush_chats`] asks again while a record
 /// is being taken in.
 const RECORD_WAIT: Duration = Duration::from_millis(5);
@@ -69,7 +75,7 @@ pub(super) struct Saved {
     /// chat's oldest.
     pub(super) older: Option<u64>,
     /// Items from this id on are to be deleted from the store.
-    pub(super) cut: Option<u64>,
+    cut: Option<u64>,
     /// The same of a write that is under way.
     cutting: Option<u64>,
     /// Items that changed where they stand, by id: they are written again.
@@ -163,12 +169,27 @@ impl Saved {
         }
     }
 
+    /// Everything up to this sequence can be read from the store by anybody.
+    fn stored(&self) -> u64 {
+        if self.given_up.is_some() {
+            return 0;
+        }
+        self.seq
+    }
+
     fn unwritten(&self, log_seq: u64) -> bool {
         self.given_up.is_none()
             && (log_seq > self.seq
                 || self.cut.is_some()
                 || !self.changed.is_empty()
                 || !self.cursor_saved)
+    }
+}
+
+impl TailLog {
+    /// Everything up to this sequence is in the store as well.
+    pub(super) fn stored_to(&self) -> u64 {
+        self.saved.as_ref().map_or(0, Saved::stored)
     }
 }
 
@@ -227,6 +248,7 @@ pub(super) struct Saver {
     state: Db,
     logs: Arc<DashMap<String, TailLog>>,
     bell: Arc<Bell>,
+    pub(super) index: Index,
 }
 
 impl Drop for Saver {
@@ -301,11 +323,13 @@ impl Saver {
             state,
             logs,
             bell: bell.clone(),
+            index: Index::default(),
         });
         let weak = Arc::downgrade(&saver);
         std::thread::Builder::new()
             .name("chat-writer".into())
             .spawn(move || Self::run(&weak, &bell))?;
+        saver.start_index()?;
         Ok(saver)
     }
 
@@ -357,7 +381,7 @@ impl Saver {
         }
     }
 
-    fn tidy_in(&self, pause: Duration) {
+    pub(super) fn tidy_in(&self, pause: Duration) {
         let mut signal = self.bell.lock();
         let at = Instant::now() + pause;
         signal.tidy_at = Some(signal.tidy_at.map_or(at, |was| was.min(at)));
@@ -392,13 +416,22 @@ impl Saver {
             // It was replaced by a new one, or somebody was faster.
             return Ok(());
         }
-        writer.delete(session)?;
+        let deleted = match writer.delete(session) {
+            Err(err)
+                if is_damage(&err)
+                    && !err.is::<PiecesLeft>()
+                    && self.renew_damaged_index(&mut writer) =>
+            {
+                writer.delete(session)
+            }
+            deleted => deleted,
+        };
         let emptied = writer.empty_log();
         drop(writer);
         if !emptied {
             self.tidy_in(TIDY_AGAIN);
         }
-        Ok(())
+        deleted
     }
 
     /// The deleted chat of `session` is gone: it need not be remembered.
@@ -408,9 +441,14 @@ impl Saver {
         }
     }
 
-    /// Whatever failed, `err` may say that the file is damaged.
-    fn note_damage(&self, err: &anyhow::Error) {
-        if !is_damage(err) {
+    /// Whatever failed, `err` may say that the chats are damaged. Where only
+    /// their index is, all of them can be read.
+    pub(super) fn note_damage(&self, err: &anyhow::Error) {
+        if err.is::<PiecesLeft>() {
+            tracing::warn!(?err, "a deleted chat is not all gone from the disk");
+            return;
+        }
+        if !is_damage(err) || is_index_damage(err) {
             return;
         }
         let mut signal = self.bell.lock();
@@ -448,8 +486,15 @@ impl Saver {
         } else {
             writer.save(&batches)
         };
+        let saved = match saved {
+            // A damaged index must not keep the chats from being saved.
+            Err(err) if is_damage(&err) && self.renew_damaged_index(&mut writer) => {
+                writer.save(&batches)
+            }
+            saved => saved,
+        };
         let result = match saved {
-            // One damaged chat must not keep the others from being saved.
+            // Nor must one damaged chat keep the others.
             Err(err) if is_damage(&err) => {
                 self.note_damage(&err);
                 self.save_each(&mut writer, &gathered, &batches, &mut damaged)
@@ -474,6 +519,13 @@ impl Saver {
             for session in &written.replaced {
                 self.is_deleted(session);
                 self.tidy_in(Duration::ZERO);
+            }
+            if gathered.iter().any(|gain| gain.cut.is_some()) {
+                // What was taken back is still in the write-ahead log.
+                self.tidy_in(Duration::ZERO);
+            }
+            if !gathered.is_empty() {
+                self.index.written();
             }
         });
         let mut signal = self.bell.lock();
@@ -907,6 +959,14 @@ impl ConversationStore {
         log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.lost))
     }
 
+    /// The engine is going to stop: nothing waits for a rewrite of the file any
+    /// more, so what its agents say until they end is on disk at once.
+    pub fn stop_rewriting(&self) {
+        if let Some(saver) = self.saver() {
+            saver.db.stop_rewriting();
+        }
+    }
+
     /// The engine is stopping: write what is left and save nothing more
     /// (blocking). `agents_stay`: agents keep running for the next engine,
     /// which reads a record that was only half taken in again.
@@ -920,11 +980,18 @@ impl ConversationStore {
                 }
             }
         }
-        if !saver.flush(timeout, !agents_stay) {
+        // Its second half cannot be given up.
+        let more = match saver.db.stop_rewriting() {
+            true => REWRITE_ENDS,
+            false => Duration::ZERO,
+        };
+        if !saver.flush(timeout + more, !agents_stay) {
             tracing::error!("the engine stops with something of its chats not saved");
         }
         saver.bell.lock().closed = true;
         saver.bell.1.notify_all();
+        saver.index.close();
+        saver.index.wait_closed(INDEX_STOPS);
     }
 
     // ── Opening and ending a session ─────────────────────────────────────
@@ -1610,6 +1677,7 @@ impl ConversationStore {
         // A write that has begun ends first.
         let _writer = saver.db.writer();
         saver.bell.lock().closed = true;
+        saver.index.close();
     }
 
     /// The writing connection, held: nothing is saved meanwhile.
