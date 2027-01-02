@@ -896,9 +896,17 @@ fn oc_of(life: &str) -> Option<&str> {
 }
 
 /// `oc_id` when the server knows that session.
-async fn still_there(client: &reqwest::Client, base: &str, oc_id: &str) -> Option<String> {
-    let session = get(client, format!("{base}/session/{oc_id}")).await?;
-    (session["id"] == oc_id).then(|| oc_id.to_owned())
+async fn still_there(
+    client: &reqwest::Client,
+    base: &str,
+    oc_id: &str,
+) -> anyhow::Result<Option<String>> {
+    let answer = client.get(format!("{base}/session/{oc_id}")).send().await?;
+    if answer.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let session: Value = answer.error_for_status()?.json().await?;
+    Ok((session["id"] == oc_id).then(|| oc_id.to_owned()))
 }
 
 async fn get(client: &reqwest::Client, url: String) -> Option<Value> {
@@ -1016,7 +1024,13 @@ async fn join(
     wait_healthy(client, base).await?;
     let earlier = match earlier {
         Some(oc_id) if running => Some(oc_id.to_owned()),
-        Some(oc_id) => still_there(client, base, oc_id).await,
+        Some(oc_id) => match still_there(client, base, oc_id).await {
+            // That it did not say is no reason to take it for gone.
+            Err(error) if require_resume => {
+                return Err(error.context("it did not say whether it has this conversation"))
+            }
+            answer => answer.ok().flatten(),
+        },
         None => None,
     };
     let is_new = earlier.is_none();

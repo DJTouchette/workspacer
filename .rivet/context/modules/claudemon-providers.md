@@ -831,6 +831,11 @@ project or the CLI's own config: the facade's URL holds a credential.
   denial of edits back, since a rule for all agents comes after an agent's built-in
   ones. JSON objects are kept in the order they were written: `serde_json::Map` sorts.
 - `opencode debug config` cuts its answer off at a full pipe: read it from a file.
+  It also says `***` for a rule whose name sounds like a secret's; `debug agent` does not.
+- OpenCode puts `{env:…}` and `{file:…}` into the variable's text, so a `{` in a name
+  that a project chose is written as an escape.
+- The rules only keep a repository's *config* from loosening what is asked. Its
+  `.opencode` plugins and its local MCP servers run as OpenCode starts, whatever they say.
 - A stop withdraws an open request in both, and neither says so: the queue of cards
   is cleared as the turn ends.
 - OpenCode's own `question` tool is denied: only its terminal shows the question, and

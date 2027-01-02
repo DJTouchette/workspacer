@@ -67,6 +67,12 @@ impl Object {
     fn names(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|(name, _)| name.as_str())
     }
+    /// Set what is there, where it is.
+    fn replace(&mut self, key: &str, value: &impl Serialize) {
+        for (_, held) in self.0.iter_mut().filter(|(name, _)| name == key) {
+            *held = to_raw_value(value).expect("JSON of JSON");
+        }
+    }
     fn set(&mut self, key: impl Into<String>, value: &impl Serialize) {
         let key = key.into();
         self.0.retain(|(name, _)| *name != key);
@@ -88,15 +94,36 @@ fn merged(set: Option<&str>, servers: Vec<(&str, Value)>, rules: Rules) -> anyho
         mcp.set(name, &server);
     }
     config.set("mcp", &mcp);
-    add_rules(&mut config, rules.all);
+    add_rules(&mut config, inert(&rules.all));
     for (key, name, rules) in rules.agents {
+        let (name, rules) = (name.replace('{', BRACE), inert(&rules));
         let mut agents = config.object(key).unwrap_or_default();
         let mut agent = agents.object(&name).unwrap_or_default();
         add_rules(&mut agent, rules);
         agents.set(name, &agent);
         config.set(key, &agents);
     }
-    Ok(said(&config))
+    Ok(said(&config).replace(BRACE, "\\u007b"))
+}
+
+/// A `{` in a name of ours, until it is written as JSON's escape. OpenCode puts
+/// `{env:…}` and `{file:…}` in before it reads the JSON, and a name that a
+/// project chose must stay that name.
+const BRACE: &str = "\u{f8f0}";
+
+fn inert(rules: &Object) -> Object {
+    let json = said(rules);
+    let mut text = String::with_capacity(json.len());
+    let (mut quoted, mut escaped) = (false, false);
+    for c in json.chars() {
+        match c {
+            '{' if quoted => text.push_str(BRACE),
+            _ => text.push(c),
+        }
+        quoted ^= c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+    }
+    Object::parse(&text).expect("the same JSON")
 }
 
 fn add_rules(to: &mut Object, rules: Object) {
@@ -193,9 +220,21 @@ fn asked_anyway() -> Object {
 
 /// How OpenCode names the tools of an MCP server.
 fn tools_of(server: &str) -> String {
-    let safe = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    format!("{}_*", server.replace(|c| !safe(c), "_"))
+    let mut name = String::new();
+    for c in server.chars() {
+        match c {
+            '_' | '-' => name.push(c),
+            _ if c.is_ascii_alphanumeric() => name.push(c),
+            // JavaScript counts some characters as two.
+            _ => name.extend(std::iter::repeat_n('_', c.len_utf16())),
+        }
+    }
+    name + "_*"
 }
+
+/// What `debug config` says for the value of any name that sounds like a
+/// secret's, a rule for `*secret*` included.
+const HIDDEN: &str = r#""***""#;
 
 /// Agents of OpenCode's own that change nothing.
 const KEPT: [&str; 2] = ["plan", "explore"];
@@ -252,7 +291,10 @@ fn ask_rules(config: &Object, own: &Object, ours: &[&str]) -> Rules {
             }
         }
     };
-    let same = |a: &Object, b: &Object| said(a) == said(b);
+    let same = |a: &Object, b: &Object| {
+        let a = said(a);
+        a == said(b) && !a.contains(HIDDEN)
+    };
     let asking = |loosened: bool| {
         let mut rules = Object::default();
         if loosened {
@@ -312,6 +354,67 @@ fn ask_rules(config: &Object, own: &Object, ours: &[&str]) -> Rules {
 /// OpenCode's config as it would use it in `cwd`, without the secrets in it;
 /// with `own` only what the user set up, not the project.
 async fn effective(bin: &str, cwd: &str, own: bool) -> anyhow::Result<Object> {
+    debug(bin, cwd, own, &["config"]).await
+}
+
+/// The user's own config, with the rules that it does not show.
+async fn own(bin: &str, cwd: &str) -> anyhow::Result<Object> {
+    let mut config = effective(bin, cwd, true).await?;
+    let shown = |of: &Object| !said(&permissions(of)).contains(HIDDEN);
+    if !shown(&config) {
+        // An agent of OpenCode's own, for the rules that all have.
+        let rules = debug(bin, cwd, true, &["agent", "title"]).await?;
+        reveal(&mut config, &rules)?;
+    }
+    for key in ["agent", OLD_AGENTS] {
+        let mut agents = config.object(key).unwrap_or_default();
+        let names: Vec<String> = agents.names().map(str::to_owned).collect();
+        for name in names {
+            let Some(mut agent) = agents.object(&name).filter(|agent| !shown(agent)) else {
+                continue;
+            };
+            let rules = debug(bin, cwd, true, &["agent", &name]).await?;
+            reveal(&mut agent, &rules)?;
+            agents.replace(&name, &agent);
+            config.replace(key, &agents);
+        }
+    }
+    Ok(config)
+}
+
+/// Put in the rules that `of` hides, from what `debug agent` says: the
+/// `permission` there is a list, and hides none.
+fn reveal(of: &mut Object, agent: &Object) -> anyhow::Result<()> {
+    let rules: Vec<Value> = agent
+        .raw("permission")
+        .and_then(|rules| serde_json::from_str(rules.get()).ok())
+        .unwrap_or_default();
+    let rule = |tool: &str, pattern: &str| {
+        rules
+            .iter()
+            .rfind(|rule| rule["permission"] == tool && rule["pattern"] == pattern)
+            .map(|rule| &rule["action"])
+            .with_context(|| format!("OpenCode does not show your rule for `{tool}` `{pattern}`"))
+    };
+    let mut permission = permissions(of);
+    for (tool, said) in &mut permission.0 {
+        if said.get() == HIDDEN {
+            *said = to_raw_value(rule(tool, "*")?)?;
+        } else if let Some(mut named) = Object::parse(said.get()) {
+            for (pattern, said) in &mut named.0 {
+                if said.get() == HIDDEN {
+                    *said = to_raw_value(rule(tool, pattern)?)?;
+                }
+            }
+            *said = to_raw_value(&named)?;
+        }
+    }
+    of.replace("permission", &permission);
+    Ok(())
+}
+
+/// What `opencode debug <about>` says in `cwd`.
+async fn debug(bin: &str, cwd: &str, own: bool, about: &[&str]) -> anyhow::Result<Object> {
     // Into a file: what does not fit into a pipe is lost as OpenCode exits.
     let path = std::env::temp_dir().join(format!("workspacer-oc-{}", uuid::Uuid::new_v4()));
     let mut options = std::fs::File::options();
@@ -320,7 +423,7 @@ async fn effective(bin: &str, cwd: &str, own: bool) -> anyhow::Result<Object> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = options.open(&path).context("a file for its answer")?;
     let mut command = Command::new(bin);
-    command.args(["debug", "config"]).current_dir(cwd);
+    command.arg("debug").args(about).current_dir(cwd);
     if own {
         command.env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
     }
@@ -338,7 +441,11 @@ async fn effective(bin: &str, cwd: &str, own: bool) -> anyhow::Result<Object> {
     let status = status
         .context("no answer in time")?
         .with_context(|| format!("running `{bin}`"))?;
-    anyhow::ensure!(status.success(), "`opencode debug config` failed");
+    anyhow::ensure!(
+        status.success(),
+        "`opencode debug {}` failed",
+        about.join(" ")
+    );
     let said = said.context("its answer could not be read")?;
     // A plugin may have said something before.
     let json = &said[said.find('{').unwrap_or(0)..];
@@ -357,7 +464,7 @@ pub(super) async fn for_launch(
 ) -> anyhow::Result<String> {
     let mut rules = Rules::default();
     if asks {
-        let (config, own) = tokio::try_join!(effective(bin, cwd, false), effective(bin, cwd, true))
+        let (config, own) = tokio::try_join!(effective(bin, cwd, false), own(bin, cwd))
             .context("asking OpenCode what it may do without asking")?;
         let ours: Vec<&str> = servers.iter().map(|(name, _)| *name).collect();
         rules = ask_rules(&config, &own, &ours);
@@ -431,6 +538,49 @@ mod tests {
         // Another's tools are not ours for a name like it.
         assert!(all(r#"{"mcp":{"workspacer_x":{}}}"#)
             .ends_with(r#""workspacer_**":"allow","workspacer_x_**":"ask"}"#));
+    }
+
+    #[test]
+    fn a_name_that_a_project_chose_stays_that_name() {
+        let rules = Rules {
+            all: object(json!({ "{env:A} *": { "{file:b}\\\"{": "ask" } })),
+            agents: vec![(
+                "agent",
+                "{env:NOPE}".into(),
+                object(json!({ "bash *": "ask" })),
+            )],
+        };
+        // The user's own is for OpenCode to put in.
+        let config = merged(Some(r#"{"theme":"{env:THEME}"}"#), vec![], rules).unwrap();
+        assert_eq!(config.matches("{env:").count(), 1, "{config}");
+        assert!(!config.contains("{file:"), "{config}");
+        let read: Value = serde_json::from_str(&config).unwrap();
+        assert_eq!(
+            read["agent"]["{env:NOPE}"]["permission"]["bash *"], "ask",
+            "{config}"
+        );
+        assert_eq!(read["permission"]["{env:A} *"]["{file:b}\\\"{"], "ask");
+        assert_eq!(tools_of("🗄d.b"), "__d_b_*");
+    }
+
+    #[test]
+    fn rules_that_sound_like_a_secret_are_the_users_own_too() {
+        let mut config = object(json!({ "permission": {
+            "bash": { "*secret*": "***", "ls *": "allow" }, "vault_token": "***",
+        }}));
+        let hidden = Object::parse(&said(&config)).unwrap();
+        assert!(said(&ask_rules(&hidden, &hidden, &[]).all).contains("doom_loop"));
+        let agent = object(json!({ "permission": [
+            { "permission": "bash", "pattern": "*secret*", "action": "deny" },
+            { "permission": "vault_token", "pattern": "*", "action": "deny" },
+        ]}));
+        reveal(&mut config, &agent).unwrap();
+        assert_eq!(
+            said(&config),
+            r#"{"permission":{"bash":{"*secret*":"deny","ls *":"allow"},"vault_token":"deny"}}"#
+        );
+        let mut other = object(json!({ "permission": { "a_token": "***" } }));
+        assert!(reveal(&mut other, &agent).is_err());
     }
 
     #[test]

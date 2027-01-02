@@ -1340,7 +1340,10 @@ impl<P: Preset> Driver<P> {
                 self.loading = None;
                 match err {
                     Some(err) if self.preset.run().require_resume => {
-                        self.store.note_resume_refused(&self.session_id);
+                        // Not for a login that ran out, say.
+                        if says_gone(&err) {
+                            self.store.note_resume_refused(&self.session_id);
+                        }
                         anyhow::bail!(
                             "{label} could not resume the earlier session ({err}), and this one had to continue its conversation; it was not started fresh"
                         );
@@ -2641,6 +2644,15 @@ async fn probe(
     outcome
 }
 
+/// The agent's `error` to a `session/load` says that it has no such session, so
+/// that asking again is no use.
+fn says_gone(error: &str) -> bool {
+    let error = error.to_lowercase();
+    let none = ["not found", "no such", "unknown", "does not exist"];
+    (error.contains("session") || error.contains("resource"))
+        && none.iter().any(|none| error.contains(none))
+}
+
 #[cfg(test)]
 mod reattach_tests {
     use super::never_told;
@@ -3068,5 +3080,22 @@ mod reattach_tests {
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n"
             ),
         ]));
+    }
+}
+
+#[cfg(test)]
+mod gone_tests {
+    #[test]
+    fn only_a_session_it_does_not_have_is_gone() {
+        for gone in [
+            "Resource not found: abc",
+            "Session not found",
+            "Internal error: No such session: abc",
+        ] {
+            assert!(super::says_gone(gone), "{gone}");
+        }
+        for not in ["Authentication required", "session/load timed out", ""] {
+            assert!(!super::says_gone(not), "{not}");
+        }
     }
 }
