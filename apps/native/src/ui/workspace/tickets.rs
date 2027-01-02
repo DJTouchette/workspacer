@@ -50,7 +50,7 @@ pub(in crate::ui) struct TicketsUi {
     image: std::cell::RefCell<Option<(String, Arc<gpui::Image>)>>,
 }
 
-pub(super) fn category_color(category: Category, p: Palette) -> u32 {
+pub(in crate::ui) fn category_color(category: Category, p: Palette) -> u32 {
     match category {
         Category::Done => p.success,
         Category::InProgress => p.accent,

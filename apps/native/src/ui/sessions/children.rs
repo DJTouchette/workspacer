@@ -123,6 +123,7 @@ impl Workspace {
                 .by_tool
                 .values()
                 .flatten()
+                .chain(self.child_ui.agents.carded.values())
                 .chain(self.child_ui.agents.unanchored.iter())
                 .any(ChildAgent::running);
         if !ticking {

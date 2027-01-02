@@ -1,5 +1,10 @@
 //! Bounded child-agent projection. Provider agent IDs and session IDs are distinct.
-use crate::{conversation::transcript::Row, kernel::SessionId, sessions::session::Session};
+use crate::{
+    conversation::{made::What, transcript::Row},
+    kernel::SessionId,
+    sessions::session::Session,
+    topology::federation as fed,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChildKind {
@@ -7,17 +12,17 @@ pub enum ChildKind {
     Provider,
 }
 
-/// A generic pending spawn has no provenance yet. Do not guess from its name
-/// when only the completed receipt distinguishes provider IDs from sessions.
+/// Whose agents a call starts. A bare `spawn_agent` says neither.
 pub fn tool_kind(tool: &crate::conversation::presentation::Tool) -> Option<ChildKind> {
     let name = tool.name.to_ascii_lowercase();
-    if tool.spawned_session_id().is_some()
-        || (name.starts_with("mcp__workspacer__")
-            || name.starts_with("mcp_workspacer_")
-            || name.starts_with("workspacer:")
-            || name.starts_with("workspacer__"))
-            && tool.category() == "Subagent"
-    {
+    let ours = [
+        "mcp__workspacer__",
+        "mcp_workspacer_",
+        "workspacer:",
+        "workspacer_",
+        "workspacer-",
+    ];
+    if ours.iter().any(|server| name.starts_with(server)) && tool.category() == "Subagent" {
         Some(ChildKind::Workspacer)
     } else if matches!(
         name.as_str(),
@@ -274,7 +279,10 @@ impl ChildAgent {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChildAgents {
+    /// The provider's own, by the call that started them.
     pub by_tool: BTreeMap<String, Vec<ChildAgent>>,
+    /// Sessions with a card in the chat, by their id.
+    pub carded: BTreeMap<String, ChildAgent>,
     pub unanchored: Vec<ChildAgent>,
 }
 fn from_session(s: &Session) -> ChildAgent {
@@ -295,6 +303,32 @@ fn from_session(s: &Session) -> ChildAgent {
         model: s.telemetry.observed_model.clone(),
         telemetry: s.telemetry.clone(),
         ..Default::default()
+    }
+}
+/// How the roster names the session `id` that `parent` started: a linked
+/// machine's chat names its own sessions.
+fn own_key(parent: &Session, id: &str) -> SessionId {
+    match fed::host_of(parent.id.as_str()) {
+        Some(host) if fed::host_of(id).is_none() => fed::qualify(host, id),
+        _ => id.into(),
+    }
+}
+/// The session `id` that `parent` started, as the roster has it now, or by the
+/// name it was started under once the roster has it no more.
+pub fn started(parent: &Session, id: &str, label: &str, fleet: &[Session]) -> ChildAgent {
+    let key = own_key(parent, id);
+    let ours = |s: &&Session| {
+        s.id == key && (s.parent_session_id.is_empty() || s.parent_session_id == parent.id)
+    };
+    match fleet.iter().find(ours) {
+        Some(session) => from_session(session),
+        None => ChildAgent {
+            id: format!("session:{key}"),
+            label: label.to_owned(),
+            session_id: Some(key),
+            status: "unknown".into(),
+            ..Default::default()
+        },
     }
 }
 /// Exact anchors first. A provider row carrying an unavailable explicit anchor
@@ -333,33 +367,20 @@ pub fn project<'a>(
         native.push((field(&sub.tool_use_id), child));
     }
     let mut claimed_native = BTreeSet::new();
-    // Successful Workspacer receipts are authoritative session-ID joins.
     for row in &rows {
+        if let Some(made) = row.made.as_deref()
+            && let What::Agent { label, .. } = &made.what
+            && let id = own_key(parent, &made.id)
+            && sessions.insert(id.to_string())
+        {
+            let child = started(parent, &made.id, label, fleet);
+            out.carded.insert(made.id.clone(), child);
+        }
         let Some(tool) = &row.tool else {
             continue;
         };
         if tool.id.is_empty() {
             continue;
-        }
-        if let Some(id) = tool.spawned_session_id() {
-            if !sessions.insert(id.clone()) {
-                continue;
-            }
-            let child = fleet
-                .iter()
-                .find(|s| {
-                    s.id == id
-                        && (s.parent_session_id.is_empty() || s.parent_session_id == parent.id)
-                })
-                .map(from_session)
-                .unwrap_or_else(|| ChildAgent {
-                    id: format!("session:{id}"),
-                    session_id: Some(id.as_str().into()),
-                    label: id,
-                    status: "unknown".into(),
-                    ..Default::default()
-                });
-            out.by_tool.entry(tool.id.clone()).or_default().push(child);
         }
         if tool.category() != "Subagent" {
             continue;
@@ -570,7 +591,7 @@ mod tests {
     }
     use serde_json::json;
     #[test]
-    fn card_provenance_distinguishes_provider_dispatch_and_workspacer_receipts() {
+    fn card_provenance_distinguishes_provider_dispatch_and_workspacer_spawns() {
         for name in ["Agent", "Task", "functions.spawn_agent", "codex_agent"] {
             let tool = Tool {
                 name: name.into(),
@@ -582,13 +603,13 @@ mod tests {
             name: "spawn_agent".into(),
             ..Default::default()
         };
-        assert_eq!(tool_kind(&tool), None, "pending bare names are ambiguous");
+        assert_eq!(tool_kind(&tool), None, "a bare name is ambiguous");
         tool.name = "mcp__workspacer__spawn_agent".into();
         assert_eq!(tool_kind(&tool), Some(ChildKind::Workspacer));
-        tool.name = "spawn_agent".into();
-        tool.complete = true;
-        tool.output = json!({"sessionId":"child"}).to_string();
+        tool.name = "workspacer-spawn_agent".into();
         assert_eq!(tool_kind(&tool), Some(ChildKind::Workspacer));
+        tool.name = "mcp__workspacer__get_conversation".into();
+        assert_eq!(tool_kind(&tool), None);
     }
 
     #[test]
@@ -615,6 +636,15 @@ mod tests {
             ..Default::default()
         }
     }
+    fn agent_card(id: &str, label: &str) -> Row {
+        let item = json!({"kind": "agent", "id": id, "label": label, "provider": "codex",
+            "link": {"open": "session", "target": id}});
+        let item = serde_json::from_value(item).unwrap();
+        Row {
+            made: crate::conversation::made::Made::from_item(&item).map(Box::new),
+            ..Default::default()
+        }
+    }
     #[test]
     fn exact_keys_namespace_and_multiple_agents_share_one_tool() {
         let mut parent = Session::default();
@@ -630,6 +660,10 @@ mod tests {
                 "mcp__workspacer__spawn_agent",
                 "{\"sessionId\":\"child\"}",
             ),
+            agent_card("child", "Given name"),
+            agent_card("archived", "Given name"),
+            // Told twice: one card has it.
+            agent_card("child", "Given name"),
         ];
         let mut child = Session::default();
         child.merge(&json!({"sessionId":"child","parentSessionId":"parent","mode":"responding","usage":{"inputTokens":10,"outputTokens":20,"costUSD":0.01}}));
@@ -640,15 +674,15 @@ mod tests {
         assert_eq!(result.by_tool["collab"][0].telemetry.tokens, Some(0));
         assert_eq!(result.by_tool["collab"][0].duration_ms(4000), Some(3000));
         assert_eq!(result.by_tool["collab"][1].duration_ms(9000), Some(2000));
-        assert_eq!(result.by_tool["managed"][0].telemetry.tokens, Some(30));
-        assert_eq!(
-            result.by_tool["managed"][0]
-                .session_id
-                .as_ref()
-                .map(|id| id.as_str()),
-            Some("child")
-        );
-        assert_eq!(result.unanchored[0].id, "missing");
+        // What the call answered is for the agent: the item says who it was.
+        assert!(!result.by_tool.contains_key("managed"));
+        assert_eq!(result.carded["child"].telemetry.tokens, Some(30));
+        assert_eq!(result.carded["child"].session_id, Some("child".into()));
+        let archived = &result.carded["archived"];
+        assert_eq!(archived.label, "Given name");
+        assert_eq!(archived.status, "unknown");
+        let unanchored: Vec<_> = result.unanchored.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(unanchored, ["missing"]);
     }
     #[test]
     fn sparse_projection_preserves_numbers_and_does_not_copy_nested_payloads() {

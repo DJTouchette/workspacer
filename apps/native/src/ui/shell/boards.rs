@@ -1,11 +1,8 @@
-//! Boards in the window: the card under the call that published one,
-//! opening a page in the user's own browser, and Settings → Integrations →
-//! Boards
+//! Boards in the window: opening a page in the user's own browser, and
+//! Settings → Integrations → Boards
 //! (`docs/architecture/boards.md`).
-use gpui_component::{Icon, IconName};
 use wks_native::{
     browser,
-    conversation::boards::Published,
     kernel::methods,
     requests::ShellRequest,
     shell::boards::{self, Change, Own, Page},
@@ -24,6 +21,8 @@ pub(in crate::ui) struct BoardsUi {
     theme: Option<boards::Theme>,
     /// The last page opened: the hub serves them all from one place.
     pub(in crate::ui) shown: Option<String>,
+    /// Boards this hub turned out not to have.
+    pub(in crate::ui) missing: std::collections::BTreeSet<String>,
 }
 
 /// Pages one hub serves share the start of their address.
@@ -78,6 +77,16 @@ impl Workspace {
                 (Some(page), _) => self.show_board(page, window, cx),
                 (None, why) => {
                     let why = why.unwrap_or("the hub gave no address");
+                    // One that expired or was deleted still has a page, which
+                    // says so; this one the hub has never had, or forgot.
+                    if let Some(ShellRequest::OpenBoard {
+                        page: Page::One(id),
+                        ..
+                    }) = &slot.request
+                        && why.contains("There is no board")
+                    {
+                        self.boards.missing.insert(id.clone());
+                    }
                     self.extras.notice = format!("The page could not be opened: {why}");
                 }
             }
@@ -147,92 +156,6 @@ impl Workspace {
             }),
             cx,
         );
-    }
-
-    /// The card a published board has in the chat.
-    pub(in crate::ui) fn board_card(
-        &self,
-        key: u64,
-        board: &Published,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette();
-        // A linked machine's pages are served there, not here.
-        let here = !self.selected_remote();
-        let page = Page::One(board.id.clone());
-        let slot = &self.view.shell.board_open;
-        let opening = slot.is_loading()
-            && matches!(&slot.request, Some(ShellRequest::OpenBoard { page: asked, .. }) if *asked == page);
-        let ready = here && !opening && self.boards_reachable();
-        let note = match (here, board.version) {
-            (false, _) => Some("On its own machine".to_owned()),
-            (true, 0 | 1) => None,
-            (true, version) => Some(format!("Version {version}")),
-        };
-        chrome::chat_card(p)
-            .debug_selector(move || format!("board-card-{key}"))
-            .child(
-                div()
-                    .px_3()
-                    .py(px(10.))
-                    // Room for the transcript's hover copy button.
-                    .pr(px(40.))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Icon::new(IconName::LayoutDashboard)
-                            .size(px(icon_size::LG))
-                            .flex_shrink_0()
-                            .text_color(rgb(p.accent)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(scale::BODY))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .child(board.title.clone()),
-                            )
-                            .when(!board.summary.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(scale::META))
-                                        .text_color(rgb(p.muted))
-                                        .child(board.summary.clone()),
-                                )
-                            })
-                            .children(note.map(|note| {
-                                div()
-                                    .text_size(px(scale::CAPTION))
-                                    .text_color(rgb(p.disabled))
-                                    .child(note)
-                            })),
-                    )
-                    .when(here, |d| {
-                        d.child(
-                            self.button(
-                                format!("board-open-{key}"),
-                                if opening { "Opening…" } else { "Open" },
-                                ready,
-                            )
-                            .flex_shrink_0()
-                            .debug_selector(move || format!("board-open-{key}"))
-                            .when(ready, |d| {
-                                d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_board(page.clone(), cx)
-                                }))
-                            }),
-                        )
-                    }),
-            )
     }
 
     pub(in crate::ui) fn board_page_button(

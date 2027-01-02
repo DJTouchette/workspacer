@@ -1,4 +1,4 @@
-//! Boards: the card in the chat, where a page opens, the theme it wears,
+//! Boards: opening one from its card in the chat, where a page opens, the theme it wears,
 //! and Settings.
 use super::*;
 use serde_json::{Value, json};
@@ -13,14 +13,15 @@ const URL: &str = "http://127.0.0.1:4567/0123456789abcdef0123456789abcdef";
 
 fn chat(session: &str) -> View {
     let mut view = state(session);
-    let reply = format!("published version 2\nid: {ID}\ntitle: Checkout\nurl: {URL}");
     let items: Vec<Item> = serde_json::from_value(json!([
         {"kind": "user_message", "text": "Show me"},
         {"kind": "tool_use", "id": "r", "name": "Read", "input": {"file_path": "a"}},
         {"kind": "tool_result", "tool_use_id": "r", "content": "x"},
         {"kind": "tool_use", "id": "p", "name": "mcp__workspacer__publish_board",
             "input": {"title": "Checkout", "kind": "screenshots", "summary": "It fits."}},
-        {"kind": "tool_result", "tool_use_id": "p", "content": reply},
+        {"kind": "tool_result", "tool_use_id": "p", "content": "published"},
+        {"kind": "board", "id": ID, "title": "Checkout", "summary": "It fits.", "revision": 2,
+            "link": {"open": "board", "target": ID}},
         {"kind": "tool_use", "id": "r2", "name": "Read", "input": {"file_path": "b"}},
         {"kind": "tool_result", "tool_use_id": "r2", "content": "x"},
         {"kind": "assistant_text", "text": "Here it is."}
@@ -102,19 +103,6 @@ impl Shown {
         self.workspace
             .read_with(&self.visual, |ws, _| ws.extras.notice.clone())
     }
-
-    fn card(&mut self) -> &'static str {
-        let key = self.workspace.read_with(&self.visual, |ws, _| {
-            let rows = &ws.view.conversation.transcript.rows;
-            let row = rows.iter().find(|row| {
-                row.tool
-                    .as_ref()
-                    .is_some_and(|tool| tool.category() == "Board")
-            });
-            row.unwrap().key
-        });
-        format!("board-open-{key}").leak()
-    }
 }
 
 fn opened() -> ShellRequest {
@@ -131,8 +119,7 @@ fn a_published_page_has_a_card_that_opens_it_in_your_own_browser(cx: &mut TestAp
         shown.update(|ws, _, _| ws.settings.simplified_chat = simplified);
         shown.show(chat("a"));
         shown.sent();
-        let open = shown.card();
-        click(&mut shown.visual, open);
+        click(&mut shown.visual, "made-open");
         let (asked, went) = shown.sent();
         let [ShellRequest::OpenBoard { page, theme }] = &asked[..] else {
             panic!("{asked:?}");
@@ -211,6 +198,15 @@ fn a_page_that_is_gone_says_so(cx: &mut TestAppContext) {
         .workspace
         .read_with(&shown.visual, |ws, _| ws.extras.notice.clone());
     assert!(notice.contains("that board was deleted"), "{notice}");
+
+    // One the hub has never heard of: nothing is left to open.
+    click(&mut shown.visual, "made-open");
+    assert_eq!(shown.sent().0.len(), 1);
+    let unknown = format!("There is no board {ID:?}.");
+    shown.answer(6, opened(), Err(&unknown));
+    click(&mut shown.visual, "made-board-card");
+    shown.update(|ws, _, _| assert!(ws.boards.missing.contains(ID)));
+    assert!(shown.sent().0.is_empty());
 }
 
 #[gpui::test]
@@ -219,8 +215,7 @@ fn a_connection_that_may_not_open_pages_offers_none(cx: &mut TestAppContext) {
     view.shell.methods = Some(Arc::new(vec!["sessions.list".into()]));
     let mut shown = Shown::new(cx, view);
     shown.sent();
-    let open = shown.card();
-    click(&mut shown.visual, open);
+    click(&mut shown.visual, "made-open");
     assert!(shown.sent().0.is_empty());
 }
 

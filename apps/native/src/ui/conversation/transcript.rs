@@ -580,6 +580,18 @@ impl Workspace {
                 .child(card)
                 .when(has_meta, |d| d.child(meta_line().child(footer)));
         }
+        // What the agent made has a card of its own.
+        if let Some(made) = row.made.as_deref() {
+            let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
+            let card = self.render_made_card(&key, made, namespace == "live", window, cx);
+            let copy = self.hover_copy(&key, row.copy_text());
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(div().w_full().relative().child(card).child(copy))
+                .when(has_meta, |d| d.child(meta_line().child(footer)));
+        }
         // So does what the hub says about a linked pull request.
         if row.role == "You"
             && !continued
@@ -662,6 +674,24 @@ impl Workspace {
             IconName::Copy,
         )
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
+    }
+
+    /// Copy, at the top right of a card: there while the pointer is on it.
+    fn hover_copy(&self, key: &str, copy: String) -> Div {
+        div().absolute().top_1().right_2().child(
+            self.icon_button(
+                SharedString::from(format!("copy-{key}")),
+                "Copy message",
+                IconName::Copy,
+                true,
+            )
+            .size(px(control::HEIGHT_XS))
+            .opacity(0.)
+            .group_hover("message", |style| style.opacity(1.))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+            }),
+        )
     }
 
     /// A message of yours, or a command: a bubble as wide as its words, on
@@ -1177,7 +1207,6 @@ impl Workspace {
         if let Some(tool) = &row.tool {
             let live = namespace == "live";
             let input = tool.value();
-            let board = wks_native::conversation::boards::published(tool);
             // Orchestration detail; live cards hold it inside the card body.
             let mut lead: Vec<gpui::AnyElement> = Vec::new();
             let mut trail: Vec<gpui::AnyElement> = Vec::new();
@@ -1298,9 +1327,7 @@ impl Workspace {
                     );
                 }
             }
-            if let Some(board) = &board {
-                body = body.child(self.board_card(row.key, board, cx));
-            } else if live {
+            if live {
                 lead.append(&mut trail);
                 body = body.child(tools::card(
                     row,
@@ -1366,23 +1393,7 @@ impl Workspace {
                 }
                 body = body.children(trail);
             }
-            let tool_copy = row.copy_text();
-            return body.child(
-                div().absolute().top_1().right_2().child(
-                    self.icon_button(
-                        SharedString::from(format!("copy-{key}")),
-                        "Copy message",
-                        IconName::Copy,
-                        true,
-                    )
-                    .size(px(control::HEIGHT_XS))
-                    .opacity(0.)
-                    .group_hover("message", |style| style.opacity(1.))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(tool_copy.clone()))
-                    }),
-                ),
-            );
+            return body.child(self.hover_copy(&key, row.copy_text()));
         }
         if row.role == "Plan"
             && let Some(steps) = wks_native::conversation::plan::row_steps(&row.text)
@@ -2274,6 +2285,7 @@ fn row_estimate(
     };
     let (kind, prose) = match row.role.as_str() {
         _ if row.tool.is_some() => (1, false),
+        _ if row.made.is_some() => (6, false),
         "You" => (2, true),
         "Assistant" => (3, true),
         "Thinking" => (4, false),

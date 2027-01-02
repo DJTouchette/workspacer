@@ -128,6 +128,7 @@ then regenerate.
 | On/off preference | `Switch` (gpui-component) | |
 | Raised group | `chrome::card(p)` | |
 | Card in the chat | `chrome::chat_card(p)` | Tool activity, receipts, changes, wakes, updates, sub-agents |
+| What the agent made or attached | `conversation::made` | A board, pull request, ticket or agent the engine names in the chat. Icon, name, a `CAPTION` line of what happened then, and after it how it stands now, in its state's colour, only where the app already knows. One button, Open: inside the app when it has a page for it, else on the web. Something only mentioned has no card |
 | Moving through a long chat | `conversation::turn_rail` | One mark per message you sent, in the chat's left gutter: `disabled` out of view, `text` in view, `accent` under the pointer. Its card waits 120 ms, so crossing it flashes nothing. One canvas painted after the list: add to what it paints, not elements per turn |
 | Where a day, or what is unseen, starts | `conversation::lines` | One line, `chat::MARKER_HEIGHT` high, with `CAPTION` words. A day stands in the middle of its rule, in `border` and `muted`; what is unseen at the right end, in `accent`, its rule at `alpha::RULE`. Where both start it is one line, "Today · 3 new", at the right end. Drawn inside the row it stands over, so rows keep their list indices |
 | Files a turn changed | `changes_card` | One line closed (count, `+a −d`, a five-mark bar); open, one row per file, name before folder. Same surface as the tool activity cards |

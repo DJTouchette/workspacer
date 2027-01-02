@@ -109,39 +109,6 @@ impl Tool {
             .map(|s| head(s.lines().next().unwrap_or(s), 180))
             .unwrap_or_else(|| self.name.clone())
     }
-    /// Workspacer receipts contain session IDs; provider-native Agent/Task IDs
-    /// belong to a separate namespace and must never become fleet links.
-    pub fn spawned_session_id(&self) -> Option<String> {
-        if !self.complete
-            || self.is_error
-            || !matches!(
-                tool_name(&self.name.to_ascii_lowercase()),
-                "spawn_agent" | "spawn-agent"
-            )
-        {
-            return None;
-        }
-        fn session_id(value: &Value) -> Option<String> {
-            let id = value.get("sessionId").and_then(Value::as_str)?;
-            (!id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
-                .then(|| id.to_owned())
-        }
-        let value: Value = serde_json::from_str(&self.output).ok()?;
-        if value["isError"].as_bool() == Some(true) {
-            return None;
-        }
-        session_id(&value)
-            .or_else(|| session_id(&value["structuredContent"]))
-            .or_else(|| {
-                value["content"].as_array()?.iter().find_map(|block| {
-                    if block["type"].as_str() != Some("text") {
-                        return None;
-                    }
-                    session_id(&serde_json::from_str::<Value>(block["text"].as_str()?).ok()?)
-                })
-            })
-    }
-
     pub fn changes(&self) -> Vec<FileChange> {
         self.changes_with_diff(true)
     }
@@ -1190,37 +1157,14 @@ mod tests {
     }
 
     #[test]
-    fn workspacer_spawn_receipts_link_only_successful_workspacer_sessions() {
-        let mut tool = Tool {
+    fn a_spawn_is_named_by_the_first_line_of_its_task() {
+        let tool = Tool {
             name: "mcp__workspacer__spawn_agent".into(),
             input: json!({"message":"Review parsing\nKeep scope bounded"}).to_string(),
             complete: true,
             ..Default::default()
         };
         assert_eq!(tool.target(), "Review parsing");
-        for output in [
-            json!({"sessionId":"child-1"}),
-            json!({"structuredContent":{"sessionId":"child-1"}}),
-            json!({"content":[{"type":"text","text":"{\"sessionId\":\"child-1\"}"}]}),
-        ] {
-            tool.output = output.to_string();
-            assert_eq!(tool.spawned_session_id().as_deref(), Some("child-1"));
-        }
-        tool.output =
-            json!({"isError":true, "structuredContent":{"sessionId":"child-1"}}).to_string();
-        assert!(tool.spawned_session_id().is_none());
-        tool.output = json!({"sessionId":"child-1"}).to_string();
-        tool.is_error = true;
-        assert!(tool.spawned_session_id().is_none());
-        tool.is_error = false;
-        tool.complete = false;
-        assert!(tool.spawned_session_id().is_none());
-        tool.complete = true;
-        tool.name = "Agent".into();
-        assert!(tool.spawned_session_id().is_none());
-        tool.name = "spawn_agent".into();
-        tool.output = json!({"agent_id":"provider-thread"}).to_string();
-        assert!(tool.spawned_session_id().is_none());
     }
 
     #[test]
