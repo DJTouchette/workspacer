@@ -256,3 +256,21 @@ The fixes for K1 and K2 came after that verdict. **Verdict for `e014ec0d0`: merg
 - Not tested: a row without a path whose first hook heard is its end, when something was said before.
 - First transcript written and deleted since (`hidden/gone_since.py`), on `af1508059`: 24 runs, no own word lost that was still in a file at the update. In the 13 where the session was ended before or not in doubt the words stay in its chat. In 11 in doubt and open through the update they stand, after a resume, in a listed session of their own only, as on `e014ec0d0`; 27cf9aa59 shows them in both. The only hook that named the missing file was the `SessionEnd` of a resume that found nothing.
 - Price: another's words in a session in doubt stay in it after a resume that found nothing, as on 27cf9aa59.
+
+## Part 6: #248, Claude terminals that hang, and messages on their way
+
+Checked: `13c00d970`, `fbce8c227`, `f40cc0477`, `bc6147970`, `d8bf43cec`, `1fa6e8e36`, `41c0a12f4`, `e32d2f84f`, `4b8f5af55`, `2257dab48`; real npm Claude Code 2.1.358, a local fake model, main `02647bd42` as control. Bar: a message lost or doubled, a draft deleted, a turn ended while Claude works, or worse than main.
+
+**Verdict for `b1d32fe79` (`2257dab48` and one character in a test): merge.**
+
+It mends: a terminal that stays at "responding" after a canceled or failed `/compact`, or an interrupt before the first word; messages waiting for a busy Claude terminal, which main loses at every engine restart (6 of 6); tags of Claude's own around long messages.
+
+Found on the way and fixed: a wrong end while two subagents work; the next message glued to the prompt that Claude puts back; messages that stood twice after a kill (long ones, several taken as one prompt, 13 kinds of text that Claude changes, behind a draft); the second of two equal messages gone; a chat saved without its provider, hidden at the next start.
+
+Numbers, each on the commit named: wrong ends 102 runs, drafts 58, kills at the records 109 (`41c0a12f4`); behind other text 54 tries (`4b8f5af55`); smoke 17, files and errors at a turn's end 23, saved chats 17 (`2257dab48`); the 94 stored states (`41c0a12f4`). None failed.
+
+Known, main the same or worse: of several waiting messages the later ones are lost if Claude itself dies within some tenths of a second after it took the first (here 10 of 10 where Claude had split them, main 12 of 12); "ok" typed behind a person's "is that ok" when Claude then dies; a message that the user's own hook refuses; the row stuck when a subagent's end was missed.
+
+The update to this version still loses, once, what waits in a busy terminal: the old engine has it only in memory.
+
+Not tested: other Claude versions (the status file needs 2.1.172), Pi, macOS and Windows, release builds, real accounts.

@@ -48,6 +48,15 @@ def post_items():
         try: posted.append(rig.http('POST', '/sessions/%s/items' % s.id, {'items': [board(n)]}, timeout=3)[0])
         except Exception as e: posted.append(type(e).__name__)
         time.sleep(.02)
+def steps():
+    """What the engine has on record of ours, each change (with the time, for a failure)."""
+    last = None
+    while not rig.over:
+        try: c = sqlite3.connect('file:%s/data/state.db?mode=ro' % rig.root, uri=True); now = c.execute('select step, substr(text, 1, 20) from unsent').fetchall(); c.close()
+        except sqlite3.Error as e: now = repr(e)[:60]
+        if now != last: trace.append('  %7.2f on record %s' % (time.time() - rig.began, now)); last = now
+        time.sleep(.01)
+trace = []
 posted = []
 def claude():
     for p in filter(str.isdigit, os.listdir('/proc')):
@@ -63,6 +72,7 @@ try:
     rig.start(); s = S(rig, 'aa', 'pty').begin(); rig.watch(s.id); s.turn(); time.sleep(1); w0, t = s.prompt(['WAIT 5' if then != 'never' else 'WAIT 0']); rig.say(s.id, t); time.sleep(1.5)
     if then == 'never': until(lambda: rig.row(s.id).get('mode') == 'input', 10); time.sleep(.5); pid = claude(); os.kill(pid, 19)
     if 'items' in sys.argv: posting.append(1); threading.Thread(target=post_items, daemon=True).start()
+    threading.Thread(target=steps, daemon=True).start()
     for t in TEXTS: r = rig.say(s.id, t); r.get('ok') or print('told', r)
     first = plain(TEXTS[0])[:10]
     if then in ('killnow', 'endnow'): pass
@@ -82,5 +92,5 @@ try:
     else: w, t = s.prompt(); rig.say(s.id, t); ok = rig.has(s.id, 'said-' + w, 25); say_(ok, 'the next message arrives', rig.row(s.id).get('mode')); time.sleep(3)
     look('a message later')
     print('  kinds in the chat:', [i['kind'] for i in rig.items(s.id) if i['kind'] != 'board'][-16:])
-    if FAILS: rig.story(time.time() - 60)
+    if FAILS: print('\n'.join(trace)); rig.story(time.time() - 60)
 finally: finish(rig, 'queued ' + ' '.join(sys.argv[1:3]))
