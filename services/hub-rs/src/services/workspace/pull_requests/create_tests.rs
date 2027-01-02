@@ -1228,8 +1228,8 @@ async fn a_session_link_goes_through_sessions_and_reports_a_refusal() {
     assert_eq!(reply["linkError"], "sessions are not available on this hub");
     let asked_for = Arc::new(Mutex::new(Vec::new()));
     let log = asked_for.clone();
-    service.set_opened_linker(Arc::new(move |session, pr: PullRequest, source| {
-        log.lock().unwrap().push((session, pr.number, source));
+    service.set_opened_linker(Arc::new(move |session, pr: PullRequest, source, created| {
+        log.lock().unwrap().push((session, pr.number, source, created));
         Box::pin(async {
             Ok(json!({"ok": false, "error": "the user chose this session's pull request; ask them to change it"}))
         })
@@ -1246,7 +1246,7 @@ async fn a_session_link_goes_through_sessions_and_reports_a_refusal() {
     );
     assert_eq!(
         asked_for.lock().unwrap().as_slice(),
-        [("s1".to_owned(), 7, Source::Agent)]
+        [("s1".to_owned(), 7, Source::Agent, false)]
     );
 }
 

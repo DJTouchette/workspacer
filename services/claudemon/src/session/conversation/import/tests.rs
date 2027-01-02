@@ -228,6 +228,27 @@ fn a_chat_from_before_chats_were_saved_is_read_from_its_transcript_whole_and_in_
         .is_some_and(|at| at.starts_with("2026-01-")));
 }
 
+/// A terminal's chat may be read before anybody follows its file.
+#[test]
+fn what_the_hub_said_before_the_import_is_in_the_chat() {
+    let conv = chat();
+    let board = json!({"kind": "board", "id": "b1", "title": "Plan", "revision": 1,
+        "action": "created", "by": {"who": "agent"}, "via": "hub",
+        "link": {"open": "board", "target": "b1"}});
+    conv.put_beside("s", vec![serde_json::from_value(board).unwrap()]);
+    let mut file = Transcript::new();
+    file.says("u1", "go");
+    for _ in 0..2 {
+        assert_eq!(file.import(&conv, "s"), Imported::Whole);
+        let items = conv.whole_chat("s").unwrap().unwrap().items;
+        let kinds = items.iter().map(|item| {
+            let item = serde_json::to_value(item).unwrap();
+            item["kind"].as_str().unwrap().to_owned()
+        });
+        assert_eq!(kinds.collect::<Vec<_>>(), ["user_message", "board"]);
+    }
+}
+
 #[test]
 fn what_was_said_outside_is_added_once() {
     let conv = chat();
