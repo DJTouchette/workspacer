@@ -1023,7 +1023,16 @@ async fn a_codex_chat_stays_while_something_of_it_cannot_be_read() {
     let packed = compress_to_vec(rows.as_bytes(), CompressionLevel::Fastest);
     std::fs::write(plain.with_extension("jsonl.zst"), packed).unwrap();
     std::fs::remove_file(&plain).unwrap();
-    let child = rollout(&engine, &thread(7));
+    // An agent's own agent.
+    let starts = starts.to_string().replace(&thread(7), &thread(8));
+    let rows = codex_rows(&thread(7), &["seven"]) + &format!("{starts}\n");
+    std::fs::write(rollout(&engine, &thread(7)), rows).unwrap();
+    let child = rollout(&engine, &thread(8));
+    let broken = child.with_extension("jsonl.zst");
+    std::fs::write(&broken, "no such thing").unwrap();
+    assert!(!engine.me.is_up_to_date("parent").await);
+    std::fs::remove_file(&broken).unwrap();
+    assert!(engine.me.is_up_to_date("parent").await);
     std::os::unix::fs::symlink(&child, &child).unwrap();
 
     assert!(engine.me.is_up_to_date("packed").await);
@@ -1071,7 +1080,8 @@ async fn a_backup_finds_the_files_of_a_session_and_takes_nobody_elses() {
         let facts = crate::store::history::HistoryFacts::from_state(&state);
         engine.me.db.record_history(&[(facts, true)]).unwrap();
     };
-    let all: [(&str, &[&str]); 3] = [
+    let all: [(&str, &[&str]); 4] = [
+        ("away", &["away", "later"]),
         ("moved", &["moved", "cleared"]),
         ("taken", &["taken", "others"]),
         ("lost", &["lost"]),
@@ -1083,17 +1093,23 @@ async fn a_backup_finds_the_files_of_a_session_and_takes_nobody_elses() {
     let folder = engine.dir.path().join("backups");
     std::fs::create_dir(&folder).unwrap();
     let made = engine.backed_up(&folder).await;
-    assert_eq!((made.chats, made.problem), (3, None));
+    assert_eq!((made.chats, made.problem), (4, None));
     for (id, _) in all {
         assert!(engine.me.forget(id).await.unwrap());
     }
     std::fs::rename(at("-work", "cleared"), at("-moved", "cleared")).unwrap();
     std::fs::remove_file(at("-work", "lost")).unwrap();
+    // The account's folder is put back later.
+    let away = ["away", "later"].map(|file| at("-work", file));
+    let aside = away.clone().map(|path| path.with_extension("aside"));
+    for (path, aside) in away.iter().zip(&aside) {
+        std::fs::rename(path, aside).unwrap();
+    }
     // Somebody resumed that one from the list of outside conversations.
     record("others", &["others"]);
 
     let engine = engine.again();
-    assert_eq!(engine.imported(&made.path).await.added, 3);
+    assert_eq!(engine.imported(&made.path).await.added, 4);
     let of = |id: &str| {
         let row = engine.me.db.history_row(id).unwrap().unwrap();
         (row.transcript_path, row.earlier_transcripts)
@@ -1108,6 +1124,10 @@ async fn a_backup_finds_the_files_of_a_session_and_takes_nobody_elses() {
     );
     assert_eq!(of("taken"), (Some(path("-work", "taken")), vec![]));
     assert_eq!(of("lost"), (None, vec![]));
+    assert_eq!(
+        of("away"),
+        (Some(path("-work", "later")), vec![path("-work", "away")])
+    );
 
     // One that moves while it is here is found as well before it goes.
     std::fs::rename(at("-moved", "cleared"), at("-work", "cleared")).unwrap();

@@ -154,8 +154,10 @@ impl Db {
                 transcripts.push((find(&state, &path), path));
             }
         }
-        // Where none is found, it is looked for whenever it is needed.
-        if transcripts.iter().all(|(now, _)| now.is_none()) {
+        // The one by its own id is looked for whenever it is needed.
+        let is_found_later =
+            |(now, was): &(Option<String>, String)| now.is_none() && transcript_id(was) == Some(id);
+        if transcripts.iter().all(is_found_later) {
             transcripts.clear();
         }
         // One that is gone may come back; one of somebody else's home is none.

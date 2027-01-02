@@ -489,13 +489,28 @@ pub(crate) fn thread_of(session_id: &str, recorded: Option<&Path>) -> Option<Str
 }
 
 /// Whether a folder of rollouts cannot be read now, or a rollout that has one
-/// of `threads` in its name, or an agent that one of `mains` names (blocking).
+/// of `threads` in its name, or of an agent that they or `mains` started
+/// (blocking).
 /// All who look for a rollout leave those out.
 pub(crate) fn is_shut(mains: &[PathBuf], mut threads: Vec<String>) -> bool {
-    for main in mains {
-        threads.extend(threads_named_in(main));
-    }
     threads.retain(|thread| !thread.is_empty());
+    // Agents start agents, too.
+    let mut next = mains.to_vec();
+    let found = threads
+        .iter()
+        .filter_map(|thread| rollout_for_thread(thread));
+    next.extend(found.collect::<Vec<_>>());
+    while let Some(path) = next.pop() {
+        for thread in threads_named_in(&path) {
+            if !thread.is_empty() && !threads.contains(&thread) {
+                next.extend(rollout_for_thread(&thread));
+                threads.push(thread);
+            }
+        }
+    }
+    if threads.iter().any(|thread| not_unpacked(thread).is_some()) {
+        return true;
+    }
     let is_gone = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
     let homes = codex_homes().into_iter();
     let mut folders: Vec<PathBuf> = homes
