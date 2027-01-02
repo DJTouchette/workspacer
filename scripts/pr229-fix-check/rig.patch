@@ -25,7 +25,8 @@
          write(self.config + '/config.yaml', json.dumps(acp) + '\n' if not config else config)
  
      def env(self):
-         clean = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'WKS_', 'WORKSPACER', 'OPENAI', 'CODEX', 'COPILOT', 'GITHUB', 'GH_', 'XDG', 'MCP'))}
+-        clean = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'WKS_', 'WORKSPACER', 'OPENAI', 'CODEX', 'COPILOT', 'GITHUB', 'GH_', 'XDG', 'MCP'))}
++        clean = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'WKS_', 'WORKSPACER', 'OPENAI', 'CODEX', 'COPILOT', 'GITHUB', 'GH_', 'XDG', 'MCP', 'CCR', 'AWS', 'CLOUDSDK', 'GIT_'))}
 -        if STANDIN or os.environ.get('COV_NO_CLAUDE'): clean['WKS_CLAUDE_BIN'] = '/nonexistent/claude'
 +        clean['WKS_CLAUDE_BIN'] = '/nonexistent/claude'
          if STANDIN: clean.update({'WKS_%s_BIN' % c.upper(): self.root + '/bin/' + c for c in ('copilot', 'opencode', 'pi')})
