@@ -200,6 +200,19 @@ roster, not when "show all" hides it. A scroll-up read is recorded in
 `wide_reads`; a wide read landing with any other limit (asked before a close
 or a log rebuild) is dropped, and a reset frees the read slot (`resyncing`).
 
+The Changes pane (`changes.rs`) shows the chat's `file` items, which
+`ConvFold` keeps beside its turns: they are no line of the chat and split no
+message. An item of a call belongs to the call's turn; a `via: "folder"` one
+comes after its turn and goes by its `timestamp`. Items win over the engine's
+answer to `sessions.changedFiles`, which adds what came before the held window
+(all of an older chat) and why commands were not checked. It is asked on opening
+the pane, and from the tick (`ask_changed_files`) when the chat moved and its
+agent rests, and twice more while commands were not checked. The answer has each
+file only once, with its last change, so a loaded turn without items also keeps
+its successful edit calls of files that an item or the answer names. Without
+items and an answer, as with an older engine, all edit calls that did not fail
+are listed. Line counts come from the calls, joined by call and path.
+
 `ui/` separates chrome, sidebar, dashboard, detail/chat, panes, overlays, review
 and runs. Use `modal_rect` to clamp overlay rectangles and test very small
 terminals. Rectangle safety does not prove readable text: wrapping must subtract

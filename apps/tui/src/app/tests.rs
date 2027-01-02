@@ -39,6 +39,99 @@ async fn a_docked_pane_takes_focus_and_gives_it_back() {
     assert!(app.side_focused());
 }
 
+/// The engine is asked for the files when the pane opens, and again when the
+/// chat went on and its agent rests; one that has no answer changes nothing.
+#[tokio::test]
+async fn the_engine_is_asked_for_changed_files() {
+    let (claudemon, mut rx) = recording_claudemon().await;
+    let mut app = test_app();
+    app.claudemon = claudemon;
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.selected = 1;
+    app.open_agent();
+    let asked = |lines: Vec<String>| {
+        let of_files = lines.iter().filter(|line| line.contains("/changed-files"));
+        of_files.cloned().collect::<Vec<_>>()
+    };
+    app.toggle_side(SideKind::Changes);
+    assert!(app.changed_files.is_empty(), "its chat is not read yet");
+    let chat = |seq: u64| serde_json::json!({ "items": [], "seq": seq });
+    app.seed_fold("s1", &chat(1));
+    app.ask_changed_files(false);
+    app.ask_changed_files(false);
+    let once = asked(requests(&mut rx).await);
+    assert_eq!(
+        once,
+        ["GET /sessions/s1/changed-files?limit=1000 HTTP/1.1"],
+        "the tick asks once the chat is there, and once"
+    );
+    let answer = |reason: Option<&str>| {
+        let commands = serde_json::json!({ "checked": reason.is_none(), "reason": reason });
+        let reply = serde_json::json!({ "files": [], "more": 0, "commands": commands });
+        crate::changes::Answer::of(&reply).map(Box::new)
+    };
+    let told = |answer| AppMsg::ChangedFiles {
+        session_id: "s1".into(),
+        answer,
+    };
+    app.apply_msg(told(answer(Some("the turn is not over"))));
+    app.apply_msg(told(None));
+    let kept = app.changed_files["s1"].answer.as_ref().unwrap();
+    assert!(
+        kept.unchecked.is_some(),
+        "a failure leaves what is known: {kept:?}"
+    );
+
+    let long_ago = |app: &mut App, seconds: u64| {
+        let asked = app.changed_files.get_mut("s1").unwrap();
+        asked.at = Instant::now() - Duration::from_secs(seconds);
+        asked.waits = false;
+    };
+    // Nothing new, and an answer that may get better in a moment: it is asked
+    // twice more, and then no longer.
+    for (seconds, asks) in [(4, false), (6, true), (6, false), (21, true), (999, false)] {
+        long_ago(&mut app, seconds);
+        app.ask_changed_files(false);
+        assert_eq!(app.changed_files["s1"].waits, asks, "{seconds}");
+    }
+    app.apply_msg(told(answer(None)));
+    long_ago(&mut app, 31);
+    app.ask_changed_files(false);
+    assert!(!app.changed_files["s1"].waits, "that was all there is");
+    app.seed_fold("s1", &chat(2));
+    app.set_agents(vec![agent_cwd("s1", "/repo", "responding")]);
+    app.ask_changed_files(false);
+    assert!(!app.changed_files["s1"].waits, "its agent is at work");
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.ask_changed_files(false);
+    assert!(app.changed_files["s1"].waits);
+
+    // Opened again, it is asked again.
+    app.apply_msg(told(answer(None)));
+    app.toggle_side(SideKind::Changes);
+    app.ask_changed_files(false);
+    assert!(!app.changed_files["s1"].waits, "nobody looks");
+    app.toggle_side(SideKind::Changes);
+    assert!(app.changed_files["s1"].waits);
+}
+
+/// Through a hub the chat's own machine is asked, a linked one too.
+#[tokio::test]
+async fn a_hub_is_asked_for_the_changed_files_of_its_and_linked_chats() {
+    let (bus, mut calls) = recording_bus().await;
+    let mut claudemon = Claudemon::new("http://127.0.0.1:9".into());
+    claudemon.set_hub(Some(bus));
+    for (linked, method) in [
+        (None, "sessions.changedFiles"),
+        (Some("den"), "hub:den/sessions.changedFiles"),
+    ] {
+        let linked = linked.map(workspacer_kernel::HostName::from);
+        let answer = claudemon.changed_files("s1", linked.as_ref()).await;
+        assert!(answer.is_err(), "this hub answers something else");
+        assert_eq!(calls.recv().await.as_deref(), Some(method));
+    }
+}
+
 #[tokio::test]
 async fn toggling_the_same_pane_closes_it() {
     let mut app = test_app();

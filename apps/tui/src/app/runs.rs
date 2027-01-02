@@ -98,6 +98,70 @@ impl App {
             focused: true,
             scroll: 0,
         });
+        self.ask_changed_files(true);
+    }
+
+    /// Ask the engine which files the agent of the docked pane changed: when
+    /// the pane `opened`, and from the tick when the chat went on and its agent
+    /// rests. The items of the chat say the same while it works, but not what
+    /// an older chat changed, nor whether commands were looked at.
+    pub fn ask_changed_files(&mut self, opened: bool) {
+        /// Why commands were not checked can pass in a moment ("the files of the
+        /// last turn are still looked through") or never, and each answer costs
+        /// the engine the whole chat.
+        const AGAIN: [u64; 2] = [5, 20];
+        /// An answer that takes longer does not come.
+        const LOST: Duration = Duration::from_secs(30);
+        let Some(pane) = self.side_of(SideKind::Changes) else {
+            return;
+        };
+        let sid = pane.session_id.clone();
+        // The engine has no answer for a subagent's chat.
+        if subagent(&sid).is_some() || self.is_launch_row(&sid) {
+            return;
+        }
+        let Some(seq) = self.folds.get(sid.as_str()).map(|fold| fold.seq()) else {
+            return;
+        };
+        let agent = self.all_agents.iter().find(|a| a.session_id == *sid);
+        let rests = !agent.is_some_and(|agent| agent.is_busy());
+        let held = self.changed_files.remove(sid.as_str());
+        let mut again = 0;
+        let is_due = held.as_ref().is_none_or(|asked| {
+            let since = asked.at.elapsed();
+            if asked.waits && since < LOST {
+                return false;
+            }
+            if opened || asked.seq != seq {
+                return opened || rests && since > Duration::from_secs(2);
+            }
+            let unsure = asked.answer.as_ref().is_some_and(|a| a.unchecked.is_some());
+            let wait = AGAIN.get(asked.again).filter(|_| unsure && rests);
+            again = asked.again + 1;
+            wait.is_some_and(|wait| since > Duration::from_secs(*wait))
+        });
+        let asked = match held {
+            Some(held) if !is_due => held,
+            held => {
+                let (cm, tx, hub) = (self.claudemon.clone(), self.tx.clone(), self.hub_of(&sid));
+                let id = sid.clone();
+                tokio::spawn(async move {
+                    let answer = cm.changed_files(&id, hub.as_ref()).await.ok();
+                    let _ = tx.send(AppMsg::ChangedFiles {
+                        session_id: id.into(),
+                        answer: answer.map(Box::new),
+                    });
+                });
+                FilesAsked {
+                    seq,
+                    at: Instant::now(),
+                    waits: true,
+                    again,
+                    answer: held.and_then(|held| held.answer),
+                }
+            }
+        };
+        self.changed_files.insert(sid.into(), asked);
     }
 
     /// Move focus between the agent tiles and the docked pane.

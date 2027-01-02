@@ -6,7 +6,7 @@
 //! `/events` SSE stream. Since it's all localhost we hand-roll the requests
 //! over a TCP socket rather than pull in a full HTTP stack.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -176,6 +176,34 @@ impl Claudemon {
             "/sessions/{session_id}/conversation?limit={limit}"
         ))
         .await
+    }
+
+    /// The files an agent changed in all of its chat, on the hub's machine or
+    /// on the one `linked` to it. An older engine has no such answer.
+    pub async fn changed_files(
+        &self,
+        session_id: &str,
+        linked: Option<&HostName>,
+    ) -> Result<crate::changes::Answer> {
+        /// The most the engine gives: fewer, and the chat's own items would be
+        /// among those it only counts.
+        const LIMIT: usize = 1_000;
+        let reply = match (&self.hub, linked) {
+            (Some(hub), linked) => {
+                let on = linked.map_or(String::new(), |linked| format!("hub:{linked}/"));
+                let method = format!("{on}{}", methods::SESSIONS_CHANGED_FILES);
+                let params = json!({ "sessionId": session_id, "limit": LIMIT });
+                hub.call(&method, params).await?
+            }
+            (None, Some(_)) => bail!("a linked machine is asked through the hub"),
+            (None, None) => {
+                self.get_json(&format!(
+                    "/sessions/{session_id}/changed-files?limit={LIMIT}"
+                ))
+                .await?
+            }
+        };
+        crate::changes::Answer::of(&reply).context("not an answer")
     }
 
     /// The session's current mode (unknown/input/responding/approval/...), or
@@ -1587,6 +1615,29 @@ mod tests {
             (method, path, body)
         });
         (base, handle)
+    }
+
+    /// An engine that is too old answers 404: then there is no answer.
+    #[tokio::test]
+    async fn changed_files_are_asked_of_the_engine() {
+        let found = r#"{"files":[{"path":"/w/a.rs","change":"added","via":"tool"}],"more":0}"#;
+        for (status, body, is_answer) in [
+            (200, found, true),
+            (200, "{}", false),
+            (404, "not found", false),
+        ] {
+            let (base, srv) = mock_server(status, "Said", body).await;
+            let answer = Claudemon::new(base).changed_files("s1", None).await;
+            assert_eq!(answer.is_ok(), is_answer, "{status} {body}: {answer:?}");
+            let (method, path, _) = srv.await.unwrap();
+            assert_eq!(
+                (method.as_str(), path.as_str()),
+                ("GET", "/sessions/s1/changed-files?limit=1000")
+            );
+        }
+        let linked = HostName::from("den");
+        let claudemon = Claudemon::new("http://127.0.0.1:9".into());
+        assert!(claudemon.changed_files("s1", Some(&linked)).await.is_err());
     }
 
     #[tokio::test]
