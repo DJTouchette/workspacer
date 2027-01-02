@@ -242,7 +242,7 @@ impl OnTheWay {
 
     /// Keep a message that was just taken from the user. Returns its id, if the
     /// messages of this session are kept.
-    pub(super) fn add(
+    pub(crate) fn add(
         &self,
         id: Option<String>,
         text: &str,
