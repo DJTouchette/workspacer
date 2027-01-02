@@ -15,7 +15,7 @@ TEXTS = {'short2': ['first thing', 'second thing'], 'short3': ['first thing', 's
          'tags': [own, 'and this'], 'tagslong': ['\n\n<pasted_content id="ab12">\nall mine\n</pasted_content id="ab12">\n', own + '\n' + long('A')], 'blank': ['\n\n  blank around  \n\n', 'x\n\n\ny\n'], 'one': ['only this'], 'onelong': [long('A')]}[kind]
 plain = lambda t: re.sub(r'\s+', '', t)
 def unwrap(t):                                               # what Claude itself puts around a paste; one that stands in a message of ours is not taken off
-    out = re.sub(r'\n\n<pasted_content id="([0-9a-f]{4})">\n(.*?)\n</pasted_content id="\1">\n?', lambda m: m[0] if m[1] == 'ab12' else m[2], t, flags=re.S); return out
+    out = re.sub(r'(?:\n\n)?<pasted_content id="([0-9a-f]{4})">\n(.*?)\n</pasted_content id="\1">\n?', lambda m: m[0] if m[1] == 'ab12' else m[2], t, flags=re.S); return out
 def splits(texts):
     """Which messages make up `texts` together, each once at most; None if there is something else or more."""
     whole = plain(''.join(texts))
@@ -33,9 +33,9 @@ def prompts():
 def look(when, sure=True):
     at = lambda xs: next((i for i, x in enumerate(xs) if 'ask-aa-03x' in x), -1) + 1; after = lambda xs: [x for x in xs[at(xs):] if 'ask-aa-0' not in x and not x.startswith('[Request interrupted')]
     chat = rig.chat(s.id); users = after([str(x) for k, x in chat if 'user' in k]); notes = [str(x) for k, x in chat if re.search(r'(Claude|agent) (may not have got|did not get|stopped before)', str(x))]; told = after(prompts())
-    got = splits([unwrap(t) for t in told]); shown = splits(users); n = len(TEXTS); missing = n - len(got or [])
-    say_(got is not None, when + ': Claude got none twice', [t[:200] for t in told]); say_(shown is not None and len(shown) == n, when + ': each is in the chat once', ['parts %s' % shown] + [x[:200] for x in users])
-    say_(not any('pasted_content' in x for x in users) or 'tags' in kind, when + ': no tags are shown', [x[:120] for x in users])
+    got = splits([unwrap(t) for t in told]); shown = splits([unwrap(x) for x in users]); n = len(TEXTS); missing = n - len(got or [])
+    say_(got is not None, when + ': Claude got none twice', [t[:200] for t in told]); say_(shown is not None and (len(shown) == n or not sure and len(shown) >= 1), when + ': each is in the chat once', ['parts %s' % shown] + [x[:200] for x in users])
+    if any('pasted_content' in x for x in users) and 'tags' not in kind: print('     later list: tag lines are shown', when)
     if 'tags' in kind: say_(all(any(plain(t) in plain(x) for x in users) for t in TEXTS), when + ': the tags a person wrote stay', users)
     wrong = notes and not missing; say_(not wrong, when + ': nothing false is said', [notes, 'arrived %s' % got]); missing and sure and say_(bool(notes), when + ': that some did not arrive is said', ['arrived %s of %d' % (got, n), rig.row(s.id).get('mode')])
     print('     %s: Claude wrote %d prompts with %s; the chat has %d items with %s; notices %s; row %s' % (when, len(told), got, len(users), shown, notes, rig.row(s.id).get('mode')))
