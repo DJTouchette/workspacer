@@ -793,8 +793,11 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
             requested_context_window = CASE
                 WHEN excluded.requested_model_identity IS NOT NULL
                 THEN excluded.requested_context_window ELSE sessions.requested_context_window END,
-            transcript_path =
-                COALESCE(excluded.transcript_path, sessions.transcript_path),
+            -- A Claude that found no conversation to resume ends and names one
+            -- it was not in: what the end of one tells is for `SessionState`.
+            transcript_path = CASE WHEN ?14
+                THEN COALESCE(sessions.transcript_path, excluded.transcript_path)
+                ELSE COALESCE(excluded.transcript_path, sessions.transcript_path) END,
             -- First non-NULL wins and then sticks. Later events carry no
             -- attribution at all, so a plain assignment would blank the
             -- spawn's answer on event 2. A resume on another account says so
@@ -813,7 +816,8 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
             transcript_path,
             config_root,
             requested_model_identity,
-            requested_context_window
+            requested_context_window,
+            event.event == "SessionEnd"
         ],
     )?;
 
@@ -1995,12 +1999,19 @@ mod tests {
         db.record_event(&moved).unwrap();
         // No transcript_path at all on this one.
         db.record_event(&ev("Stop", "s1")).unwrap();
+        // It found no conversation to resume in there.
+        let mut ended = ev("SessionEnd", "s1");
+        ended.payload.insert(
+            "transcript_path".into(),
+            json!("/home/u/.claude/projects/p/s1.jsonl"),
+        );
+        db.record_event(&ended).unwrap();
 
         let restored = db.load_recent_sessions(10).unwrap();
         assert_eq!(
             restored[0].transcript_path.as_deref(),
             Some("/home/u/.claude/accounts/work/projects/p/a.jsonl"),
-            "newest non-null wins, and a path-less hook leaves it alone",
+            "newest non-null wins, and a path-less hook or an end leaves it alone",
         );
     }
 
