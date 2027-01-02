@@ -15,21 +15,66 @@ use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
 
 /// `text` as words are looked for in it: lowercase, without accents, with plain
-/// quotation marks and one space for any white space. The same whether a
+/// quotation marks and hyphens, one space for any white space and nothing for
+/// what does not show (a soft hyphen, what joins an emoji). The same whether a
 /// character is one code point or several (Unicode NFC), and for letters of
 /// another width or in a ligature (NFKC). `m-next/js/search.js` does
 /// the same. The engine's search index is made of this: a change here needs a
 /// new `FORMAT` there (`store/chats/index.rs`).
 pub fn fold(text: &str) -> String {
+    fold_with(text, fold_ascii)
+}
+
+/// [`fold`] with another way for the parts that are plain ASCII.
+fn fold_with(text: &str, fold_ascii: impl Fn(&str, &mut String)) -> String {
     let mut folded = String::with_capacity(text.len());
-    fold_each(text, |_, c| folded.push(c));
+    let mut rest = text;
+    while !rest.is_empty() {
+        // Most of what is searched is ASCII, and there is a lot of it.
+        let ascii = { rest.bytes().position(|b| !b.is_ascii()) }.unwrap_or(rest.len());
+        let (plain, after) = rest.split_at(match ascii {
+            all if all == rest.len() => all,
+            // The last one can have an accent after it.
+            some => some.saturating_sub(1),
+        });
+        fold_ascii(plain, &mut folded);
+        let plain_again = { after.bytes().enumerate().skip(1) }
+            .zip(after.bytes().skip(2))
+            .find(|((_, one), next)| one.is_ascii() && next.is_ascii())
+            .map_or(after.len(), |((at, _), _)| at);
+        let (other, after) = after.split_at(plain_again);
+        let in_space = folded.ends_with(' ');
+        fold_each(other, in_space, |_, c| folded.push(c));
+        rest = after;
+    }
     folded
 }
 
+/// [`fold`] of plain ASCII, after what is in `folded`.
+fn fold_ascii(text: &str, folded: &mut String) {
+    let mut in_space = folded.ends_with(' ');
+    let plain = text.bytes().filter_map(|b| {
+        let space = matches!(b, b'\t'..=b'\r' | b' ' | 0);
+        let again = space && in_space;
+        in_space = space;
+        (!again).then(|| {
+            if space {
+                ' '
+            } else {
+                b.to_ascii_lowercase().into()
+            }
+        })
+    });
+    folded.extend(plain);
+}
+
 /// Each character of the folded text, and where in `text` it comes from.
-fn fold_each(text: &str, mut push: impl FnMut(usize, char)) {
-    let mut in_space = false;
+/// `in_space`: what was before `text` ends with white space.
+fn fold_each(text: &str, mut in_space: bool, mut push: impl FnMut(usize, char)) {
     let mut fold_one = |at: usize, c: char| {
+        if is_invisible(c) || is_accent(c) {
+            return;
+        }
         // A NUL ends a text for others that read it.
         let space = c.is_whitespace() || c == '\0';
         if space && in_space {
@@ -44,6 +89,8 @@ fn fold_each(text: &str, mut push: impl FnMut(usize, char)) {
             match c {
                 '\u{2018}' | '\u{2019}' => push(at, '\''),
                 '\u{201c}' | '\u{201d}' | '\u{201e}' => push(at, '"'),
+                // Hyphens, dashes and the minus: who types has one key.
+                '\u{58a}' | '\u{5be}' | '\u{2010}'..='\u{2015}' | '\u{2212}' => push(at, '-'),
                 _ => c.to_lowercase().for_each(|c| match without_accents(c) {
                     Some('ß') => ['s', 's'].into_iter().for_each(|c| push(at, c)),
                     Some(c) => push(at, c),
@@ -58,7 +105,7 @@ fn fold_each(text: &str, mut push: impl FnMut(usize, char)) {
         while let Some((_, mark)) = rest.next_if(|(_, next)| joins_the_one_before(*next)) {
             end += mark.len_utf8();
         }
-        let is_wide = |c| ('\u{fb00}'..='\u{ffef}').contains(&c);
+        let is_wide = |c| ('\u{fb00}'..='\u{ffef}').contains(&c) && !is_invisible(c);
         let character = &text[at..end];
         if character.contains(is_wide) {
             character.nfkc().for_each(|c| fold_one(at, c));
@@ -68,6 +115,22 @@ fn fold_each(text: &str, mut push: impl FnMut(usize, char)) {
             character.nfc().for_each(|c| fold_one(at, c));
         }
     }
+}
+
+/// Whether `c` only says how the text around it is shown or broken: a soft
+/// hyphen, zero-width characters, marks of direction, variation selectors and
+/// the tags in a flag.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether `c` can be all that is looked for: an emoji, a sign, or a letter of
+/// a script in which one is a word.
+pub fn stands_alone(c: char) -> bool {
+    c >= '\u{2000}'
 }
 
 /// Whether `c` is part of the character before it: a mark, the vowel or end of
@@ -80,10 +143,13 @@ fn joins_the_one_before(c: char) -> bool {
     }
 }
 
+fn is_accent(c: char) -> bool {
+    ('\u{300}'..='\u{36f}').contains(&c)
+}
+
 /// `c`, or the letter under its accents; `None` for an accent by itself. Marks
 /// of other scripts are no accents: they make another word.
 fn without_accents(c: char) -> Option<char> {
-    let is_accent = |c| ('\u{300}'..='\u{36f}').contains(&c);
     if is_accent(c) {
         return None;
     }
@@ -123,7 +189,7 @@ struct Folded<'a> {
 impl<'a> Folded<'a> {
     fn new(whole: &'a str) -> Self {
         let (mut text, mut from) = (String::with_capacity(whole.len()), Vec::new());
-        fold_each(whole, |at, c| {
+        fold_each(whole, false, |at, c| {
             text.push(c);
             from.resize(text.len(), at);
         });
@@ -139,6 +205,9 @@ impl<'a> Folded<'a> {
         self.from[place.start]..after.copied().unwrap_or(self.whole.len())
     }
 }
+
+/// Why a search for less than [`Words::is_enough`] found nothing.
+pub const TOO_SHORT: &str = "Type at least two characters to search in chats.";
 
 /// A query's words, folded and without repeats. Empty when nothing was typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -188,9 +257,11 @@ impl Words {
         self.words.is_empty()
     }
 
-    /// The characters to look for, spaces between words aside.
-    pub fn chars(&self) -> usize {
-        self.words.iter().map(|word| word.chars().count()).sum()
+    /// Whether there is enough to look for: two characters, or one that
+    /// [`stands_alone`]. Else a client shows [`TOO_SHORT`].
+    pub fn is_enough(&self) -> bool {
+        let mut chars = self.words.iter().flat_map(|word| word.chars());
+        chars.clone().nth(1).is_some() || chars.any(stands_alone)
     }
 
     /// Each word, in the order typed.
@@ -201,6 +272,21 @@ impl Words {
     /// Whether every word is in `folded` (a text after [`fold`]).
     pub fn all_in(&self, folded: &str) -> bool {
         !self.is_empty() && self.iter().all(|word| find(folded, word, 0).is_some())
+    }
+
+    /// The same of a text before [`fold`], which it mostly does without.
+    pub fn all_in_text(&self, text: &str) -> bool {
+        // White space as it is: looking for more than one is what takes long.
+        let folded = fold_with(text, |plain, folded| {
+            let from = folded.len();
+            folded.push_str(plain);
+            folded[from..].make_ascii_lowercase();
+        });
+        let has = |part: &str| find(&folded, part, 0).is_some();
+        !self.is_empty()
+            && self.iter().flat_map(|word| word.split(' ')).all(has)
+            // It only matters to words that have some themselves.
+            && (!self.iter().any(|word| word.contains(' ')) || self.all_in(&fold(text)))
     }
 
     /// How well `folded`, which has every word, matches: more for words that
@@ -415,6 +501,103 @@ mod tests {
         // What stands for another number is none here.
         assert!(found("10", "10² m") && !found("102", "10² m"));
         assert!(!found("か", "か\u{3099}") && !found("가", "\u{1100}\u{1161}\u{11a8}"));
+    }
+
+    #[test]
+    fn the_short_way_for_ascii_folds_the_same() {
+        let parts = [
+            "A", "b", " ", "\n\t", "\0", "\u{1c}", "\u{b}", "-", "é", "\u{301}", "\u{a0}",
+        ]
+        .into_iter()
+        .chain(["\u{200b}", "\u{2011}", "搜", "ß", "\u{fb03}", "👩\u{200d}"]);
+        let parts: Vec<&str> = parts.collect();
+        let mut n = 7u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..9 {
+                n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text += parts[(n >> 40) as usize % parts.len()];
+            }
+            let mut whole = String::new();
+            fold_each(&text, false, |_, c| whole.push(c));
+            assert_eq!(fold(&text), whole, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_looked_through_the_same_with_and_without_folding_it() {
+        let parts = [
+            "A", "b", "1", "2", " ", "\n\t", "\0", "\u{1c}", "-", "é", "ß", "\u{2013}", "\u{200b}",
+            "\u{a0}", "\u{301}", "\u{ff12}", "搜",
+        ];
+        let words = [
+            "a",
+            "ab",
+            "12",
+            "1",
+            "a-b",
+            "\"a b\"",
+            "\"1 2\" b",
+            "b 2",
+            "é",
+            "2a",
+            "a搜",
+            "\" b\"",
+            "ss",
+        ];
+        let words = words.map(Words::new);
+        let mut n = 7u64;
+        let (mut yes, mut no) = (0, 0);
+        for _ in 0..50_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text += parts[(n >> 40) as usize % parts.len()];
+            }
+            for words in &words {
+                let found = words.all_in(&fold(&text));
+                assert_eq!(words.all_in_text(&text), found, "{words:?} in {text:?}");
+                *(if found { &mut yes } else { &mut no }) += 1;
+            }
+        }
+        assert!(yes > 10_000 && no > 10_000);
+    }
+
+    #[test]
+    fn what_looks_like_a_hyphen_is_one() {
+        for hyphen in "-\u{58a}\u{5be}\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}\u{2212}\u{fe63}\u{ff0d}".chars() {
+            let text = format!("a re{hyphen}index of it");
+            assert!(found("re-index", &text), "{hyphen:?}");
+            assert!(found(&format!("re{hyphen}index"), "re-index"), "{hyphen:?}");
+        }
+        // What is not typed with the hyphen's key.
+        assert!(!found("a-b", "a_b") && !found("a-b", "a~b"));
+    }
+
+    #[test]
+    fn what_cannot_be_seen_does_not_matter() {
+        let between = "\u{ad}\u{61c}\u{180e}\u{200b}\u{200c}\u{200d}\u{200e}\u{202a}\u{2060}\u{fe0e}\u{fe0f}\u{feff}\u{e0067}";
+        for hidden in between.chars() {
+            let text = format!("the web{hidden}hook");
+            assert!(found("webhook", &text), "{hidden:?}");
+            assert!(found(&format!("web{hidden}hook"), "webhook"), "{hidden:?}");
+            let places = Words::new("webhook").places(&text);
+            assert_eq!(places, vec![4..text.len()], "{hidden:?}");
+            assert!(Words::new(&hidden.to_string()).is_empty(), "{hidden:?}");
+        }
+        assert!(found("❤", "I ❤\u{fe0f} it") && found("❤\u{fe0f}", "I ❤ it"));
+        assert!(found("👩", "👩\u{200d}💻") && found("👩\u{200d}💻", "a 👩\u{200d}💻"));
+        assert!(found("میروم", "می\u{200c}روم"));
+    }
+
+    #[test]
+    fn two_characters_are_enough_and_one_that_can_be_a_word() {
+        for enough in ["ab", "a b", "7b", "搜", "が", "각", "👩", "❤\u{fe0f}", "→"] {
+            assert!(Words::new(enough).is_enough(), "{enough}");
+        }
+        for less in ["", " ", "a", "é", "7", "\"a", "#1", "-", "\u{200b}a", "я"] {
+            assert!(!Words::new(less).is_enough(), "{less}");
+        }
     }
 
     #[test]

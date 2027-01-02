@@ -1,7 +1,7 @@
 //! Concrete local spawn orchestration. Network adapters must apply the shared
 //! provenance sanitizer before calling `spawn_sanitized`. Remote dispatch and
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
-use super::{codex_access, result_contracts::REPORTS_TO_LOOKOUT};
+use super::{agent_task, codex_access, result_contracts::REPORTS_TO_LOOKOUT};
 use crate::services::{
     accounts::profiles::{Profile, Profiles},
     launch::agent_lifecycle::Lifecycle,
@@ -1455,6 +1455,18 @@ impl SpawnCoordinator {
             // Nothing ran between the two when no worktree was made and no
             // integration was awaited, so unchanged params resolve the same.
             let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign,assistant,implied_profile)?};plan.request["cwd"]=json!(execution);
+            // The task another agent started it with. A resume and a fork have it
+            // in their chat.
+            let from=previous.clone().or_else(||fork.as_ref().and_then(|fork|self.lifecycle.record(&fork.session)));
+            let by_agent=reports||remote.is_some()||!text(&params,"parentSessionId").is_empty();
+            let task=match &from {
+                Some(from)=>from.metadata[agent_task::KEY].clone(),
+                None if by_agent&&!text(&params,"message").is_empty()=>json!(agent_task::mark(text(&params,"message"))),
+                None=>Value::Null,
+            };
+            if task.is_string() {
+                plan.metadata[agent_task::KEY]=task;
+            }
             // Asked again of the folder it really runs in.
             let runs_in=PathBuf::from(&execution);
             if foreign||review_worktree(&runs_in){

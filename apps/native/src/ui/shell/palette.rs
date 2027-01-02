@@ -16,7 +16,7 @@ use wks_native::{
     workspace::tickets::Summary as TicketSummary,
 };
 
-use workspacer_kernel::search_text::Words;
+use workspacer_kernel::search_text::{TOO_SHORT, Words};
 
 const PLACEHOLDER: &str = "Search sessions, files, messages, tickets, PRs, projects, commands…";
 const BESIDE: &str = "Open a chat beside this one…";
@@ -352,7 +352,7 @@ impl Workspace {
     fn omni_messages_ready(&self, query: &str) -> bool {
         self.view.shell.connected
             && self.view.may_call(methods::SESSIONS_SEARCH)
-            && query.trim().chars().count() >= wks_native::sessions::search::MIN_QUERY_CHARS
+            && wks_native::sessions::search::is_asked(query.trim())
     }
 
     fn omni_pr_cwd(&self) -> Option<String> {
@@ -1477,6 +1477,7 @@ impl Workspace {
                     id,
                     cwd: hit.cwd.as_str().into(),
                     label: hit.title.clone(),
+                    provider: hit.provider.clone(),
                     mode: Some("stopped".into()),
                     ..Default::default()
                 })),
@@ -1612,6 +1613,10 @@ impl Workspace {
         let found = self.view.sessions.search.ready();
         let missing =
             (found.filter(|found| found.query == query)).and_then(|found| found.missing.clone());
+        let is_short = items.is_empty() && !query.is_empty() && !searched.is_enough();
+        let missing = missing.or_else(|| {
+            (is_short && self.view.may_call(methods::SESSIONS_SEARCH)).then(|| TOO_SHORT.to_owned())
+        });
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last_section: Option<OmniSection> = None;
         for (ix, item) in items.into_iter().enumerate() {

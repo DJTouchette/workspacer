@@ -73,11 +73,15 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
             .position(|c| c.session_id == session_id)
             .map(|at| app.transcript_parked.remove(at))
             .filter(|c| c.width == inner_w && c.commits == commits);
-        let cache = kept.unwrap_or_else(|| crate::app::TranscriptCache {
-            width: inner_w,
-            session_id,
-            commits,
-            lines: transcript_committed_lines(app, inner_w),
+        let cache = kept.unwrap_or_else(|| {
+            let (lines, texts) = transcript_committed_lines(app, inner_w);
+            crate::app::TranscriptCache {
+                width: inner_w,
+                session_id,
+                commits,
+                lines,
+                texts,
+            }
         });
         app.transcript_cache = Some(cache);
     }
@@ -101,9 +105,19 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     if app.landing.as_ref().is_some_and(|landing| landing.ready) {
         let text = |line: &Line| line.spans.iter().map(|s| s.content.as_ref()).collect();
         let lines: Vec<String> = cache.lines.iter().chain(&tail).map(text).collect();
-        if let Some(at) = app.landing.take().and_then(|landing| landing.line(&lines)) {
+        let landing = app.landing.take();
+        // The message's own lines; a machine that does not name it leaves all.
+        let place = landing.as_ref().and_then(|landing| landing.place.as_ref());
+        let own = place.and_then(|place| lines_of(app, cache, place, inner_w));
+        let own = own.map_or(0..total, |own| own.start.min(total)..own.end.min(total));
+        let near = landing.as_ref().and_then(|landing| {
+            let line = landing.line(&lines[own.clone()]);
+            line.or(landing.place.is_some().then_some(0))
+        });
+        if let Some(at) = near.map(|at| own.start + at) {
             app.chat_follow = false;
-            app.chat_scroll = at.saturating_sub(2);
+            app.chat_scroll = at.saturating_sub(2).min(max_scroll);
+            app.landed = landing.map(|landing| (landing, app.chat_scroll));
         }
     }
     let scroll = if app.chat_follow {
@@ -354,10 +368,41 @@ pub(super) struct ToolRow {
 /// grouped WorkCard) — except Edit/MultiEdit rows, whose diffs stay visible
 /// beneath the summary. A pending optimistic send echo renders as a trailing
 /// user turn.
-pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+/// The lines a message takes in the transcript, as `cache` and the live tail
+/// after it show it.
+fn lines_of(
+    app: &App,
+    cache: &crate::app::TranscriptCache,
+    place: &crate::types::Place,
+    width: usize,
+) -> Option<std::ops::Range<usize>> {
+    let held = (place.turn, place.part);
+    let (text, from) = match cache.texts.iter().find(|(at, _)| *at == held) {
+        Some((_, line)) => {
+            let Part::Text(text) = app.turns().get(held.0)?.parts.get(held.1)? else {
+                return None;
+            };
+            (text.as_str(), *line)
+        }
+        None => (app.pending_text()?, cache.lines.len()),
+    };
+    let lines = |to: usize| {
+        let before = text.get(..to).unwrap_or(text);
+        crate::render::markdown_lines(before, &app.theme, width.max(10)).len()
+    };
+    // Its last line is also the first of what follows on it.
+    Some(from + lines(place.text.start).saturating_sub(1)..from + lines(place.text.end).max(1))
+}
+
+/// The committed turns as lines, and where each text starts in them.
+pub(super) fn transcript_committed_lines(
+    app: &App,
+    width: usize,
+) -> (Vec<Line<'static>>, crate::app::TextLines) {
     let t = &app.theme;
     let w = width.max(10);
     let mut out: Vec<Line> = Vec::new();
+    let mut texts = Vec::new();
     // Assistant turn headers name the actual backend (claude / codex / …).
     let agent_label = agent_label(app);
     let mut run: Vec<ToolRow> = Vec::new();
@@ -368,7 +413,7 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
         )));
         out.push(Line::from(""));
     }
-    for turn in app.turns() {
+    for (nth, turn) in app.turns().iter().enumerate() {
         let tool_only = turn.role == Role::Assistant
             && !turn.parts.is_empty()
             && turn.parts.iter().all(|p| matches!(p, Part::Tool { .. }));
@@ -395,9 +440,10 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
         flush_tool_run(&mut out, &mut run, t, w);
 
         push_role_label(&mut out, t, turn.role, turn.from.as_deref(), &agent_label);
-        for part in &turn.parts {
+        for (part_nth, part) in turn.parts.iter().enumerate() {
             match part {
                 Part::Text(text) => {
+                    texts.push(((nth, part_nth), out.len()));
                     out.extend(crate::render::markdown_lines(text, t, w));
                 }
                 Part::Tool {
@@ -418,7 +464,7 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
         out.push(Line::raw(""));
     }
     flush_tool_run(&mut out, &mut run, t, w);
-    out
+    (out, texts)
 }
 
 /// Assistant turn headers name the actual backend (claude / codex / …).
@@ -780,7 +826,7 @@ mod tests {
     /// composes it. Test-only: production slices the viewport out of the two
     /// halves separately so the committed one stays memoized across tokens.
     fn transcript_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-        let mut out = transcript_committed_lines(app, width);
+        let mut out = transcript_committed_lines(app, width).0;
         out.extend(transcript_tail_lines(app, width));
         out
     }

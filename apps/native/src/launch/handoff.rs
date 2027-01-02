@@ -697,6 +697,8 @@ mod tests {
     fn prompt_names_the_brief_and_summaries_are_honest() {
         let prompt = successor_prompt("/h/.workspacer/handoffs/a.md");
         assert!(prompt.contains("handoff brief at /h/.workspacer/handoffs/a.md"));
+        // Search does not take it for the user's words.
+        assert!(workspacer_kernel::user_request::is_generated(&prompt));
         let brief = Written {
             path: "/h/a.md".into(),
             fallback: Some("Source agent could not accept the brief request".into()),

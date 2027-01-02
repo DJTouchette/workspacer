@@ -54,7 +54,8 @@ export async function askEverywhere(method, params, { next = null, first } = {})
   return out;
 }
 
-const WHY = { off: 'not connected', slow: 'did not answer in time', old: 'needs an update' };
+const WHY = { off: 'not connected', slow: 'did not answer in time', old: 'needs an update', unlinked: 'no longer linked' };
+export const TOO_SHORT = 'Type at least two characters to search in chats.';
 /** What an answer goes without, for the reader (workspacer-kernel linked.rs
  *  `Reach::missing`); '' when nothing. `done`: what the missing were not:
  *  "searched". */
@@ -63,7 +64,8 @@ export function missing({ machines: asked, behind }, done) {
   const away = asked.filter((m) => m.state !== 'ok' && m.state !== 'partly'), older = asked.filter((m) => m.state === 'partly');
   const on = ([hub]) => (hub ? machineName(hub) : 'this machine');
   const broken = behind.filter(([, some]) => some.damaged > 0), late = behind.filter(([, some]) => some.chats > 0 || some.importing);
-  return [away.length ? `Not ${done}: ${names(away, (m) => `${machineName(m.hub)} (${WHY[m.state] || 'could not answer'})`)}.` : '',
+  return [behind.some(([, some]) => some.too_short) ? TOO_SHORT : '',
+    away.length ? `Not ${done}: ${names(away, (m) => `${machineName(m.hub)} (${WHY[m.state] || 'could not answer'})`)}.` : '',
     older.length ? `Only partly ${done}: ${names(older, (m) => `${machineName(m.hub)} (older version)`)}.` : '',
     ...behind.filter(([, some]) => some.problem).map((one) => `Saved chats on ${on(one)} could not be searched: ${one[1].problem}.`),
     broken.length ? `Some chats on ${names(broken, on)} are damaged and could not be searched whole.` : '',

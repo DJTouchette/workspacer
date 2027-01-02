@@ -518,7 +518,11 @@ pub struct TranscriptCache {
     /// outruns. The renderer appends the tail per frame and slices the viewport
     /// out of the two together.
     pub lines: Vec<ratatui::text::Line<'static>>,
+    pub texts: TextLines,
 }
+
+/// Where each text of a transcript starts: its turn and part, and the line.
+pub type TextLines = Vec<((usize, usize), usize)>;
 
 pub struct QuestionFlow {
     /// The session whose pending question set this tracks.

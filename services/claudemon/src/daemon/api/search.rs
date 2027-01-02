@@ -12,11 +12,10 @@ use serde_json::json;
 
 use super::*;
 use crate::session::conversation::{said, ConversationItem, Found, Hit, Place, Stop};
-use workspacer_kernel::search_text::{fold, Words};
+use workspacer_kernel::search_text::Words;
 
 const DEFAULT_RESULTS: usize = 30;
 const MAX_RESULTS: usize = 100;
-const MIN_QUERY_CHARS: usize = 2;
 /// A search asks for what was said outside of Workspacer to be read again when
 /// that was last done longer ago than this.
 const IMPORTED_LATELY: Duration = Duration::from_secs(5 * 60);
@@ -38,6 +37,9 @@ struct Named {
     cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    /// Who it is resumed with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
 }
 
 pub(super) async fn get_search(
@@ -48,8 +50,12 @@ pub(super) async fn get_search(
 ) -> impl IntoResponse {
     let query = p.q.as_deref().map(str::trim).unwrap_or_default().to_owned();
     let words = Words::new(&query);
-    if words.chars() < MIN_QUERY_CHARS {
-        return Json(json!({ "query": query, "results": [], "truncated": false })).into_response();
+    if !words.is_enough() {
+        let mut reply = json!({ "query": query, "results": [], "truncated": false });
+        if !query.is_empty() {
+            reply["incomplete"] = json!({ "too_short": true });
+        }
+        return Json(reply).into_response();
     }
     let from = match p.cursor.as_deref().filter(|cursor| !cursor.is_empty()) {
         None => None,
@@ -101,11 +107,10 @@ pub(super) async fn get_search(
     Json(reply).into_response()
 }
 
-/// The matches with their sessions' folders and names (blocking), and the rest
-/// of what was found.
+/// The matches with what their sessions are called, where they ran and with whom
+/// (blocking), and the rest of what was found.
 fn named(store: &SessionStore, db: &Db, mut found: Found) -> (Vec<Named>, Found) {
-    let mut known: std::collections::HashMap<String, (Option<String>, Option<String>)> =
-        Default::default();
+    let mut known: std::collections::HashMap<String, [Option<String>; 3]> = Default::default();
     let mut names = |id: &str| {
         let name = known.entry(id.to_owned()).or_insert_with(|| {
             let row = db.history_row(id).ok().flatten();
@@ -115,15 +120,21 @@ fn named(store: &SessionStore, db: &Db, mut found: Found) -> (Vec<Named>, Found)
                 titles.find(|t| !t.is_empty()).map(str::to_owned)
             });
             let cwd = store.get(id).and_then(|state| state.cwd);
-            let cwd = cwd.or_else(|| row.map(|row| row.cwd));
-            (cwd.filter(|cwd| !cwd.is_empty()), title)
+            let cwd = cwd.or_else(|| row.as_ref().map(|row| row.cwd.clone()));
+            let provider = row.map(|row| row.provider().to_owned());
+            [cwd.filter(|cwd| !cwd.is_empty()), title, provider]
         });
         name.clone()
     };
     let results = { std::mem::take(&mut found.hits).into_iter() }
         .map(|hit| {
-            let (cwd, title) = names(&hit.session_id);
-            Named { hit, cwd, title }
+            let [cwd, title, provider] = names(&hit.session_id);
+            Named {
+                hit,
+                cwd,
+                title,
+                provider,
+            }
         })
         .collect();
     (results, found)
@@ -192,7 +203,12 @@ mod tests {
             let v = search(&state, &format!("/search?q={query}")).await;
             assert!(v["results"].is_array(), "{query}");
         }
-        assert_eq!(search(&state, "/search?q=a").await["results"], json!([]));
+        for short in ["a", "%231", "a%20a"] {
+            let v = search(&state, &format!("/search?q={short}")).await;
+            assert_eq!(v["results"], json!([]));
+            assert_eq!(v["incomplete"], json!({"too_short": true}), "{short}");
+        }
+        assert!(search(&state, "/search?q=").await["incomplete"].is_null());
         let (status, _) = request(state.clone(), get("/search?q=near&cursor=1.x.2")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }

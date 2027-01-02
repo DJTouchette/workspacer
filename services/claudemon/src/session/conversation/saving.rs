@@ -59,6 +59,8 @@ const WRITE_NOW_ITEMS: usize = 1000;
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
 /// How long the engine's stop waits for the index thread to let go of the file.
 const INDEX_STOPS: Duration = Duration::from_secs(2);
+/// How much longer it waits for its chats while their file is written anew.
+const REWRITE_ENDS: Duration = Duration::from_secs(20);
 /// How often a [`ConversationStore::flush_chats`] asks again while a record
 /// is being taken in.
 const RECORD_WAIT: Duration = Duration::from_millis(5);
@@ -73,7 +75,7 @@ pub(super) struct Saved {
     /// chat's oldest.
     pub(super) older: Option<u64>,
     /// Items from this id on are to be deleted from the store.
-    pub(super) cut: Option<u64>,
+    cut: Option<u64>,
     /// The same of a write that is under way.
     cutting: Option<u64>,
     /// Items that changed where they stand, by id: they are written again.
@@ -403,7 +405,7 @@ impl Saver {
         }
     }
 
-    fn tidy_in(&self, pause: Duration) {
+    pub(super) fn tidy_in(&self, pause: Duration) {
         let mut signal = self.bell.lock();
         let at = Instant::now() + pause;
         signal.tidy_at = Some(signal.tidy_at.map_or(at, |was| was.min(at)));
@@ -987,6 +989,14 @@ impl ConversationStore {
         log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.lost))
     }
 
+    /// The engine is going to stop: nothing waits for a rewrite of the file any
+    /// more, so what its agents say until they end is on disk at once.
+    pub fn stop_rewriting(&self) {
+        if let Some(saver) = self.saver() {
+            saver.db.stop_rewriting();
+        }
+    }
+
     /// The engine is stopping: write what is left and save nothing more
     /// (blocking). `agents_stay`: agents keep running for the next engine,
     /// which reads a record that was only half taken in again.
@@ -1000,7 +1010,12 @@ impl ConversationStore {
                 }
             }
         }
-        if !saver.flush(timeout, !agents_stay) {
+        // Its second half cannot be given up.
+        let more = match saver.db.stop_rewriting() {
+            true => REWRITE_ENDS,
+            false => Duration::ZERO,
+        };
+        if !saver.flush(timeout + more, !agents_stay) {
             tracing::error!("the engine stops with something of its chats not saved");
         }
         saver.bell.lock().closed = true;

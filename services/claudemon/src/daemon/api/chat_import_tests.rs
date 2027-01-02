@@ -446,6 +446,14 @@ async fn a_subagents_file_that_is_left_out_is_told_of() {
         assert!(why.starts_with(begins), "{why}");
         assert_eq!(home.said("parent").await, both("parent"));
     }
+    // What goes on in the session itself is found all the same.
+    let before = std::fs::read_to_string(&parent).unwrap();
+    let more = json!({"type":"user","uuid":"more","parentUuid":"parent-a","timestamp":"2026-10-07T11:00:00Z",
+        "message":{"role":"user","content":"a walnut from a terminal"}});
+    std::fs::write(&parent, format!("{before}{more}\n")).unwrap();
+    let reply = home.ask(get("/search?q=walnut")).await;
+    assert_eq!(reply["results"][0]["session_id"], "parent", "{reply}");
+    assert_eq!(counts(&home.look_through().await), [0, 0, 0, 1]);
     // By hand it is tried again.
     assert_eq!(counts(&home.import().await), [1, 0, 0, 0]);
     assert_eq!(home.said("parent/subagents/a1").await, both("the child"));
@@ -510,6 +518,36 @@ async fn a_search_finds_what_was_said_in_the_files_since_they_were_read() {
     let (child, outside) = (of("parent", json!("a1")), of("outside", Value::Null));
     assert_eq!(found("walnut%20below").await, [child.clone(), child]);
     assert_eq!(found("walnut%20terminal").await, [outside]);
+    // Of a session that runs also at once, after a search just looked.
+    write(&children.join("agent-a2.jsonl"), "next", "a walnut later");
+    let next = of("parent", json!("a2"));
+    assert_eq!(found("walnut%20later").await, [next.clone(), next]);
+}
+
+#[tokio::test]
+async fn a_search_reads_a_file_again_that_could_not_be_read() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "outside", "before");
+    home.session("outside", Some(&transcript), 1);
+    assert_eq!(home.said("outside").await, both("before"));
+    let why = ImportNote::Failed("permission denied".into());
+    home.state.conv.note_import("outside", Some(why.clone()));
+    let more = json!({"type":"user","uuid":"more","parentUuid":"outside-a","timestamp":"2026-10-07T11:00:00Z",
+        "message":{"role":"user","content":"a walnut from a terminal"}});
+    let before = std::fs::read_to_string(&transcript).unwrap();
+    std::fs::write(&transcript, format!("{before}{more}\n")).unwrap();
+    let reply = home.ask(get("/search?q=walnut")).await;
+    assert_eq!(reply["results"][0]["session_id"], "outside", "{reply}");
+    assert_eq!(counts(&home.status().await), [1, 0, 0, 0]);
+
+    // One that stays as it is does not hold up every search.
+    let conv = &home.state.conv;
+    conv.note_import("outside", Some(why));
+    let file = |length| Some((length, std::time::SystemTime::UNIX_EPOCH));
+    assert!(conv.tries_again("outside", file(1)));
+    assert!(!conv.tries_again("outside", file(1)));
+    assert!(conv.tries_again("outside", file(2)) && conv.tries_again("outside", None));
+    assert!(!conv.tries_again("outside", None) && conv.tries_again("other", None));
 }
 
 /// The transcripts had a line without words when they were read.
@@ -587,4 +625,62 @@ async fn a_session_whose_delete_a_crash_cut_off_does_not_come_back_from_its_tran
     assert_eq!(counts(&home.import().await), [1, 0, 0, 0]);
     assert!(!home.state.conv.has_saved("left"));
     assert_eq!(home.said("used").await, both("used"));
+}
+
+/// A delete and a resume at once: the one who resumes may be refused only after
+/// it had the chat made from the transcript again.
+#[tokio::test]
+async fn a_deleted_chat_does_not_come_back_by_a_resume_that_is_refused() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "s", "walnut");
+    home.session("s", Some(&transcript), 1);
+    assert_eq!(home.said("s").await, both("walnut"));
+    home.state.conv.delete_chat("s").finish().unwrap();
+    let other = rusqlite::Connection::open(home.dir.0.join("state.db")).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON execution_leases
+                  BEGIN SELECT RAISE(ABORT, 'not now'); END";
+    other.execute_batch(refuse).unwrap();
+    let resume = json!({"provider": "claude", "cwd": home.dir.0, "session_id": "s", "resume": "s",
+        "bin": std::env::current_exe().unwrap()});
+    let (status, body) = request(
+        home.state.clone(),
+        post_json("/sessions/spawn-managed", resume),
+    )
+    .await;
+    let why = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::CONFLICT, "{why}");
+    assert!(!home.state.conv.has_saved("s"));
+    assert!(home.said("s").await.is_empty());
+}
+
+/// Ten at once are two looks: the one that goes on, and one for all who asked
+/// since it began.
+#[tokio::test]
+async fn a_search_that_waited_for_another_ones_look_does_not_look_again() {
+    let home = Home::new();
+    let transcript = home.transcript("-work", "s", "walnut");
+    home.session("s", Some(&transcript), 1);
+    let state = &home.state;
+    state.conv.set_importing_all(true);
+    state.conv.set_importing_all(false);
+    let looked = state.conv.looked_for_search();
+    let search = async || {
+        let going_on = looked.lock().await;
+        let (store, conv, db) = (state.store.clone(), state.conv.clone(), state.db.clone());
+        let waits = tokio::spawn(async move {
+            crate::daemon::chat_import::is_ready_to_search(&store, &conv, &db).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        (waits, going_on)
+    };
+    let (waits, mut next) = search().await;
+    next.began = Some(std::time::Instant::now());
+    drop(next);
+    waits.await.unwrap();
+    assert!(!state.conv.has_saved("s"));
+    // One that began before it asked may have missed something.
+    let (waits, next) = search().await;
+    drop(next);
+    waits.await.unwrap();
+    assert!(state.conv.has_saved("s"));
 }

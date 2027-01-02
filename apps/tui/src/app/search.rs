@@ -7,17 +7,16 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 use workspacer_kernel::linked::Reach;
-use workspacer_kernel::search_text::{fold, Words};
+use workspacer_kernel::search_text::{fold, Words, TOO_SHORT};
 use workspacer_kernel::HostName;
 
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::*;
+use crate::types::Place;
 
 /// Matches asked for: more than fit on a screen.
 const LIMIT: usize = 100;
-/// What the engine and the hub take.
-const MIN_QUERY_CHARS: usize = 2;
 /// Pause in typing before the hub is asked.
 const DEBOUNCE: Duration = Duration::from_millis(200);
 /// Lines of a transcript looked at together for the message of a match.
@@ -42,8 +41,10 @@ pub struct SearchHit {
     /// The session's name, or its folder.
     pub name: String,
     pub snippet: String,
-    /// Its place in the chat (a conversation item's `seq`).
+    /// Its place in the chat (a conversation item's `seq`), and that item, as
+    /// a read names it. An older machine names none.
     pub seq: u64,
+    pub item: Option<u64>,
     /// Its chat has more matches than are listed.
     pub more: bool,
     cwd: String,
@@ -90,6 +91,8 @@ pub struct Landing {
     query: Words,
     /// The chat holds the message: the next draw goes there.
     pub ready: bool,
+    /// Where, if the read named it.
+    pub place: Option<Place>,
 }
 
 impl Landing {
@@ -135,6 +138,7 @@ fn hits_of(reply: &Value) -> Vec<SearchHit> {
             name,
             snippet: text(&row["snippet"]),
             seq: row["seq"].as_u64().unwrap_or(0),
+            item: row["item"].as_u64(),
             more: row["more"] == true,
             cwd,
         })
@@ -174,9 +178,11 @@ impl App {
         search.stop();
         search.note = None;
         let query = search.query.trim().to_owned();
-        if query.chars().count() < MIN_QUERY_CHARS {
+        // Of two that are not enough, such as `#1`, the hub knows a ticket.
+        if query.chars().count() < 2 && !Words::new(&query).is_enough() {
             search.hits.clear();
             search.selected = 0;
+            search.note = (!query.is_empty()).then(|| TOO_SHORT.to_owned());
             return;
         }
         let (cm, tx) = (self.claudemon.clone(), self.tx.clone());
@@ -253,9 +259,9 @@ impl App {
             hit,
             query,
             ready: false,
+            place: None,
         });
         self.open_session_transcript(id.clone());
-        self.seek_landing(&id);
         // What else is known of it, such as who can resume it.
         if subagent(&id).is_none() && self.past.iter().any(|a| a.session_id == id) {
             let (cm, tx) = (self.claudemon.clone(), self.tx.clone());
@@ -296,23 +302,67 @@ impl App {
         }
     }
 
-    /// A chat was read: show the match opened in it, or read further back.
-    pub(in crate::app) fn seek_landing(&mut self, session_id: &str) {
+    /// A session [`App::show_past`] listed was deleted from History since it
+    /// was found: there is nothing to show, and nothing to resume.
+    pub(in crate::app) fn forget_past(&mut self, session_id: &str) -> bool {
+        let Some(at) = self.past.iter().position(|a| a.session_id == session_id) else {
+            return false;
+        };
+        self.past.remove(at);
+        self.landing = None;
+        if self.chat_session_id().as_deref() == Some(session_id) {
+            self.close_chat();
+        }
+        self.fold_fleet();
+        self.set_toast("This session was deleted from History");
+        true
+    }
+
+    /// A chat was read again, which an agent at work brings about: the message
+    /// that was opened is at another line now, or above what was read.
+    pub(in crate::app) fn stay_landed(&mut self, session_id: &str) {
+        let scroll = self.chat_scroll;
+        let stands = |landed: &mut (Landing, usize)| {
+            landed.0.hit.session_id == session_id && landed.1 == scroll
+        };
+        if self.landing.is_some() || self.chat_follow {
+            return;
+        }
+        if let Some((landing, _)) = self.landed.take_if(stands) {
+            self.landing = Some(Landing {
+                ready: false,
+                ..landing
+            });
+        }
+    }
+
+    /// A chat was read: show the match opened in it, or read further back. What
+    /// was held before that read may go with it.
+    pub(in crate::app) fn seek_landing(&mut self, session_id: &str, snapshot: &Value) {
         let Some(landing) = self.landing.as_ref() else {
             return;
         };
         if landing.hit.session_id != session_id {
             return;
         }
-        let Some((first, last)) = self.folds.get(session_id).and_then(|fold| fold.window()) else {
+        let Some(fold) = self.folds.get(session_id) else {
+            return;
+        };
+        let Some((first, last)) = fold.window() else {
             return;
         };
         let seq = landing.hit.seq;
         if seq == 0 || first <= seq || !self.chat_has_older() {
+            let item = landing.hit.item;
+            let place = item.and_then(|item| fold.place_in(snapshot, item));
             if let Some(landing) = self.landing.as_mut() {
-                landing.ready = true;
+                (landing.ready, landing.place) = (true, place);
             }
-        } else if !self.read_back_to(session_id, last.saturating_sub(seq) as usize + 1) {
+        } else if !self.read_back_to(
+            session_id,
+            // With room for what is said before the next read.
+            last.saturating_sub(seq) as usize + CONVERSATION_PAGE,
+        ) {
             self.landing = None;
             self.set_toast("That message is further back than this view reads");
         }

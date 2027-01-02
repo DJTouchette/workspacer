@@ -13,7 +13,7 @@ pub mod index;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -155,6 +155,8 @@ pub enum ImportNote {
     /// There is one, in which nobody says anything.
     Empty,
     Failed(String),
+    /// Its own is read, that of a subagent is not.
+    ChildFailed(String),
 }
 
 /// A file that was the end of this many engines in a row is not read again by
@@ -229,6 +231,10 @@ pub struct ChatDb {
     /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
     has_index: AtomicBool,
+    /// The file is being written anew, which holds the writer.
+    rewriting: AtomicBool,
+    /// Nobody begins that any more, or goes on with it.
+    stops: Arc<AtomicBool>,
     path: PathBuf,
 }
 
@@ -302,6 +308,8 @@ impl ChatDb {
             hidden: DashMap::new(),
             brought_up: DashMap::new(),
             has_index: AtomicBool::new(index.is_ok()),
+            rewriting: AtomicBool::new(false),
+            stops: Arc::default(),
             // A crash may have come between a delete and its end.
             log_holds_deleted: AtomicBool::new(true),
             path: path.to_owned(),
@@ -360,6 +368,11 @@ impl ChatDb {
         self.hidden.contains_key(session_id)
     }
 
+    /// What was in the way of deleting the hidden chats is gone: all are due.
+    pub fn all_due(&self) {
+        self.hidden.iter_mut().for_each(|mut due| *due = true);
+    }
+
     /// The hidden chats somebody has yet to delete.
     pub fn due(&self) -> Vec<String> {
         let due = self.hidden.iter().filter(|hidden| *hidden.value());
@@ -374,6 +387,13 @@ impl ChatDb {
         Ok(lock(&self.read)
             .prepare_cached("SELECT 1 FROM chats WHERE session_id = ?1")?
             .exists([session_id])?)
+    }
+
+    /// The engine stops: give up a rewrite of the file, which the next start
+    /// does again. Whether there is one, which may have come too far for that.
+    pub fn stop_rewriting(&self) -> bool {
+        self.stops.store(true, Ordering::Relaxed);
+        self.rewriting.load(Ordering::Relaxed)
     }
 
     /// How the chat of `session_id`'s subagent `agent_id` stands.
@@ -561,6 +581,7 @@ impl ChatDb {
             let note = match r.get::<_, String>(1)?.as_str() {
                 "gone" => ImportNote::Gone,
                 "empty" => ImportNote::Empty,
+                "child" => ImportNote::ChildFailed(why),
                 _ => ImportNote::Failed(why),
             };
             Ok((r.get(0)?, note))
@@ -946,6 +967,7 @@ fn note_import(
         Some(ImportNote::Gone) => ("gone", None),
         Some(ImportNote::Empty) => ("empty", None),
         Some(ImportNote::Failed(why)) => ("failed", Some(why)),
+        Some(ImportNote::ChildFailed(why)) => ("child", Some(why)),
     };
     conn.prepare_cached(
         "INSERT OR REPLACE INTO imports (session_id, state, why, at) VALUES (?1, ?2, ?3, ?4)",
@@ -1123,6 +1145,57 @@ pub fn beside(db_path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ten chats grow in turn, as streamed replies do, and half are deleted:
+    /// SQLite before 3.55 left some of their text in pages it had rebuilt.
+    #[test]
+    fn sqlite_leaves_no_text_of_a_deleted_row() {
+        let dir = tempfile::tempdir().unwrap();
+        for seed in 1..=5u64 {
+            let path = dir.path().join(format!("{seed}.db"));
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; PRAGMA synchronous=OFF;
+                 CREATE TABLE items(rowid INTEGER PRIMARY KEY, chat INT, id INT, body TEXT,
+                     UNIQUE(chat, id));",
+            )
+            .unwrap();
+            let mut state = seed;
+            let mut random = |below: u64| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 33) % below
+            };
+            let mut replies = [(0i64, usize::MAX); 10];
+            for _ in 0..1_500 {
+                let chat = random(10) as usize;
+                let (id, len) = &mut replies[chat];
+                if *len >= 900 || random(10) == 0 {
+                    (*id, *len) = (*id + 1, 0);
+                }
+                *len = 900.min(*len + 1 + random(300) as usize);
+                let body = format!("z{chat}z{id:05} ").repeat(*len / 9 + 1);
+                conn.execute(
+                    "INSERT INTO items(chat, id, body) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(chat, id) DO UPDATE SET body = excluded.body",
+                    params![chat as i64, *id, body],
+                )
+                .unwrap();
+            }
+            conn.execute("DELETE FROM items WHERE chat % 2 = 0", [])
+                .unwrap();
+            conn.close().unwrap();
+            let file = std::fs::read(&path).unwrap();
+            let left = |chat: usize| {
+                let words = format!("z{chat}z0");
+                memchr::memmem::find_iter(&file, words.as_bytes()).count()
+            };
+            assert!(left(1) > 0);
+            let left: usize = (0..10).step_by(2).map(left).sum();
+            assert_eq!(left, 0, "seed {seed}");
+        }
+    }
 
     fn batch(session: &str, ids: std::ops::RangeInclusive<u64>, text: &str) -> Batch {
         Batch {

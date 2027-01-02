@@ -563,12 +563,13 @@ and `interruptUnanswered` (`FULL_REST`).
   user message before it. Folded work is not in the page: such a match opens at
   the turn. A chat that is in no list has its machine in the address (`on=`). A
   subagent's chat (`#/s/<id>/a/<agent>`) opens at a match the same way. A chat is
-  held up to 3,000 items back; a match before that is said to be too far.
+  held up to 3,000 items or 1,500 turns back; a match before that is said to be too far.
 - `sessions.search` and `sessions.history` answer for one machine and name the
   linked ones (`machines`, state `unasked`). Asked again with `linked: true`, the
   hub asks them all, 2.5 s each at most, and says how each went: `ok`, `off`,
-  `slow`, `old`, `failed`, or `partly` for an older release whose search only
-  looks at some of it (`live_controls/linked.rs`). Its tool matches are left out.
+  `slow`, `old`, `failed`, `unlinked` for one that was unlinked since the first
+  page, or `partly` for an older release whose search only looks at some of it
+  (`live_controls/linked.rs`). Its tool matches are left out.
   Rows from there have `hub`. `next` keeps the cursor of a machine that misses a
   page, so the next three ask it again, and the state of one that missed the first;
   `limit` is for the whole list. Each page's `machines` says how that page went, so

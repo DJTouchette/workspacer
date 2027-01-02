@@ -2,14 +2,20 @@
 //! lists under Messages.
 use serde_json::Value;
 
+use crate::kernel::Provider;
 use crate::requests::Reply;
 use crate::topology::federation;
 use workspacer_kernel::linked::Reach;
+use workspacer_kernel::search_text::Words;
 
 /// Matches the palette asks for: a screenful, the best first.
 pub const SEARCH_LIMIT: u64 = 30;
-/// Shorter queries are not sent: the hub answers them with nothing.
-pub const MIN_QUERY_CHARS: usize = 2;
+
+/// Whether `query` is sent. Of two characters that are not enough, such as
+/// `#1`, the hub knows a ticket.
+pub fn is_asked(query: &str) -> bool {
+    query.chars().count() >= 2 || Words::new(query).is_enough()
+}
 
 /// One place a query was found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,6 +28,8 @@ pub struct SearchHit {
     pub cwd: String,
     /// The hub's name for the session, when it has one.
     pub title: String,
+    /// Who the session is resumed with.
+    pub provider: Provider,
     /// Who said it: `user`, `assistant`, `tool`, `result` or `command`.
     pub kind: String,
     /// The match with some text either side, on one line.
@@ -98,6 +106,7 @@ impl Reply for SearchResults {
                         agent: text(&hit["agent_id"]),
                         cwd,
                         title: text(&hit["title"]),
+                        provider: hit["provider"].as_str().map(Into::into).unwrap_or_default(),
                         kind: text(&hit["kind"]),
                         snippet: text(&hit["snippet"]),
                         timestamp: hit["timestamp"].as_str().map(str::to_owned),

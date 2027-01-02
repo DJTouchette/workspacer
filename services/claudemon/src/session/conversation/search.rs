@@ -1,9 +1,9 @@
 //! Finding what was said, in every saved chat.
 //!
-//! Searched is what the user and the agent said to each other: messages, the
+//! Searched is what the user and the agents said to each other: messages, the
 //! questions an agent asked with what was answered, the note to a refusal and
 //! commands the user typed. Not what tools were given or answered, notices,
-//! thinking, or what Workspacer put into a message.
+//! thinking, or what Workspacer or a provider wrote as the user.
 //! [`said`] decides.
 //!
 //! The thread `chat-index` keeps the index (`store/chats/index.rs`) up to the
@@ -13,24 +13,26 @@
 //! the index yet from the chats themselves, as far as that is quick, and says
 //! how many chats it left out.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
+use workspacer_kernel::agent_message::agent_message;
 use workspacer_kernel::hub_blocks;
 use workspacer_kernel::search_text::{fold, rank, Words, BEST_MATCH};
+use workspacer_kernel::user_request::{beginning, is_generated};
 
 use super::decisions;
-use super::saving::Saver;
+use super::saving::{Saved, Saver};
 use super::{stored, ConversationItem, ConversationStore, TailLog};
 use crate::store::chats::index::{is_index_damage, Pieces, Reader, SaidItem, Searched, Snapshot};
 use crate::store::chats::{is_damage, owner, ChatDb, Writer};
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 /// How long nothing is said in a chat before its last words are indexed.
 const QUIET: Duration = Duration::from_secs(10);
@@ -55,7 +57,13 @@ const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 pub(crate) fn said(item: &ConversationItem) -> Option<(&'static str, String)> {
     let (who, text) = match item {
         ConversationItem::UserMessage { text, .. } => {
-            ("user", hub_blocks::user_words(text).to_owned())
+            let text = hub_blocks::strip_hub_blocks(text).unwrap_or(text);
+            match agent_message(text) {
+                Some(message) => ("assistant", message.text.to_owned()),
+                // A command typed in Claude's terminal is theirs.
+                None if is_generated(text) && !text.starts_with("<bash-input") => return None,
+                None => ("user", text.to_owned()),
+            }
         }
         ConversationItem::AssistantText { text, .. }
         | ConversationItem::AssistantQuestions { text, .. } => ("assistant", text.clone()),
@@ -95,6 +103,10 @@ pub struct Hit {
     /// The last one shown of its chat, where more messages say it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
+    /// Where nothing was asked in the chat before it, how it begins. An agent may
+    /// have started the session with it, which the Hub knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening: Option<String>,
     /// Where the search goes on after it, for who does not show all of a page.
     pub cursor: String,
     #[serde(skip)]
@@ -275,13 +287,15 @@ impl Looking<'_> {
         let hit = Hit {
             session_id: session.to_owned(),
             agent_id: (!agent.is_empty()).then(|| agent.to_owned()),
-            kind,
+            // Only the agent that started a subagent asks it for anything.
+            kind: if agent.is_empty() { kind } else { "assistant" },
             snippet: self.words.snippet(&text),
             timestamp: message.at,
             item: message.id,
             seq: message.seq,
             rank: rank(quality, (self.now - at) / DAY_MS),
             more: false,
+            opening: (agent.is_empty() && kind == "user").then(|| beginning(&text)),
             cursor: String::new(),
             chat: message.chat,
         };
@@ -334,18 +348,30 @@ impl Best {
     }
 }
 
+/// What only the memory has to say about the saved chats.
+#[derive(Default, Clone)]
+struct Unwritten {
+    hits: Vec<Hit>,
+    /// The chats of which the store still has more than there is: everything
+    /// from this item on was taken back, or is in `hits` if it says it.
+    cuts: HashMap<String, u64>,
+}
+
 /// Look for the best matches in one chat. Whether all of it was looked through:
 /// it may read as many messages that are not indexed as `unindexed` says.
 fn look_in(
     snapshot: &Snapshot<'_>,
     chat: &Searched,
-    key: &str,
+    (key, cut): (&str, u64),
     looking: &Looking<'_>,
     pieces: &mut Pieces,
     unindexed: &mut usize,
     best: &mut Best,
 ) -> Result<bool> {
     let hit = |found: SaidItem| {
+        if found.id >= cut {
+            return None;
+        }
         let message = Message {
             key,
             chat: chat.chat,
@@ -371,7 +397,7 @@ fn look_in(
     let mut end = chat.upto;
     for first in snapshot.parts(chat)? {
         for id in snapshot.having(chat, (first, end), pieces)? {
-            best.add(snapshot.item(chat, id)?.and_then(&hit));
+            best.add(snapshot.item(chat, id)?.and_then(hit));
             if best.is_enough() {
                 return Ok(whole);
             }
@@ -381,14 +407,13 @@ fn look_in(
     Ok(whole)
 }
 
-/// Look for `words` in the saved chats. `unwritten`: matches that are only in
-/// memory.
+/// Look for `words` in the saved chats.
 fn search(
     snapshot: &Snapshot<'_>,
     db: &ChatDb,
     words: &Words,
     from: Option<Place>,
-    unwritten: Vec<Hit>,
+    unwritten: Unwritten,
     limit: usize,
     stop: &Stop,
 ) -> Result<Found> {
@@ -419,12 +444,13 @@ fn search(
         if db.is_hidden_chat(&key) {
             return Ok(());
         }
+        let cut = unwritten.cuts.get(&key).copied().unwrap_or(u64::MAX);
         let mut best = Best::default();
         let mut look = |chat: &Searched, best: &mut Best| {
             look_in(
                 snapshot,
                 chat,
-                &key,
+                (&key, cut),
                 &looking,
                 &mut pieces,
                 &mut unindexed,
@@ -482,9 +508,14 @@ fn search(
             look(chat, &mut found)?;
         }
     }
-    let mut hits = unwritten;
+    let mut hits = unwritten.hits;
     hits.append(&mut found.hits);
     (found.hits, found.next) = from.page(end, hits, limit);
+    for hit in &mut found.hits {
+        if hit.opening.is_some() && hit.chat != 0 && !snapshot.is_first(hit.chat, hit.item)? {
+            hit.opening = None;
+        }
+    }
     found.from = Some(from);
     Ok(found)
 }
@@ -502,13 +533,12 @@ impl ConversationStore {
         // First, as what is written meanwhile is then found in the file. It is
         // of the first group.
         let place = from.unwrap_or_else(|| Place::start(now_ms()));
-        let unwritten = if place.after == START {
-            self.search_unwritten(words, place.began as f64)
-        } else {
-            Vec::new()
-        };
+        let mut unwritten = self.search_unwritten(words, place.began as f64);
+        if place.after != START {
+            unwritten.hits.clear();
+        }
         let Some(saver) = self.saver() else {
-            let (hits, next) = place.page(LAST, unwritten, limit);
+            let (hits, next) = place.page(LAST, unwritten.hits, limit);
             return Ok(Found {
                 hits,
                 from: Some(place),
@@ -517,14 +547,14 @@ impl ConversationStore {
             });
         };
         let mut found = saver.search(words, from, unwritten, limit, stop)?;
-        // Deleted while this was looking, or taken back and not yet in the file.
+        // Deleted while this was looking, or taken back.
         found.hits.retain(|hit| {
             let key = match &hit.agent_id {
                 None => hit.session_id.clone(),
                 Some(agent) => super::child_chat(&hit.session_id, agent),
             };
             let is_taken_back = self.logs.get(&key).is_some_and(|log| {
-                let cut = log.saved.as_ref().and_then(|saved| saved.cut);
+                let cut = log.saved.as_ref().and_then(Saved::cut);
                 cut.is_some_and(|cut| hit.item >= cut && !log.item_ids.contains(&hit.item))
             });
             !is_taken_back && !saver.db.is_hidden(&hit.session_id)
@@ -534,13 +564,16 @@ impl ConversationStore {
 
     /// The same in what is only in memory: the last moment, and all of a chat
     /// that is not saved or cannot be.
-    fn search_unwritten(&self, words: &Words, now: f64) -> Vec<Hit> {
+    fn search_unwritten(&self, words: &Words, now: f64) -> Unwritten {
         let looking = Looking { words, now };
-        let mut hits = Vec::new();
+        let mut all = Unwritten::default();
         for log in self.logs.iter() {
             // Copied, so that nobody who has something to say waits.
             let (key, messages) = (log.key().clone(), log.said_unwritten());
+            let opening = log.first_asked();
+            let cut = log.saved.as_ref().and_then(Saved::cut);
             drop(log);
+            all.cuts.extend(cut.map(|cut| (key.clone(), cut)));
             let mut best = Best::default();
             for (id, seq, item) in messages.into_iter().rev() {
                 let at = stored::encode(&item).ok().and_then(|(_, at, _)| at);
@@ -557,13 +590,27 @@ impl ConversationStore {
                     break;
                 }
             }
-            hits.append(&mut best.hits());
+            let mut found = best.hits();
+            for hit in &mut found {
+                hit.opening.take_if(|_| Some(hit.item) != opening);
+            }
+            all.hits.append(&mut found);
         }
-        hits
+        all
     }
 }
 
 impl TailLog {
+    /// The first message to the agent, if it is not only in the store.
+    fn first_asked(&self) -> Option<u64> {
+        let has_all = { self.saved.as_ref() }.is_none_or(|saved| saved.older.is_none());
+        let asks = |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { .. });
+        let first = has_all
+            .then(|| self.items.iter().position(asks))
+            .flatten()?;
+        Some(self.item_ids[first])
+    }
+
     /// What was said and is not in the store.
     fn said_unwritten(&self) -> Vec<(u64, u64, ConversationItem)> {
         let from = self
@@ -593,7 +640,7 @@ impl Saver {
         &self,
         words: &Words,
         from: Option<Place>,
-        unwritten: Vec<Hit>,
+        unwritten: Unwritten,
         limit: usize,
         stop: &Stop,
     ) -> Result<Found> {
@@ -824,7 +871,15 @@ impl Saver {
             }
         }
         if !self.index.old_dropped.swap(true, Ordering::Relaxed) {
-            self.db.writer().drop_old_indexes()?;
+            let started = Instant::now();
+            let dropped = self.db.writer().drop_old_indexes();
+            if matches!(dropped, Ok(true)) {
+                tracing::info!(elapsed = ?started.elapsed(), "wrote the saved chats anew without a damaged search index");
+                self.db.all_due();
+            }
+            // Also what a failed one left in the log: it may have filled the disk.
+            self.tidy_in(Duration::ZERO);
+            dropped?;
         }
         Ok(if later { Next::Later } else { Next::Written })
     }
