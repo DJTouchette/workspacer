@@ -188,6 +188,12 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
     );
     route(
         registrar,
+        methods::SESSIONS_CHANGED_FILES,
+        service,
+        Sessions::changed_files,
+    );
+    route(
+        registrar,
         methods::SESSIONS_RESTORE_CHECKPOINT,
         service,
         Sessions::restore_checkpoint,
@@ -950,6 +956,20 @@ struct TurnDiff {
     turn: Option<u64>,
 }
 
+/// `sessions.changedFiles { sessionId, sinceSeq?, beforeSeq?, limit? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ChangedFiles {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    since_seq: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    before_seq: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    limit: Option<u64>,
+}
+
 /// `sessions.restoreCheckpoint { sessionId, turn | undo, preview?,
 /// previewTree? }`: a preview returns `previewTree`; applying
 /// (`preview: false`) names it back.
@@ -1612,6 +1632,22 @@ impl Sessions {
         self.request("GET", format!("{root}/checkpoints/{turn}/diff"), None)
             .await
             .map_err(checkpoint_error)
+    }
+
+    /// The files an agent changed in a chat, or in the part of it after
+    /// `sinceSeq` and before `beforeSeq`. Read from the chat: no git runs.
+    async fn changed_files(self: Arc<Self>, params: ChangedFiles) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let query = query([
+            params.since_seq.map(|since| format!("since={since}")),
+            params.before_seq.map(|before| format!("before={before}")),
+            params
+                .limit
+                .filter(|limit| *limit > 0)
+                .map(|limit| format!("limit={limit}")),
+        ]);
+        self.request("GET", format!("{root}/changed-files{query}"), None)
+            .await
     }
 
     async fn restore_checkpoint(self: Arc<Self>, params: RestoreCheckpoint) -> Result<Value> {

@@ -13,7 +13,7 @@ use std::{
 };
 use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
-/// Answers every prompt with one message.
+/// Answers every prompt with one message, and edits a file when asked to.
 const AGENT: &str = r#"#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -23,6 +23,10 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"}}\n' "$id" ;;
     *'"method":"session/prompt"'*)
+      case "$line" in *'edit the walrus'*)
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Edit walrus.txt","kind":"edit","status":"pending","rawInput":{"about":"tusks"}}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"diff","path":"%s/walrus.txt","oldText":"a","newText":"b"}]}}}\n' "$PWD" ;;
+      esac
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"The walrus is fixed"}}}}\n'
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
   esac
@@ -225,6 +229,64 @@ async fn read_found_and_handed_on(backend: &Backend, project: &Path) {
     let listed = call("sessions.forDirectory", json!({"cwd":project})).await;
     assert!(listed.to_string().contains("from-a-terminal"), "{listed}");
     assert!(!listed.to_string().contains(id), "{listed}");
+
+    which_files_it_changed(&client, project).await;
+}
+
+/// `sessions.changedFiles` of a running chat, and of the same one stopped.
+async fn which_files_it_changed(client: &Client, project: &Path) {
+    let call = async |method: &str, params: Value| client.call(method, params).await.unwrap();
+    let started = call(
+        "launch.spawn",
+        json!({"cwd":project,"provider":"acp","acpAgent":"walrus","message":"edit the walrus"}),
+    )
+    .await;
+    let id = &started["sessionId"];
+    let named = json!({"sessionId":id});
+    let is_listed = |changed: &Value| {
+        let file = &changed["files"][0];
+        assert!(changed["files"].as_array().unwrap().len() < 2, "{changed}");
+        file["path"] == json!(project.join("walrus.txt"))
+            && (&file["change"], &file["via"]) == (&json!("modified"), &json!("tool"))
+    };
+    until("the edit is listed", async || {
+        is_listed(&call("sessions.changedFiles", named.clone()).await)
+    })
+    .await;
+    let chat = call("sessions.conversation", named.clone()).await;
+    for (part, count) in [
+        (json!({"sinceSeq":0,"limit":5}), 1),
+        (json!({"sinceSeq":chat["seq"]}), 0),
+        (json!({"beforeSeq":1}), 0),
+    ] {
+        let mut of = part.clone();
+        of["sessionId"] = id.clone();
+        let changed = call("sessions.changedFiles", of).await;
+        let files = changed["files"].as_array().unwrap();
+        assert_eq!(files.len(), count, "{part}: {changed}");
+    }
+    call(
+        "sessions.signal",
+        json!({"sessionId":id,"signal":"SIGTERM"}),
+    )
+    .await;
+    until("it has stopped", async || {
+        let row = client.call("sessions.snapshot", named.clone()).await;
+        row.is_ok_and(|row| row["mode"] == "stopped" || row["status"] == "ended")
+    })
+    .await;
+    let changed = call("sessions.changedFiles", named).await;
+    assert!(is_listed(&changed), "{changed}");
+
+    for bad in [
+        json!({}),
+        json!({"sessionId":"../x"}),
+        json!({"sessionId":id,"sinceSeq":-1}),
+        json!({"sessionId":id,"limit":"many"}),
+    ] {
+        let reply = client.call("sessions.changedFiles", bad.clone()).await;
+        assert!(reply.is_err(), "{bad}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

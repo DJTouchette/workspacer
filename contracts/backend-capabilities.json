@@ -313,6 +313,7 @@
     "sessions.outside",
     "sessions.search",
     "sessions.find",
+    "sessions.changedFiles",
     "sessions.recent",
     "sessions.snapshot",
     "sessions.snapshots",

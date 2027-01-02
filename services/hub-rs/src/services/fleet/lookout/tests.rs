@@ -1466,6 +1466,14 @@ fn a_record_from_before_the_fleet_picture_is_not_baselined_again() {
     assert_eq!(serde_json::to_value(&legacy).unwrap()["baselined"], true);
 }
 
+/// Files that an agent's own tools changed.
+fn edited(paths: &[&str]) -> Touched {
+    Touched {
+        edited: paths.iter().map(|path| path.to_string()).collect(),
+        ..Touched::default()
+    }
+}
+
 /// Conversations as the hub would read them, and a summary model that
 /// counts its calls.
 #[derive(Default)]
@@ -1476,7 +1484,7 @@ struct FakeSource {
     earlier: Mutex<BTreeMap<String, Vec<(String, String)>>>,
     /// The user's requests and the files edited, as a read finds them.
     requests: Mutex<BTreeMap<String, Vec<String>>>,
-    files: Mutex<BTreeMap<String, Vec<String>>>,
+    files: Mutex<BTreeMap<String, Touched>>,
     tasks: Mutex<BTreeMap<String, String>>,
     /// Sessions with nothing new past a cursor.
     unchanged: Mutex<BTreeSet<String>>,
@@ -1538,7 +1546,6 @@ impl picture::SummarySource for FakeSource {
                     .get(session)
                     .cloned()
                     .unwrap_or_default(),
-                files_more: 0,
                 unchanged: read.since.is_some() && self.unchanged.lock().unwrap().contains(session),
                 unread: 0,
             })
@@ -2918,7 +2925,7 @@ fn summarising(record: bool) -> (Arc<Lookout>, Arc<FakeSource>) {
     );
     source.files.lock().unwrap().insert(
         "kid".into(),
-        vec!["/work/app/src/export.rs".into(), "/elsewhere/x.rs".into()],
+        edited(&["/work/app/src/export.rs", "/elsewhere/x.rs"]),
     );
     lookout.set_summary_source(source.clone());
     (lookout, source)
@@ -3035,7 +3042,7 @@ async fn a_rebuild_of_an_older_thread_reads_every_request_and_the_last_three_exc
         .files
         .lock()
         .unwrap()
-        .insert("auth".into(), vec!["/work/app/src/auth.rs".into()]);
+        .insert("auth".into(), edited(&["/work/app/src/auth.rs"]));
     let me = caller(true, false);
     let reply = lookout
         .catch_up(&me, catch("auth", Some("lookout-1")))
@@ -3123,11 +3130,18 @@ async fn with_summaries_off_no_model_call_is_made_and_catch_up_is_mechanical() {
         "auth".into(),
         vec!["Refactor auth".into(), "[not filtered here]".into()],
     );
+    source.files.lock().unwrap().insert(
+        "auth-w1".into(),
+        Touched {
+            in_turns: vec!["/work/app/Cargo.lock".into()],
+            ..edited(&["/work/app/tests/auth.rs"])
+        },
+    );
     source
         .files
         .lock()
         .unwrap()
-        .insert("auth-w1".into(), vec!["/work/app/tests/auth.rs".into()]);
+        .insert("auth".into(), Touched::of(None));
     source
         .tasks
         .lock()
@@ -3189,6 +3203,10 @@ async fn with_summaries_off_no_model_call_is_made_and_catch_up_is_mechanical() {
     assert!(members[0]["lastReply"].as_str().unwrap().chars().count() <= 401);
     assert_eq!(members[1]["sessionId"], "auth-w1");
     assert_eq!(members[1]["files"], json!(["tests/auth.rs"]));
+    assert_eq!(members[1]["filesChangedDuringTurns"], json!(["Cargo.lock"]));
+    // Files that could not be read are not "none".
+    assert!(members[0].get("files").is_none(), "{reply}");
+    assert_eq!(members[0]["filesNotRead"], true);
     assert!(reply["note"].as_str().unwrap().contains("get_conversation"));
     // Not one model call, and nothing stored.
     assert_eq!(source.calls.load(Ordering::SeqCst), 0);
@@ -3397,7 +3415,7 @@ async fn credentials_never_reach_the_model_or_a_stored_summary() {
         .files
         .lock()
         .unwrap()
-        .insert("kid".into(), vec![format!("/work/app/{SECRET}.txt")]);
+        .insert("kid".into(), edited(&[&format!("/work/app/{SECRET}.txt")]));
     *source.reply.lock().unwrap() = Some(format!("Deployed with {SECRET}."));
     queue(&lookout, "root", "kid", 1, 0);
     assert!(lookout.run_due("root", i64::MAX).await);
