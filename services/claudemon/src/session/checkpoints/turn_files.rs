@@ -100,18 +100,22 @@ fn unnamed(
         (!is_told).then(|| Changed::new(spelled(path), FileChange::Deleted))
     };
     let files = changes.iter().filter_map(|file| {
+        let old_path = file.old_path.as_deref().filter(|old| !is_on_the_way(old));
+        if is_on_the_way(&file.path) {
+            return old_path.filter(|_| file.status == "renamed").and_then(gone);
+        }
         let change = match file.status {
             "deleted" => return gone(&file.path),
             "added" | "copied" => FileChange::Added,
+            "renamed" if old_path.is_none() => FileChange::Added,
             "renamed" => FileChange::Renamed,
             _ => FileChange::Modified,
         };
         if left_as(&file.path).is_some_and(|left| left != FileChange::Deleted) {
             // Git takes a file that a command removed and a like one that a
             // tool wrote for the same.
-            return file.old_path.as_deref().and_then(gone);
+            return old_path.and_then(gone);
         }
-        let old_path = file.old_path.as_deref();
         let old_path = old_path.filter(|_| change == FileChange::Renamed);
         if old_path.is_some_and(|old| left_as(old) == Some(FileChange::Deleted)) {
             return Some(Changed::new(spelled(&file.path), FileChange::Added));
@@ -123,6 +127,24 @@ fn unnamed(
         })
     });
     files.collect()
+}
+
+/// Whether `path` is what Claude calls a file while it writes it, before it puts
+/// it in its place: `<file>.tmp.<pid>.<12 hex digits>` (2.1.358), or the time in
+/// ms at the end (older ones). A snapshot may have been taken just then.
+fn is_on_the_way(path: &str) -> bool {
+    let mut parts = path.rsplitn(4, '.');
+    let (Some(last), Some(pid), Some("tmp"), Some(file)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let is_hex = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+    (12..=13).contains(&last.len())
+        && last.bytes().all(is_hex)
+        && !pid.is_empty()
+        && pid.bytes().all(|c| c.is_ascii_digit())
+        && !file.is_empty()
 }
 
 /// `path` without links, as far as it is there.

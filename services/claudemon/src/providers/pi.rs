@@ -1,6 +1,6 @@
 //! Pi adapter — translate `pi --mode rpc` events into claudemon's session model.
 //!
-//! Pi (the `@mariozechner/pi-coding-agent` harness) exposes an RPC mode that
+//! Pi (the `@earendil-works/pi-coding-agent` harness) exposes an RPC mode that
 //! speaks strict LF-delimited JSONL over stdio: each line is a JSON object
 //! tagged with a `type`. We send `{"type":"prompt","message":...}` for each
 //! user turn and consume the streamed events: `agent_start`/`agent_end` and
@@ -249,6 +249,170 @@ fn gave_up(
         apply_updates(store, conv, session_id, updates, cur_mode, acc);
     }
 }
+
+/// The turn of a headless Pi.
+#[derive(Default)]
+struct Turn {
+    /// The agent works on it, or waits to try again.
+    is_on: bool,
+    /// What was wrong with its last message, if Pi gives up on it.
+    fell: Option<AgentUpdate>,
+    /// It fell short and the agent rests: when that is the end of it, for a Pi
+    /// that does not say so.
+    over_at: Option<tokio::time::Instant>,
+    /// Pi says itself when it rests for good.
+    settles: bool,
+    /// Pi took a message in.
+    has_begun: bool,
+    /// It failed while a dialog was on screen, whose answer ends it.
+    ends_with_dialog: bool,
+}
+
+impl Turn {
+    /// Take in `event`. Pi before 0.80.4 has no `agent_settled`: that it goes
+    /// on shows in what comes next.
+    fn take(&mut self, event: &Value) {
+        // Since 0.80.4, and a prompt's `disposition` since 0.99.
+        self.settles |=
+            event["type"] == "agent_settled" || event["data"]["disposition"].is_string();
+        self.has_begun |= event["type"] == "message_start" && event["message"]["role"] == "user";
+        let rests = match event["type"].as_str() {
+            Some("agent_start") => {
+                self.is_on = true;
+                self.ends_with_dialog = false;
+                false
+            }
+            Some("compaction_start") => false,
+            Some("message_end") if event["message"]["role"] == "assistant" => {
+                self.fell = fell_short(&event["message"]);
+                false
+            }
+            Some("agent_end" | "compaction_end") => event["willRetry"] != true,
+            Some("auto_retry_end") if event["success"] == false => {
+                // The user stopped it.
+                if event["finalError"] == "Retry cancelled" {
+                    self.fell = None;
+                }
+                true
+            }
+            Some("agent_settled") => true,
+            _ => return,
+        };
+        // One may compact in the middle of its work.
+        if rests && self.fell.is_none() && event["type"] != "compaction_end" {
+            self.is_on = false;
+        }
+        let settles = || tokio::time::Instant::now() + SETTLES_WITHIN;
+        self.over_at = (rests && self.fell.is_some()).then(settles);
+    }
+
+    /// Whether `event` refuses the message that carried the role instructions.
+    fn lost_its_role(&self, event: &Value) -> bool {
+        !self.has_begun && refused(event).is_some()
+    }
+
+    /// When to give up on it, unless Pi will say so.
+    fn waits_until(&self) -> Option<tokio::time::Instant> {
+        self.over_at.filter(|_| !self.settles)
+    }
+
+    /// Why the turn failed, if it rests after that: Pi does not go on.
+    fn given_up(&mut self) -> Option<AgentUpdate> {
+        self.over_at.take()?;
+        self.is_on = false;
+        self.fell.take()
+    }
+
+    /// Whether the chat ends in what was wrong: a journal that is read again
+    /// has no record of an end that Pi did not tell.
+    fn is_told(&self, conv: &ConversationStore, session_id: &str) -> bool {
+        match &self.fell {
+            Some(AgentUpdate::Error(why)) => conv.ends_in_error(session_id, why),
+            Some(AgentUpdate::CutShort(why)) => conv.ends_in_notice(session_id, why),
+            _ => false,
+        }
+    }
+
+    /// Give up on the turn if it fell short and Pi, which will not say so,
+    /// rests.
+    fn give_up(
+        &mut self,
+        store: &SessionStore,
+        conv: &ConversationStore,
+        session_id: &str,
+        cur_mode: &mut SessionMode,
+        acc: &mut UsageAcc,
+        dialogs: &std::collections::VecDeque<Value>,
+    ) {
+        if self.waits_until().is_none() {
+            return;
+        }
+        let is_told = self.is_told(conv, session_id);
+        if let Some(why) = self.given_up() {
+            self.fails(
+                store, conv, session_id, why, is_told, cur_mode, acc, dialogs,
+            );
+        }
+    }
+
+    /// The turn ends as failed, which the chat may have. A dialog on screen
+    /// stays there: Pi still waits for its answer.
+    #[allow(clippy::too_many_arguments)]
+    fn fails(
+        &mut self,
+        store: &SessionStore,
+        conv: &ConversationStore,
+        session_id: &str,
+        why: AgentUpdate,
+        is_told: bool,
+        cur_mode: &mut SessionMode,
+        acc: &mut UsageAcc,
+        dialogs: &std::collections::VecDeque<Value>,
+    ) {
+        self.ends_with_dialog = *cur_mode == SessionMode::Approval && !dialogs.is_empty();
+        let mut updates = match why {
+            AgentUpdate::Error(why) | AgentUpdate::CutShort(why) if is_told => {
+                store.note_turn_fault(session_id, Some(&why));
+                vec![]
+            }
+            why if self.ends_with_dialog => vec![why],
+            why => return gave_up(store, conv, session_id, why, cur_mode, acc),
+        };
+        if !self.ends_with_dialog {
+            updates.push(AgentUpdate::Idle);
+        }
+        apply_updates(store, conv, session_id, updates, cur_mode, acc);
+    }
+
+    /// A dialog was answered: that may have been all that was left of a turn
+    /// that failed.
+    fn is_answered(
+        &mut self,
+        store: &SessionStore,
+        conv: &ConversationStore,
+        session_id: &str,
+        cur_mode: &mut SessionMode,
+        acc: &mut UsageAcc,
+        dialogs: &std::collections::VecDeque<Value>,
+    ) {
+        if dialogs.is_empty() && std::mem::take(&mut self.ends_with_dialog) {
+            let end = vec![AgentUpdate::Idle];
+            apply_updates(store, conv, session_id, end, cur_mode, acc);
+        }
+    }
+}
+
+/// Until `at`, or forever.
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// How long after the agent's end a headless Pi has said that it compacts, if
+/// it does. It may have to renew its sign-in first.
+const SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long the file of a Pi terminal is quiet before a turn that fell short
 /// counts as given up, for a Pi that does not tell its terminal what it does
@@ -1669,8 +1833,7 @@ async fn drive(
     // (not one slot) so concurrent requests don't drop each other and stall.
     let mut pending_approvals: std::collections::VecDeque<Value> =
         std::collections::VecDeque::new();
-    // What was wrong with the last message of the turn, if Pi gives up on it.
-    let mut fell = None;
+    let mut turn = Turn::default();
     // Role instructions to prepend to the first turn only (supervisors).
     let mut pending_instructions: Option<String> = cfg.facade.instructions.clone();
     let mut unread = 0;
@@ -1692,7 +1855,7 @@ async fn drive(
                 &mut acc,
                 &yolo_live,
                 &mut pending_approvals,
-                &mut fell,
+                &mut turn,
                 &mut pending_instructions,
                 &mut unread,
             )
@@ -1704,6 +1867,7 @@ async fn drive(
     }
 
     let mut turns = super::yielding::Yielding::new();
+    let mut has_exited = false;
     loop {
         turns.let_others().await;
         tokio::select! {
@@ -1711,16 +1875,22 @@ async fn drive(
                 Ok(Some(line)) => {
                     conv.begin(Step::Said);
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if turn.lost_its_role(&value) {
+                            pending_instructions = cfg.facade.instructions.clone();
+                        }
                         unread -= usize::from(unread > 0 && takes_message(&value));
                         handle_message(
                             &value, store, conv, session_id, &mut stdin,
                             &mut cur_mode, &mut acc, &yolo_live, &mut pending_approvals,
-                            &mut fell,
+                            &mut turn,
                         ).await;
                     }
                     conv.end();
                 }
-                Ok(None) => break, // stdout closed → process gone
+                Ok(None) => {
+                    has_exited = true;
+                    break; // stdout closed → process gone
+                }
                 Err(err) => return Err(err.into()),
             },
             msg = rx.recv() => match msg {
@@ -1728,6 +1898,7 @@ async fn drive(
                     // Echo the user's message verbatim, but prepend the role
                     // instructions (once) to what's actually sent to the agent.
                     conv.begin(Step::Sent);
+                    turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc, &pending_approvals);
                     conv.push(session_id, vec![user_message(&text)]);
                     let sent = match pending_instructions.take() {
                         Some(instr) => format!("{instr}\n\n{text}"),
@@ -1752,6 +1923,10 @@ async fn drive(
                         request_id.as_deref(),
                     ) {
                         let _ = respond_ui(&mut stdin, &req, approve).await;
+                        turn.is_answered(
+                            store, conv, session_id, &mut cur_mode, &mut acc,
+                            &pending_approvals,
+                        );
                     }
                 }
                 None => break,
@@ -1791,8 +1966,12 @@ async fn drive(
                 }
                 None => break,
             },
+            () = until(turn.waits_until()), if cur_mode != SessionMode::Approval => {
+                turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc, &pending_approvals);
+            }
             _ = agent.exited() => {
                 tracing::info!(session = %session_id, "pi rpc exited");
+                has_exited = true;
                 // What it said last may not be read yet. Something it left
                 // running can hold the pipe open.
                 while let Ok(Ok(Some(line))) =
@@ -1804,7 +1983,7 @@ async fn drive(
                         handle_message(
                             &value, store, conv, session_id, &mut stdin,
                             &mut cur_mode, &mut acc, &yolo_live, &mut pending_approvals,
-                            &mut fell,
+                            &mut turn,
                         ).await;
                     }
                     conv.end();
@@ -1815,6 +1994,19 @@ async fn drive(
     }
 
     drop(stdin);
+    if has_exited || agent.is_gone() {
+        // It will not say so any more.
+        turn.settles = false;
+        pending_approvals.clear();
+        turn.give_up(
+            store,
+            conv,
+            session_id,
+            &mut cur_mode,
+            &mut acc,
+            &pending_approvals,
+        );
+    }
     if agent.is_gone() && cur_mode != SessionMode::Input {
         let cut_off = super::cut_off(conv, session_id);
         apply_updates(
@@ -1852,9 +2044,18 @@ fn waits_for_agent(sent: &str) -> bool {
     !sent.starts_with('/')
 }
 
-/// Whether the agent takes in the next message of the user's.
+/// Whether the agent takes in the next message of the user's, or refuses it.
 fn takes_message(event: &Value) -> bool {
-    event["type"] == "message_start" && event["message"]["role"] == "user"
+    let is_users = event["type"] == "message_start" && event["message"]["role"] == "user";
+    is_users || refused(event).is_some()
+}
+
+/// Why Pi did not take a prompt, as without an API key. Nothing else comes of
+/// that prompt.
+fn refused(event: &Value) -> Option<&str> {
+    let is_no = event["type"] == "response" && event["success"] == false;
+    (is_no && event["command"] == "prompt")
+        .then(|| event["error"].as_str().unwrap_or("it refused the message"))
 }
 
 fn user_message(text: &str) -> ConversationItem {
@@ -1893,10 +2094,11 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
     acc: &mut UsageAcc,
     yolo: &AtomicBool,
     pending_approvals: &mut std::collections::VecDeque<Value>,
-    fell: &mut Option<AgentUpdate>,
+    turn: &mut Turn,
     pending_instructions: &mut Option<String>,
     unread: &mut usize,
 ) -> anyhow::Result<()> {
+    let instructions = pending_instructions.clone();
     let mut capture = crate::agent_shim::Capture::default();
     let mut answered = std::collections::HashSet::new();
     let lines: Vec<(Stream, Value)> = crate::agent_shim::journal_lines(records)
@@ -1911,6 +2113,9 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
             conv.begin(Step::Said);
             conv.happened_at(at.clone());
             *unread -= usize::from(*unread > 0 && takes_message(value));
+            if turn.lost_its_role(value) {
+                pending_instructions.clone_from(&instructions);
+            }
             handle_message(
                 value,
                 store,
@@ -1921,7 +2126,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                 acc,
                 yolo,
                 pending_approvals,
-                fell,
+                turn,
             )
             .await;
             conv.end();
@@ -1942,6 +2147,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                 });
                 conv.begin(Step::Sent);
                 conv.happened_at(taken);
+                turn.give_up(store, conv, session_id, cur_mode, acc, pending_approvals);
                 conv.push(session_id, vec![user_message(text)]);
                 conv.end();
                 note_user_send(store, session_id, cur_mode);
@@ -1963,6 +2169,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                         ),
                     }
                 }
+                turn.is_answered(store, conv, session_id, cur_mode, acc, pending_approvals);
             }
             Some("set_model") => {
                 let provider = value.get("provider").and_then(Value::as_str);
@@ -1990,6 +2197,10 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
             _ => {}
         }
     }
+    // An end that the chat has is no news.
+    if turn.is_told(conv, session_id) {
+        turn.give_up(store, conv, session_id, cur_mode, acc, pending_approvals);
+    }
     for line in capture.lines() {
         let Ok(value) = serde_json::from_slice::<Value>(&line) else {
             continue;
@@ -2014,12 +2225,26 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
     acc: &mut UsageAcc,
     yolo: &AtomicBool,
     pending_approvals: &mut std::collections::VecDeque<Value>,
-    fell: &mut Option<AgentUpdate>,
+    turn: &mut Turn,
 ) {
     let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
 
     // Command acknowledgements (`{"type":"response", ...}`) carry no telemetry.
     if ty == "response" {
+        turn.take(value);
+        match refused(value).map(str::to_owned) {
+            // The turn at work goes on.
+            Some(why) if turn.is_on => {
+                let beside = vec![AgentUpdate::SideError(why)];
+                apply_updates(store, conv, session_id, beside, cur_mode, acc);
+            }
+            Some(why) => {
+                let why = AgentUpdate::Error(why);
+                let dialogs = &*pending_approvals;
+                turn.fails(store, conv, session_id, why, false, cur_mode, acc, dialogs);
+            }
+            None => {}
+        }
         return;
     }
 
@@ -2049,20 +2274,27 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
         return;
     }
 
-    let updates = translate(value);
+    turn.take(value);
+    let mut updates = translate(value);
+    if turn.fell.is_some() {
+        // Pi may go on: the turn is not over before it gives up.
+        updates.retain(|update| !matches!(update, AgentUpdate::Idle));
+    }
     if !updates.is_empty() {
         apply_updates(store, conv, session_id, updates, cur_mode, acc);
     }
-    match ty {
-        "message_end" if value["message"]["role"] == "assistant" => {
-            *fell = fell_short(&value["message"]);
-        }
-        "agent_settled" => {
-            if let Some(why) = fell.take().filter(|_| value["aborted"] != true) {
-                gave_up(store, conv, session_id, why, cur_mode, acc);
+    if ty == "agent_settled" {
+        match turn.given_up() {
+            Some(_) if value["aborted"] == true => {
+                let end = vec![AgentUpdate::Idle];
+                apply_updates(store, conv, session_id, end, cur_mode, acc);
             }
+            Some(why) => {
+                let dialogs = &*pending_approvals;
+                turn.fails(store, conv, session_id, why, false, cur_mode, acc, dialogs);
+            }
+            None => {}
         }
-        _ => {}
     }
 }
 
@@ -2203,6 +2435,7 @@ async fn write_msg<W: AsyncWrite + Unpin + ?Sized>(
 mod tests {
     use super::*;
     use crate::session::state::Pending;
+    use crate::session::MessageOutcome;
 
     // idx 17 — session-file tailer: a mid-write partial line must not be
     // duplicated. When the tailer first catches a JSONL entry WITHOUT its
@@ -2820,7 +3053,7 @@ mod tests {
             let (store, conv) = (SessionStore::new(), ConversationStore::new());
             store.register_managed("s", "/tmp", "pi");
             let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
-            let (mut pending, mut fell) = (Default::default(), None);
+            let (mut pending, mut turn) = (Default::default(), Turn::default());
             note_user_send(&store, "s", &mut mode);
             for event in &events {
                 handle_message(
@@ -2833,7 +3066,7 @@ mod tests {
                     &mut acc,
                     &AtomicBool::new(false),
                     &mut pending,
-                    &mut fell,
+                    &mut turn,
                 )
                 .await;
                 if event["willRetry"] == true {
@@ -2850,6 +3083,382 @@ mod tests {
                 None => assert_eq!(failed, None, "{events:?}"),
             }
         }
+    }
+
+    /// A headless Pi that answers each of `prompts`, sent once the chat has the
+    /// words before it, with the next of `turns`, and
+    /// what its session came to once `until` holds.
+    #[cfg(unix)]
+    async fn headless(
+        turns: &[&[Value]],
+        prompts: &[(&str, &str)],
+        until: impl Fn(&SessionStore, &str) -> bool,
+    ) -> (SessionStore, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut script = String::from("#!/bin/sh\n");
+        for (ix, events) in turns.iter().enumerate() {
+            let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
+            std::fs::write(dir.path().join(ix.to_string()), lines).unwrap();
+            script.push_str(&format!(
+                "read -r line; cat {}/{ix}\n",
+                dir.path().display()
+            ));
+        }
+        script.push_str("cat >/dev/null\n");
+        let bin = dir.path().join("pi");
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp", "pi");
+        let cfg = RpcConfig {
+            session_id: "s".into(),
+            cwd: dir.path().to_string_lossy().into(),
+            bin: bin.to_string_lossy().into(),
+            ..serde_json::from_value(json!({
+                "session_id": "s", "cwd": "", "bin": "", "yolo": false, "facade": {}
+            }))
+            .unwrap()
+        };
+        let chat = || {
+            let items = conv.snapshot("s").unwrap_or_default().1;
+            items
+                .iter()
+                .map(|item| json!(item)["text"].to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let watch = async {
+            for (after, prompt) in prompts {
+                while !chat().contains(after) {
+                    wait_ms(10).await;
+                }
+                while store.submit_message("s", prompt.to_string()) != MessageOutcome::Sent {
+                    wait_ms(10).await;
+                }
+            }
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !until(&store, &chat()) && std::time::Instant::now() < end {
+                wait_ms(20).await;
+            }
+        };
+        tokio::select! {
+            ran = run_session(&store, &conv, &cfg) => panic!("it ended: {ran:?}"),
+            () = watch => {}
+        }
+        let chat = chat();
+        (store, chat)
+    }
+
+    #[cfg(unix)]
+    async fn wait_ms(ms: u64) {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
+
+    #[cfg(unix)]
+    fn failed(store: &SessionStore) -> Option<String> {
+        store.get("s")?.last_turn?.reason
+    }
+
+    #[cfg(unix)]
+    fn refusal() -> Value {
+        json!({ "type": "response", "command": "prompt", "success": false, "error": "No API key found" })
+    }
+
+    /// As Pi 0.80.3 and 1.12 answer without an API key: with nothing else.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_that_pi_refuses_is_a_failed_turn() {
+        let (store, chat) = headless(&[&[refusal()]], &[("", "hi")], |store, _| {
+            failed(store).is_some()
+        })
+        .await;
+        assert!(failed(&store).unwrap().contains("No API key found"));
+        assert_eq!(store.get("s").unwrap().mode, SessionMode::Input);
+        assert_eq!(chat.matches("Error: No API key found").count(), 1, "{chat}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_refused_beside_a_turn_leaves_that_at_work() {
+        let start = json!({ "type": "agent_start" });
+        let (store, chat) = headless(
+            &[&[start], &[refusal()]],
+            &[("", "one"), ("", "two")],
+            |_, chat| chat.contains("No API key"),
+        )
+        .await;
+        assert!(chat.contains("No API key"), "{chat}");
+        assert_eq!(store.get("s").unwrap().mode, SessionMode::Responding);
+        assert_eq!(failed(&store), None);
+    }
+
+    /// What Pi 0.80.3 says when the key is wrong.
+    #[cfg(unix)]
+    fn wrong_key() -> [Value; 3] {
+        [
+            json!({ "type": "agent_start" }),
+            json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error", "errorMessage": "401 bad key" } }),
+            json!({ "type": "agent_end", "willRetry": false }),
+        ]
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pi_that_does_not_say_it_settled_fails_its_turn_all_the_same() {
+        let (store, chat) = headless(&[&wrong_key()], &[("", "hi")], |store, _| {
+            failed(store).is_some()
+        })
+        .await;
+        assert!(failed(&store).unwrap().contains("401 bad key"));
+        assert_eq!(chat.matches("Error: 401 bad key").count(), 1, "{chat}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_message_sent_right_after_a_failure_comes_below_it() {
+        let mut turn = wrong_key().to_vec();
+        turn.push(json!({ "type": "extension_error", "error": "all is read" }));
+        let prompts = [("", "one"), ("all is read", "two")];
+        let (_, chat) = headless(&[&turn, &[]], &prompts, |_, chat| chat.contains("two")).await;
+        let at = |words: &str| {
+            chat.find(words)
+                .unwrap_or_else(|| panic!("{words}: {chat}"))
+        };
+        assert!(at("one") < at("401 bad key") && at("401 bad key") < at("two"));
+    }
+
+    /// The events of Pi 0.80.3, which has no `agent_settled`.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_may_go_on_is_not_given_up() {
+        let fell = json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error", "errorMessage": "503" } });
+        let bare = |ty: &str| json!({ "type": ty });
+        let end = |retries: bool| json!({ "type": "agent_end", "willRetry": retries });
+        let compacted = |retries: bool| json!({ "type": "compaction_end", "willRetry": retries });
+        let gives_up =
+            |why: &str| json!({ "type": "auto_retry_end", "success": false, "finalError": why });
+        for (events, fails) in [
+            (vec![end(false)], true),
+            (vec![end(true)], false),
+            (vec![end(true), bare("auto_retry_start")], false),
+            (vec![end(false), bare("compaction_start")], false),
+            (
+                vec![end(false), bare("compaction_start"), compacted(true)],
+                false,
+            ),
+            (
+                vec![end(false), bare("compaction_start"), compacted(false)],
+                true,
+            ),
+            (vec![end(false), gives_up("503")], true),
+            (vec![end(true), gives_up("Retry cancelled")], false),
+            (vec![end(false), bare("agent_start")], false),
+        ] {
+            let mut turn = Turn::default();
+            turn.take(&bare("agent_start"));
+            turn.take(&fell);
+            events.iter().for_each(|event| turn.take(event));
+            let over = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                until(turn.waits_until()),
+            );
+            assert_eq!(over.await.is_ok(), fails, "{events:?}");
+            assert_eq!(turn.given_up().is_some(), fails, "{events:?}");
+        }
+    }
+
+    #[test]
+    fn a_compaction_in_the_middle_of_a_turn_leaves_it_on() {
+        let mut turn = Turn::default();
+        for ty in ["agent_start", "compaction_start", "compaction_end"] {
+            turn.take(&json!({ "type": ty }));
+        }
+        assert!(turn.is_on);
+        turn.take(&json!({ "type": "agent_end" }));
+        assert!(!turn.is_on);
+    }
+
+    /// An engine that reads the journal again finds the end in the chat.
+    #[tokio::test]
+    async fn a_failure_the_chat_has_is_not_told_again() {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp", "pi");
+        for stop in ["error", "length"] {
+            conv.push("s", vec![user_message("hi")]);
+            let before = conv.snapshot("s").unwrap().1.len();
+            for _ in 0..2 {
+                let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+                store.note_turn_fault("s", None);
+                note_user_send(&store, "s", &mut mode);
+                let mut turn = Turn::default();
+                turn.take(&json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": stop, "errorMessage": "503" } }));
+                turn.take(&json!({ "type": "agent_end" }));
+                let dialogs = Default::default();
+                turn.give_up(&store, &conv, "s", &mut mode, &mut acc, &dialogs);
+                assert!(store.get("s").unwrap().last_turn.unwrap().reason.is_some());
+                assert_eq!(conv.snapshot("s").unwrap().1.len(), before + 1, "{stop}");
+            }
+        }
+    }
+
+    /// A Pi that says when it settled may have hooks that take their time.
+    #[test]
+    fn a_pi_that_settles_is_waited_for() {
+        let bad = json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error" } });
+        let end = json!({ "type": "agent_end", "willRetry": false });
+        for says in [
+            json!({ "type": "response", "command": "prompt", "success": true, "data": { "disposition": "started" } }),
+            json!({ "type": "agent_settled" }),
+        ] {
+            let mut turn = Turn::default();
+            [&says, &bad, &end]
+                .iter()
+                .for_each(|event| turn.take(event));
+            assert!(turn.waits_until().is_none());
+            assert!(turn.given_up().is_some());
+        }
+    }
+
+    /// Pi still waits for the answer to it.
+    #[tokio::test]
+    async fn a_refused_message_leaves_a_dialog_on_screen() {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp", "pi");
+        let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+        let (mut pending, mut turn) = (Default::default(), Turn::default());
+        let no = json!({ "type": "response", "command": "prompt", "success": false, "error": "No API key found" });
+        for event in [dialog(1, "first"), no] {
+            handle_message(
+                &event,
+                &store,
+                &conv,
+                "s",
+                &mut tokio::io::sink(),
+                &mut mode,
+                &mut acc,
+                &AtomicBool::new(false),
+                &mut pending,
+                &mut turn,
+            )
+            .await;
+        }
+        let state = store.get("s").unwrap();
+        assert_eq!(state.mode, SessionMode::Approval);
+        assert!(state.pending().is_some());
+        let chat = json!(conv.snapshot("s").unwrap().1).to_string();
+        assert!(chat.contains("No API key found"), "{chat}");
+        // Its answer ends the turn, as the failure it was.
+        resolve_dialog(&store, &conv, "s", &mut mode, &mut acc, &mut pending, None).unwrap();
+        turn.is_answered(&store, &conv, "s", &mut mode, &mut acc, &pending);
+        let state = store.get("s").unwrap();
+        assert_eq!(state.mode, SessionMode::Input);
+        assert!(state
+            .last_turn
+            .unwrap()
+            .reason
+            .unwrap()
+            .contains("No API key found"));
+    }
+
+    /// Pi drops a dialog by its own timeout and says nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dialog_of_an_earlier_turn_does_not_hide_a_failure() {
+        let mut first = vec![dialog(1, "first")];
+        first.push(json!({ "type": "agent_end", "willRetry": false }));
+        first.push(json!({ "type": "extension_error", "error": "all is read" }));
+        let prompts = [("", "one"), ("all is read", "two")];
+        let (store, chat) = headless(&[&first, &wrong_key()], &prompts, |store, chat| {
+            chat.contains("401 bad key") && failed(store).is_some()
+        })
+        .await;
+        assert!(failed(&store).unwrap().contains("401 bad key"), "{chat}");
+        assert_eq!(store.get("s").unwrap().mode, SessionMode::Input);
+    }
+
+    /// What an engine that starts has after it read the journal `lines`.
+    async fn read_journal(
+        dir: &std::path::Path,
+        lines: &[(Stream, Value)],
+        is_first: bool,
+    ) -> (ConversationStore, SessionMode, Option<String>, bool) {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        save_chats(&conv, dir);
+        store.register_managed("s", "/tmp", "pi");
+        conv.open_chat("s", "pi", None, conv.load_chat("s"));
+        let chat = conv.from_source("s", "life");
+        let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+        let (mut pending, mut turn) = (Default::default(), Turn::default());
+        let (mut role, mut unread) = (Some("Role.".to_owned()), 0);
+        let record = |(stream, line): &(Stream, Value)| Record {
+            stream: *stream,
+            data: format!("{line}\n").into_bytes(),
+        };
+        replay_journal(
+            lines.iter().map(record).collect(),
+            &store,
+            &chat,
+            "s",
+            &mut tokio::io::sink(),
+            &mut mode,
+            &mut acc,
+            &AtomicBool::new(false),
+            &mut pending,
+            &mut turn,
+            &mut role,
+            &mut unread,
+        )
+        .await
+        .unwrap();
+        assert_eq!(unread, 0);
+        if is_first {
+            turn.give_up(&store, &chat, "s", &mut mode, &mut acc, &pending);
+        }
+        conv.close_chats(false, std::time::Duration::from_secs(20));
+        let failed = store
+            .get("s")
+            .unwrap()
+            .last_turn
+            .and_then(|turn| turn.reason);
+        (conv, mode, failed, role.is_some())
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_starts_knows_a_failure_the_chat_has() {
+        let failure = json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error", "errorMessage": "503" } });
+        let lines = [
+            (Stream::Stdin, prompt("Role.\n\nhi")),
+            (
+                Stream::Stdout,
+                json!({ "type": "message_start", "message": { "role": "user" } }),
+            ),
+            (Stream::Stdout, failure),
+            (
+                Stream::Stdout,
+                json!({ "type": "agent_end", "willRetry": false }),
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for is_first in [true, false] {
+            let (conv, mode, failed, _) = read_journal(dir.path(), &lines, is_first).await;
+            // At once, so the recorded end of the turn stands.
+            assert_eq!(mode, SessionMode::Input);
+            assert!(failed.unwrap().contains("503"));
+            assert_eq!(conv.snapshot("s").unwrap().1.len(), 2, "first: {is_first}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_message_takes_no_role_with_it() {
+        let no = json!({ "type": "response", "command": "prompt", "success": false, "error": "No API key found" });
+        let lines = [(Stream::Stdin, prompt("Role.\n\nhi")), (Stream::Stdout, no)];
+        let dir = tempfile::tempdir().unwrap();
+        let (conv, mode, failed, has_role) = read_journal(dir.path(), &lines, false).await;
+        assert!(has_role, "the next message takes it");
+        assert_eq!(mode, SessionMode::Input);
+        assert!(failed.unwrap().contains("No API key found"));
+        let chat = json!(conv.snapshot("s").unwrap().1).to_string();
+        assert!(!chat.contains("Role."), "{chat}");
     }
 
     #[test]
@@ -3240,7 +3849,7 @@ mod tests {
                 &mut acc,
                 &yolo,
                 &mut pending,
-                &mut None,
+                &mut Turn::default(),
             )
             .await;
         }

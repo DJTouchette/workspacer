@@ -709,7 +709,8 @@ turn's file changes can be shown as a diff and put back.
   could wrap `sessions.turnDiff` later.
 - **Files in the chat.** After a turn, files that no tool call named go into the chat as `file`
   items (`via: "folder"`), which `sessions.changedFiles` reads
-  ([the route](claudemon-http-api.md)).
+  ([the route](claudemon-http-api.md)). Claude writes `<file>.tmp.<pid>.<12 hex>` beside a file and
+  renames it, and a snapshot can fall in between: those names are left out (`is_on_the_way`).
 - **Config** `sessions.checkpoints.{enabled, maxPerSession, maxFiles,
   maxMegabytes, timeoutSeconds}` (defaults true, 50, 20000, 100, 5), clamped
   by the hub's `checkpoint_settings` (1–500, 100–1,000,000, 1–10,000, 1–120)

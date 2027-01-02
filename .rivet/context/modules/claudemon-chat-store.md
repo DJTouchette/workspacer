@@ -121,6 +121,10 @@ started agents (`Linked`) come from the hub (`POST /sessions/:id/items`, which e
 
 - They wait until the message that streams is over (`message_over`, or the next item that ends
   it). One pushed into it would split it for good.
+- What the hub sends is said once, by nobody else. So `POST /sessions/:id/items` answers after
+  the write (`save_now`, 2 s at most), and what waits for a message is saved with the chat's place
+  (`Cursor::waiting`): the next engine puts it in once it opens the chat and the message is over.
+  What follows from a message needs none of this: it is written together with the message's end.
 - Everything that adds items without `push` (a followed file, turns put in order, a late result)
   goes through `with_derived` or `derive_new`. An import does not: its chat is an old one.
 - They have no source id, so a file that is read again never finds or replaces them.
