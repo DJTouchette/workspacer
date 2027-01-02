@@ -783,7 +783,7 @@ impl ConversationStore {
         goes_on: impl FnMut(&ConversationItem) -> bool,
     ) {
         if let Some(log) = self.logs.get(session_id).filter(|log| log.begun()) {
-            let _ = log.items.iter().rev().map(goes_on).all(|goes_on| goes_on);
+            let _ = log.items.iter().rev().all(goes_on);
         }
     }
 
