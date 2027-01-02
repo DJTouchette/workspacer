@@ -254,3 +254,5 @@ The fixes for K1 and K2 came after that verdict. **Verdict for `e014ec0d0`: merg
 - Who already lost words gets them back only by opening the outside conversation.
 - Known: a session in doubt, resumed by its own id, lacks words if `chats.db` is removed.
 - Not tested: a row without a path whose first hook heard is its end, when something was said before.
+- First transcript written and deleted since (`hidden/gone_since.py`), on `af1508059`: 24 runs, no own word lost that was still in a file at the update. In the 13 where the session was ended before or not in doubt the words stay in its chat. In 11 in doubt and open through the update they stand, after a resume, in a listed session of their own only, as on `e014ec0d0`; 27cf9aa59 shows them in both. The only hook that named the missing file was the `SessionEnd` of a resume that found nothing.
+- Price: another's words in a session in doubt stay in it after a resume that found nothing, as on 27cf9aa59.
