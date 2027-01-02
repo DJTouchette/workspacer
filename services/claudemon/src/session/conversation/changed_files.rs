@@ -776,8 +776,14 @@ impl Gather {
                 (of.via, of.shared) = (Via::Tool, false);
                 of.tool_use_id = before.and_then(|(_, before)| before.tool_use_id.clone());
             }
+            let old = entry
+                .file
+                .old_path
+                .as_deref()
+                .and_then(|old| files.get(old));
+            let mut earlier = before.into_iter().chain(old);
             of.edited = of.via == Via::Folder
-                && before.is_some_and(|(_, before)| before.via == Via::Tool || before.edited);
+                && earlier.any(|(_, before)| before.via == Via::Tool || before.edited);
             files.add(entry.file, of);
         }
         let mut entries: Vec<Entry> = files

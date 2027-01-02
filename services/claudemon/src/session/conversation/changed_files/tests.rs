@@ -592,6 +592,15 @@ fn a_tool_says_more_than_the_folder() {
 }
 
 #[test]
+fn a_file_a_tool_edited_stays_edited_under_another_name() {
+    let moved = folder_items(vec![renamed("/w/a", "/w/b")], false, None);
+    let chat = [vec![edit("1", "/w/a"), answer("1", "ok", false)], moved].concat();
+    let files = gather(&chat, None, None).files;
+    assert_eq!((files.len(), files[0].file.path.as_str()), (1, "/w/b"));
+    assert!(files[0].edited);
+}
+
+#[test]
 fn a_late_folder_item_does_not_undo_what_the_next_turn_did() {
     let chat = [
         user(Some("2027-01-02T10:00:00Z")),

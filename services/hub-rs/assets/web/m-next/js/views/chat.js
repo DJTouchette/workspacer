@@ -500,7 +500,8 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       asks.push({ block: blocks.length, text: askText({ content: e.text }), answer: '' });
       blocks.push(sentHtml(e.text, 'Sending…', true));
     }
-    if (!blocks.length) {
+    // A page of nothing but files that changed says nothing: older ones come.
+    if (!blocks.length && !st.hasOlder && !st.loadingOlder) {
       blocks.push(!st.loaded && !(s.conversation && s.conversation.length)
         ? `<div class="empty">${spinner()}<p>Loading the conversation…</p></div>`
         : isDeleted(s) ? `<div class="empty"><p>${DELETED}</p></div>`
