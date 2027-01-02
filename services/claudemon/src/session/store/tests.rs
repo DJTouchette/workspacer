@@ -798,7 +798,7 @@ async fn sent_after_an_interrupt() -> (SessionStore, mpsc::UnboundedReceiver<Wra
     tokio::time::sleep(std::time::Duration::from_millis(FLUSH_DELAY_MS * 10)).await;
     store.submit_message("s1", "hi".into());
     tokio::task::yield_now().await;
-    assert_eq!(next_input(&mut rx), [0x05]);
+    assert_eq!(next_input(&mut rx), [0x15; 20]);
     (store, rx)
 }
 
@@ -808,14 +808,14 @@ async fn what_claude_put_back_is_taken_out_before_a_message_is_typed() {
     for draws in [true, false] {
         let (store, mut rx) = sent_after_an_interrupt().await;
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        for _ in 0..3 {
-            assert_eq!(next_input(&mut rx), [0x15; 20]);
+        for key in [0x15, 0x15, 0x0b, 0x0b, 0x0b] {
+            assert_eq!(next_input(&mut rx), [key; 20]);
         }
         assert!(rx.try_recv().is_err(), "it would be read with the keys");
         if draws {
             store.record_output("s1", b"drawn").await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert_eq!(rx.is_empty(), !draws);
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         assert_eq!(next_input(&mut rx), pasted("hi"));

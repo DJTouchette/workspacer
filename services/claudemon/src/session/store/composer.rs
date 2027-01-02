@@ -10,17 +10,17 @@ use std::time::Duration;
 use super::*;
 use crate::session::unsent::plain;
 
-/// What empties the composer: to the end of the line (Ctrl-E), and then the
-/// lines before the cursor (Ctrl-U), of which Claude takes no 64 in one write.
-/// An empty composer and a turn at work ignore them; Ctrl-C or a second Esc
-/// could end Claude or open its rewind list.
-const TO_THE_END: &[u8] = &[0x05];
-const RUB_OUT: &[u8] = &[0x15; 20];
-const KEYS: [&[u8]; 4] = [TO_THE_END, RUB_OUT, RUB_OUT, RUB_OUT];
+/// What empties the composer: the lines before the cursor (Ctrl-U) and behind it
+/// (Ctrl-K), of which Claude takes no 64 in one write. An empty composer and a
+/// turn at work ignore them. Ctrl-C or a second Esc could end Claude or open its
+/// rewind list, and Down can leave the composer for good.
+const BEFORE: &[u8] = &[0x15; 20];
+const BEHIND: &[u8] = &[0x0b; 20];
+const KEYS: [&[u8]; 6] = [BEFORE, BEFORE, BEFORE, BEHIND, BEHIND, BEHIND];
 const BETWEEN_WRITES: Duration = Duration::from_millis(20);
 /// How long Claude may take to draw after them, and what it is given then.
 const DRAWS: Duration = Duration::from_secs(5);
-const BEFORE_THE_MESSAGE: Duration = Duration::from_millis(50);
+const BEFORE_THE_MESSAGE: Duration = Duration::from_millis(100);
 
 /// The composer of a terminal whose input all comes through this engine.
 #[derive(Default)]
@@ -140,9 +140,9 @@ impl SessionStore {
     }
 }
 
-/// Whether `bytes` may change what stands in a composer, or the line that its
-/// cursor is in: all but what a terminal answers by itself, the mouse, Esc,
-/// Ctrl-C, and a step to the left or right.
+/// Whether `bytes` may change what stands in a composer: all but what a terminal
+/// answers by itself, the mouse, Esc, Ctrl-C, and the keys that only move the
+/// cursor. Up and Down can bring back an earlier prompt, which may be a person's.
 fn is_typing(mut bytes: &[u8]) -> bool {
     while !bytes.is_empty() {
         let Some(rest) = after_no_typing(bytes) else {
@@ -158,14 +158,15 @@ fn after_no_typing(bytes: &[u8]) -> Option<&[u8]> {
     match bytes {
         [0x03, rest @ ..] => Some(rest),
         [0x1b] | [0x1b, 0x1b, ..] => Some(&bytes[1..]),
-        [0x1b, b'O', b'C' | b'D', rest @ ..] => Some(rest),
+        [0x1b, b'O', b'C' | b'D' | b'F' | b'H', rest @ ..] => Some(rest),
         [0x1b, b'[', b'M', _, _, _, rest @ ..] => Some(rest),
         [0x1b, b'[', rest @ ..] => {
             let end = rest.iter().position(|byte| (0x40..0x7f).contains(byte))?;
             let (code, key) = (&rest[..end], rest[end]);
             let no_typing = match key {
-                // Left, right, the focus, the mouse, and where the cursor is.
-                b'C' | b'D' | b'I' | b'O' | b'M' | b'm' | b'R' => true,
+                // Left, right, Home, End, the focus, the mouse, and where the
+                // cursor is.
+                b'C' | b'D' | b'F' | b'H' | b'I' | b'O' | b'M' | b'm' | b'R' => true,
                 // Shift-Tab, and what the terminal is, how large, and in which mode.
                 b'Z' | b'c' | b'n' | b't' | b'y' => true,
                 b'~' => matches!(code, b"5" | b"6"),
@@ -205,7 +206,7 @@ mod tests {
             "\x1bP>|a terminal\x1b\\",
         ];
         let keys = [
-            "", "\x1b", "\x1b\x1b", "\x03", "\x1b[5~", "\x1b[27u", "\x1b[D", "\x1bOC",
+            "", "\x1b", "\x1b\x1b", "\x03", "\x1b[5~", "\x1b[27u", "\x1b[D", "\x1bOH",
         ];
         for bytes in reports.iter().chain(&keys) {
             assert!(!is_typing(bytes.as_bytes()), "{bytes:?}");
@@ -221,8 +222,8 @@ mod tests {
             "\x16",
             "\x19",
             "\x1b[A",
-            "\x1bOH",
-            "\x1b[1;5H",
+            "\x1bOB",
+            "\x1b[1;5A",
             "\x1b[97u",
             "\x1b[200~",
             "\x1b[3~",
@@ -248,7 +249,7 @@ mod tests {
             }
         }
         store.composer_put_back("a");
-        store.rub_out("a", RUB_OUT)
+        store.rub_out("a", BEFORE)
     }
 
     #[test]
@@ -291,6 +292,6 @@ mod tests {
         store.write_message("a", &handle, "one", b"");
         store.composer_sent("a", "one");
         store.composer_put_back("a");
-        assert!(!store.rub_out("a", RUB_OUT));
+        assert!(!store.rub_out("a", BEFORE));
     }
 }

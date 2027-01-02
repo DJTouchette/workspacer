@@ -188,7 +188,8 @@ def typed(inbox, interrupt=None, chat=None):
             if b'\x1b[200~' in data:
                 # Read with what is behind it a Ctrl-U does nothing.
                 data = data.replace(b'\x15', b'')
-        typed += data.replace(b'\x05', b'')
+        # A Ctrl-K takes what is behind the cursor, which is at the end here.
+        typed += data.replace(b'\x0b', b'')
         if interrupt and b'\x03' in typed:
             typed = typed.replace(b'\x03', b'')
             interrupt.set()
