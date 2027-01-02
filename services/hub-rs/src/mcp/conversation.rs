@@ -20,6 +20,123 @@ pub(super) async fn fell_short(client: &Client, method: &str, session: &Value, r
     }
 }
 
+/// How many items `kinds` answers with when nobody says.
+const OF_KINDS: u64 = 50;
+
+/// A read of only some kinds of item.
+#[derive(Debug, PartialEq)]
+pub(super) struct OfKinds {
+    kinds: Vec<String>,
+    limit: u64,
+    before: Option<u64>,
+}
+
+/// The `kinds` that `params` ask for, checked. Their `limit` is [`OF_KINDS`]
+/// unless there is one.
+pub(super) fn of_kinds(params: &mut Value) -> Result<Option<OfKinds>, String> {
+    let Some(kinds) = params["kinds"].as_array() else {
+        return Ok(None);
+    };
+    let kinds: Vec<String> = kinds
+        .iter()
+        .filter_map(|kind| kind.as_str().map(str::to_owned))
+        .collect();
+    for kind in &kinds {
+        super::chat_schema::known(kind)?;
+    }
+    if params["lastMessage"] == true || params["textOnly"] == true {
+        return Err("give either kinds, or lastMessage or textOnly".into());
+    }
+    let limit = params["limit"].as_u64().unwrap_or(OF_KINDS);
+    params["limit"] = limit.into();
+    let before = params["beforeSeq"].as_u64();
+    Ok(Some(OfKinds {
+        kinds,
+        limit,
+        before,
+    }))
+}
+
+impl OfKinds {
+    /// The answer, from the reply of an engine. One that predates the filter
+    /// does not name the `kinds` and has items of every kind, which are then
+    /// sorted out here. Of a subagent's chat it may take no notice of `limit`
+    /// and `beforeSeq` either, and sends all there is.
+    pub(super) fn answer(&self, value: Value) -> Value {
+        let (Some(seq), Some(items)) = (value["seq"].as_u64(), value["items"].as_array()) else {
+            return value;
+        };
+        let filtered = value["kinds"].is_array();
+        let wanted = |item: &Value| {
+            let kind = stored_kind(item);
+            filtered || self.kinds.iter().any(|wanted| wanted == kind)
+        };
+        let ids = value["item_ids"].as_array();
+        let ids = ids.filter(|ids| ids.len() == items.len());
+        let found: Vec<usize> = (0..items.len()).filter(|at| wanted(&items[*at])).collect();
+        let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
+        let omitted = found.len().saturating_sub(limit);
+        let found = &found[omitted..];
+        let mut reply =
+            json!({"seq":seq,"items":found.iter().map(|at| &items[*at]).collect::<Vec<_>>()});
+        if let Some(ids) = ids.filter(|_| !found.is_empty()) {
+            reply["item_ids"] = found.iter().map(|at| ids[*at].clone()).collect();
+        }
+        for why_empty in ["deleted", "never_written"] {
+            if value[why_empty] == true {
+                reply[why_empty] = true.into();
+            }
+        }
+        if omitted > 0 {
+            reply["omittedOlder"] = omitted.into();
+        }
+        // A subagent's reply gives the place of its first item as `first_seq`.
+        let window = &value["window_first_seq"];
+        let whole = window.is_u64() && value["first_seq"] == *window;
+        let from = window.as_u64().or(value["first_seq"].as_u64());
+        // An engine without `item_ids` sends its newest items whatever it is
+        // asked, and one that does not name `before` took no notice of that.
+        let pages = filtered
+            || value["item_ids"].is_array() && (self.before.is_none() || value["before"].is_u64());
+        let older = from.filter(|from| *from > 1 && !whole);
+        if !pages {
+            if self.before.is_some() || older.is_some() || value["older_omitted"] == true {
+                reply["note"] = "this session's machine runs an older Workspacer, which sent the newest part of this chat whatever beforeSeq says: older items can be missing. Ask without beforeSeq, and with a larger limit for more of that part.".into();
+            }
+        } else if items.len() == limit
+            && let Some(from) = older.filter(|from| self.before.is_none_or(|before| *from < before))
+        {
+            reply["olderBeforeSeq"] = from.into();
+            if !filtered {
+                reply["note"] = "this session's machine runs an older Workspacer, which cannot look for kinds: only this page of the chat was looked through. Go on with beforeSeq set to olderBeforeSeq.".into();
+            }
+        }
+        reply
+    }
+}
+
+/// Put `note` in `reply`, behind one that is there.
+pub(super) fn add_note(reply: &mut Value, note: &str) {
+    let Some(reply) = reply.as_object_mut() else {
+        return;
+    };
+    let note = match reply.get("note").and_then(Value::as_str) {
+        Some(before) => format!("{before} {note}"),
+        None => note.into(),
+    };
+    reply.insert("note".into(), note.into());
+}
+
+/// The kind an item is stored under, which tells apart what is sent as
+/// `assistant_text`.
+fn stored_kind(item: &Value) -> &str {
+    match item["kind"].as_str().unwrap_or("") {
+        "assistant_text" if item["notice"] == true => "assistant_notice",
+        "assistant_text" if item["questions"].is_array() => "assistant_questions",
+        kind => kind,
+    }
+}
+
 pub(crate) fn reduce(
     value: Value,
     last_message: bool,
@@ -95,6 +212,109 @@ mod tests {
         wakes::final_turn,
     };
     use crate::services::sessions::service::titles::opening;
+
+    fn asked(params: Value) -> OfKinds {
+        of_kinds(&mut params.clone()).unwrap().unwrap()
+    }
+
+    #[test]
+    fn kinds_are_checked_and_limited() {
+        let mut params = json!({"sessionId":"s","kinds":["plan","file"],"beforeSeq":7});
+        let kinds = of_kinds(&mut params).unwrap().unwrap();
+        assert_eq!(kinds.kinds, ["plan", "file"]);
+        assert_eq!((kinds.limit, kinds.before), (50, Some(7)));
+        assert_eq!(params["limit"], 50);
+        assert_eq!(asked(json!({"kinds":["plan"],"limit":3})).limit, 3);
+        assert_eq!(of_kinds(&mut json!({"limit":3})), Ok(None));
+        let error = of_kinds(&mut json!({"kinds":["plans"]})).unwrap_err();
+        assert!(error.contains("pull_request"), "{error}");
+        for both in ["lastMessage", "textOnly"] {
+            assert!(of_kinds(&mut json!({"kinds":["plan"],both:true})).is_err());
+        }
+    }
+
+    /// The schema's own names tell every case apart.
+    #[test]
+    fn an_item_is_known_by_the_kind_it_is_stored_under() {
+        let cases = include_str!("../../../../contracts/schemas/chat-item-cases.json");
+        let cases: Value = serde_json::from_str(cases).unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            assert_eq!(stored_kind(&case["item"]), case["stored"], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_kinds_says_where_to_go_on() {
+        let plan = json!({"kind":"plan","steps":[]});
+        let one = asked(json!({"kinds":["plan"],"limit":1}));
+        let page = json!({"seq":9,"first_seq":1,"window_first_seq":8,"kinds":["plan"],"items":[plan],"item_ids":[8],"epoch":3});
+        assert_eq!(
+            one.answer(page.clone()),
+            json!({"seq":9,"items":[plan],"item_ids":[8],"olderBeforeSeq":8})
+        );
+        // A page that is not full is the last, and so is one from the start.
+        let two = asked(json!({"kinds":["plan"],"limit":2}));
+        assert!(two.answer(page.clone())["olderBeforeSeq"].is_null());
+        let mut first = page;
+        first["first_seq"] = json!(8);
+        assert!(one.answer(first)["olderBeforeSeq"].is_null());
+        let gone = json!({"seq":0,"first_seq":0,"kinds":["plan"],"items":[],"item_ids":[],"deleted":true,"never_written":true});
+        assert_eq!(
+            one.answer(gone),
+            json!({"seq":0,"items":[],"deleted":true,"never_written":true}),
+            "no chat is not a chat without one"
+        );
+    }
+
+    #[test]
+    fn an_older_engines_answer_is_sorted_out_here() {
+        let plan = json!({"kind":"plan","steps":[]});
+        let said = json!({"kind":"user_message","text":"go"});
+        let two = asked(json!({"kinds":["plan"],"limit":2}));
+        let page = json!({"seq":9,"first_seq":1,"window_first_seq":7,"items":[said, plan],"item_ids":[7,8]});
+        let old = two.answer(page);
+        assert_eq!(old["items"], json!([plan]));
+        assert_eq!(old["item_ids"], json!([8]));
+        assert_eq!(old["olderBeforeSeq"], 7);
+        assert!(old["note"].as_str().unwrap().contains("older Workspacer"));
+    }
+
+    /// A subagent's chat from before 0.173: all of it, whatever was asked.
+    #[test]
+    fn a_machine_that_cannot_page_is_not_paged() {
+        let plan = |n: u64| json!({"kind":"plan","steps":[],"updatedAt":n.to_string()});
+        let all = json!({"seq":4,"first_seq":1,"items":[plan(1), {"kind":"tool_result"}, plan(3), plan(4)]});
+        let two = asked(json!({"kinds":["plan"],"limit":2}));
+        assert_eq!(
+            two.answer(all.clone()),
+            json!({"seq":4,"items":[plan(3), plan(4)],"omittedOlder":1})
+        );
+        // As many as were asked for, by chance: of the whole chat, or of one
+        // that began before what was sent.
+        let four = asked(json!({"kinds":["plan"],"limit":4}));
+        let once = four.answer(all.clone());
+        assert!(once["olderBeforeSeq"].is_null() && once["note"].is_null());
+        let mut cut = all.clone();
+        cut["first_seq"] = json!(501);
+        let once = four.answer(cut);
+        assert!(once["olderBeforeSeq"].is_null());
+        assert!(once["note"].as_str().unwrap().contains("can be missing"));
+        // Nothing is said to be out of reach that a larger limit gives.
+        let back = asked(json!({"kinds":["plan"],"limit":2,"beforeSeq":9})).answer(all);
+        assert_eq!(back["omittedOlder"], 1);
+        assert!(back["olderBeforeSeq"].is_null());
+        assert!(back["note"].as_str().unwrap().contains("larger limit"));
+    }
+
+    #[test]
+    fn a_note_is_put_behind_another() {
+        let mut reply = json!({"note":"one."});
+        add_note(&mut reply, "two.");
+        assert_eq!(reply["note"], "one. two.");
+        let mut reply = json!({});
+        add_note(&mut reply, "two.");
+        assert_eq!(reply["note"], "two.");
+    }
 
     /// The streams of `contracts/schemas/chat-item-cases.json`, each with every
     /// item that can be beside what was said where it has a `*`, and the messages

@@ -252,7 +252,7 @@ Answer that last one with a `result` or an `error` carrying the same `id`. You h
 These are the ones you are likely to need first:
 
 - `sessions.snapshots`: every session with its state, usage and open request.
-- `sessions.conversation`: what was said, `{ sessionId, sinceSeq, limit }`. `limit` keeps the newest items. While the reply's `window_first_seq` is greater than its `first_seq`, there are older ones.
+- `sessions.conversation`: what was said, `{ sessionId, sinceSeq, limit, kinds }`. `limit` keeps the newest items. `kinds: ["board", "file"]` gives only items of those kinds (the names in `contracts/schemas/chat-item.schema.json`), and `limit` then counts those. An older engine ignores it: its reply has no `kinds`. While the reply's `window_first_seq` is greater than its `first_seq`, there are older ones.
 - `sessions.sendMessage`: `{ sessionId, text }`.
 - `sessions.approve`: `{ sessionId, decision: "yes" | "no", requestId }`, and `sessions.answer` for questions. Always send the `requestId` you saw, so your decision cannot land on a newer request.
 - `sessions.signal`: `{ sessionId, signal, processes }`. `SIGINT` stops the turn, `SIGTERM` ends the session. `processes: true` with `SIGTERM` also ends the builds and servers it leaves running; ask the user first.
