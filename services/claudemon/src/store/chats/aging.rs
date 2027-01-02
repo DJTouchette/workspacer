@@ -110,24 +110,25 @@ impl ChatDb {
     }
 }
 
-/// Delete the next items of `chat`: about `bytes` of them, or one. How much
-/// that was.
+/// Delete the last items of `chat`: about `bytes` of them, or one. How much
+/// that was. The last ones, as the search index lets go of everything from the
+/// part on that has the first one of them.
 pub(super) fn delete_items(tx: &Connection, chat: i64, bytes: usize) -> rusqlite::Result<usize> {
-    let (mut last, mut size) = (None, 0);
+    let (mut from, mut size) = (None, 0);
     {
         let mut found = tx.prepare_cached(
-            "SELECT id, length(CAST(body AS BLOB)) FROM items WHERE chat = ?1 ORDER BY id",
+            "SELECT id, length(CAST(body AS BLOB)) FROM items WHERE chat = ?1 ORDER BY id DESC",
         )?;
         let mut rows = found.query([chat])?;
         while size < bytes {
             let Some(row) = rows.next()? else { break };
-            last = Some(row.get::<_, i64>(0)?);
+            from = Some(row.get::<_, i64>(0)?);
             size += row.get::<_, i64>(1)?.max(0) as usize + 64;
         }
     }
-    if let Some(last) = last {
-        tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id <= ?2")?
-            .execute([chat, last])?;
+    if let Some(from) = from {
+        tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id >= ?2")?
+            .execute([chat, from])?;
     }
     Ok(size)
 }

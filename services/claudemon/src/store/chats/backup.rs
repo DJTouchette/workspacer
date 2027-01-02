@@ -643,7 +643,17 @@ impl Writer<'_> {
         )?;
         super::note_import(&tx, session, None)?;
         let head = head_of(&tx, session, "")?;
+        let chats: Vec<i64> = {
+            let mut found = tx.prepare_cached("SELECT rowid FROM chats WHERE session_id = ?1")?;
+            let chats = found.query_map([session], |r| r.get(0))?;
+            chats.collect::<rusqlite::Result<_>>()?
+        };
         tx.commit()?;
+        // A search that is under way may be past their time.
+        let now = now_ms();
+        for chat in chats {
+            self.db.brought_up.insert(chat, now);
+        }
         self.know(session, head);
         Ok(true)
     }

@@ -896,6 +896,7 @@ impl ConversationStore {
             writer.leave_alone(session);
         }
         drop(writer);
+        saver.index.written();
         self.deleted.remove(session);
         self.all_imports.deleting.remove(session);
         self.all_imports.forget_note(session);

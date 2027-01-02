@@ -5,11 +5,7 @@ use rusqlite::{
 };
 pub fn query(db: &Connection, sql: &str, params: Vec<Sql>) -> Result<Vec<Value>> {
     let mut statement = db.prepare(sql)?;
-    let names: Vec<String> = statement
-        .column_names()
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let names: Vec<String> = statement.column_names().map(|s| s.to_string()).collect();
     let rows = statement.query_map(params_from_iter(params), |row| {
         let mut out = json!({});
         for (i, name) in names.iter().enumerate() {

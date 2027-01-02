@@ -276,7 +276,7 @@ impl Retention {
             || !self.conv.is_left(id)
             || !self.conv.is_served(id)
             // Then the chat is older than what was said last.
-            || matches!(self.conv.import_note(id), Some(ImportNote::Failed(_)))
+            || matches!(self.conv.import_note(id), Some(ImportNote::Failed(_) | ImportNote::ChildFailed(_)))
             || self.conv.is_part(id)
             || crate::harness_bin::home_dir().is_none_or(|home| has_queue(&home, id))
     }
@@ -498,7 +498,7 @@ impl Retention {
     /// Whether the chat of `id` has all that its agent said, also when somebody
     /// went on with it outside of Workspacer.
     async fn is_up_to_date(&self, id: &str) -> bool {
-        let brought = super::chat_import::bring_up(&self.store, &self.conv, &self.db, id);
+        let brought = super::chat_import::bring_up(&self.conv, &self.db, id, self.store.get(id));
         brought.await.is_ok()
     }
 

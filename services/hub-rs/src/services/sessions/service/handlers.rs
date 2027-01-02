@@ -518,7 +518,7 @@ impl Conversation {
     }
 }
 
-/// `sessions.subagentConversation { sessionId, agentId, sinceSeq?, resultChars?, known? }`.
+/// `sessions.subagentConversation { sessionId, agentId, sinceSeq?, beforeSeq?, limit?, resultChars?, known? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SubagentConversation {
@@ -531,6 +531,11 @@ struct SubagentConversation {
     /// predates it, or a transcript it cannot continue) is whole.
     #[serde(deserialize_with = "lenient")]
     since_seq: Option<u64>,
+    /// Page back, as in [`Conversation`]. The reply echoes it as `before`.
+    #[serde(deserialize_with = "lenient")]
+    before_seq: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    limit: Option<u64>,
     /// Clip each tool result and command output to this many characters.
     #[serde(deserialize_with = "lenient")]
     result_chars: Option<u64>,
@@ -1052,7 +1057,14 @@ impl Sessions {
     async fn subagent_conversation(self: Arc<Self>, params: SubagentConversation) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let agent = segment(params.agent_id.as_deref().unwrap_or(""))?;
-        let query = query([params.since_seq.map(|since| format!("since={since}"))]);
+        let query = query([
+            params.since_seq.map(|since| format!("since={since}")),
+            params.before_seq.map(|before| format!("before={before}")),
+            params
+                .limit
+                .filter(|limit| *limit > 0)
+                .map(|limit| format!("limit={limit}")),
+        ]);
         let path = format!("{root}/subagents/{agent}/conversation{query}");
         let reply = self.request("GET", path, None).await?;
         if params.result_chars.is_none() && params.known.is_none() {

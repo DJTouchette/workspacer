@@ -72,7 +72,7 @@ function route() {
   // left on a shared one would act for a chat that is no longer open.
   const place = document.createElement('div');
   app.replaceChildren(place);
-  if (head === 's' && id && sub === 'a' && agent) view = childView.mount(place, ctx, id, agent);
+  if (head === 's' && id && sub === 'a' && agent) view = childView.mount(place, ctx, id, agent, params);
   else if (head === 's' && id) view = chatView.mount(place, ctx, id, params);
   else if (head === 'new') view = newView.mount(place, ctx, params);
   else if (head === 'history') view = historyView.mount(place, ctx, params);

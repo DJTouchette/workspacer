@@ -17,7 +17,8 @@ fn shared_link_update_contract() {
         let (text, count) = message(&proposals);
         assert_eq!(text, case["expected"].as_str().unwrap(), "{}", case["name"]);
         assert_eq!(count, proposals.len());
-        assert!(link_updates::is_link_update(&text));
+        assert!(!workspacer_kernel::user_request::is_user_request(&text));
+        assert!(workspacer_kernel::user_request::is_generated(&text));
     }
 }
 

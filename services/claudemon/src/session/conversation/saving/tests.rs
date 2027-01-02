@@ -740,7 +740,11 @@ fn a_delete_the_disk_refuses_leaves_the_chat_and_can_be_tried_again() {
     drop(conv.delete_chat("s"));
     assert_eq!(all(&conv, "s"), before);
     assert_eq!(delete(&conv, "s").unwrap(), Deleted::Gone);
-    assert!(chat(&conv, "s").is_none() && !in_the_files(&path, "not on disk yet"));
+    assert!(chat(&conv, "s").is_none());
+    // At once, unless the index was being written.
+    eventually("the words are gone", || {
+        !in_the_files(&path, "not on disk yet")
+    });
 }
 
 /// Somebody else has the file open, in the middle of a transaction.
@@ -876,7 +880,10 @@ fn one_damaged_page_costs_one_chat_and_is_said() {
             state(&path).deleted_sessions().unwrap() == ["b"]
         });
         for id in ["a", "c"] {
-            assert!(!in_the_files(&path, &format!("the {id} secret")));
+            // The index may be reading them.
+            eventually("their text is gone", || {
+                !in_the_files(&path, &format!("the {id} secret"))
+            });
         }
         eventually("and it is said that one is not", || {
             conv.chats_problem().is_some()
@@ -900,7 +907,9 @@ fn a_chat_in_a_damaged_part_is_given_up_and_the_others_are_still_saved() {
             )
             .unwrap();
         let leaves = leaves
-            .query_map([], |r| Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?)))
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)?))
+            })
             .unwrap();
         let mut entries = 0;
         let mut leaves = leaves.map(Result::unwrap);
@@ -954,8 +963,15 @@ fn a_chat_of_a_provider_a_later_version_saves_is_left_as_it_is() {
     assert!(!conv.has_saved("another agent"));
     assert!(conv.load_chat("another agent").is_none());
     assert!(chat(&conv, "another agent").is_none());
+    let found = |words: &str| {
+        let words = workspacer_kernel::search_text::Words::new(words);
+        let found = conv.search(&words, None, 30, &Default::default()).unwrap();
+        found.hits.len()
+    };
+    assert_eq!((found("agent secret"), found("copilot secret")), (0, 2));
     assert!(state(&path).history_row("another agent").unwrap().is_none());
     conv.push("another agent", vec![user("heard here")]);
+    assert_eq!(found("heard here"), 1);
     conv.push("copilot", vec![user("goes on")]);
     assert!(!conv.is_saved("another agent"));
     assert_eq!(all(&conv, "another agent"), ["user: heard here"]);

@@ -4,7 +4,7 @@
 //! precede this module. A `LaunchPreparation` implementation is mandatory: the
 //! coordinator cannot silently launch without the configured facade/skills.
 use crate::services::{
-    launch::{result_contracts::REPORTS_TO_LOOKOUT, spawn_plan::Plan},
+    launch::{agent_task, result_contracts::REPORTS_TO_LOOKOUT, spawn_plan::Plan},
     platform::{atomic_bytes, paths},
     workspace::worktrees::artifact_cleanup::CleanupState,
 };
@@ -297,11 +297,18 @@ impl Lifecycle {
         engine: Arc<dyn LaunchEngine>,
         preparation: Arc<dyn LaunchPreparation>,
     ) -> Result<Arc<Self>> {
-        let rows: BTreeMap<String, LaunchRecord> = match std::fs::read(&path) {
+        let mut rows: BTreeMap<String, LaunchRecord> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error.into()),
         };
+        for metadata in rows.values_mut().map(|record| &mut record.metadata) {
+            if !agent_task::is_mark(&metadata[agent_task::KEY])
+                && let Some(metadata) = metadata.as_object_mut()
+            {
+                metadata.remove(agent_task::KEY);
+            }
+        }
         Ok(Arc::new(Self {
             path,
             rows: Mutex::new(Records(

@@ -1,7 +1,8 @@
 //! Bringing saved chats up to their providers' files, for sessions nobody runs:
-//! at once for one somebody opens, searches, forks or resumes
-//! ([`bring_up`]), and for all of History in the background after each start
-//! ([`spawn`]), newest first, one at a time.
+//! at once for one somebody opens, forks or resumes ([`bring_up_whole`]), for
+//! those used last when somebody searches ([`is_ready_to_search`]), and for all
+//! of History in the background after each start ([`spawn`]), newest first, one
+//! at a time.
 //!
 //! What a session's chat is read from is its adapter's to say
 //! ([`ProviderAdapter::chat_file`]); how, is in
@@ -9,7 +10,7 @@
 //! so none is read before Workspacer continues it.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     extract::State,
@@ -17,11 +18,12 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use futures::StreamExt as _;
 use serde_json::{json, Value};
 
 use crate::daemon::spawn::ForkedChat;
 use crate::providers::adapter::{adapter_for, managed_adapter, session_adapter, ProviderAdapter};
-use crate::providers::codex_rollout::Unpacking;
+use crate::providers::codex_rollout::{self, Unpacking};
 use crate::session::conversation::{
     by_last_words, child_chat, ConversationStore, History, Imported, StillThere, MISSING,
 };
@@ -39,6 +41,15 @@ const AGAIN_AFTER: Duration = Duration::from_secs(60 * 60);
 /// The least it rests between two sessions, and between two pages of History.
 const REST: Duration = Duration::from_millis(5);
 const PAGE: usize = 200;
+/// This many of the sessions used last are brought up for a search...
+const SEARCHED_NOW: usize = 300;
+/// ...so many at a time, as most only need a look at their file...
+const LOOKED_AT_ONCE: usize = 8;
+/// ...unless they were that lately: then only those that run, and what was said
+/// since in another terminal is missing for so long...
+const LOOKED_LATELY: Duration = Duration::from_secs(5);
+/// ...and it goes on without them after this long.
+const SEARCH_WAIT: Duration = Duration::from_millis(500);
 /// How long a reader waits for what a terminal session wrote, one that runs or
 /// one that ended: all of a long transcript may be new.
 const NEW_ROWS: Duration = Duration::from_secs(2);
@@ -61,19 +72,10 @@ struct Files {
 }
 
 /// Bring the chat of `id` up to its provider's file, with those of its
-/// subagents, unless somebody runs it. Cheap when nothing is new. An error is
-/// for people, and says why what the file has is not all in the chat.
+/// subagents, unless somebody runs it. `state`: the session as it is known, if
+/// it is. Cheap when nothing is new. An error is for people, and says why what
+/// the file has is not all in the chat.
 pub(crate) async fn bring_up(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-) -> Result<(), String> {
-    bring_up_as(conv, db, id, store.get(id)).await
-}
-
-/// [`bring_up`] for a session as `state` has it, which may be in no store yet.
-pub(crate) async fn bring_up_as(
     conv: &ConversationStore,
     db: &Db,
     id: &str,
@@ -83,7 +85,7 @@ pub(crate) async fn bring_up_as(
     found.await.map(|_| ())
 }
 
-/// [`bring_up_as`] for somebody who needs all of the chat now, to show it or
+/// [`bring_up`] for somebody who needs all of the chat now, to show it or
 /// to go on with it: what cannot be saved at the moment is held in memory.
 pub(crate) async fn bring_up_whole(
     conv: &ConversationStore,
@@ -169,7 +171,7 @@ async fn bring_up_or_hold(
     };
     if !paths.is_empty() {
         let (conv, key) = (conv.clone(), id.to_owned());
-        let current = tokio::task::spawn_blocking(move || {
+        let current = codex_rollout::blocking(move || {
             let current = conv.is_up_to_all(&key, &paths);
             if current {
                 conv.note_read(&key, &paths);
@@ -228,15 +230,7 @@ async fn files_of(
         || row.as_ref().is_some_and(HistoryRow::was_used);
     let mut probe = match (state, &row) {
         (Some(state), _) => state,
-        (None, Some(row)) => {
-            let cwd = (!row.cwd.is_empty()).then(|| row.cwd.clone());
-            let mut probe = SessionState::new(id.to_owned(), cwd);
-            probe.provider = Provider::from(row.provider());
-            probe.transport = Transport::from(row.transport());
-            probe.config_root = row.config_root.clone();
-            probe.mode = SessionMode::Stopped;
-            probe
-        }
+        (None, Some(row)) => state_of(row),
         (None, None) => return None,
     };
     let adapter = adapter_for(&probe.provider, &probe.transport);
@@ -311,6 +305,19 @@ async fn files_of(
     })
 }
 
+/// The stopped session that `row` of History is about.
+fn state_of(row: &HistoryRow) -> SessionState {
+    let cwd = (!row.cwd.is_empty()).then(|| row.cwd.clone());
+    let mut state = SessionState::new(row.id.clone(), cwd);
+    state.provider = Provider::from(row.provider());
+    state.transport = Transport::from(row.transport());
+    state.config_root = row.config_root.clone();
+    state.earlier_transcripts = row.earlier_transcripts.clone();
+    state.transcript_path = row.transcript_path.clone();
+    state.mode = SessionMode::Stopped;
+    state
+}
+
 async fn is_file(path: &Path) -> bool {
     tokio::fs::metadata(path)
         .await
@@ -373,7 +380,7 @@ async fn import(
             let is_empty = !conv.has_saved(id) && !conv.has_conversation(id);
             let empty = is_empty.then_some(ImportNote::Empty);
             // Its own chat is saved all the same.
-            let noted = children.err().map(ImportNote::Failed);
+            let noted = children.err().map(ImportNote::ChildFailed);
             note(conv, id, noted.or(empty)).await;
             Ok(())
         }
@@ -500,7 +507,7 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
     if !conv.saves_chats() {
         return;
     }
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let (mut before, mut looked_at) = (None, 0);
     loop {
         let (db_, at) = (db.clone(), before.take());
@@ -519,7 +526,7 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             if conv.is_driven(&id) || adapter.chat_file(false).is_none() {
                 // Its subagents' files are nobody else's to read.
                 if let Some(state) = state {
-                    bring_up_children(conv, &state).await;
+                    bring_up_children(conv, &state, true).await;
                 }
                 continue;
             }
@@ -554,14 +561,130 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
     );
 }
 
-async fn bring_up_children(conv: &ConversationStore, state: &SessionState) {
+/// Whether the saved chats have everything that is to be searched, as far as
+/// that can be told at once. The chats used last are brought up to their files
+/// first; an import of all goes on behind a search.
+pub(crate) async fn is_ready_to_search(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+) -> bool {
+    if !conv.saves_chats() {
+        return true;
+    }
+    let (store_, conv_, db_) = (store.clone(), conv.clone(), db.clone());
+    // Goes on when nobody waits for it any more.
+    let asked = Instant::now();
+    let latest = tokio::spawn(async move {
+        let looked = conv_.looked_for_search();
+        let mut looked = looked.lock().await;
+        // While this waited, somebody else's look had everything it needs.
+        if looked.began.is_some_and(|at| at > asked) {
+            return;
+        }
+        looked.began = Some(Instant::now());
+        if { looked.at_latest }.is_some_and(|at| at.elapsed() < LOOKED_LATELY) {
+            // Those that say something now.
+            let running = store_.list_where(|state| state.mode != SessionMode::Stopped);
+            let running = running.into_iter().map(|state| (state, true)).collect();
+            bring_up_all(&conv_, &db_, running).await;
+            return;
+        }
+        bring_up_latest(&store_, &conv_, &db_).await;
+        looked.at_latest = Some(Instant::now());
+    });
+    let is_latest = tokio::time::timeout(SEARCH_WAIT, latest).await.is_ok();
+    if !is_latest || (conv.all_imported().is_some() && !conv.importing_all()) {
+        return is_latest;
+    }
+    // Which may have to look for the files of many.
+    let status = tokio::time::timeout(SEARCH_WAIT, status(store, conv, db)).await;
+    status.is_ok_and(|status| status["waiting"] == 0)
+}
+
+/// Bring the chats used last up to their files. The first import of them is
+/// left to the one of all.
+async fn bring_up_latest(store: &SessionStore, conv: &ConversationStore, db: &Db) {
+    let db_ = db.clone();
+    let latest = tokio::task::spawn_blocking(move || {
+        let (mut latest, mut before) = (Vec::new(), None);
+        while latest.len() < SEARCHED_NOW {
+            let (rows, next) = db_.history_rows(before.as_deref(), PAGE)?;
+            latest.extend(rows);
+            before = next;
+            if before.is_none() {
+                break;
+            }
+        }
+        anyhow::Ok(latest)
+    });
+    let Ok(Ok(latest)) = latest.await else { return };
+    // What was said in a subagent's chat before is there since an import of all.
+    let lately = time::OffsetDateTime::now_utc() - 2 * AGAIN_AFTER;
+    let latest = latest.iter().take(SEARCHED_NOW).map(|row| {
+        let state = store.get(&row.id).unwrap_or_else(|| state_of(row));
+        (state, row.last_event_at >= lately.unix_timestamp())
+    });
+    bring_up_all(conv, db, latest.collect()).await;
+}
+
+/// Each with whether its subagents' chats are to be brought up as well.
+async fn bring_up_all(conv: &ConversationStore, db: &Db, sessions: Vec<(SessionState, bool)>) {
+    let all_read = conv.all_imported().is_some();
+    let sessions = futures::stream::iter(sessions);
+    let looks = sessions.for_each_concurrent(LOOKED_AT_ONCE, |(state, with_children)| {
+        bring_up_one(conv, db, state, with_children, all_read)
+    });
+    codex_rollout::in_one_look(looks).await;
+}
+
+async fn bring_up_one(
+    conv: &ConversationStore,
+    db: &Db,
+    state: SessionState,
+    with_children: bool,
+    all_read: bool,
+) {
+    let id = state.session_id.clone();
+    if with_children {
+        bring_up_children(conv, &state, false).await;
+    }
+    let adapter = session_adapter(&state);
+    // Of one somebody runs, what is said is read along.
+    if adapter.chat_file(false).is_none() || conv.is_driven(&id) {
+        return;
+    }
+    let looked_at = match conv.import_note(&id) {
+        // That would take as long, and fail, each time.
+        Some(ImportNote::Failed(_)) => {
+            let path = adapter.source_transcript(&state).await;
+            let meta = tokio::fs::metadata(path.unwrap_or_default()).await;
+            let stamp = meta.and_then(|meta| Ok((meta.len(), meta.modified()?)));
+            if !conv.tries_again(&id, stamp.ok()) {
+                return;
+            }
+            true
+        }
+        note => all_read || note.is_some(),
+    };
+    // Nothing was said in some when they were read.
+    let has_more = looked_at && !conv.has_saved(&id) && {
+        let path = adapter.source_transcript(&state).await;
+        matches!(path, Some(path) if is_file(&path).await)
+    };
+    if has_more || conv.has_saved(&id) {
+        let _ = bring_up(conv, db, &id, Some(state)).await;
+    }
+}
+
+async fn bring_up_children(conv: &ConversationStore, state: &SessionState, slowly: bool) {
     let adapter = session_adapter(state);
     if adapter.chat_file(true).is_none() || conv.is_deleting(&state.session_id) {
         return;
     }
     let children = adapter.children_of(state).await;
     let (conv, id, cwd) = (conv.clone(), state.session_id.clone(), state.cwd.clone());
-    let import = move || import_children(&conv, adapter, &id, cwd, children, true);
+    let import = move || import_children(&conv, adapter, &id, cwd, children, slowly);
     let _ = tokio::task::spawn_blocking(import).await;
 }
 
@@ -596,7 +719,9 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
                 match note {
                     // One nothing was said in has no chat to wait for.
                     Some(ImportNote::Empty) if !was_used && !is_saved => {}
-                    Some(ImportNote::Failed(why)) => failed.push((row.id, title, why)),
+                    Some(ImportNote::Failed(why) | ImportNote::ChildFailed(why)) => {
+                        failed.push((row.id, title, why));
+                    }
                     _ if is_saved => saved += 1,
                     Some(ImportNote::Empty) => failed.push((row.id, title, EMPTY.to_owned())),
                     Some(ImportNote::Gone) => gone.push(title),

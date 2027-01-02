@@ -50,7 +50,9 @@ memchr = "2"
 # Headless screen reconstruction of a session's TUI from its output ring —
 # used to read the footer's permission-mode marker for the live mode switch.
 vt100 = "0.15"
-rusqlite = { version = "0.32", features = ["bundled"] }
+# At least 0.44 (SQLite 3.55): with the ones before, text of a deleted chat could
+# stay in an unused part of a page, `secure_delete` or not.
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 # Shared kernel: Provider / Transport / SessionMode wire enums (domain-model §4).
 workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 # Agent shims: the protocol and journal format `wks-shim` speaks (see
@@ -80,6 +82,10 @@ tokio = { version = "1", features = ["full", "test-util"] }
 # Unix transcript/task fixtures and the Windows job/ConPTY fixtures own
 # temporary directories.
 tempfile = "3"
+
+# The processor time of a test's own work, whatever runs beside it.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.29", features = ["time"] }
 
 # Windows version resource (FileDescription etc.) — what Task Manager shows.
 [build-dependencies]

@@ -968,7 +968,7 @@ impl Workspace {
         self.extras.confirm_end = None;
         match screen {
             Screen::Recent => {
-                self.request(SessionsRequest::Recent, cx);
+                self.read_history(cx);
                 self.enter_recent(window, cx);
             }
             Screen::Jobs => {
@@ -1452,9 +1452,7 @@ impl Workspace {
                     self.view.shell.connected,
                 )
                 .when(self.view.shell.connected, |d| {
-                    d.on_click(
-                        cx.listener(|this, _, _, cx| this.request(SessionsRequest::Recent, cx)),
-                    )
+                    d.on_click(cx.listener(|this, _, _, cx| this.read_history(cx)))
                 })
                 .into_any_element(),
             ),

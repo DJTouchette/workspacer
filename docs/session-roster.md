@@ -191,7 +191,7 @@ seen, including hidden (archived) ones, which are labelled as such.
   Both session-list providers expose it on the bus, and the hub registers it
   like `sessions.recent`:
   ```
-  sessions.history { cursor?: string, limit?: number, query?: string, cwd?: string }
+  sessions.history { cursor?: string, limit?: number, query?: string, cwd?: string, linked?: boolean }
     -> { sessions: [HistoryRow], next?: string }
   HistoryRow = the sessions.recent row
     { sessionId, provider, cwd, mode, transport, archived, updatedAt, startedAt, name, title, model,

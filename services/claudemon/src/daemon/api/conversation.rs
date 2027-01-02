@@ -204,6 +204,7 @@ struct StartedAgain;
 /// offered as a conversation from outside. 409 for a live session, 404 when
 /// nothing is known about the id. `chat_left` in the reply says why the text of
 /// the saved chat is still on disk; it goes at the first start that can.
+/// `conversations` are the other ids Claude knew it by, one for each `/clear`.
 pub(super) async fn forget_session(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -265,18 +266,18 @@ pub(super) async fn forget_session(
         let copied = known.as_ref().and_then(|row| row.copy.as_ref());
         let stored = known.as_ref().and_then(|row| row.transcript_path.as_ref());
         let before = known.iter().flat_map(|row| &row.earlier_transcripts);
-        for path in [
+        let transcripts = [
             live_transcript.as_ref(),
             stored,
             copied.map(|copy| &copy.original),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(before)
-        .chain(&earlier)
-        {
+        ];
+        let transcripts = transcripts.into_iter().flatten();
+        let mut conversations = std::collections::BTreeSet::new();
+        for path in transcripts.chain(before).chain(&earlier) {
             crate::session::usage::forget_usage(path).context("its usage cache")?;
+            conversations.extend(crate::session::state::transcript_id(path).map(str::to_owned));
         }
+        conversations.remove(&owned);
         if let Some(dir) = crate::session::handoff::handoffs_dir() {
             crate::session::handoff::forget(&dir, &owned).context("its handoff briefs")?;
         }
@@ -326,15 +327,19 @@ pub(super) async fn forget_session(
         };
         owner.forget_import(&owned);
         let Some(row) = row else {
-            return Ok((had_chat, removed, chat_left));
+            return Ok((had_chat, removed, chat_left, conversations));
         };
         // One made in between.
         removed |= remove(&row)?;
-        Ok((true, removed, chat_left))
+        // Another provider's file is not named by an id alone.
+        if row.provider() != "claude" {
+            conversations.clear();
+        }
+        Ok((true, removed, chat_left, conversations))
     })
     .await;
     match result {
-        Ok(Ok((had_row, copy_removed, chat_left))) if had_row || resident => {
+        Ok(Ok((had_row, copy_removed, chat_left, conversations))) if had_row || resident => {
             conv.forget_reactions(&id);
             let mut reply = json!({
                 "ok": true,
@@ -343,6 +348,9 @@ pub(super) async fn forget_session(
             });
             if let Some(why) = chat_left {
                 reply["chat_left"] = json!(why);
+            }
+            if !conversations.is_empty() {
+                reply["conversations"] = json!(conversations);
             }
             Json(reply).into_response()
         }
@@ -416,6 +424,8 @@ pub(super) struct ConversationQuery {
 #[derive(Debug, Deserialize)]
 pub(super) struct SubagentQuery {
     since: Option<usize>,
+    before: Option<u64>,
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -728,6 +738,11 @@ pub(super) async fn get_conversation(
         if q.since.is_none() && never_written(&store, &id).await {
             reply["never_written"] = json!(true);
         }
+        // Neither running nor in History: it was deleted there.
+        if q.since.is_none() && store.get(&id).is_none() && matches!(db.history_row(&id), Ok(None))
+        {
+            reply["deleted"] = json!(true);
+        }
         if let Some(recorded) = recorded {
             reply["message_recorded"] = json!(recorded);
         }
@@ -812,7 +827,9 @@ pub(super) async fn get_conversation(
 /// With `?since=N` a reader that holds the items up to sequence N gets only
 /// the ones after it, and the reply echoes `since`. It is left out, and the
 /// reply whole, when N cannot be continued from: the transcript is shorter
-/// than that now, or no longer holds the item after it.
+/// than that now, or no longer holds the item after it. A saved chat pages back
+/// as a session's does: `?before=N` asks for the items older than N, and the
+/// reply echoes `before`. `?limit=N` asks for the newest N of whichever it is.
 pub(super) async fn get_subagent_conversation(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -842,12 +859,13 @@ pub(super) async fn get_subagent_conversation(
         }
     }
     let key = child_chat(&id, &agent_id);
-    let since = q.since.map(|since| since as u64);
+    let (since, before) = (q.since.map(|since| since as u64), q.before);
+    let limit = q.limit.unwrap_or(MAX_CHILD_ITEMS).max(1);
     let read = tokio::task::spawn_blocking(move || {
-        let read = |since| conv.snapshot_window(&key, since, None, Some(MAX_CHILD_ITEMS));
+        let read = |since| conv.snapshot_window(&key, since, before, Some(limit));
         // As many as fit may not be all there are after `since`.
         let new = read(since).filter(|window| {
-            since.is_some_and(|since| since <= window.seq) && window.items.len() < MAX_CHILD_ITEMS
+            since.is_some_and(|since| since <= window.seq) && window.items.len() < limit
         });
         Some(match new {
             Some(window) => (window, true),
@@ -866,15 +884,19 @@ pub(super) async fn get_subagent_conversation(
         "agent_id": agent_id,
         "seq": window.seq,
         "first_seq": window.window_first_seq.unwrap_or(window.seq),
+        "item_ids": window.item_ids,
         "items": window.items,
     });
     if continues {
         reply["since"] = json!(q.since);
     }
+    if let Some(before) = q.before {
+        reply["before"] = json!(before);
+    }
     Json(reply).into_response()
 }
 
-/// Newest conversation items a child's chat returns.
+/// Newest items of a child's chat a reply has when nobody says how many.
 const MAX_CHILD_ITEMS: usize = 2000;
 
 #[cfg(test)]
@@ -1348,13 +1370,10 @@ mod tests {
     /// the tailer and a resume find it, instead of reading back empty.
     #[tokio::test]
     async fn a_session_cut_off_by_a_reboot_still_replays_its_transcript() {
-        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
-            &crate::session::conversation::tests::two_turn_rows(),
-        );
-        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let _scratch = crate::session::conversation::tests::found_by_id("rebooted");
         let state = test_state();
         state.store.hydrate(vec![crate::store::RestoredSession {
-            id: "resumable".into(),
+            id: "rebooted".into(),
             cwd: Some("/work".into()),
             tool_calls: 0,
             created_at: 1000,
@@ -1374,7 +1393,7 @@ mod tests {
             subagents: Vec::new(),
             last_turn: None,
         }]);
-        let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
+        let (_, body) = request(state, get("/sessions/rebooted/conversation")).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(user_texts(&v), ["pick this up later"]);
     }
@@ -1427,20 +1446,17 @@ mod tests {
     /// knows it, with no path and no copy.
     #[tokio::test]
     async fn a_history_only_session_without_a_recorded_path_still_replays() {
-        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
-            &crate::session::conversation::tests::two_turn_rows(),
-        );
-        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let _scratch = crate::session::conversation::tests::found_by_id("only-a-row");
         let state = test_state();
-        let mut s = crate::session::SessionState::new("resumable".into(), Some("/work".into()));
+        let mut s = crate::session::SessionState::new("only-a-row".into(), Some("/work".into()));
         s.mode = crate::session::SessionMode::Stopped;
         s.transport = crate::session::Transport::Stream;
         state
             .db
             .record_history(&[(crate::store::history::HistoryFacts::from_state(&s), true)])
             .unwrap();
-        assert!(state.store.get("resumable").is_none());
-        let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
+        assert!(state.store.get("only-a-row").is_none());
+        let (_, body) = request(state, get("/sessions/only-a-row/conversation")).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(user_texts(&v), ["pick this up later"]);
     }
@@ -2410,6 +2426,9 @@ mod tests {
             let (_, body) = request(state.clone(), get(&format!("{url}?since={since}"))).await;
             let reply: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(reply["seq"], 2);
+            // What a match says of its message is found among what was read.
+            let ids = (3 - texts.len() as u64..=2).collect::<Vec<_>>();
+            assert_eq!(reply["item_ids"], json!(ids));
             assert_eq!(
                 reply["since"],
                 if echoed { json!(since) } else { Value::Null }
@@ -2560,6 +2579,7 @@ mod history_api_tests {
         assert!(state.store.get("live").is_some());
 
         evicted_claude(&state, "done", &transcript);
+        let conversation = std::path::Path::new(&transcript).file_stem().unwrap();
         // Resident too, and stopped.
         state.store.register_managed("done", "/work", "claude");
         state
@@ -2587,6 +2607,15 @@ mod history_api_tests {
         let (status, body) = call(&state, "POST", "/sessions/done/forget").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["transcript_copy_removed"], true);
+        assert_eq!(
+            body["conversations"],
+            serde_json::json!([conversation.to_str()])
+        );
+        // Opened from a list read before the delete.
+        let (_, read) = call(&state, "GET", "/sessions/done/conversation").await;
+        assert_eq!(read["deleted"], true, "{read}");
+        let (_, read) = call(&state, "GET", "/sessions/live/conversation").await;
+        assert!(read.get("deleted").is_none(), "{read}");
         assert!(state.store.get("done").is_none());
         assert!(state.db.history_row("done").unwrap().is_none());
         assert!(!std::path::Path::new(&copy.copy).exists());

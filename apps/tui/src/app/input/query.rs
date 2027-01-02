@@ -1,80 +1,9 @@
-//! The type-to-filter overlays: cross-agent search, the `/` sidebar filter,
+//! The type-to-filter overlays: the `/` sidebar filter,
 //! the `:` command line, and the command palette.
 
 use super::*;
 
 impl App {
-    /// Open the content-search modal and kick off indexing: fetch each non-shell
-    /// session's transcript in the background; lines stream in as `SearchEntries`.
-    pub(in crate::app) fn open_search(&mut self) {
-        let targets: Vec<(String, String, crate::types::Transport)> = self
-            .all_agents
-            .iter()
-            .filter(|a| !self.is_shell_session(a.session_id.as_str()))
-            .map(|a| {
-                (
-                    a.session_id.to_string(),
-                    self.agent_name(a),
-                    a.transport.clone(),
-                )
-            })
-            .collect();
-        self.search = Some(SearchState {
-            query: String::new(),
-            entries: Vec::new(),
-            matched: Vec::new(),
-            selected: 0,
-            pending: targets.len(),
-        });
-        for (sid, name, transport) in targets {
-            let cm = self.claudemon.clone();
-            let tx = self.tx.clone();
-            tokio::spawn(async move { fetch_search_index(&cm, &tx, sid, name, transport).await });
-        }
-    }
-
-    pub(in crate::app) fn handle_search_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc => self.search = None,
-            KeyCode::Enter => {
-                let sid = self
-                    .search
-                    .as_ref()
-                    .and_then(|s| s.chosen())
-                    .map(|h| h.session_id.clone());
-                if let Some(sid) = sid {
-                    self.search = None;
-                    self.open_session_transcript(sid);
-                }
-            }
-            KeyCode::Down => {
-                if let Some(s) = self.search.as_mut() {
-                    if !s.matched.is_empty() {
-                        s.selected = (s.selected + 1).min(s.matched.len() - 1);
-                    }
-                }
-            }
-            KeyCode::Up => {
-                if let Some(s) = self.search.as_mut() {
-                    s.selected = s.selected.saturating_sub(1);
-                }
-            }
-            KeyCode::Backspace => {
-                if let Some(s) = self.search.as_mut() {
-                    s.query.pop();
-                    s.rematch();
-                }
-            }
-            KeyCode::Char(c) => {
-                if let Some(s) = self.search.as_mut() {
-                    s.query.push(c);
-                    s.rematch();
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Start (or resume) typing the sidebar filter.
     pub(in crate::app) fn open_filter(&mut self) {
         self.filter_editing = true;

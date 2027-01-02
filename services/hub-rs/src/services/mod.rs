@@ -139,6 +139,8 @@ pub struct Services {
     pub(crate) linked_forgetters: sessions::forget::Forgetters,
     /// Which sessions each context still needs: they do not expire.
     pub(crate) wanted: sessions::wanted::Wanted,
+    /// The way to the linked machines, once they are known.
+    pub(crate) linked_machines: Arc<std::sync::OnceLock<crate::federation::Routes>>,
 
     // Browser
     pub(crate) browsers: Option<Arc<browser::Browsers>>,
@@ -584,6 +586,7 @@ impl Services {
             forgetters: Default::default(),
             linked_forgetters: Default::default(),
             wanted,
+            linked_machines: Default::default(),
             browsers,
             boards,
             work_queue,

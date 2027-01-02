@@ -23,6 +23,7 @@ mod replay;
 pub mod retention;
 mod rows;
 mod saving;
+mod search;
 mod source;
 mod stored;
 mod tail;
@@ -58,6 +59,9 @@ pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
 pub use saving::{Deleted, SavedChat, WholeChat};
+#[cfg(test)]
+pub(crate) use search::tests::{index_all_for_good, search_differs};
+pub(crate) use search::{said, Found, Hit, Place, Stop};
 pub use source::Step;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;

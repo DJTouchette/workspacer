@@ -148,12 +148,6 @@ impl NativeDelivery {
         {
             return Ok(());
         }
-        let kind = serde_json::to_value(update.kind)?;
-        let mut text = crate::services::fleet::fleet_messages::build(
-            kind.as_str().unwrap(),
-            &[entry],
-            (self.lookup)(recipient).is_none_or(|row| row["isWakeTarget"] != true),
-        )?;
         if let (Some(workflow), Some(session)) = (&self.workflow, &record.local_session_id) {
             let history = workflow.tasks.snapshot()?;
             if let Some(task) = history.tasks.iter().find(|task| {
@@ -163,13 +157,17 @@ impl NativeDelivery {
                         .any(|attempt| attempt["sessionId"] == *session)
                 })
             }) {
-                text.push_str("\n\n");
-                text.push_str(&crate::services::fleet::workflow_runtime::instructions(
-                    task,
-                    &history.tasks,
-                ));
+                let next =
+                    crate::services::fleet::workflow_runtime::instructions(task, &history.tasks);
+                entry["workflowInstructions"] = next.into();
             }
         }
+        let kind = serde_json::to_value(update.kind)?;
+        let text = crate::services::fleet::fleet_messages::build(
+            kind.as_str().unwrap(),
+            &[entry],
+            (self.lookup)(recipient).is_none_or(|row| row["isWakeTarget"] != true),
+        )?;
         (self.send)(recipient.into(), text).await?;
         if let (Some(state), Some((session, signature))) = (&self.replacements, &signature) {
             // It arrived: failing to note that must not repeat it.

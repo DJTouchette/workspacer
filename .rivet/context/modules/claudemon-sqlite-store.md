@@ -189,9 +189,15 @@ Every connection keeps 64 prepared statements (use `execute_cached` and
 `query_row_cached` for anything that runs often) and a `journal_size_limit` of
 8 MB, so one large write does not leave the log that large. `secure_delete` is
 on all the time: switched on only for a delete, copies left by earlier page
-splits stay in the file. A delete also empties the log. It is not a guarantee:
-a piece of 2 in 300 deleted sessions was still found in unused parts of live
-pages, until the next rebuild.
+splits stay in the file. A delete also empties the log. This holds from SQLite
+3.55 on (rusqlite 0.44): the ones before left a piece of a deleted row in the
+unused part of a page they rebuilt, `secure_delete` or not. So a file that an
+older SQLite wrote last (its header says which) is rebuilt once, in the background
+after the start: with 100 MB or less in use, and otherwise once it has become that
+small. The table `rebuild_due` is there until then. The header only changes when the
+first page is written, so a trigger on `sessions` (`older_deletes`) has an older
+engine note a deleted session in `older_deleted` as well. It asks `sqlite_version()`,
+so this engine's own deletes note nothing.
 
 `stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
 row still says whether its next message resumes it. It is written with a stop

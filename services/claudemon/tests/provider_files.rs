@@ -54,10 +54,6 @@ const READERS: &[(&str, &str)] = &[
         "imports chats, and what was said outside of Workspacer",
     ),
     (
-        "services/claudemon/src/daemon/api/search.rs",
-        "whether a chat that is not saved yet is worth importing for a search",
-    ),
-    (
         "services/claudemon/src/daemon/mod.rs",
         "brings a chat up to its file when its agent is picked up after a restart",
     ),

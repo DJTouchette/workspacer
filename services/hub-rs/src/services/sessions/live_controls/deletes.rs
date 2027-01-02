@@ -19,15 +19,18 @@ use std::{
 const PAUSE: Duration = Duration::from_secs(30);
 
 /// A delete that is not finished.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Unfinished {
     /// As [`Gone::known`].
     known: bool,
+    /// The other ids its provider knew it by, as the engine told.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    conversations: Vec<String>,
 }
 
-/// The unfinished deletes by session id. The file holds nothing else about
-/// the sessions.
+/// The unfinished deletes by session id. The file holds nothing about the
+/// sessions but ids.
 #[derive(Default)]
 pub(super) struct Deletes {
     path: Option<PathBuf>,
@@ -59,7 +62,7 @@ impl Deletes {
     }
 
     fn get(&self, id: &str) -> Option<Unfinished> {
-        self.rows.lock().unwrap().get(id).copied()
+        self.rows.lock().unwrap().get(id).cloned()
     }
 
     fn ids(&self) -> Vec<String> {
@@ -172,7 +175,7 @@ impl Controls {
             Err(error) if status(&error) == Some(404) => None,
             Err(error) => return Err(error),
         };
-        let mut delete = before.unwrap_or_default();
+        let mut delete = before.clone().unwrap_or_default();
         delete.known |= row.is_some() || self.launched(id);
         // What it cost stays in the totals, and can only be read before.
         if let Some(row) = row {
@@ -182,9 +185,13 @@ impl Controls {
                 )
             })?;
         }
-        self.deletes.set(id, Some(delete)).map_err(|error| {
-            anyhow::anyhow!("This session was not deleted: that could not be noted ({error:#}).")
-        })?;
+        self.deletes
+            .set(id, Some(delete.clone()))
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "This session was not deleted: that could not be noted ({error:#})."
+                )
+            })?;
         // Last, as the delete may have waited for others.
         if let Asked::Age(may_go) = asked {
             let may_go = may_go.await;
@@ -199,7 +206,9 @@ impl Controls {
         {
             Ok(receipt) => {
                 delete.known = true;
-                if let Err(error) = self.deletes.set(id, Some(delete)) {
+                let told = serde_json::from_value(receipt["conversations"].clone());
+                delete.conversations = told.unwrap_or_default();
+                if let Err(error) = self.deletes.set(id, Some(delete.clone())) {
                     eprintln!("a delete goes on though it could not be noted: {error:#}");
                 }
                 Some(receipt)
@@ -219,7 +228,7 @@ impl Controls {
                 ),
             },
         };
-        let held = match self.forget_here(id, delete.known).await? {
+        let held = match self.forget_here(id, delete).await? {
             Here::Cleared(held) => held,
             Here::Left(why) => return Ok(Done::Left(why)),
             Here::Runs => {
@@ -238,7 +247,7 @@ impl Controls {
             .and_then(|receipt| receipt["chat_left"].as_str())
         {
             return Ok(Done::Left(format!(
-                "This session is deleted from History, but the text of its chat is still on this computer: {why}. Workspacer deletes it when it starts and can open the file."
+                "This session is deleted from History, but the text of its chat is still on this computer: {why}. Workspacer tries again each time it starts."
             )));
         }
         Ok(Done::Deleted(json!({
@@ -264,9 +273,9 @@ impl Controls {
 
     /// Drop what this hub keeps about session `id`, which the engine no
     /// longer has.
-    async fn forget_here(&self, id: &str, known: bool) -> Result<Here> {
+    async fn forget_here(&self, id: &str, delete: Unfinished) -> Result<Here> {
         let launch = match &self.lifecycle {
-            Some(lifecycle) => lifecycle.forget(id).await,
+            Some(lifecycle) => lifecycle.forget(id, delete.conversations).await,
             None => Ok(Forgotten::Nothing),
         };
         // Started again since the engine deleted it: what is here is that
@@ -277,7 +286,7 @@ impl Controls {
         }
         let gone = Gone {
             id: id.to_owned(),
-            known,
+            known: delete.known,
         };
         let mut cleared = self.forgetters.run(&gone).await;
         match launch {

@@ -120,6 +120,7 @@ pub(crate) async fn install(
         extra_peers,
         federation.reloader(),
     );
+    let _ = services.linked_machines.set(federation.routes());
     if let Some(queue) = &services.work_queue {
         queue.attach_federation(federation.routes());
     }

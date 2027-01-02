@@ -402,6 +402,24 @@ check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'
   check('a whole row without a pull request has none', !('pullRequest' in S.sessions.get(id)));
 }
 
+// ── a chat deleted from History that a list still has ─────────────────────
+{
+  const id = 'dd', row = { sessionId: id, sparse: true, cwd: '/w', provider: 'claude', mode: 'stopped' };
+  reply('sessions.snapshots', () => ({ rows: [row], same: [], hashes: {} }));
+  reply('sessions.conversation', () => ({ session_id: id, seq: 2, first_seq: 1, window_first_seq: 1, items: [{ kind: 'user_message', text: 'hi' }, { kind: 'assistant_text', text: 'yo' }] }));
+  S.refresh(); await settle(300);
+  S.watchConversation(id); await settle(300);
+  const s = () => S.sessions.get(id);
+  check('a stopped chat can be resumed', S.turnsOf(s()).length === 2 && S.canResume(s()) && !S.isDeleted(s()));
+  reply('sessions.conversation', () => ({ session_id: id, seq: 0, first_seq: 0, items: [], deleted: true }));
+  S.watchConversation(''); S.watchConversation(id); await settle(300);
+  check('one deleted since is not offered for it', S.turnsOf(s()).length === 0 && S.isDeleted(s()) && !S.canResume(s()) && !S.isPaused(s()));
+  reply('sessions.conversation', () => ({ session_id: id, seq: 1, first_seq: 1, window_first_seq: 1, items: [{ kind: 'user_message', text: 'hi' }] }));
+  S.watchConversation(''); S.watchConversation(id); await settle(300);
+  check('one that is there again is', !S.isDeleted(s()) && S.canResume(s()));
+  S.watchConversation('');
+}
+
 // ── what a switched session carries on ────────────────────────────────────
 {
   S.sessions.set('n3', { sessionId: 'n3', provider: 'codex', continuesFrom: 'n2' });

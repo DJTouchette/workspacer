@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::*;
 use crate::providers::codex_rollout::{child_rollouts, rollout_for_thread, HomeInUse};
+use crate::session::conversation::tests::worked;
 
 pub(in crate::session::conversation) fn home(name: &str) -> HomeInUse {
     let data = concat!(
@@ -764,7 +765,7 @@ fn a_rollout_with_nothing_said_has_nothing_to_go_on_from() {
 /// second then, and not minutes.
 #[test]
 fn a_rollout_of_many_rollbacks_is_read_in_little_time() {
-    let started = std::time::Instant::now();
+    let before = worked();
     let event = |kind: &str, text: String| {
         row(
             "event_msg",
@@ -794,5 +795,6 @@ fn a_rollout_of_many_rollbacks_is_read_in_little_time() {
     let items = records.iter().map(|record| record.items.len());
     assert_eq!(items.sum::<usize>(), 20_000);
     assert_eq!(super::tests::items(file.path(), false).len(), 20_000);
-    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    let took = worked() - before;
+    assert!(took.as_secs() < 30, "{took:?}");
 }

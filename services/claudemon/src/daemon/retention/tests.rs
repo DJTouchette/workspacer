@@ -659,7 +659,7 @@ async fn half_a_deleted_chat_is_never_shown() {
                 SELECT chat, id + 100, seq + 100, kind, at, zeroblob(9000000), source
                   FROM items ORDER BY id LIMIT 3";
     chats.execute(long, []).unwrap();
-    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON items WHEN old.id >= 102
+    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON items WHEN old.id <= 102
                   BEGIN SELECT RAISE(ABORT, 'no'); END";
     chats.execute_batch(refuse).unwrap();
     let left = || -> i64 {
@@ -769,4 +769,105 @@ fn messages_that_wait_for_an_agent_are_seen() {
     let has = |id| has_queue(home.path(), id);
     assert!(has("waits") && has("cut"));
     assert!(!has("free") && !has("other"));
+}
+
+/// The sessions in which `words` are found, the same with the search index and
+/// before it has them.
+fn found(engine: &Engine, words: &str) -> Vec<String> {
+    use crate::session::conversation::{index_all_for_good, Stop};
+    let words = workspacer_kernel::search_text::Words::new(words);
+    let look = || {
+        let found = engine.me.conv.search(&words, None, 100, &Stop::default());
+        let hits = found.unwrap().hits.into_iter();
+        let mut ids: Vec<String> = hits.map(|hit| hit.session_id).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    let before = look();
+    index_all_for_good(&engine.me.conv);
+    assert_eq!(look(), before);
+    before
+}
+
+fn indexed(engine: &Engine, of: &str) -> i64 {
+    let of = format!("SELECT COUNT(*) FROM {of}");
+    (engine.sql("chats.db"))
+        .query_row(&of, [], |r| r.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn search_finds_what_is_kept_and_nothing_that_expired() {
+    let engine = Engine::new();
+    for (id, days) in [("old", 200), ("trimmed", 100), ("young", 10)] {
+        engine.chat(id, Provider::Codex, days);
+    }
+    assert_eq!(found(&engine, "question"), ["old", "trimmed", "young"]);
+    let folder = tempfile::tempdir().unwrap();
+    let made = engine.backed_up(folder.path()).await;
+
+    let policy = Policy {
+        tool_output_days: Some(89),
+        ..keep(150)
+    };
+    engine.agree(policy).await;
+    assert!(engine.me.pass(true).await.unwrap());
+    assert!(engine.text("trimmed").contains("removed"));
+    // What was said is still in the index, and nothing of the other one.
+    assert_eq!(indexed(&engine, "search_chats"), 2);
+    let stray = "WHERE chat NOT IN (SELECT rowid FROM chats)";
+    for table in ["search_index", "search_parts", "search_chats"] {
+        assert_eq!(indexed(&engine, &format!("{table} {stray}")), 0, "{table}");
+    }
+    let behind = "chats c JOIN search_chats s ON s.chat = c.rowid WHERE s.seq <> c.seq";
+    assert_eq!(indexed(&engine, behind), 0);
+    assert_eq!(found(&engine, "question"), ["trimmed", "young"]);
+    assert_eq!(found(&engine, "\"of old\""), Vec::<String>::new());
+
+    // Nobody finds one from a backup before all of it is there.
+    let back = engine.imported(&made.path).await;
+    assert_eq!((back.added, back.there), (1, 2), "{back:?}");
+    let hide = "UPDATE chats SET agent_id = char(1) || agent_id WHERE session_id = 'old'";
+    engine.sql("chats.db").execute(hide, []).unwrap();
+    assert_eq!(found(&engine, "question"), ["trimmed", "young"]);
+    let show = "UPDATE chats SET agent_id = substr(agent_id, 2) WHERE session_id = 'old'";
+    engine.sql("chats.db").execute(show, []).unwrap();
+    assert_eq!(found(&engine, "question"), ["old", "trimmed", "young"]);
+}
+
+/// Deleted in parts, with its index and with one that is damaged.
+#[tokio::test]
+async fn a_long_chat_goes_with_all_that_search_has_of_it() {
+    for is_damaged in [false, true] {
+        let engine = Engine::new();
+        engine.say("other", Provider::Codex);
+        let conv = &engine.me.conv;
+        conv.open_chat("long", "codex", Some("/work"), None);
+        for n in 0..30 {
+            let text = format!("needle {n} {}", "many words to keep ".repeat(50_000));
+            conv.push(
+                "long",
+                vec![item(json!({"kind": "user_message", "text": text}))],
+            );
+        }
+        assert!(conv.flush_chats(LONG));
+        conv.forget("long");
+        assert_eq!(found(&engine, "needle"), ["long"]);
+        if is_damaged {
+            let of = "SELECT rowid FROM chats WHERE session_id = 'long'";
+            let of = format!("UPDATE search_index SET items = x'01ff' WHERE chat = ({of})");
+            engine.sql("chats.db").execute(&of, []).unwrap();
+            let words = workspacer_kernel::search_text::Words::new("needle");
+            let stop = crate::session::conversation::Stop::default();
+            assert!(!conv.search(&words, None, 9, &stop).unwrap().hits.is_empty());
+        }
+        assert!(matches!(
+            conv.delete_chat("long").finish().unwrap(),
+            crate::session::conversation::Deleted::Gone
+        ));
+        assert_eq!(engine.text("long"), "");
+        assert_eq!(found(&engine, "needle"), Vec::<String>::new());
+        assert_eq!(found(&engine, "question"), ["other"]);
+    }
 }
