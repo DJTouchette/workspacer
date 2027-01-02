@@ -1329,13 +1329,10 @@ mod tests {
     /// the tailer and a resume find it, instead of reading back empty.
     #[tokio::test]
     async fn a_session_cut_off_by_a_reboot_still_replays_its_transcript() {
-        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
-            &crate::session::conversation::tests::two_turn_rows(),
-        );
-        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let _scratch = crate::session::conversation::tests::found_by_id("rebooted");
         let state = test_state();
         state.store.hydrate(vec![crate::store::RestoredSession {
-            id: "resumable".into(),
+            id: "rebooted".into(),
             cwd: Some("/work".into()),
             tool_calls: 0,
             created_at: 1000,
@@ -1355,7 +1352,7 @@ mod tests {
             subagents: Vec::new(),
             last_turn: None,
         }]);
-        let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
+        let (_, body) = request(state, get("/sessions/rebooted/conversation")).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(user_texts(&v), ["pick this up later"]);
     }
@@ -1408,20 +1405,17 @@ mod tests {
     /// knows it, with no path and no copy.
     #[tokio::test]
     async fn a_history_only_session_without_a_recorded_path_still_replays() {
-        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
-            &crate::session::conversation::tests::two_turn_rows(),
-        );
-        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let _scratch = crate::session::conversation::tests::found_by_id("only-a-row");
         let state = test_state();
-        let mut s = crate::session::SessionState::new("resumable".into(), Some("/work".into()));
+        let mut s = crate::session::SessionState::new("only-a-row".into(), Some("/work".into()));
         s.mode = crate::session::SessionMode::Stopped;
         s.transport = crate::session::Transport::Stream;
         state
             .db
             .record_history(&[(crate::store::history::HistoryFacts::from_state(&s), true)])
             .unwrap();
-        assert!(state.store.get("resumable").is_none());
-        let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
+        assert!(state.store.get("only-a-row").is_none());
+        let (_, body) = request(state, get("/sessions/only-a-row/conversation")).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(user_texts(&v), ["pick this up later"]);
     }

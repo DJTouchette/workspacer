@@ -536,6 +536,51 @@ impl Db {
             }))
     }
 
+    /// The transcript of another session that an engine without such a list put
+    /// the session `id` in, now that its hooks told that it never left its
+    /// first. `its` are its own.
+    pub fn was_put_in(&self, id: &str, its: &[String]) -> Result<Option<String>> {
+        let Some(first) = its.first().and_then(|path| transcript_id(path)) else {
+            return Ok(None);
+        };
+        let its: Vec<_> = its.iter().filter_map(|path| transcript_id(path)).collect();
+        let found = {
+            let guard = self.conn.lock().expect("db mutex poisoned");
+            let starts = guard
+                .prepare(
+                    "SELECT id, json_extract(payload_json, '$.transcript_path') FROM events
+                      WHERE session_id = ?1 AND event_type = 'SessionStart'
+                        AND json_valid(payload_json)
+                      ORDER BY id DESC",
+                )?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, Option<String>)>>>()?;
+            // Where it began in a transcript itself, hooks of that one follow.
+            let mut stays = guard.prepare(
+                "SELECT EXISTS (SELECT 1 FROM events
+                  WHERE session_id = ?1 AND id > ?2 AND id < ?3 AND event_type <> 'SessionStart'
+                    AND instr(json_extract(payload_json, '$.transcript_path'), ?4)
+                    AND json_valid(payload_json))",
+            )?;
+            let (mut next, mut found) = (i64::MAX, None);
+            for (at, path) in starts {
+                let path = path.filter(|path| {
+                    transcript_id(path).is_some_and(|conversation| !its.contains(&conversation))
+                });
+                if path.is_some() && stays.query_row(params![id, at, next, first], |r| r.get(0))? {
+                    found = path;
+                    break;
+                }
+                next = at;
+            }
+            found
+        };
+        match found {
+            Some(path) if self.is_anothers(id, &path)? => Ok(Some(path)),
+            _ => Ok(None),
+        }
+    }
+
     /// Whether anything says that the transcript at `path` is of another session
     /// than `id`: it has its id, or its row or a hook of it names the file.
     pub fn is_anothers(&self, id: &str, path: &str) -> Result<bool> {
@@ -2121,6 +2166,34 @@ mod tests {
         assert!(is(("b", "a2"), ("c", "c")));
         assert!(is(("a2", "b"), ("c", "c")));
         assert!(is(("b", "b"), ("c", "a2")));
+    }
+
+    #[test]
+    fn a_session_was_put_in_anothers_if_its_hooks_go_on_in_its_first() {
+        let begins = "SessionStart";
+        let was = |hooks: &[(&str, i64, &str, &str)], its: &[&str]| {
+            let db = mem_with(&[("a", "a", 100, None), ("b", "b2", 100, None)], hooks);
+            let its: Vec<_> = its.iter().map(|id| format!("/p/{id}.jsonl")).collect();
+            db.was_put_in("a", &its).unwrap()
+        };
+        let (first, put) = (("a", 1, begins, "a"), ("a", 2, begins, "b2"));
+        let others = ("a", 3, "Stop", "b2");
+        let own = ("a", 4, "UserPromptSubmit", "a");
+        let left = Some("/p/b2.jsonl".to_owned());
+        assert_eq!(was(&[first, put, others, own], &["a"]), left);
+        assert_eq!(was(&[first, put, others], &["a"]), None);
+        // It was in there itself, and came back.
+        let back = ("a", 3, begins, "a");
+        assert_eq!(was(&[first, put, others, back, own], &["a"]), None);
+        assert_eq!(was(&[first, put, others, own], &["a", "b2"]), None);
+        // Nobody else is known to be in there.
+        let nobodys = ("a", 2, begins, "c");
+        assert_eq!(was(&[first, nobodys, own], &["a"]), None);
+        // It went on in a third one later.
+        let third = ("a", 5, begins, "a3");
+        assert_eq!(was(&[first, put, own, third], &["a", "a3"]), left);
+        assert_eq!(was(&[], &["a"]), None);
+        assert_eq!(was(&[], &[]), None);
     }
 
     #[test]

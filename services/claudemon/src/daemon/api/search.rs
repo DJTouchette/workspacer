@@ -537,12 +537,9 @@ mod tests {
             ],
         );
         state.store.register_managed("live-1", "/repo", "claude");
-        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
-            &crate::session::conversation::tests::two_turn_rows(),
-        );
-        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let _scratch = crate::session::conversation::tests::found_by_id("searched");
         state.store.hydrate(vec![crate::store::RestoredSession {
-            id: "resumable".into(),
+            id: "searched".into(),
             cwd: Some("/work".into()),
             tool_calls: 0,
             created_at: 1000,
@@ -576,13 +573,13 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             texts(&v),
-            [("resumable".into(), "Noted where we left off.".into())]
+            [("searched".into(), "Noted where we left off.".into())]
         );
         assert_eq!(v["results"][0]["kind"], "assistant");
         // It has its chat saved now, and the second search is served from the
         // cached text of that.
-        let name = state.conv.saved_name("resumable").expect("a saved chat");
-        assert!(cached("resumable", name).is_some());
+        let name = state.conv.saved_name("searched").expect("a saved chat");
+        assert!(cached("searched", name).is_some());
     }
 
     #[tokio::test]

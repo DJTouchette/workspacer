@@ -612,6 +612,14 @@ impl SessionStore {
         }
     }
 
+    /// An earlier engine had begun to take the words of the transcript at
+    /// `path`, which is another's, out of the chat.
+    pub fn leaves_anothers(&self, session_id: &str, path: String) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.anothers_transcript = Some(path);
+        }
+    }
+
     /// The session goes on on the account of config root key `root`, from the
     /// copy of its transcript at `path`.
     pub fn set_account(&self, session_id: &str, root: &str, path: &str) {
