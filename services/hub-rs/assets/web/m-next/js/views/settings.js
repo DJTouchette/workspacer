@@ -7,9 +7,10 @@ import { peers, proposals, seesJobs, sessions, refresh,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
   assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
+  assistantAgent, assistantAgents, setAssistantAgent,
   userSkills, canReadSkills, canRemoveSkills, loadSkills, removeSkill, skillAuthor } from '../store.js';
 import { sidebar, rowOf } from '../sidebar.js';
-import { esc, ic, errText } from '../util.js';
+import { esc, ic, errText, providerName } from '../util.js';
 import { notice, pick, ask, sheet, setHtml } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
 import { simpleChat, simpleShared, setSimpleChat } from '../simple.js';
@@ -60,6 +61,32 @@ export function mount(root, ctx) {
     return canRenameAssistant()
       ? `<div class="gi"><span class="tx">Running summaries<span class="s">${hint}</span></span>${toggle(on, 'data-summaries', 'Running summaries')}</div>`
       : `<div class="gi" data-summaries-readonly><span class="tx">Running summaries: ${on ? 'on' : 'off'}<span class="s">${hint}</span></span></div>`;
+  };
+
+  // What the assistant runs on: a provider, or a custom agent of the hub's.
+  const agentName = ({ provider, acpAgent }) => (provider === 'acp' && acpAgent) || providerName(provider);
+  const agentRow = () => {
+    if (!lookout) return '';
+    const name = esc(agentName(assistantAgent()));
+    const hint = 'From its next fresh conversation. An installed agent takes over from Claude where Claude Code is missing.';
+    return canRenameAssistant() && can('launch.providers')
+      ? `<button class="gi" data-assistant-agent><span class="tx">Runs on<span class="s">${hint}</span></span><span class="v">${name} ${ic('chevron-right', 's14')}</span></button>`
+      : `<div class="gi" data-assistant-agent-readonly><span class="tx">Runs on: ${name}<span class="s">${hint}</span></span></div>`;
+  };
+  const pickAgent = async () => {
+    const now = assistantAgent();
+    const rows = await assistantAgents();
+    const v = await pick('Runs on', rows.map((r) => ({
+      value: { provider: r.provider, acpAgent: r.acpAgent || '' },
+      label: r.name || agentName(r),
+      detail: r.found ? '' : 'Not installed on the hub',
+      disabled: !r.found,
+      on: r.provider === now.provider && (r.acpAgent || '') === now.acpAgent,
+    })));
+    if (v === undefined) return;
+    const err = await setAssistantAgent(v);
+    if (err) notice(err, 'error');
+    else update();
   };
 
   // The assistant's own folder (`agents.lookout.cwd`) and when a quiet
@@ -167,7 +194,7 @@ export function mount(root, ctx) {
         <div class="gi"><span class="tx">Simplified chat<span class="s">How long each reply took, as “Worked for 4 min”. Tap it for the turn’s tool calls and progress notes. ${simpleShared() ? 'Shared with your other devices' : 'Saved on this phone'}</span></span>${toggle(simpleChat(), 'data-simple', 'Simplified chat')}</div>
         ${assistantRow()}
         ${summariesRow()}
-        ${memoryRows()}
+        ${agentRow()}${memoryRows()}
         ${skillRows()}
       </div>
 
@@ -233,6 +260,7 @@ export function mount(root, ctx) {
       else notice(summariesOn() ? 'Running summaries on' : 'Running summaries off');
     }
     else if (b.hasAttribute('data-assistant-folder')) folderSheet();
+    else if (b.hasAttribute('data-assistant-agent')) await pickAgent().catch((e) => notice(errText(e), 'error'));
     else if (b.hasAttribute('data-fresh-after')) {
       const v = await pick('Fresh conversation', FRESH_AFTER_IDLE_CHOICES.map((h) => ({ value: String(h), label: idleLabel(h), on: h === freshAfterIdleHours() })));
       if (v !== undefined) {

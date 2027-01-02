@@ -671,6 +671,23 @@ check('idle: a choice outside Off/4/8/24 is not sent', /Choose/.test(odd) && cal
 reply('config.save', () => ({ agents: { lookout: { cwd: '/srv/juno' } } }));
 const unkept = await Promise.all([S.setAssistantFolder('/elsewhere'), settle(50)]).then(([r]) => r);
 check('folder: a save the hub did not keep is reported', /did not save/.test(unkept) && S.assistantFolder() === '/srv/juno');
+// What the assistant runs on: its own provider, else the manager's.
+const runsOn = (agents) => { const a = S.assistantAgent({ agents }); return a.acpAgent || a.provider; };
+check('runs on: as the hub works it out', runsOn({}) === 'claude' && runsOn({ managerProvider: 'pi' }) === 'pi'
+  && runsOn({ managerProvider: 'pi', lookout: { provider: 'codex' } }) === 'codex'
+  && runsOn({ managerProvider: 'pi', lookout: { provider: 'acp', acpAgent: 'gem' } }) === 'gem');
+reply('config.save', (params) => params);
+const agentSave = async (agent, sent) => {
+  const r = await Promise.all([S.setAssistantAgent(agent), settle(50)]).then(([e]) => e);
+  const now = S.assistantAgent();
+  return r === '' && JSON.stringify(callsOf('config.save').at(-1).params) === JSON.stringify({ agents: sent })
+    && now.provider === agent.provider && now.acpAgent === (agent.acpAgent || '');
+};
+check('runs on: a custom agent is the assistant’s alone', await agentSave({ provider: 'acp', acpAgent: 'gem' }, { lookout: { provider: 'acp', acpAgent: 'gem' } }));
+check('runs on: a provider replaces it', await agentSave({ provider: 'opencode' }, { managerProvider: 'opencode', lookout: { provider: null } }));
+reply('config.save', () => ({ agents: { managerProvider: 'claude' } }));
+const other = await Promise.all([S.setAssistantAgent({ provider: 'pi' }), settle(50)]).then(([r]) => r);
+check('runs on: a save the hub did not keep is reported', /did not save/.test(other) && S.assistantAgent().provider === 'opencode');
 // ── 11. The user's skills ────────────────────────────────────────────────
 // Read through lookout.skills where the token may; deleted through
 // lookout.skillRemove only from an operator token the hub offers it to.

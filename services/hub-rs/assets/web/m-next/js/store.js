@@ -976,6 +976,31 @@ export async function setFreshAfterIdleHours(hours) {
     return '';
   } catch (e) { return errText(e); }
 }
+/** What the assistant starts on, as the hub works it out: its own provider,
+ *  else the manager's. `acpAgent` names a custom agent. */
+export function assistantAgent(c = cfg) {
+  const own = lookoutConfig(c);
+  if (own.provider === 'acp') return { provider: 'acp', acpAgent: own.acpAgent || '' };
+  return { provider: own.provider || (c && c.agents && c.agents.managerProvider) || 'claude', acpAgent: '' };
+}
+/** What it can start on, from `launch.providers`. */
+export const assistantAgents = async () => {
+  const rows = await call('launch.providers', {});
+  return (Array.isArray(rows) ? rows : []).filter((r) => r && r.provider && (r.provider !== 'acp' || r.acpAgent));
+};
+/** Start the assistant on `agent` ({provider, acpAgent}) from its next new
+ *  conversation. A provider writes titles too. Resolves '' or an error text. */
+export async function setAssistantAgent({ provider, acpAgent }) {
+  const agents = provider === 'acp' ? { lookout: { provider, acpAgent } } : { managerProvider: provider, lookout: { provider: null } };
+  try {
+    const now = assistantAgent(await call('config.save', { agents }));
+    if (now.provider !== provider || now.acpAgent !== (acpAgent || '')) return 'The hub did not save the setting. Its config may be locked by another writer; try again.';
+    if (agents.managerProvider) cfg = { ...(cfg || {}), agents: { ...((cfg && cfg.agents) || {}), managerProvider: provider } };
+    keepLookoutConfig('acpAgent', acpAgent || '');
+    keepLookoutConfig('provider', agents.lookout.provider);
+    return '';
+  } catch (e) { return errText(e); }
+}
 /** The user's own skills (`lookout.skills`): null until read, then
  *  `{ skills: [{ name, description, by, request }], error }`. Every session
  *  the hub starts loads them; the assistant writes them on request. */

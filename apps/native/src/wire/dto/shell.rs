@@ -11,8 +11,8 @@ use crate::kernel::Provider;
 use crate::requests::Reply;
 use crate::shell::diagnose::Diagnosis;
 use crate::shell::hub_settings::{
-    ArtifactCleanup, GitServer, GitServerSettings, HubSettings, JiraSettings, KeepWarm,
-    MANAGER_PROVIDERS,
+    ArtifactCleanup, AssistantAgent, GitServer, GitServerSettings, HubSettings, JiraSettings,
+    KeepWarm,
 };
 use crate::shell::state::{ChildAccess, ExternalMcp, JobAccess};
 use crate::shell::updates::{Downloaded, UpdateCheck};
@@ -168,11 +168,14 @@ impl Reply for HubSettings {
                 worktree_root: text(&cleanup["worktreeRoot"]),
             },
             fleet_full_access: reply["fleetFullAccess"] == true,
-            manager_provider: reply["managerProvider"]
-                .as_str()
-                .map(Provider::from)
-                .filter(|p| MANAGER_PROVIDERS.contains(p))
-                .unwrap_or(Provider::Claude),
+            assistant: match reply["assistantAcpAgent"].as_str() {
+                Some(agent) => AssistantAgent::Custom(agent.to_owned()),
+                None => AssistantAgent::Provider(
+                    reply["assistantProvider"]
+                        .as_str()
+                        .map_or(Provider::Claude, Provider::from),
+                ),
+            },
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
             idle_pause_minutes: reply["idlePauseMinutes"]

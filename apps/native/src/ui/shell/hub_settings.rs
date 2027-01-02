@@ -8,8 +8,8 @@ use gpui_component::{Disableable, switch::Switch};
 use wks_native::kernel::methods;
 use wks_native::requests::{ShellRequest, WorkspaceRequest};
 use wks_native::shell::hub_settings::{
-    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, JIRA_APIS, JiraSettings,
-    KEEP_WARM_PROVIDERS, MANAGER_PROVIDERS, parse_jira_projects, shift_daily_at,
+    AssistantAgent, DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, JIRA_APIS,
+    JiraSettings, KEEP_WARM_PROVIDERS, MANAGER_PROVIDERS, parse_jira_projects, shift_daily_at,
 };
 
 const INTERVALS: [f64; 6] = [1., 2., 3., 5., 8., 12.];
@@ -472,34 +472,43 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn render_manager_provider(&self, cx: &mut Context<Self>) -> Div {
-        let current = self
-            .hub_value()
-            .map(|v| v.manager_provider.clone())
-            .filter(|p| MANAGER_PROVIDERS.contains(p))
-            .unwrap_or(Provider::Claude);
+        let settings = self.hub_value();
+        let current = settings.map_or(AssistantAgent::Provider(Provider::Claude), |v| {
+            v.assistant.clone()
+        });
+        let mut options: Vec<(AssistantAgent, String)> = MANAGER_PROVIDERS
+            .iter()
+            .map(|id| {
+                let label = provider_label(id).to_owned();
+                (AssistantAgent::Provider(id.clone()), label)
+            })
+            .chain(settings.into_iter().flat_map(|v| {
+                let agents = v.acp_agents.iter();
+                agents.map(|a| (AssistantAgent::Custom(a.id.clone()), a.name.clone()))
+            }))
+            .collect();
+        // Chosen, and gone from the list since.
+        if let AssistantAgent::Custom(id) = &current
+            && !options.iter().any(|(agent, _)| *agent == current)
+        {
+            options.push((current.clone(), format!("{id} (removed)")));
+        }
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                self.segmented_enabled(
-                    "manager-provider",
-                    MANAGER_PROVIDERS
-                        .iter()
-                        .map(|id| (id.clone(), provider_label(id).to_owned()))
-                        .collect(),
-                    current,
-                    self.hub_writable(),
-                    |this, provider, _, cx| {
-                        this.change_hub(
-                            HubChange::new("/agents/managerProvider", provider.as_str()),
-                            cx,
-                        )
-                    },
-                    cx,
-                ),
-            )
-            .children(self.hub_note(&["/agents/managerProvider"], None))
+            .child(self.segmented_enabled(
+                "manager-provider",
+                options,
+                current,
+                self.hub_writable(),
+                |this, agent, _, cx| this.change_hub(HubChange::assistant(&agent), cx),
+                cx,
+            ))
+            .children(self.hub_note(
+                &["/agents/managerProvider", "/agents/lookout/provider"],
+                None,
+            ))
     }
 
     fn diagnose_value(&self, key: &str) -> String {

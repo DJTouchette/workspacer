@@ -194,7 +194,8 @@ check('until it was well in between', await problem('') === '' && await problem(
 
 const codexOnly = [{ provider: 'claude', found: false }, { provider: 'codex', found: true }];
 check('with only Codex installed a new agent is Codex', A.startProvider(undefined, codexOnly) === 'codex');
-check('the hub’s chosen provider stays', A.startProvider('claude', codexOnly) === 'claude');
+check('so it is where the hub says Claude, its default', A.startProvider('claude', codexOnly) === 'codex');
+check('the hub’s chosen provider stays', A.startProvider('codex', codexOnly.map((r) => ({ ...r, found: r.provider === 'claude' }))) === 'codex');
 check('nothing known, or nothing installed, is Claude', A.startProvider(undefined, null) === 'claude'
   && A.startProvider(undefined, codexOnly.map((r) => ({ ...r, found: false }))) === 'claude');
 

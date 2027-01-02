@@ -1101,6 +1101,12 @@ impl Fixture {
         if let Some(value) = params.pointer("/agents/lookout/summaries") {
             self.config["agents"]["lookout"]["summaries"] = value.clone();
         }
+        // Settings → Agents → Assistant provider.
+        for key in ["provider", "acpAgent"] {
+            if let Some(value) = params["agents"]["lookout"].get(key) {
+                self.config["agents"]["lookout"][key] = value.clone();
+            }
+        }
         for (pointer, section, key) in [
             ("/claude/keepWarm", "claude", "keepWarm"),
             ("/agents/artifactCleanup", "agents", "artifactCleanup"),

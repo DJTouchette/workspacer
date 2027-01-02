@@ -331,10 +331,11 @@ export async function setAccess(id, mode) {
   } catch (e) { switchFailed(e, id); }
 }
 
-// The provider a new agent starts with: the hub's setting, or while nobody set
-// one, Claude unless `rows` (launch.providers) says only Codex is installed.
+// The provider a new agent starts with: the hub's setting, or Claude unless
+// `rows` (launch.providers) says only Codex is installed. The hub says Claude
+// too while nobody set one.
 export function startProvider(chosen, rows) {
-  if (chosen === 'codex' || chosen === 'claude') return chosen;
+  if (chosen === 'codex') return chosen;
   const found = (p) => (rows || []).find((r) => r && r.provider === p)?.found;
   return found('claude') === false && found('codex') === true ? 'codex' : 'claude';
 }

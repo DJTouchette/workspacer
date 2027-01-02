@@ -42,6 +42,21 @@ impl HubChange {
         })
     }
 
+    /// Start the assistant on `agent`. A provider runs titles and Diagnose too;
+    /// a custom agent runs the assistant only.
+    pub fn assistant(agent: &AssistantAgent) -> Self {
+        let agents = match agent {
+            AssistantAgent::Provider(provider) => json!({
+                "managerProvider": provider.as_str(),
+                "lookout": {"provider": null},
+            }),
+            AssistantAgent::Custom(id) => json!({
+                "lookout": {"provider": Provider::Acp.as_str(), "acpAgent": id},
+            }),
+        };
+        Self::new("", json!({ "agents": agents }))
+    }
+
     /// Replace `tickets.jira` with what Settings shows.
     pub fn jira(jira: &JiraSettings) -> Self {
         Self::new(
@@ -118,13 +133,48 @@ impl HubChange {
 
 /// Providers keep-warm can warm (the hub's `WARMABLE_PROVIDERS`).
 pub const KEEP_WARM_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
-/// Providers the hub accepts as `agents.managerProvider` for a Fleet Manager.
-pub const MANAGER_PROVIDERS: [Provider; 4] = [
+/// The providers the assistant can run on (`agents.managerProvider`), beside
+/// the custom agents.
+pub const MANAGER_PROVIDERS: [Provider; 6] = [
     Provider::Claude,
     Provider::Codex,
     Provider::Antigravity,
     Provider::Copilot,
+    Provider::OpenCode,
+    Provider::Pi,
 ];
+
+/// What the assistant starts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssistantAgent {
+    Provider(Provider),
+    /// A custom (ACP) agent, by its id.
+    Custom(String),
+}
+
+impl Default for AssistantAgent {
+    fn default() -> Self {
+        Self::Provider(Provider::default())
+    }
+}
+
+impl AssistantAgent {
+    /// What the hub starts it on with `config` (`Lookout::open_locked`): its
+    /// own choice, else the manager's.
+    fn of(config: &Value) -> Self {
+        let set = |value: &Value| value.as_str().unwrap_or("").trim().to_owned();
+        let agents = &config["agents"];
+        let own = set(&agents["lookout"]["provider"]);
+        if own == Provider::Acp.as_str() {
+            return Self::Custom(set(&agents["lookout"]["acpAgent"]));
+        }
+        [own, set(&agents["managerProvider"])]
+            .iter()
+            .map(|id| Provider::from(id.as_str()))
+            .find(|provider| MANAGER_PROVIDERS.contains(provider))
+            .map_or(Self::Provider(Provider::Claude), Self::Provider)
+    }
+}
 
 /// The hub settings native shows in Settings → Background and Agents, with
 /// the hub's own defaults applied so a missing key reads as what it does.
@@ -140,11 +190,10 @@ pub fn hub_settings(config: &Value) -> Value {
         _ => vec![],
     };
     let cleanup = &config["agents"]["artifactCleanup"];
-    let manager = config["agents"]["managerProvider"]
-        .as_str()
-        .map(str::trim)
-        .filter(|p| MANAGER_PROVIDERS.contains(&Provider::from(*p)))
-        .unwrap_or(Provider::Claude.as_str());
+    let (assistant, custom) = match AssistantAgent::of(config) {
+        AssistantAgent::Provider(provider) => (provider, None),
+        AssistantAgent::Custom(agent) => (Provider::Acp, Some(agent)),
+    };
     let jira = &config["tickets"]["jira"];
     let jira_projects: Vec<String> = jira["projects"]
         .as_array()
@@ -176,7 +225,8 @@ pub fn hub_settings(config: &Value) -> Value {
         "fleetFullAccess": config["agents"]["fleetFullAccess"] == true,
         // Off unless exactly true, like the hub's spawn plan.
         "sharedMemory": config["agents"]["sharedMemory"] == true,
-        "managerProvider": manager,
+        "assistantProvider": assistant.as_str(),
+        "assistantAcpAgent": custom,
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
         "idlePauseMinutes": idle_pause_minutes(config),
@@ -298,7 +348,8 @@ pub struct HubSettings {
     /// `agents.sharedMemory`: new Claude and Codex sessions share their
     /// notes instead of each keeping its own memory.
     pub shared_memory: bool,
-    pub manager_provider: Provider,
+    /// What the assistant starts on.
+    pub assistant: AssistantAgent,
     pub poll_usage_on_boot: bool,
     pub check_provider_on_startup: bool,
     /// `sessions.idleShutdownMinutes`: how long a quiet session keeps its
@@ -481,7 +532,8 @@ mod tests {
                 "artifactCleanup": {"enabled": true, "minAgeHours": 1.0, "worktreeRoot": ""},
                 "fleetFullAccess": false,
                 "sharedMemory": false,
-                "managerProvider": "claude",
+                "assistantProvider": "claude",
+                "assistantAcpAgent": null,
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
                 "idlePauseMinutes": 30,
@@ -606,7 +658,7 @@ mod tests {
         assert_eq!(set["keepWarm"]["intervalHours"], json!(3.0));
         // Anything but `true` turns the scheduler off, like the hub's policy.
         assert_eq!(set["artifactCleanup"]["enabled"], false);
-        assert_eq!(set["managerProvider"], "codex");
+        assert_eq!(set["assistantProvider"], "codex");
         assert_eq!(set["pollUsageOnBoot"], false);
         assert_eq!(set["checkProviderOnStartup"], false);
         assert_eq!(set["lookoutSummaries"], false);
@@ -669,10 +721,37 @@ mod tests {
             hub_settings(&json!({"agents": {"lookout": {"freshAfterIdleHours": 5}}}))["lookoutFreshAfterIdleHours"],
             8
         );
-        assert_eq!(
-            hub_settings(&json!({"agents": {"managerProvider": "pi"}}))["managerProvider"],
-            "claude"
-        );
+        let assistant = |agents: Value| {
+            let read = hub_settings(&json!({ "agents": agents }));
+            <HubSettings as crate::requests::Reply>::parse(&read)
+                .unwrap()
+                .assistant
+        };
+        let provider = AssistantAgent::Provider;
+        let custom = AssistantAgent::Custom("gem".into());
+        for (agents, expected) in [
+            (json!({}), provider(Provider::Claude)),
+            (
+                json!({"managerProvider": "gemini"}),
+                provider(Provider::Claude),
+            ),
+            (json!({"managerProvider": "pi"}), provider(Provider::Pi)),
+            (
+                json!({"managerProvider": "pi", "lookout": {"provider": "codex"}}),
+                provider(Provider::Codex),
+            ),
+            (
+                json!({"managerProvider": "pi", "lookout": {"provider": "acp", "acpAgent": "gem"}}),
+                custom.clone(),
+            ),
+        ] {
+            assert_eq!(assistant(agents), expected);
+        }
+        // What is picked is what the hub then starts it on.
+        for agent in [provider(Provider::OpenCode), custom] {
+            let patch = HubChange::assistant(&agent).patch();
+            assert_eq!(assistant(patch["agents"].clone()), agent);
+        }
     }
     #[test]
     fn hub_change_patches_one_path_and_verifies_it_on_readback() {
