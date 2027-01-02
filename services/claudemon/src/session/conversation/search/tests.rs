@@ -724,6 +724,13 @@ fn a_chat_that_an_import_adds_to_between_the_pages_is_not_left_out() {
 /// still to come.
 #[test]
 fn what_a_chat_says_or_gets_between_the_pages_does_not_hide_its_older_match() {
+    // Where the rest takes more pages, and where it is all on the next one.
+    for limit in [2, 5] {
+        older_matches_come(limit);
+    }
+}
+
+fn older_matches_come(limit: usize) {
     let says_now = |text: &str| ConversationItem::AssistantText {
         text: text.into(),
         message_id: None,
@@ -747,7 +754,7 @@ fn what_a_chat_says_or_gets_between_the_pages_does_not_hide_its_older_match() {
     }
     index_all(&conv);
     let words = Words::new("needle");
-    let page = |from| conv.search(&words, from, 2, &Stop::default()).unwrap();
+    let page = |from| conv.search(&words, from, limit, &Stop::default()).unwrap();
     let texts = |found: &Found| -> Vec<String> {
         found.hits.iter().map(|hit| hit.snippet.clone()).collect()
     };

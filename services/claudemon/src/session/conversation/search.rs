@@ -355,16 +355,11 @@ struct Best {
     looked_at: usize,
     /// Matches no older one can be better than.
     perfect: usize,
-    /// Only those that come after this one are looked for.
-    after: Option<Shown>,
 }
 
 impl Best {
     fn add(&mut self, hit: Option<(Hit, f64)>) {
         let Some((hit, quality)) = hit else { return };
-        if { self.after }.is_some_and(|after| in_order(&hit.shown(), &after).is_le()) {
-            return;
-        }
         self.looked_at += 1;
         self.perfect += usize::from(quality >= BEST_MATCH);
         self.hits.push(hit);
@@ -456,6 +451,7 @@ fn search(
     // What the snapshot has was said by then.
     let now = snapshot.now()?;
     let looking = Looking::page_of(words, from, now);
+    let is_first_page = from.is_none();
     let from = from.unwrap_or_else(|| Place::start(now));
     let mut pieces = Pieces::of(words);
     let mut found = Found::default();
@@ -477,16 +473,13 @@ fn search(
         if db.is_hidden_chat(&key) {
             return Ok(());
         }
-        let chat_row = chat.chat;
-        let cut = unwritten.cuts.get(&key).copied().unwrap_or(u64::MAX);
-        // What an import added may be older than the search, so nothing tells it
-        // from a match that is still to come. Rather more than three of these.
-        let shown = from.shown.map(|(_, shown)| shown);
-        let none = || Best {
-            after: shown.filter(|_| brought_up.contains(&chat_row)),
-            ..Best::default()
-        };
-        let mut best = none();
+        let mut cut = unwritten.cuts.get(&key).copied().unwrap_or(u64::MAX);
+        // What an import added since is like what was said since, only that its
+        // time does not tell.
+        if let Some(first) = brought_up.get(&chat.chat).filter(|_| !is_first_page) {
+            cut = cut.min(*first);
+        }
+        let mut best = Best::default();
         let mut look = |chat: &Searched, best: &mut Best| {
             look_in(
                 snapshot,
@@ -502,7 +495,7 @@ fn search(
         if whole.as_ref().is_err_and(is_index_damage) {
             found.index_damaged = true;
             (chat.upto, chat.behind) = (0, true);
-            best = none();
+            best = Best::default();
             whole = look(&chat, &mut best);
         }
         match whole {
@@ -519,7 +512,7 @@ fn search(
     };
     let mut left = brought_up.len();
     snapshot.chats(START, |chat| {
-        let was_brought_up = brought_up.contains(&chat.chat);
+        let was_brought_up = brought_up.contains_key(&chat.chat);
         left -= usize::from(was_brought_up);
         let is_later = chat.updated_at > from.began;
         if is_later || was_brought_up {
@@ -532,7 +525,7 @@ fn search(
         if end.is_some_and(|end| at < end) {
             return Ok(false);
         }
-        if brought_up.contains(&chat.chat) {
+        if brought_up.contains_key(&chat.chat) {
             return Ok(true);
         }
         look(chat, &mut found)?;

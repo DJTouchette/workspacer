@@ -29,7 +29,7 @@ const check = (ok, what, detail = '') => { checks++; if (!ok) failures.push(what
 function fakeBus(source) {
   const sidebarOf = new Function('return ' + source)();
   const now = Date.now(), t0 = now - 400 * 60000, iso = (n) => new Date(t0 + n * 60000).toISOString();
-  const rows = ['long', 'short', 'moved', 'turn', 'worker', 'grow', 'far', 'near', 'number', 'twice', 'rich', 'slash', 'alike'].map((id) => ({ sessionId: id, cwd: '/w/a', label: id, provider: 'claude', transport: 'stream', status: 'active', mode: 'idle', ambientState: 'idle', compacting: false, sparse: true, lastActivity: now, subagents: [] }));
+  const rows = ['long', 'short', 'moved', 'turn', 'worker', 'grow', 'far', 'near', 'number', 'twice', 'rich', 'slash', 'alike', 'goes'].map((id) => ({ sessionId: id, cwd: '/w/a', label: id, provider: 'claude', transport: 'stream', status: 'active', mode: 'idle', ambientState: 'idle', compacting: false, sparse: true, lastActivity: now, subagents: [] }));
   // 200 questions, each with a tool call and a reply; one reply says it.
   const long = [];
   for (let i = 1; i <= 200; i++) {
@@ -63,7 +63,9 @@ function fakeBus(source) {
   // Every turn takes ten seconds, so "Worked for 10 sec" says nothing of which.
   const alike = (i, a) => [U(`Ask ${i}`, i), ...T('k' + i, i), A(a, i + 1 / 6)];
   chats.alike = seqs(times(140, (i) => alike(i, i === 60 ? 'walrus sixty' : `Answer ${i}`)));
-  rows.at(-1).mode = 'responding'; // read often
+  rows.find((r) => r.sessionId === 'alike').mode = 'responding'; // read often
+  rows.at(-1).continuesFrom = 'alike';
+  chats.goes = seqs(times(60, (i) => alike(i, `Went on ${i}`)));
   const w = window;
   w.__turns = (from, n) => { chats.alike = seqs([...chats.alike, ...times(n, (i) => alike(from + i, `Answer ${from + i}`))]); };
   w.__at = (n) => t0 + n * 60000;
@@ -285,6 +287,24 @@ for (const [from, n, what] of [[140, 1, 'stays where it is as a turn comes'], [1
   await page.waitForTimeout(300);
   await stays(what);
 }
+// Back at the end, what was drawn for the reader goes again.
+const drawnNow = () => page.evaluate(() => document.querySelector('[data-tx]').children.length);
+const atMost = await drawnNow();
+await page.evaluate(() => { const s = document.querySelector('[data-scroll]'); s.scrollTop = s.scrollHeight; });
+await page.waitForTimeout(200);
+await page.evaluate(() => window.__turns(203, 1));
+await waits(() => document.querySelector('[data-tx]').textContent.includes('Answer 203'));
+check(atMost - await drawnNow() > 150, 'and is no longer drawn back at the end', `${atMost}, ${await drawnNow()}`);
+// What came before the session joins at the top a few blocks at a time.
+await page.evaluate(() => { location.hash = '#/s/goes'; });
+await waits(() => document.querySelector('[data-tx]')?.textContent.includes('Went on 59'));
+let most = 0, last = await drawnNow();
+for (let n = 0; n < 40 && !await page.evaluate(() => document.querySelector('[data-tx]').textContent.includes('Answer 203')); n++) {
+  await page.evaluate(() => { document.querySelector('[data-scroll]').scrollTop = 0; });
+  await page.waitForTimeout(150);
+  const now = await drawnNow(); most = Math.max(most, now - last); last = now;
+}
+check(await page.evaluate(() => document.querySelector('[data-tx]').textContent.includes('Answer 203')) && most < 100, 'the earlier part is not drawn all at once', `${most}`);
 check(await page.evaluate(async () => {
   // Which element is which: blocks leave and join at either end, and between.
   const { patchBlocks } = await import('./js/ui.js');

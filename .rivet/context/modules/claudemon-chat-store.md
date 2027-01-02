@@ -657,9 +657,8 @@ goes on from there (`Place`). It holds when the search began and which chats the
 nothing that matched then is left out because somebody wrote or deleted meanwhile: a chat used
 since is looked through in the last group, where its matches may come a second time. Later
 pages leave out what was said since the search began: it would take one of the chat's three
-places from a match still to come. An import
-dates a chat to when something was said in it, so `ChatDb::brought_up` keeps which ones moved
-that way. Clients drop doubles by session, agent and `item`. Each hit has the `cursor` after it, for a hub that shows
+places from a match still to come. An import dates a chat to when something was said in it, so
+`ChatDb::brought_up` keeps which ones moved that way, when, and from which item on. Clients drop doubles by session, agent and `item`. Each hit has the `cursor` after it, for a hub that shows
 only a part of a page. A chat shows three matches at most; the last says `more: true`.
 
 It reads through a connection that only searches use, on a blocking thread, and stops when its

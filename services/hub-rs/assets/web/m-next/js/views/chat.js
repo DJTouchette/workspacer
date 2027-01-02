@@ -83,6 +83,9 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   let attach = [], attachSeq = 0;
   let sending = false;
   let gone = false;   // left: an answer still on its way moves nothing here
+  // `own`: of `total`, those of this session, not of ones it goes on from.
+  // `kept`: how many more are drawn because you read further up.
+  let own = 0, kept = 0;
   let shown = WINDOW, hiddenBlocks = 0, growOnLoad = false, drawn = false;
   let total = 0, lead = 0;   // blocks in the whole transcript; elements drawn above the window's first
   const elementOf = (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]);
@@ -507,6 +510,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
         : `<div class="empty">${ic('message-square-plus', 's20 muted')}<b>No messages yet</b><p>${isLive(s) ? 'Say what you want done.' : 'This session has no conversation to show.'}</p></div>`);
     }
     if (st.error && !turns.length) blocks.push(`<div class="empty"><p class="t-error">${esc(st.error)}</p></div>`);
+    const mine = blocks.length;
     if (before) {
       const above = [];
       if (before.error) above.push(`<div class="empty"><p class="t-error">Could not load the earlier part: ${esc(before.error)}</p></div>`);
@@ -530,8 +534,8 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     if (growOnLoad && !st.loadingOlder) { growOnLoad = false; shown += STEP; }
     // Who reads further up keeps what is drawn there, whatever comes below.
     const earlier = st.windowFirst > 0 && st.windowFirst < drawnFirst;
-    const came = drawn && !pin.pinned && !earlier ? Math.max(0, blocks.length - total) : 0;
-    shown += came; drawnShown += came;
+    const came = pin.pinned ? -kept : drawn && !earlier ? Math.max(-kept, mine - own) : 0;
+    own = mine; kept += came; shown += came; drawnShown += came;
     hiddenBlocks = Math.max(0, blocks.length - shown);
     const visible = blocks.slice(hiddenBlocks);
     total = blocks.length; lead = 0;
