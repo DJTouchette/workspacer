@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub fn tool_name(name: &str) -> &str {
-    // Antigravity, Copilot and OpenCode, in that order.
-    let name = ["mcp_workspacer_", "workspacer-", "workspacer_"]
+    let name = crate::conversation::reactions::SERVERS
         .iter()
         .find_map(|server| name.strip_prefix(server))
         .unwrap_or(name);

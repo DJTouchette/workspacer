@@ -41,7 +41,6 @@ use super::{
     Most, TailLog, MAX_CONVERSATION_ITEMS,
 };
 use crate::providers::adapter::managed_adapter;
-use crate::session::summary_source::{project, SummarySource};
 use crate::session::{SessionMode, SessionState};
 use crate::store::chats::index::{is_index_damage, PiecesLeft};
 use crate::store::chats::{
@@ -1651,47 +1650,6 @@ impl ConversationStore {
                 truncated: false,
             }),
             (None, None) => None,
-        })
-    }
-
-    /// The status-summary projection of the chat: of the log, or with no log
-    /// of the end of the saved chat, which is then read (blocking).
-    pub fn summary_source(&self, session_id: &str) -> anyhow::Result<SummarySource> {
-        if let Some(l) = self.logs.get(session_id).filter(|log| log.begun()) {
-            // Under the log's lock: never clone arbitrary tool inputs/results.
-            let older = l.saved.as_ref().is_some_and(|saved| saved.older.is_some());
-            return Ok(project(
-                session_id,
-                l.seq,
-                l.first_seq(),
-                l.history_truncated || older,
-                l.items.iter().zip(l.item_seqs.iter().copied()),
-            ));
-        }
-        let select = Select {
-            since: None,
-            before: None,
-            below: None,
-            limit: MAX_CONVERSATION_ITEMS,
-            kinds: None,
-        };
-        let read = match self.saver() {
-            Some(saver) => saver.part(session_id, select)?,
-            None => None,
-        };
-        Ok(match read {
-            Some((head, part)) => {
-                let first = head.first_seq.unwrap_or(head.seq);
-                let older = part.seqs.first().is_some_and(|held| *held > first);
-                project(
-                    session_id,
-                    head.seq,
-                    first,
-                    older,
-                    part.items.iter().zip(part.seqs.iter().copied()),
-                )
-            }
-            None => project(session_id, 0, 0, false, std::iter::empty()),
         })
     }
 }

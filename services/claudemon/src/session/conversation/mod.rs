@@ -806,6 +806,13 @@ impl ConversationStore {
                 ConversationItem::AssistantText { text, .. } if !text.trim().is_empty() => {
                     Some(text.clone())
                 }
+                // A turn may end with questions, which are the answer then.
+                ConversationItem::AssistantQuestions {
+                    text, questions, ..
+                } => match text.trim() {
+                    "" => questions.first().map(|asked| asked.title.clone()),
+                    _ => Some(text.clone()),
+                },
                 _ => None,
             })
     }

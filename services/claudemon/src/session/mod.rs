@@ -26,7 +26,6 @@ pub mod snapshot;
 pub(crate) mod snapshot_cases;
 pub mod state;
 pub mod store;
-pub mod summary_source;
 pub mod task_redirect;
 pub mod transcript;
 pub(crate) mod unsent;

@@ -833,6 +833,34 @@ fn turns_that_fail_in_the_same_words_are_each_in_the_chat() {
     }
 }
 
+/// Codex may end a turn by asking, without waiting for the answer.
+#[test]
+fn a_turn_that_ends_with_questions_is_answered_with_them() {
+    for (text, reply) in [
+        ("Which one do you want?", "Which one do you want?"),
+        ("", "Blue?"),
+    ] {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp/proj", "codex");
+        let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+        let question = serde_json::json!([{ "title": "Blue?", "options": [] }]);
+        let updates = vec![
+            AgentUpdate::Busy,
+            AgentUpdate::AssistantText("I looked at both.".into()),
+            AgentUpdate::AssistantQuestions {
+                text: text.into(),
+                questions: serde_json::from_value(question).unwrap(),
+                item_id: Some("q".into()),
+            },
+        ];
+        for updates in [updates, vec![AgentUpdate::Idle]] {
+            apply_updates(&store, &conv, "s", updates, &mut mode, &mut acc);
+        }
+        let turn = store.get("s").unwrap().last_turn.unwrap();
+        assert_eq!(turn.reply.as_deref(), Some(reply));
+    }
+}
+
 #[test]
 fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
     use crate::session::state::TurnOutcome;

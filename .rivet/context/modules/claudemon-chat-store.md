@@ -563,8 +563,8 @@ settle the rest.
 
 ## Reading
 
-`snapshot_window` (a page), `whole_chat` (search, hand-off, reactions) and
-`summary_source` read the log and go on into the store where it ends. They may block;
+`snapshot_window` (a page) and `whole_chat` (search, hand-off, reactions) read the log and go
+on into the store where it ends. They may block;
 `window_in_memory` never does and says what is missing. `retained_conversation` in
 `daemon/api/conversation.rs` brings a chat nobody runs up to its file first.
 
@@ -573,8 +573,8 @@ importing, usage, what goes on in a running session), is listed in
 `services/claudemon/tests/provider_files.rs`, which fails for a file that is not on the list,
 over the engine, the hub and both apps.
 
-A chat that is there and cannot be read is an error (`read_window`, `whole_chat`,
-`summary_source`; 500 over HTTP), never an empty chat. Where the live log has some of
+A chat that is there and cannot be read is an error (`read_window`, `whole_chat`; 500 over
+HTTP), never an empty chat. Where the live log has some of
 what was asked for, that is served.
 
 ## Searching

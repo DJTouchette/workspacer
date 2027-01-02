@@ -18,6 +18,9 @@ impl App {
         };
         let sequenced = fold.apply_delta(delta.seq, delta.reset, &delta.items);
         fold.note_epoch(delta.reset, delta.epoch);
+        if let Some(reactions) = &delta.reactions {
+            fold.set_reactions(reactions);
+        }
         if delta.reset {
             // A rebuilt log: what the user scrolled up through is gone, so
             // reads start again from one page.
@@ -110,6 +113,15 @@ impl App {
         self.chat_session_id()
             .and_then(|sid| self.folds.get(sid.as_str()))
             .and_then(|f| f.pending_text())
+    }
+
+    /// The reactions on a message of the open chat, for the line under it (see
+    /// [`crate::types::ConvFold::reactions_on`]).
+    pub fn reactions_on(&self, part: Option<(usize, usize)>, agent: &str) -> String {
+        self.chat_session_id()
+            .and_then(|sid| self.folds.get(sid.as_str()))
+            .map(|f| f.reactions_on(part, agent))
+            .unwrap_or_default()
     }
 
     /// The items drawn behind that text until it is committed.

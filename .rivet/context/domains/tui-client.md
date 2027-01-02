@@ -86,6 +86,10 @@ together and drawn at most 30 times a second, but keys, resizes and terminal
 output soon after a key (its echo) are drawn at once. Base64 PTY payloads from direct
 SSE and bus topics decode independently into the same terminal emulator.
 
+Reactions come with a conversation read and with the deltas, all of them each
+time. `ConvFold` keeps where each message is by its `message_id` and draws them
+under it; a change counts as a commit, so the transcript is drawn again.
+
 ## Alerts
 
 `alerts.rs` decides which change of a row is news, with the same rules as native's

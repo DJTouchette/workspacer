@@ -2098,6 +2098,7 @@ async fn a_streamed_token_does_not_invalidate_the_committed_render() {
         reset: false,
         items: vec![serde_json::json!({ "kind": "assistant_text", "text": "wor" })],
         epoch: None,
+        reactions: None,
     })));
     assert_eq!(
         app.commits(),
@@ -2115,6 +2116,7 @@ async fn a_streamed_token_does_not_invalidate_the_committed_render() {
             "kind": "tool_use", "id": "t1", "name": "Bash", "input": {}
         })],
         epoch: None,
+        reactions: None,
     })));
     assert!(
         app.commits() > before,
@@ -2147,6 +2149,7 @@ async fn a_sequencing_gap_resyncs_once_while_the_fetch_is_in_flight() {
             reset: false,
             items: vec![serde_json::json!({ "kind": "assistant_text", "text": "x" })],
             epoch: None,
+            reactions: None,
         }))
     };
     // seq 9 can't follow seq 1 with one item — that's the gap.
@@ -2621,6 +2624,7 @@ async fn a_reset_delta_moves_the_fold_to_its_log_life() {
         reset: true,
         items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
         epoch: Some(9),
+        reactions: None,
     })));
     let held = app.commits();
     app.apply_msg(AppMsg::Transcript {
@@ -3289,6 +3293,7 @@ async fn read_limits_reset_when_the_chat_closes_or_its_log_is_rebuilt() {
         reset: true,
         items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
         epoch: Some(9),
+        reactions: None,
     })));
     assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
     assert!(!app.read_limits.contains_key("s1"));
@@ -3314,6 +3319,7 @@ async fn the_end_of_a_saved_chat_is_read_again_to_page_back_from() {
         reset: true,
         items: vec![serde_json::json!({ "kind": "user_message", "text": "go on" })],
         epoch: Some(9),
+        reactions: None,
     })));
     assert!(app.resyncing.contains_key("s1"), "the chat is read again");
     app.apply_msg(AppMsg::Transcript {
@@ -3341,6 +3347,7 @@ async fn a_wide_read_from_before_a_reset_is_dropped() {
                 reset: true,
                 items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
                 epoch: Some(9),
+                reactions: None,
             })));
         } else {
             app.close_chat();
@@ -4224,6 +4231,7 @@ async fn only_the_asked_wide_read_is_adopted_and_a_reset_frees_the_slot() {
         reset: true,
         items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
         epoch: Some(9),
+        reactions: None,
     })));
     assert!(!app.resyncing.contains_key("s1"));
 }

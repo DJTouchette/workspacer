@@ -374,8 +374,6 @@ pub(super) async fn forget_session(
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ConversationQuery {
-    /// Versioned, fixed-budget internal status-summary projection.
-    pub(super) summary_source: Option<u8>,
     /// Return only items *after* this sequence number (1-based). Lets a client
     /// poll cheap incremental deltas — e.g. a supervisor digesting just the new
     /// turns since it last looked, instead of the whole transcript every time.
@@ -556,18 +554,6 @@ impl Retained {
     pub(super) fn truncated(&self, id: &str) -> bool {
         self.conv.history_truncated(id)
     }
-
-    pub(super) async fn summary_source(
-        &self,
-        id: &str,
-    ) -> anyhow::Result<crate::session::summary_source::SummarySource> {
-        self.whole()?;
-        if self.conv.has_conversation(id) || !self.conv.has_saved(id) {
-            return self.conv.summary_source(id);
-        }
-        let (saved, owned) = (self.conv.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || saved.summary_source(&owned)).await?
-    }
 }
 
 /// [`ConversationStore::whole_chat`], off the async workers when it has to be
@@ -728,15 +714,6 @@ pub(super) async fn get_conversation(
     // it was reacted to in.
     if q.since.is_none() {
         settle_reactions(&conv, &db, &id).await;
-    }
-    if let Some(version) = q.summary_source {
-        if version != 1 {
-            return (StatusCode::BAD_REQUEST, "unsupported summary projection").into_response();
-        }
-        return match source.summary_source(&id).await {
-            Ok(summary) => Json(summary).into_response(),
-            Err(err) => unreadable(&err),
-        };
     }
     let limit = q.limit.filter(|limit| *limit > 0);
     let kinds = q.kinds.as_deref().and_then(Kinds::parse);
@@ -1560,12 +1537,6 @@ mod tests {
         let brief = v["markdown"].as_str().unwrap();
         assert!(brief.contains("say hi"), "{brief}");
         assert!(!brief.contains("Workspacer session"), "{brief}");
-        let (_, body) = request(
-            state.clone(),
-            get("/sessions/ended-mgr/conversation?summary_source=1"),
-        )
-        .await;
-        assert!(!String::from_utf8_lossy(&body).contains("Workspacer session"));
 
         // Unrecorded (launched before the record): the guarded header for
         // this session id places it; a user's look-alike text stays.
@@ -1598,63 +1569,6 @@ mod tests {
         assert_eq!(v["session_id"], "nope");
         assert_eq!(v["seq"], 0);
         assert_eq!(v["items"], json!([]));
-    }
-
-    #[tokio::test]
-    async fn get_conversation_summary_projection_is_additive_and_bounded() {
-        let state = test_state();
-        state.conv.push(
-            "summary-1",
-            vec![
-                ConversationItem::UserMessage {
-                    text: "task".into(),
-                    uuid: None,
-                    receipt_uuid: None,
-                    message_id: None,
-                    timestamp: None,
-                },
-                ConversationItem::ToolResult {
-                    tool_use_id: "x".into(),
-                    content: "PRIVATE".repeat(10000),
-                    is_error: false,
-                    timestamp: None,
-                },
-            ],
-        );
-        let (status, body) = request(
-            state.clone(),
-            get("/sessions/summary-1/conversation?summary_source=1&since=999"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(body.len() <= 5000);
-        let value: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["projection"], "agent-status-source/v1");
-        assert_eq!(value["throughSeq"], 2);
-        assert_eq!(value["events"][0]["text"], "task");
-        assert!(!String::from_utf8_lossy(&body).contains("PRIVATE"));
-        let (_, ordinary) = request(state.clone(), get("/sessions/summary-1/conversation")).await;
-        assert!(String::from_utf8_lossy(&ordinary).contains("PRIVATE"));
-        let (status, _) = request(
-            state,
-            get("/sessions/summary-1/conversation?summary_source=2"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (_, empty) = request(
-            test_state(),
-            get("/sessions/no-such-summary/conversation?summary_source=1"),
-        )
-        .await;
-        let empty: Value = serde_json::from_slice(&empty).unwrap();
-        assert_eq!(empty["events"], json!([]));
-        assert_eq!(empty["projection"], "agent-status-source/v1");
-        let (status, _) = request(
-            test_state(),
-            get("/sessions/..%2Fetc/conversation?summary_source=1"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -2110,10 +2024,6 @@ mod tests {
             serde_json::from_slice::<Value>(&body).unwrap()
         };
 
-        // A summary can be the first read there is.
-        let projected = read("?summary_source=1").await;
-        assert_eq!(projected["throughSeq"], 2);
-        assert_eq!(projected["events"][0]["text"], "hi");
         for _ in 0..2 {
             let v = read("").await;
             assert_eq!(v["seq"], 2);
