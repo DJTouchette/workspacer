@@ -3167,6 +3167,32 @@ async fn a_claude_terminal_whose_compact_was_interrupted_takes_the_next_message(
     engine.kill();
 }
 
+/// What they typed is only the command, which Claude puts back too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_after_a_compact_that_a_person_cancelled_is_not_its_instructions() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "ask 1").await;
+    shows(&engine, "said 1 after").await;
+    engine.at_its_prompt().await;
+    std::fs::write(home.join("hold"), "").unwrap();
+    for typed in ["/comp", "act", "\r"] {
+        let input = json!({ "text": typed, "newline": false });
+        engine.session("/input", input).await;
+    }
+    let compacts =
+        async |e: &Engine| e.get(&format!("/sessions/{SESSION}")).await["compacting"] == true;
+    engine.until("it compacts", compacts).await;
+    engine
+        .session("/input", json!({ "text": "\u{3}", "newline": false }))
+        .await;
+    engine.at_its_prompt().await;
+    sends(&engine, "ask 2").await;
+    shows(&engine, "said 2 after").await;
+    engine.kill();
+}
+
 /// Nor of a compaction that fails.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_terminal_whose_compact_failed_takes_the_next_message() {

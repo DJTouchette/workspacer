@@ -146,11 +146,13 @@ rather than clearing a managed/federated decision unconditionally.
 
 Without a row Claude puts the prompt (or `/compact `) back into its
 composer, and what is pasted next would stand behind it. So `clear_put_back`
-(`session/store/composer.rs`) rubs it out with Ctrl-U and Ctrl-K before the queue is typed
-(and waits until Claude draws: read together with a paste the keys do nothing),
-but only if it is a message that this engine typed: the prompt that Claude's hook
+(`session/store/composer.rs`) rubs it out with Ctrl-U and Ctrl-K before the queue is typed.
+It waits behind the first of those until Claude draws: read all at once, or with a
+paste, the keys do nothing. If Claude stands still for 30 s the message goes
+without them. It does so only if it is a message that this engine typed: the prompt that Claude's hook
 named was exactly that, so no draft stood beside it, and nothing was typed since.
-What a person typed is never rubbed out, also not to correct it. An engine that
+What a person typed is never rubbed out, also not to correct it, but for a bare
+`/compact`, of which nothing is lost. An engine that
 did not type the prompt itself, and one that does not see all keys (a wrapper's
 own terminal), leave it there, and the next message goes behind it.
 

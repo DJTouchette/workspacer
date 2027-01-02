@@ -798,7 +798,7 @@ async fn sent_after_an_interrupt() -> (SessionStore, mpsc::UnboundedReceiver<Wra
     tokio::time::sleep(std::time::Duration::from_millis(FLUSH_DELAY_MS * 10)).await;
     store.submit_message("s1", "hi".into());
     tokio::task::yield_now().await;
-    assert_eq!(next_input(&mut rx), [0x15; 20]);
+    assert!(next_input(&mut rx).starts_with(&[0x05, 0x15]));
     (store, rx)
 }
 
@@ -823,26 +823,48 @@ async fn a_long_message_that_claude_put_back_is_known_by_its_words() {
     tokio::time::sleep(std::time::Duration::from_millis(FLUSH_DELAY_MS * 10)).await;
     store.submit_message("s1", "hi".into());
     tokio::task::yield_now().await;
-    assert_eq!(next_input(&mut rx), [0x15; 20]);
+    assert!(next_input(&mut rx).starts_with(&[0x05, 0x15]));
 }
 
 #[tokio::test(start_paused = true)]
 async fn what_claude_put_back_is_taken_out_before_a_message_is_typed() {
-    // Claude draws, or never does.
-    for draws in [true, false] {
+    let after = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    // Claude stands still for a while, or for too long.
+    for stands in [0, 3_000, 40_000] {
         let (store, mut rx) = sent_after_an_interrupt().await;
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        // More to send does not begin anew.
+        store.submit_message("s1", "ho".into());
+        after(stands).await;
+        if stands > 30_000 {
+            assert_eq!(next_input(&mut rx), pasted("hi"));
+            assert_eq!(next_input(&mut rx), pasted("ho"));
+            continue;
+        }
+        assert!(rx.is_empty(), "it would be read with the first keys");
+        store.record_output("s1", b"drawn").await;
+        after(200).await;
         for key in [0x15, 0x15, 0x0b, 0x0b, 0x0b] {
             assert_eq!(next_input(&mut rx), [key; 20]);
         }
-        assert!(rx.try_recv().is_err(), "it would be read with the keys");
-        if draws {
-            store.record_output("s1", b"drawn").await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        assert_eq!(rx.is_empty(), !draws);
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(rx.is_empty(), "the message would be read with them");
+        after(200).await;
         assert_eq!(next_input(&mut rx), pasted("hi"));
+        assert_eq!(next_input(&mut rx), pasted("ho"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_waits_for_a_composer_whose_terminal_is_gone() {
+    for is_known in [true, false] {
+        let (store, rx) = sent_after_an_interrupt().await;
+        drop(rx);
+        if !is_known {
+            store.deregister_wrapper("s1");
+        }
+        store.record_output("s1", b"drawn").await;
+        let all = async { tokio::join!(store.clear_put_back("s1"), store.clear_put_back("s1")) };
+        let minute = std::time::Duration::from_secs(60);
+        assert!(tokio::time::timeout(minute, all).await.is_ok());
     }
 }
 
@@ -851,6 +873,7 @@ async fn what_somebody_types_while_it_is_taken_out_stays() {
     let (store, mut rx) = sent_after_an_interrupt().await;
     let handle = store.wrapper("s1").unwrap();
     store.write_client_input("s1", &handle, b"x");
+    store.record_output("s1", b"drawn").await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(next_input(&mut rx), b"x");
     assert_eq!(next_input(&mut rx), pasted("hi"));

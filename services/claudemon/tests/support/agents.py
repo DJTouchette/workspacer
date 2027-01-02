@@ -172,7 +172,7 @@ def pi_file(session):
 
 
 def typed(inbox, interrupt=None, chat=None):
-    """The messages pasted into the terminal, each behind what stood in the composer of `chat`, and a Ctrl-C."""
+    """The messages pasted into the terminal, or a `/compact` by hand, each behind what stood in the composer of `chat`, and a Ctrl-C."""
     # What was pasted before the terminal was raw ends in a newline.
     typed = b''
     while True:
@@ -185,16 +185,16 @@ def typed(inbox, interrupt=None, chat=None):
                 data += os.read(0, 4096)
         if b'\x15' in data:
             os.write(1, b'\x1b[K')
-            if b'\x1b[200~' in data:
-                # Read with what is behind it a Ctrl-U does nothing.
+            if b'\x1b[200~' in data or data.count(b'\x15') + data.count(b'\x0b') > 60:
+                # Read with what is behind it a Ctrl-U does nothing, nor do many.
                 data = data.replace(b'\x15', b'')
         # A Ctrl-K takes what is behind the cursor, which is at the end here.
-        typed += data.replace(b'\x0b', b'')
+        typed += data.replace(b'\x0b', b'').replace(b'\x05', b'')
         if interrupt and b'\x03' in typed:
             typed = typed.replace(b'\x03', b'')
             interrupt.set()
         while True:
-            key = re.search(rb'\x15|\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
+            key = re.search(rb'\x15|\x1b\[200~(.*?)\x1b\[201~[\r\n]|(/compact)\r', typed, re.S)
             if not key:
                 break
             line = chat.composer + typed[:key.start()].decode().strip('\r') if chat else ''
@@ -206,7 +206,7 @@ def typed(inbox, interrupt=None, chat=None):
                 continue
             if chat:
                 chat.composer = ''
-            inbox.put(line + key.group(1).decode())
+            inbox.put(line + (key.group(1) or key.group(2) or b'').decode())
 
 
 def pi_terminal():
@@ -572,14 +572,14 @@ def claude_terminal():
                 hook('SessionStart', source='fork')
             elif prompt.startswith('/compact'):
                 hook('PreCompact', trigger='manual', custom_instructions=prompt[len('/compact '):])
-                if prompt == '/compact':
+                if prompt == '/compact' and not os.path.exists(HOME + '/hold'):
                     chat.compact()
                     hook('SessionStart', source='compact')
                     hook('PostCompact', trigger='manual')
-                elif prompt == '/compact until interrupted':
+                elif prompt in ('/compact', '/compact until interrupted'):
                     interrupt.wait()
                     interrupt.clear()
-                    chat.composer = prompt
+                    chat.composer = prompt.ljust(len('/compact '))
                 else:
                     while os.path.exists(HOME + '/hold'):
                         time.sleep(.02)

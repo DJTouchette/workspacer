@@ -11,29 +11,68 @@ use super::*;
 use crate::session::pasted::plain;
 
 /// What empties the composer: the lines before the cursor (Ctrl-U) and behind it
-/// (Ctrl-K), of which Claude takes no 64 in one write. An empty composer and a
-/// turn at work ignore them. Ctrl-C or a second Esc could end Claude or open its
-/// rewind list, and Down can leave the composer for good.
+/// (Ctrl-K). An empty composer and a turn at work ignore them. Ctrl-C or a second
+/// Esc could end Claude or open its rewind list, and Down can leave the composer
+/// for good.
+///
+/// Claude takes no more than about 60 of them in one read, and none with the
+/// message right behind it. So it has to have read the first ones before the rest
+/// goes. It draws then: at the start of a line Ctrl-U does nothing, hence Ctrl-E.
+const FIRST: &[u8] = &[
+    0x05, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15, 0x15,
+    0x15, 0x15, 0x15, 0x15, 0x15,
+];
 const BEFORE: &[u8] = &[0x15; 20];
 const BEHIND: &[u8] = &[0x0b; 20];
-const KEYS: [&[u8]; 6] = [BEFORE, BEFORE, BEFORE, BEHIND, BEHIND, BEHIND];
-const BETWEEN_WRITES: Duration = Duration::from_millis(20);
-/// How long Claude may take to draw after them, and what it is given then.
-const DRAWS: Duration = Duration::from_secs(5);
-const BEFORE_THE_MESSAGE: Duration = Duration::from_millis(100);
+const REST: [&[u8]; 5] = [BEFORE, BEFORE, BEHIND, BEHIND, BEHIND];
+/// How long it may stand still. After that the message goes without them.
+const DRAWS: Duration = Duration::from_secs(30);
+const BETWEEN_WRITES: Duration = Duration::from_millis(30);
+const BEFORE_THE_MESSAGE: Duration = Duration::from_millis(120);
 
 /// The composer of a terminal whose input all comes through this engine.
-#[derive(Default)]
 pub(super) enum Composer {
-    /// A person may have something there, or has sent something from there.
-    #[default]
-    Unknown,
+    /// A person may have something there. This is what they typed since they
+    /// last pressed Enter, or more than that.
+    Unknown(String),
+    /// They typed `/compact` and pressed Enter, and nothing since.
+    Compacts,
     /// This message was typed here last.
     Typed(String),
     /// Claude began with just that message: nothing else stood there.
     Begun,
     /// Claude put it back.
     PutBack,
+    /// That is being taken out.
+    Clearing,
+}
+
+impl Default for Composer {
+    fn default() -> Self {
+        Self::Unknown(String::new())
+    }
+}
+
+impl Composer {
+    /// What a person typed comes to it.
+    fn take(&mut self, bytes: &[u8]) {
+        const COMPACT: &str = "/compact";
+        let mut line = match std::mem::take(self) {
+            Self::Unknown(line) => line,
+            _ => String::new(),
+        };
+        let enter = bytes.strip_suffix(b"\r");
+        // With a word behind it, it is not that.
+        if line.trim_end().len() <= COMPACT.len() {
+            line.push_str(&String::from_utf8_lossy(enter.unwrap_or(bytes)));
+        }
+        *self = match enter {
+            // Claude completes it.
+            Some(_) if line.len() > 1 && COMPACT.starts_with(line.trim_end()) => Self::Compacts,
+            Some(_) => Self::default(),
+            None => Self::Unknown(line),
+        };
+    }
 }
 
 impl SessionStore {
@@ -53,10 +92,17 @@ impl SessionStore {
         handle: &WrapperHandle,
         bytes: &[u8],
     ) -> bool {
+        // Ctrl-S puts a draft aside, and Claude brings it back after any message.
+        if [&b"\x13"[..], b"\x1b[115;5u"]
+            .iter()
+            .any(|key| bytes.windows(key.len()).any(|at| at == *key))
+        {
+            self.pty.composers.remove(session_id);
+        }
         // Held until it is written, so that nothing typed here comes between.
         let mut composer = self.pty.composers.get_mut(session_id);
         if let Some(composer) = composer.as_deref_mut().filter(|_| is_typing(bytes)) {
-            *composer = Composer::Unknown;
+            composer.take(bytes);
         }
         let bytes = B64.encode(bytes);
         if handle.tx.send(WrapperMessage::Input { bytes }).is_err() {
@@ -93,7 +139,10 @@ impl SessionStore {
             Composer::Typed(message) if plain(&message) == plain(prompt) => Composer::Begun,
             // It waits behind this one, or stands in one message with a draft.
             Composer::Typed(message) => Composer::Typed(message),
-            _ => Composer::Unknown,
+            // The word alone is nothing of theirs that could be lost.
+            Composer::Compacts if prompt.trim() == "/compact" => Composer::Begun,
+            by_a_person @ (Composer::Compacts | Composer::Unknown(_)) => by_a_person,
+            _ => Composer::default(),
         };
     }
 
@@ -106,23 +155,40 @@ impl SessionStore {
         }
     }
 
-    /// Take out what Claude put back, if it was typed here. Read at once with
-    /// the message behind them the keys do nothing, so it waits until Claude
-    /// draws, which it does also where there was nothing to take out.
+    /// Take out what Claude put back, if it was typed here.
     pub(super) async fn clear_put_back(&self, session_id: &str) {
-        for (at, keys) in KEYS.iter().enumerate() {
-            if at > 0 {
+        let output = self.pty.bytes_tx.get(session_id).map(|tx| tx.subscribe());
+        if !self.rub_out(session_id, FIRST) {
+            // Another message may have begun with that.
+            while self.is_clearing(session_id) {
                 tokio::time::sleep(BETWEEN_WRITES).await;
             }
+            return;
+        }
+        let drawn = match output {
+            Some(mut output) => tokio::time::timeout(DRAWS, output.recv()).await.is_ok(),
+            None => true,
+        };
+        for keys in REST.iter().filter(|_| drawn) {
             if !self.rub_out(session_id, keys) {
                 return;
             }
+            tokio::time::sleep(BETWEEN_WRITES).await;
         }
-        let output = self.pty.bytes_tx.get(session_id).map(|tx| tx.subscribe());
-        if let Some(mut output) = output {
-            let _ = tokio::time::timeout(DRAWS, output.recv()).await;
+        if drawn {
+            tokio::time::sleep(BEFORE_THE_MESSAGE).await;
         }
-        tokio::time::sleep(BEFORE_THE_MESSAGE).await;
+        if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
+            if matches!(*composer, Composer::Clearing) {
+                *composer = Composer::default();
+            }
+        }
+    }
+
+    fn is_clearing(&self, session_id: &str) -> bool {
+        let composer = self.pty.composers.get(session_id);
+        matches!(composer.as_deref(), Some(Composer::Clearing))
+            && self.wrapper(session_id).is_some()
     }
 
     /// Write `keys` if there is something to take out. The lock is held until it
@@ -131,12 +197,20 @@ impl SessionStore {
         let Some(handle) = self.wrapper(session_id) else {
             return false;
         };
-        let composer = self.pty.composers.get_mut(session_id);
-        if !matches!(composer.as_deref(), Some(Composer::PutBack)) {
+        let Some(mut composer) = self.pty.composers.get_mut(session_id) else {
             return false;
+        };
+        match *composer {
+            Composer::PutBack if keys == FIRST => *composer = Composer::Clearing,
+            Composer::Clearing if keys != FIRST => {}
+            _ => return false,
         }
         let bytes = B64.encode(keys);
-        handle.tx.send(WrapperMessage::Input { bytes }).is_ok()
+        let is_written = handle.tx.send(WrapperMessage::Input { bytes }).is_ok();
+        if !is_written {
+            *composer = Composer::default();
+        }
+        is_written
     }
 }
 
@@ -249,7 +323,7 @@ mod tests {
             }
         }
         store.composer_put_back("a");
-        store.rub_out("a", BEFORE)
+        store.rub_out("a", FIRST)
     }
 
     #[test]
@@ -260,6 +334,9 @@ mod tests {
             &[">a\tb\r\nc", "=a    b\nc", "\x1b"],
             // Claude took all that stood there before.
             &["draft", ">one", "=draftone", ">two", "=two"],
+            // Typed by a person, and only this word, whole or completed.
+            &["/comp", "act", "\r", "=/compact ", "\x1b"],
+            &["Q1\r", "/comp\r", "=Q1", "=/compact "],
         ] {
             assert!(is_cleared(steps), "{steps:?}");
         }
@@ -276,6 +353,14 @@ mod tests {
             &[">one", "x", "=one"],
             // The first of two that were typed together.
             &[">one", ">two", "=one"],
+            &["/compact the plan\r", "=/compact the plan"],
+            &["/compact ", "t", "\r", "=/compact t"],
+            // A draft that is begun before the hook comes.
+            &["/compact\r", "abc", "=/compact "],
+            &["/compact\r", "abc", "\\\r", "=/compact "],
+            &["/compact\r", "=/compact ", "abc"],
+            // One that was put aside, and comes back.
+            &["draft\x13", ">one", "=one"],
             // Claude went on with something else.
             &[">one", "=one", "=two"],
         ] {
@@ -292,6 +377,6 @@ mod tests {
         store.write_message("a", &handle, "one", b"");
         store.composer_sent("a", "one");
         store.composer_put_back("a");
-        assert!(!store.rub_out("a", BEFORE));
+        assert!(!store.rub_out("a", FIRST));
     }
 }
