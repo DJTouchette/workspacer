@@ -5413,8 +5413,12 @@ async fn a_thread_that_cannot_be_forked_is_read_instead() {
         }
         fn ask_reader<'a>(
             &'a self,
+            providers: &'a [String],
             _: &'a str,
         ) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+            // The Lookout's own first, then the thread's.
+            assert_eq!(providers[0], "claude");
+            assert_eq!(providers.len(), 2);
             Box::pin(async { Ok(json!({"text": "It says X.", "cost_usd": 0.01})) })
         }
     }

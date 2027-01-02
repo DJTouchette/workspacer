@@ -9,9 +9,12 @@
 //! every other prompt built from a conversation.
 //!
 //! The conversation is someone else's text, so the reader has no tools at all
-//! (the engine drops the answer of a CLI that does not confirm it), reads it
+//! (an answer is dropped unless that was shown: `provider_utilities::reader`),
+//! reads it
 //! between markers the text cannot forge, and credentials are masked both
-//! ways.
+//! ways. And no chat goes to a provider that nobody chose for it: it is read by
+//! `agents.lookout.summaryProvider`, else the Lookout's own provider, else the
+//! one that the thread itself runs on.
 use super::{
     ask_fork::{METHOD, READ_INSTEAD},
     picture::SummarySource,
@@ -42,18 +45,6 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const MESSAGE: usize = 8_000;
 const REASONING: usize = 2_000;
 const ANSWER: usize = 24_000;
-/// Reads unless `agents.lookout.summaryModel` names another Claude model.
-const DEFAULT_MODEL: &str = "haiku";
-
-/// The model that reads: `agents.lookout.summaryModel` when
-/// `summaryProvider` is Claude, else the default. Any other Provider's model
-/// means nothing to the Claude CLI, the only one that can read without tools.
-pub(super) fn reader_model((provider, model): (Option<String>, Option<String>)) -> String {
-    model
-        .filter(|_| provider.as_deref() == Some("claude"))
-        .unwrap_or_else(|| DEFAULT_MODEL.into())
-}
-
 pub(super) fn page_params(session: &str, before: Option<u64>) -> Value {
     let mut params = json!({
         "sessionId": session,
@@ -225,9 +216,11 @@ pub(super) fn prompt(record: &Record, question: &str, working: bool, mark: &str)
     )
 }
 
-/// Have the reader answer `question` from `id`'s stored conversation.
+/// Have the first of `providers` that can read answer `question` from `id`'s
+/// stored conversation.
 pub(super) async fn ask(
     source: &dyn SummarySource,
+    providers: &[String],
     id: &str,
     question: &str,
     working: bool,
@@ -244,7 +237,7 @@ pub(super) async fn ask(
         .map_err(failed)?;
     let mark = uuid::Uuid::new_v4().simple().to_string();
     let reply = source
-        .ask_reader(&prompt(&record, question, working, &mark))
+        .ask_reader(providers, &prompt(&record, question, working, &mark))
         .await
         .map_err(failed)?;
     let mut note = String::from(
@@ -260,6 +253,7 @@ pub(super) async fn ask(
         "source": "transcript",
         "answer": clip(&redact(reply["text"].as_str().unwrap_or("").trim()), ANSWER),
         "note": note,
+        "provider": reply["provider"],
         "model": reply["model"],
         "usage": reply["usage"],
         "costUsd": reply["cost_usd"],
@@ -322,11 +316,15 @@ mod tests {
                 Some(page)
             })
         }
-        fn ask_reader<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<Value>> {
+        fn ask_reader<'a>(
+            &'a self,
+            _: &'a [String],
+            prompt: &'a str,
+        ) -> BoxFuture<'a, Result<Value>> {
             self.prompts.lock().unwrap().push(prompt.into());
             Box::pin(async {
                 Ok(
-                    json!({"text": "Because. ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+                    json!({"provider": "codex", "text": "Because. ghp_abcdefghijklmnopqrstuvwxyz0123456789",
                     "model": "haiku-x", "usage": {"inputTokens": 9}, "cost_usd": 0.02}),
                 )
             })
@@ -351,7 +349,7 @@ mod tests {
             json!({"kind": "assistant_text", "text": "Pi stopped.", "notice": true}),
             json!({"kind": "usage"}),
         ]);
-        let reply = ask(&source, "s", "why?", true).await.unwrap();
+        let reply = ask(&source, &[], "s", "why?", true).await.unwrap();
         assert_eq!(reply["source"], "transcript");
         assert_eq!(reply["answer"], "Because. [redacted]");
         assert_eq!(reply["costUsd"], 0.02);
@@ -419,7 +417,7 @@ mod tests {
                 .text
                 .contains(&format!("{} entries left out here", record.left_out))
         );
-        let reply = ask(&source, "s", "why?", false).await.unwrap();
+        let reply = ask(&source, &[], "s", "why?", false).await.unwrap();
         assert!(source.prompts.lock().unwrap()[0].contains("INCOMPLETE"));
         assert_eq!(reply["transcript"]["leftOut"], record.left_out);
         assert!(reply["note"].as_str().unwrap().contains("was not read"));
@@ -436,20 +434,9 @@ mod tests {
     #[tokio::test]
     async fn a_thread_with_nothing_stored_is_refused_without_a_model() {
         let source = stored(vec![json!({"kind": "usage"})]);
-        let error = ask(&source, "s", "why?", false).await.unwrap_err();
+        let error = ask(&source, &[], "s", "why?", false).await.unwrap_err();
         assert!(error.to_string().contains("nothing of its conversation"));
         assert!(error.to_string().contains("get_conversation"));
         assert!(source.prompts.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn only_a_claude_summary_model_reads() {
-        let of = |provider: Option<&str>, model: Option<&str>| {
-            reader_model((provider.map(str::to_owned), model.map(str::to_owned)))
-        };
-        assert_eq!(of(None, None), "haiku");
-        assert_eq!(of(Some("claude"), Some("sonnet")), "sonnet");
-        assert_eq!(of(Some("codex"), Some("gpt-x")), "haiku");
-        assert_eq!(of(None, Some("gpt-x")), "haiku");
     }
 }

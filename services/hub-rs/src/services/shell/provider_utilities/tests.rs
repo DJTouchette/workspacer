@@ -646,3 +646,86 @@ async fn diagnose_asks_the_errors_harness_and_strips_the_markers() {
             .is_err()
     );
 }
+
+/// Reads as the providers named `works`, and says who was asked.
+struct FakeReaders {
+    works: &'static str,
+    failure: text::Failure,
+    asked: Mutex<Vec<(String, Option<String>)>>,
+}
+impl Generate for FakeReaders {
+    fn generate<'a>(
+        &'a self,
+        _: &'a str,
+        _: Option<&'a str>,
+        _: &'a Value,
+        _: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = completion::Outcome<String>> + Send + 'a>>
+    {
+        Box::pin(async { Err(text::Failure::Unsupported) })
+    }
+    fn read<'a>(
+        &'a self,
+        provider: &'a str,
+        model: Option<&'a str>,
+        _: &'a Value,
+        _: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = completion::Outcome<Value>> + Send + 'a>>
+    {
+        let asked = (provider.to_owned(), model.map(str::to_owned));
+        self.asked.lock().unwrap().push(asked);
+        Box::pin(async move {
+            if provider == self.works {
+                Ok(json!({"text": "Because."}))
+            } else {
+                Err(self.failure)
+            }
+        })
+    }
+}
+#[tokio::test]
+async fn the_first_provider_that_can_reads_a_conversation_with_its_own_model() {
+    let reading = async |works, failure, config: Value, summary: (Option<&str>, Option<&str>)| {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Config::open(root.path().join("config.yaml")));
+        store.save(config, false).unwrap();
+        let readers = Arc::new(FakeReaders {
+            works,
+            failure,
+            asked: Mutex::default(),
+        });
+        let service = Service::with_generator(store, root.path().into(), None, readers.clone());
+        let providers = ["antigravity", "codex", "pi"].map(str::to_owned);
+        let read = service.read_conversation(&providers, summary, "p").await;
+        let asked = readers.asked.lock().unwrap().clone();
+        (read, asked)
+    };
+    let models = json!({"agents":{"autoTitle":{"models":{"codex":"gpt-small"}}}});
+    let none = text::Failure::Unsupported;
+    let (read, asked) = reading("codex", none, models.clone(), (None, Some("gpt-x"))).await;
+    let read = read.unwrap();
+    assert_eq!(read["provider"], "codex");
+    assert_eq!(read["model"], "gpt-small", "what the CLI did not say");
+    assert_eq!(
+        asked,
+        [
+            // It serves Claude's models, and this is the one for titles.
+            ("antigravity".into(), Some("haiku".into())),
+            ("codex".into(), Some("gpt-small".into()))
+        ]
+    );
+    // A model chosen for the summaries is for their provider only.
+    let chosen = (Some("codex"), Some("gpt-x"));
+    let (_, asked) = reading("pi", none, models, chosen).await;
+    assert_eq!(asked[1].1.as_deref(), Some("gpt-x"));
+    assert_eq!(asked[2], ("pi".into(), None));
+    let (read, _) = reading("claude", none, json!({}), (None, None)).await;
+    assert_eq!(
+        read.unwrap_err(),
+        "antigravity: unsupported; codex: unsupported; pi: unsupported"
+    );
+    let slow = text::Failure::Timeout;
+    let (read, asked) = reading("pi", slow, json!({}), (None, None)).await;
+    assert_eq!(read.unwrap_err(), "antigravity: timeout");
+    assert_eq!(asked.len(), 1);
+}

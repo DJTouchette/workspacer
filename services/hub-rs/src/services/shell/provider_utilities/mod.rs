@@ -2,6 +2,7 @@
 mod codex;
 mod completion;
 pub(crate) mod diagnose;
+mod reader;
 mod text;
 pub(crate) mod tools;
 use crate::runtime::params::lenient;
@@ -96,10 +97,11 @@ pub(crate) trait Generate: Send + Sync {
     {
         Box::pin(async { Err(text::Failure::Unsupported) })
     }
-    /// Answers from a conversation it is given (see [`completion::reader`]).
+    /// Answers from a conversation it is given (see [`reader::read`]).
     fn read<'a>(
         &'a self,
-        _model: &'a str,
+        _provider: &'a str,
+        _model: Option<&'a str>,
         _config: &'a Value,
         _prompt: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = completion::Outcome<Value>> + Send + 'a>>
@@ -149,14 +151,17 @@ impl Generate for Cli {
     }
     fn read<'a>(
         &'a self,
-        model: &'a str,
+        provider: &'a str,
+        model: Option<&'a str>,
         config: &'a Value,
         prompt: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = completion::Outcome<Value>> + Send + 'a>>
     {
-        Box::pin(completion::reader(
+        Box::pin(reader::read(
+            provider,
             model,
             config,
+            &self.home,
             self.engine.as_ref(),
             prompt,
         ))
@@ -563,19 +568,54 @@ impl Service {
             Err(failure) => outcome(Err(failure.reason())),
         }
     }
-    /// Have a tool-less Claude answer from the conversation in `prompt`:
-    /// `{text, model?, usage, cost_usd?}`, or why there is no answer. The
-    /// caller bounds concurrency.
+    /// Have a model without tools answer from the conversation in `prompt`:
+    /// `{text, provider, model?, usage, cost_usd?}`, or why there is no
+    /// answer. The first of `providers` that gives one does; the others are
+    /// asked nothing. The caller bounds concurrency.
+    ///
+    /// The model is `summary_model` for the provider it was chosen for (the
+    /// first, when `summaryProvider` is set), else the one titles are written
+    /// with.
     pub(crate) async fn read_conversation(
         &self,
-        model: &str,
+        providers: &[String],
+        summary: (Option<&str>, Option<&str>),
         prompt: &str,
-    ) -> Result<Value, &'static str> {
+    ) -> Result<Value, String> {
         let config = self.config.get();
-        self.generator
-            .read(model, &config, prompt)
-            .await
-            .map_err(|failure| failure.reason())
+        let mut why: Vec<String> = Vec::new();
+        for provider in providers {
+            let model = summary
+                .1
+                .filter(|_| summary.0 == Some(provider.as_str()))
+                .map(str::to_owned)
+                .or_else(|| text::model_for(&config, provider));
+            let read = self
+                .generator
+                .read(provider, model.as_deref(), &config, prompt)
+                .await;
+            match read {
+                Ok(mut reply) => {
+                    reply["provider"] = json!(provider);
+                    if reply["model"].is_null() {
+                        reply["model"] = json!(model);
+                    }
+                    return Ok(reply);
+                }
+                Err(failure) => {
+                    why.push(format!("{provider}: {}", failure.reason()));
+                    // Nobody waits for a second one.
+                    if failure == text::Failure::Timeout {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(if why.is_empty() {
+            "no provider here can read it".into()
+        } else {
+            why.join("; ")
+        })
     }
     /// Write a pull request's title and description (`pr.draft {generate}`)
     /// with the harness and model automatic titles resolve to

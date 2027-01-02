@@ -261,9 +261,15 @@ pub(crate) trait SummarySource: Send + Sync {
         let _ = (session, before);
         Box::pin(async { None })
     }
-    /// The reader's answer to `prompt`: `{text, model?, usage, cost_usd?}`.
-    fn ask_reader<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<Value>> {
-        let _ = prompt;
+    /// The reader's answer to `prompt`: `{text, provider, model?, usage,
+    /// cost_usd?}`. `summaryProvider` reads, else the first of `providers`
+    /// that can.
+    fn ask_reader<'a>(
+        &'a self,
+        providers: &'a [String],
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<Value>> {
+        let _ = (providers, prompt);
         Box::pin(async { Err(anyhow!("unsupported")) })
     }
 }
@@ -337,11 +343,21 @@ impl SummarySource for HubSource {
         })
     }
 
-    fn ask_reader<'a>(&'a self, prompt: &'a str) -> BoxFuture<'a, Result<Value>> {
+    fn ask_reader<'a>(
+        &'a self,
+        providers: &'a [String],
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<Value>> {
         Box::pin(async move {
-            let model = transcript::reader_model(summary_target(self.config.as_deref()));
+            let (provider, model) = summary_target(self.config.as_deref());
+            let mut order: Vec<String> = Vec::new();
+            for next in provider.iter().chain(providers) {
+                if !next.is_empty() && !order.contains(next) {
+                    order.push(next.clone());
+                }
+            }
             self.utilities
-                .read_conversation(&model, prompt)
+                .read_conversation(&order, (provider.as_deref(), model.as_deref()), prompt)
                 .await
                 .map_err(|reason| anyhow!("{reason}"))
         })
