@@ -7,7 +7,7 @@ just behind, just before), clear, resume (a person types that just before), pers
 from lib import *
 what, victim = sys.argv[1:3]; still = what.endswith('stop'); what = what[:-4] if still else what; times = int((sys.argv[3:] or ['10'])[0]); R_ = random.Random(what + victim); HOOK = {}
 if what.startswith('refuse'): HOOK = {'hooks': {'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': 'grep -q REFUSE && { echo not-that >&2; exit 2; }; exit 0'}]}]}}
-rig = ERig('own-%s%s-%s' % (what, '-still' * still, victim), retries=3, settings=HOOK or None); flag = rig.root + '/go'
+rig = ERig('own-%s%s-%s-%d' % (what, '-still' * still, victim, os.getpid()), retries=3, settings=HOOK or None); flag = rig.root + '/go'
 if what == 'stophook': p = rig.home + '/.claude/settings.json'; c = json.load(open(p)); c['hooks'] = {'Stop': [{'hooks': [{'type': 'command', 'command': '[ -e %s ] && { rm %s; echo \'{"decision":"block","reason":"go on\\nWAIT 3\\nSAY went-on"}\'; }; exit 0' % (flag, flag)}]}]}; json.dump(c, open(p, 'w'))
 
 
