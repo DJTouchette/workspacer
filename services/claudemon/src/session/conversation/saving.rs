@@ -56,6 +56,9 @@ const WRITE_EVERY: Duration = Duration::from_millis(400);
 const RETRY_AT_MOST: Duration = Duration::from_secs(30);
 /// This many unwritten items in one log are written at once.
 const WRITE_NOW_ITEMS: usize = 1000;
+/// How much of a deleted chat is taken out at a time, and the rest after it.
+const DELETE_BYTES: usize = 8 << 20;
+const DELETE_REST: Duration = Duration::from_millis(10);
 /// The first pause before a delete that is not finished is tried again; it
 /// doubles up to [`RETRY_AT_MOST`].
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
@@ -247,7 +250,7 @@ impl Bell {
 pub(super) struct Saver {
     pub(super) db: ChatDb,
     /// `state.db`: which sessions were deleted from History.
-    state: Db,
+    pub(super) state: Db,
     logs: Arc<DashMap<String, TailLog>>,
     bell: Arc<Bell>,
     pub(super) index: Index,
@@ -383,6 +386,11 @@ impl Saver {
         }
     }
 
+    /// The engine is stopping.
+    pub(super) fn is_closed(&self) -> bool {
+        self.bell.lock().closed
+    }
+
     pub(super) fn tidy_in(&self, pause: Duration) {
         let mut signal = self.bell.lock();
         let at = Instant::now() + pause;
@@ -395,8 +403,13 @@ impl Saver {
     /// that another try could do.
     fn tidy(&self) -> bool {
         for session in self.db.due() {
-            match self.delete(&session) {
-                Ok(()) => self.is_deleted(&session),
+            // This thread is the one that saves messages.
+            let save = || {
+                self.write();
+            };
+            match self.delete_with(&session, save) {
+                Ok(true) => self.is_deleted(&session),
+                Ok(false) => return false,
                 Err(err) if is_damage(&err) => {
                     self.note_damage(&err);
                     // The next start tries again.
@@ -411,29 +424,72 @@ impl Saver {
         self.db.writer().empty_log()
     }
 
-    /// Take the chat of `session`, which is hidden, out of the store.
-    fn delete(&self, session: &str) -> anyhow::Result<()> {
-        let mut writer = self.db.writer();
-        if !self.db.is_hidden(session) {
-            // It was replaced by a new one, or somebody was faster.
-            return Ok(());
-        }
-        let deleted = match writer.delete(session) {
-            Err(err)
-                if is_damage(&err)
-                    && !err.is::<PiecesLeft>()
-                    && self.renew_damaged_index(&mut writer) =>
-            {
-                writer.delete(session)
+    /// Take the chat of `session`, which is hidden, out of the store. An error
+    /// means all of it is still there; `false` that the rest goes later, and
+    /// nobody finds what is left.
+    pub(super) fn delete(&self, session: &str) -> anyhow::Result<bool> {
+        self.delete_with(session, || ())
+    }
+
+    /// Nobody finds it any more, so a long one can go little by little.
+    /// `between`: what is done meanwhile.
+    fn delete_with(&self, session: &str, between: impl Fn()) -> anyhow::Result<bool> {
+        let mut began = false;
+        loop {
+            let mut writer = self.db.writer();
+            if !self.db.is_hidden(session) {
+                // It was replaced by a new one, or somebody was faster.
+                return Ok(true);
             }
-            deleted => deleted,
-        };
-        let emptied = writer.empty_log();
-        drop(writer);
-        if !emptied {
-            self.tidy_in(TIDY_AGAIN);
+            let mut go_on =
+                |writer: &mut Writer<'_>| match writer.delete_part(session, DELETE_BYTES) {
+                    Ok(true) => None,
+                    Ok(false) => {
+                        began = true;
+                        Some(writer.delete(session))
+                    }
+                    Err(err) => Some(Err(err)),
+                };
+            let done = match go_on(&mut writer) {
+                Some(Err(err))
+                    if is_damage(&err)
+                        && !err.is::<PiecesLeft>()
+                        && self.renew_damaged_index(&mut writer) =>
+                {
+                    go_on(&mut writer)
+                }
+                done => done,
+            };
+            match done {
+                None => began = true,
+                Some(Ok(())) => {
+                    if !writer.empty_log() {
+                        self.tidy_in(TIDY_AGAIN);
+                    }
+                    return Ok(true);
+                }
+                Some(Err(err)) if began && !is_damage(&err) => {
+                    tracing::warn!(%session, ?err, "the rest of a deleted chat goes later");
+                    // With the writer, or a new chat may have taken its place.
+                    self.db.hide(session, true);
+                    self.tidy_in(TIDY_AGAIN);
+                    return Ok(false);
+                }
+                Some(Err(err)) => {
+                    if !writer.empty_log() {
+                        self.tidy_in(TIDY_AGAIN);
+                    }
+                    return Err(err);
+                }
+            }
+            if self.is_closed() {
+                self.db.hide(session, true);
+                return Ok(false);
+            }
+            drop(writer);
+            between();
+            std::thread::sleep(DELETE_REST);
         }
-        deleted
     }
 
     /// The deleted chat of `session` is gone: it need not be remembered.
@@ -744,7 +800,7 @@ impl Saver {
     /// Give every chat whose session is not in History a row there again. The
     /// row went with a `state.db` that was lost or put back from a copy: a
     /// delete notes the session, and `noted` ones are left out.
-    fn restore_history(&self, noted: &HashSet<String>) -> anyhow::Result<()> {
+    pub(super) fn restore_history(&self, noted: &HashSet<String>) -> anyhow::Result<()> {
         let known = self.state.history_ids()?;
         let mut rows = Vec::new();
         for session in self.db.sessions() {
@@ -1617,7 +1673,8 @@ impl Deletion {
             saver.db.hide(&self.session, false);
         }
         let deleted = match saver.delete(&self.session) {
-            Ok(()) => Deleted::Gone,
+            Ok(true) => Deleted::Gone,
+            Ok(false) => Deleted::Later("the rest of it goes later".into()),
             Err(err) if is_damage(&err) => {
                 saver.note_damage(&err);
                 Deleted::Later(format!("{err:#}"))

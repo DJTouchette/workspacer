@@ -7,8 +7,12 @@
 //!
 //! This module knows rows, not what is in them: the item format is
 //! `session::conversation::stored`, who writes when is
-//! `session::conversation::saving`. [`index`] finds what was said.
+//! `session::conversation::saving`. [`index`] finds what was said, [`aging`]
+//! takes out what got old, and [`backup`] writes chats to a file of their own
+//! and reads them back.
 
+pub mod aging;
+pub mod backup;
 pub mod index;
 
 use std::path::{Path, PathBuf};
@@ -253,6 +257,9 @@ pub struct ChatDb {
     brought_up: DashMap<i64, i64>,
     /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
+    /// It is later than this, Unix ms, also when the clock is behind
+    /// ([`aging::known_time`]).
+    at_least: i64,
     has_index: AtomicBool,
     /// The file is being written anew, which holds the writer.
     rewriting: AtomicBool,
@@ -319,11 +326,13 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
+        write.execute_batch(aging::SCHEMA)?;
         // The chats are there without it, as on a full disk.
         let index = index::open(&write)
             .inspect_err(|err| tracing::warn!(?err, "there is no search index of the saved chats"));
         let heads = heads(&write)?;
         Ok(Self {
+            at_least: aging::known_time(&write)?,
             read: Mutex::new(connect(path)?),
             write: Mutex::new(write),
             heads,
@@ -685,7 +694,7 @@ impl Writer<'_> {
     /// Write every batch, or none. Left out is one whose chat is not as this
     /// engine last saw it: writing over it would mix two chats.
     pub fn save(&mut self, batches: &[Batch]) -> Result<Written> {
-        let now = now_ms();
+        let now = now_ms().max(self.db.at_least);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -855,7 +864,8 @@ impl Writer<'_> {
         let chat: i64 = tx.query_row(
             "INSERT INTO chats (session_id, provider, cwd, seq, revision, cursor, created_at, updated_at)
              SELECT ?2, provider, cwd, ?3, 1, ?4, ?5, ?5 FROM chats WHERE rowid = ?1 RETURNING rowid",
-            params![source.chat, to, last, cursor, now_ms()],
+            params![
+ source.chat, to, last, cursor, now_ms().max(self.db.at_least)],
             |r| r.get(0),
         )?;
         tx.execute(
