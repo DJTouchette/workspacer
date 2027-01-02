@@ -759,21 +759,10 @@ impl Retention {
         // Also of one that is here: a kill may have come in between.
         let facts = back.facts(session)?;
         let reactions = match facts {
-            Some(facts) => (self.db).bring_back_facts(session, &facts, |state, path| {
-                let is_there = || Path::new(path).is_file();
-                if !state.provider.is_claude() {
-                    return is_there().then(|| path.to_owned());
-                }
-                super::chat_import::allow_account(state.config_root.as_deref());
-                if crate::session::transcript::path_is_allowed(Path::new(path)) && is_there() {
-                    return Some(path.to_owned());
-                }
-                // By the conversation's id under the accounts that are here.
-                let mut state = state.clone();
-                state.session_id = crate::session::state::transcript_id(path)?.to_owned();
-                let find = crate::session::claude_subagents::discover_parent(&state);
-                tokio::runtime::Handle::current().block_on(find)
-            })?,
+            Some(facts) => {
+                self.db
+                    .bring_back_facts(session, &facts, super::chat_import::find_again)?
+            }
             None => None,
         };
         if let Some(reactions) = reactions {

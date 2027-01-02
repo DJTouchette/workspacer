@@ -451,10 +451,27 @@ async fn files_of(
 
 /// The transcripts of the account at `config_root` may be read: who registered
 /// it as it was launched may have been an earlier engine.
-pub(crate) fn allow_account(config_root: Option<&str>) {
+fn allow_account(config_root: Option<&str>) {
     if let Some(root) = config_root.map(str::trim).filter(|root| !root.is_empty()) {
         crate::session::transcript::allow_root(Path::new(root).join("projects"));
     }
+}
+
+/// Where the file of `state`'s session that was at `path` is now (blocking).
+pub(crate) fn find_again(state: &SessionState, path: &str) -> Option<String> {
+    let is_there = || Path::new(path).is_file();
+    if !state.provider.is_claude() {
+        return is_there().then(|| path.to_owned());
+    }
+    allow_account(state.config_root.as_deref());
+    if crate::session::transcript::path_is_allowed(Path::new(path)) && is_there() {
+        return Some(path.to_owned());
+    }
+    // By the conversation's id under the accounts that are here.
+    let mut state = state.clone();
+    state.session_id = transcript_id(path)?.to_owned();
+    let find = crate::session::claude_subagents::discover_parent(&state);
+    tokio::runtime::Handle::current().block_on(find)
 }
 
 /// The stopped session that `row` of History is about.

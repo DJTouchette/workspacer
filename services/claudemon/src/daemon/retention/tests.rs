@@ -1032,7 +1032,13 @@ async fn a_codex_chat_stays_while_something_of_it_cannot_be_read() {
     std::fs::write(&broken, "no such thing").unwrap();
     assert!(!engine.me.is_up_to_date("parent").await);
     std::fs::remove_file(&broken).unwrap();
-    assert!(engine.me.is_up_to_date("parent").await);
+    // What could not be unpacked is known until nobody unpacks anything, and
+    // other tests do.
+    let deadline = Instant::now() + LONG;
+    while !engine.me.is_up_to_date("parent").await {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     std::os::unix::fs::symlink(&child, &child).unwrap();
 
     assert!(engine.me.is_up_to_date("packed").await);
