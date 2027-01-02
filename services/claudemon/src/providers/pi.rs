@@ -260,12 +260,20 @@ struct Turn {
     /// It fell short and the agent rests: when that is the end of it, for a Pi
     /// that does not say so.
     over_at: Option<tokio::time::Instant>,
+    /// Pi says itself when it rests for good.
+    settles: bool,
+    /// Pi took a message in.
+    has_begun: bool,
 }
 
 impl Turn {
     /// Take in `event`. Pi before 0.80.4 has no `agent_settled`: that it goes
     /// on shows in what comes next.
     fn take(&mut self, event: &Value) {
+        // Since 0.80.4, and a prompt's `disposition` since 0.99.
+        self.settles |=
+            event["type"] == "agent_settled" || event["data"]["disposition"].is_string();
+        self.has_begun |= event["type"] == "message_start" && event["message"]["role"] == "user";
         let rests = match event["type"].as_str() {
             Some("agent_start") => {
                 self.is_on = true;
@@ -295,6 +303,16 @@ impl Turn {
         self.over_at = (rests && self.fell.is_some()).then(settles);
     }
 
+    /// Whether `event` refuses the message that carried the role instructions.
+    fn lost_its_role(&self, event: &Value) -> bool {
+        !self.has_begun && refused(event).is_some()
+    }
+
+    /// When to give up on it, unless Pi will say so.
+    fn waits_until(&self) -> Option<tokio::time::Instant> {
+        self.over_at.filter(|_| !self.settles)
+    }
+
     /// Why the turn failed, if it rests after that: Pi does not go on.
     fn given_up(&mut self) -> Option<AgentUpdate> {
         self.over_at.take()?;
@@ -302,8 +320,18 @@ impl Turn {
         self.fell.take()
     }
 
-    /// [`Self::given_up`], told once: a journal that is read again has no
-    /// record of it, but the chat may have it.
+    /// Whether the chat ends in what was wrong: a journal that is read again
+    /// has no record of an end that Pi did not tell.
+    fn is_told(&self, conv: &ConversationStore, session_id: &str) -> bool {
+        match &self.fell {
+            Some(AgentUpdate::Error(why)) => conv.ends_in_error(session_id, why),
+            Some(AgentUpdate::CutShort(why)) => conv.ends_in_notice(session_id, why),
+            _ => false,
+        }
+    }
+
+    /// Give up on the turn if it fell short and Pi, which will not say so,
+    /// rests.
     fn give_up(
         &mut self,
         store: &SessionStore,
@@ -311,19 +339,49 @@ impl Turn {
         session_id: &str,
         cur_mode: &mut SessionMode,
         acc: &mut UsageAcc,
+        dialogs: &std::collections::VecDeque<Value>,
     ) {
-        let Some(why) = self.given_up() else { return };
-        let told = match &why {
-            AgentUpdate::Error(why) => conv.ends_in_error(session_id, why).then_some(why),
-            AgentUpdate::CutShort(why) => conv.ends_in_notice(session_id, why).then_some(why),
-            _ => None,
-        };
-        if let Some(why) = told {
-            store.note_turn_fault(session_id, Some(why));
-            let end = vec![AgentUpdate::Idle];
-            return apply_updates(store, conv, session_id, end, cur_mode, acc);
+        if self.waits_until().is_none() {
+            return;
         }
-        gave_up(store, conv, session_id, why, cur_mode, acc);
+        let is_told = self.is_told(conv, session_id);
+        match self.given_up() {
+            Some(AgentUpdate::Error(why) | AgentUpdate::CutShort(why)) if is_told => {
+                store.note_turn_fault(session_id, Some(&why));
+                let end = vec![AgentUpdate::Idle];
+                apply_updates(store, conv, session_id, end, cur_mode, acc);
+                show_dialog(store, conv, session_id, cur_mode, acc, dialogs);
+            }
+            Some(why) => fails(store, conv, session_id, why, cur_mode, acc, dialogs),
+            None => {}
+        }
+    }
+}
+
+/// [`gave_up`], and a dialog that Pi still waits on stays on screen.
+fn fails(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    why: AgentUpdate,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    dialogs: &std::collections::VecDeque<Value>,
+) {
+    gave_up(store, conv, session_id, why, cur_mode, acc);
+    show_dialog(store, conv, session_id, cur_mode, acc, dialogs);
+}
+
+fn show_dialog(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    dialogs: &std::collections::VecDeque<Value>,
+) {
+    if let Some(head) = dialogs.front() {
+        surface_dialog(store, conv, session_id, cur_mode, acc, head);
     }
 }
 
@@ -336,8 +394,8 @@ async fn until(at: Option<tokio::time::Instant>) {
 }
 
 /// How long after the agent's end a headless Pi has said that it compacts, if
-/// it does. It says so at once.
-const SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+/// it does. It may have to renew its sign-in first.
+const SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long the file of a Pi terminal is quiet before a turn that fell short
 /// counts as given up, for a Pi that does not tell its terminal what it does
@@ -1792,6 +1850,7 @@ async fn drive(
     }
 
     let mut turns = super::yielding::Yielding::new();
+    let mut has_exited = false;
     loop {
         turns.let_others().await;
         tokio::select! {
@@ -1799,6 +1858,9 @@ async fn drive(
                 Ok(Some(line)) => {
                     conv.begin(Step::Said);
                     if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        if turn.lost_its_role(&value) {
+                            pending_instructions = cfg.facade.instructions.clone();
+                        }
                         unread -= usize::from(unread > 0 && takes_message(&value));
                         handle_message(
                             &value, store, conv, session_id, &mut stdin,
@@ -1808,7 +1870,10 @@ async fn drive(
                     }
                     conv.end();
                 }
-                Ok(None) => break, // stdout closed → process gone
+                Ok(None) => {
+                    has_exited = true;
+                    break; // stdout closed → process gone
+                }
                 Err(err) => return Err(err.into()),
             },
             msg = rx.recv() => match msg {
@@ -1816,7 +1881,7 @@ async fn drive(
                     // Echo the user's message verbatim, but prepend the role
                     // instructions (once) to what's actually sent to the agent.
                     conv.begin(Step::Sent);
-                    turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc);
+                    turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc, &pending_approvals);
                     conv.push(session_id, vec![user_message(&text)]);
                     let sent = match pending_instructions.take() {
                         Some(instr) => format!("{instr}\n\n{text}"),
@@ -1880,11 +1945,12 @@ async fn drive(
                 }
                 None => break,
             },
-            () = until(turn.over_at) => {
-                turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc);
+            () = until(turn.waits_until()), if pending_approvals.is_empty() => {
+                turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc, &pending_approvals);
             }
             _ = agent.exited() => {
                 tracing::info!(session = %session_id, "pi rpc exited");
+                has_exited = true;
                 // What it said last may not be read yet. Something it left
                 // running can hold the pipe open.
                 while let Ok(Ok(Some(line))) =
@@ -1907,8 +1973,17 @@ async fn drive(
     }
 
     drop(stdin);
-    if agent.is_gone() {
-        turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc);
+    if has_exited || agent.is_gone() {
+        // It will not say so any more.
+        turn.settles = false;
+        turn.give_up(
+            store,
+            conv,
+            session_id,
+            &mut cur_mode,
+            &mut acc,
+            &pending_approvals,
+        );
     }
     if agent.is_gone() && cur_mode != SessionMode::Input {
         let cut_off = super::cut_off(conv, session_id);
@@ -2001,6 +2076,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
     pending_instructions: &mut Option<String>,
     unread: &mut usize,
 ) -> anyhow::Result<()> {
+    let instructions = pending_instructions.clone();
     let mut capture = crate::agent_shim::Capture::default();
     let mut answered = std::collections::HashSet::new();
     let lines: Vec<(Stream, Value)> = crate::agent_shim::journal_lines(records)
@@ -2015,6 +2091,9 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
             conv.begin(Step::Said);
             conv.happened_at(at.clone());
             *unread -= usize::from(*unread > 0 && takes_message(value));
+            if turn.lost_its_role(value) {
+                pending_instructions.clone_from(&instructions);
+            }
             handle_message(
                 value,
                 store,
@@ -2046,7 +2125,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                 });
                 conv.begin(Step::Sent);
                 conv.happened_at(taken);
-                turn.give_up(store, conv, session_id, cur_mode, acc);
+                turn.give_up(store, conv, session_id, cur_mode, acc, pending_approvals);
                 conv.push(session_id, vec![user_message(text)]);
                 conv.end();
                 note_user_send(store, session_id, cur_mode);
@@ -2095,6 +2174,10 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
             _ => {}
         }
     }
+    // An end that the chat has is no news.
+    if turn.is_told(conv, session_id) {
+        turn.give_up(store, conv, session_id, cur_mode, acc, pending_approvals);
+    }
     for line in capture.lines() {
         let Ok(value) = serde_json::from_slice::<Value>(&line) else {
             continue;
@@ -2125,6 +2208,7 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
 
     // Command acknowledgements (`{"type":"response", ...}`) carry no telemetry.
     if ty == "response" {
+        turn.take(value);
         match refused(value).map(str::to_owned) {
             // The turn at work goes on.
             Some(why) if turn.is_on => {
@@ -2133,7 +2217,15 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
             }
             Some(why) => {
                 let why = AgentUpdate::Error(why);
-                gave_up(store, conv, session_id, why, cur_mode, acc);
+                fails(
+                    store,
+                    conv,
+                    session_id,
+                    why,
+                    cur_mode,
+                    acc,
+                    pending_approvals,
+                );
             }
             None => {}
         }
@@ -2181,7 +2273,15 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
                 let end = vec![AgentUpdate::Idle];
                 apply_updates(store, conv, session_id, end, cur_mode, acc);
             }
-            Some(why) => gave_up(store, conv, session_id, why, cur_mode, acc),
+            Some(why) => fails(
+                store,
+                conv,
+                session_id,
+                why,
+                cur_mode,
+                acc,
+                pending_approvals,
+            ),
             None => {}
         }
     }
@@ -2974,12 +3074,13 @@ mod tests {
         }
     }
 
-    /// A headless Pi that answers each prompt with the next of `turns`, and
+    /// A headless Pi that answers each of `prompts`, sent once the chat has the
+    /// words before it, with the next of `turns`, and
     /// what its session came to once `until` holds.
     #[cfg(unix)]
     async fn headless(
         turns: &[&[Value]],
-        prompts: &[&str],
+        prompts: &[(&str, &str)],
         until: impl Fn(&SessionStore, &str) -> bool,
     ) -> (SessionStore, String) {
         use std::os::unix::fs::PermissionsExt;
@@ -3017,11 +3118,13 @@ mod tests {
                 .join("\n")
         };
         let watch = async {
-            for prompt in prompts {
+            for (after, prompt) in prompts {
+                while !chat().contains(after) {
+                    wait_ms(10).await;
+                }
                 while store.submit_message("s", prompt.to_string()) != MessageOutcome::Sent {
                     wait_ms(10).await;
                 }
-                wait_ms(300).await;
             }
             let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while !until(&store, &chat()) && std::time::Instant::now() < end {
@@ -3055,8 +3158,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_prompt_that_pi_refuses_is_a_failed_turn() {
-        let (store, chat) =
-            headless(&[&[refusal()]], &["hi"], |store, _| failed(store).is_some()).await;
+        let (store, chat) = headless(&[&[refusal()]], &[("", "hi")], |store, _| {
+            failed(store).is_some()
+        })
+        .await;
         assert!(failed(&store).unwrap().contains("No API key found"));
         assert_eq!(store.get("s").unwrap().mode, SessionMode::Input);
         assert_eq!(chat.matches("Error: No API key found").count(), 1, "{chat}");
@@ -3066,9 +3171,11 @@ mod tests {
     #[tokio::test]
     async fn a_prompt_refused_beside_a_turn_leaves_that_at_work() {
         let start = json!({ "type": "agent_start" });
-        let (store, chat) = headless(&[&[start], &[refusal()]], &["one", "two"], |_, chat| {
-            chat.contains("No API key")
-        })
+        let (store, chat) = headless(
+            &[&[start], &[refusal()]],
+            &[("", "one"), ("", "two")],
+            |_, chat| chat.contains("No API key"),
+        )
         .await;
         assert!(chat.contains("No API key"), "{chat}");
         assert_eq!(store.get("s").unwrap().mode, SessionMode::Responding);
@@ -3088,8 +3195,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_pi_that_does_not_say_it_settled_fails_its_turn_all_the_same() {
-        let (store, chat) =
-            headless(&[&wrong_key()], &["hi"], |store, _| failed(store).is_some()).await;
+        let (store, chat) = headless(&[&wrong_key()], &[("", "hi")], |store, _| {
+            failed(store).is_some()
+        })
+        .await;
         assert!(failed(&store).unwrap().contains("401 bad key"));
         assert_eq!(chat.matches("Error: 401 bad key").count(), 1, "{chat}");
     }
@@ -3097,10 +3206,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_message_sent_right_after_a_failure_comes_below_it() {
-        let (_, chat) = headless(&[&wrong_key(), &[]], &["one", "two"], |_, chat| {
-            chat.contains("two")
-        })
-        .await;
+        let mut turn = wrong_key().to_vec();
+        turn.push(json!({ "type": "extension_error", "error": "all is read" }));
+        let prompts = [("", "one"), ("all is read", "two")];
+        let (_, chat) = headless(&[&turn, &[]], &prompts, |_, chat| chat.contains("two")).await;
         let at = |words: &str| {
             chat.find(words)
                 .unwrap_or_else(|| panic!("{words}: {chat}"))
@@ -3138,8 +3247,10 @@ mod tests {
             turn.take(&bare("agent_start"));
             turn.take(&fell);
             events.iter().for_each(|event| turn.take(event));
-            let over =
-                tokio::time::timeout(std::time::Duration::from_secs(60), until(turn.over_at));
+            let over = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                until(turn.waits_until()),
+            );
             assert_eq!(over.await.is_ok(), fails, "{events:?}");
             assert_eq!(turn.given_up().is_some(), fails, "{events:?}");
         }
@@ -3171,11 +3282,145 @@ mod tests {
                 let mut turn = Turn::default();
                 turn.take(&json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": stop, "errorMessage": "503" } }));
                 turn.take(&json!({ "type": "agent_end" }));
-                turn.give_up(&store, &conv, "s", &mut mode, &mut acc);
+                let dialogs = Default::default();
+                turn.give_up(&store, &conv, "s", &mut mode, &mut acc, &dialogs);
                 assert!(store.get("s").unwrap().last_turn.unwrap().reason.is_some());
                 assert_eq!(conv.snapshot("s").unwrap().1.len(), before + 1, "{stop}");
             }
         }
+    }
+
+    /// A Pi that says when it settled may have hooks that take their time.
+    #[test]
+    fn a_pi_that_settles_is_waited_for() {
+        let bad = json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error" } });
+        let end = json!({ "type": "agent_end", "willRetry": false });
+        for says in [
+            json!({ "type": "response", "command": "prompt", "success": true, "data": { "disposition": "started" } }),
+            json!({ "type": "agent_settled" }),
+        ] {
+            let mut turn = Turn::default();
+            [&says, &bad, &end]
+                .iter()
+                .for_each(|event| turn.take(event));
+            assert!(turn.waits_until().is_none());
+            assert!(turn.given_up().is_some());
+        }
+    }
+
+    /// Pi still waits for the answer to it.
+    #[tokio::test]
+    async fn a_refused_message_leaves_a_dialog_on_screen() {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp", "pi");
+        let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+        let (mut pending, mut turn) = (Default::default(), Turn::default());
+        let no = json!({ "type": "response", "command": "prompt", "success": false, "error": "No API key found" });
+        for event in [dialog(1, "first"), no] {
+            handle_message(
+                &event,
+                &store,
+                &conv,
+                "s",
+                &mut tokio::io::sink(),
+                &mut mode,
+                &mut acc,
+                &AtomicBool::new(false),
+                &mut pending,
+                &mut turn,
+            )
+            .await;
+        }
+        let state = store.get("s").unwrap();
+        assert_eq!(state.mode, SessionMode::Approval);
+        assert!(state.pending().is_some());
+        let chat = json!(conv.snapshot("s").unwrap().1).to_string();
+        assert!(chat.contains("No API key found"), "{chat}");
+    }
+
+    /// What an engine that starts has after it read the journal `lines`.
+    async fn read_journal(
+        dir: &std::path::Path,
+        lines: &[(Stream, Value)],
+        is_first: bool,
+    ) -> (ConversationStore, SessionMode, Option<String>, bool) {
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        save_chats(&conv, dir);
+        store.register_managed("s", "/tmp", "pi");
+        conv.open_chat("s", "pi", None, conv.load_chat("s"));
+        let chat = conv.from_source("s", "life");
+        let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
+        let (mut pending, mut turn) = (Default::default(), Turn::default());
+        let (mut role, mut unread) = (Some("Role.".to_owned()), 0);
+        let record = |(stream, line): &(Stream, Value)| Record {
+            stream: *stream,
+            data: format!("{line}\n").into_bytes(),
+        };
+        replay_journal(
+            lines.iter().map(record).collect(),
+            &store,
+            &chat,
+            "s",
+            &mut tokio::io::sink(),
+            &mut mode,
+            &mut acc,
+            &AtomicBool::new(false),
+            &mut pending,
+            &mut turn,
+            &mut role,
+            &mut unread,
+        )
+        .await
+        .unwrap();
+        assert_eq!(unread, 0);
+        if is_first {
+            turn.give_up(&store, &chat, "s", &mut mode, &mut acc, &pending);
+        }
+        conv.close_chats(false, std::time::Duration::from_secs(20));
+        let failed = store
+            .get("s")
+            .unwrap()
+            .last_turn
+            .and_then(|turn| turn.reason);
+        (conv, mode, failed, role.is_some())
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_starts_knows_a_failure_the_chat_has() {
+        let failure = json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error", "errorMessage": "503" } });
+        let lines = [
+            (Stream::Stdin, prompt("Role.\n\nhi")),
+            (
+                Stream::Stdout,
+                json!({ "type": "message_start", "message": { "role": "user" } }),
+            ),
+            (Stream::Stdout, failure),
+            (
+                Stream::Stdout,
+                json!({ "type": "agent_end", "willRetry": false }),
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for is_first in [true, false] {
+            let (conv, mode, failed, _) = read_journal(dir.path(), &lines, is_first).await;
+            // At once, so the recorded end of the turn stands.
+            assert_eq!(mode, SessionMode::Input);
+            assert!(failed.unwrap().contains("503"));
+            assert_eq!(conv.snapshot("s").unwrap().1.len(), 2, "first: {is_first}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_message_takes_no_role_with_it() {
+        let no = json!({ "type": "response", "command": "prompt", "success": false, "error": "No API key found" });
+        let lines = [(Stream::Stdin, prompt("Role.\n\nhi")), (Stream::Stdout, no)];
+        let dir = tempfile::tempdir().unwrap();
+        let (conv, mode, failed, has_role) = read_journal(dir.path(), &lines, false).await;
+        assert!(has_role, "the next message takes it");
+        assert_eq!(mode, SessionMode::Input);
+        assert!(failed.unwrap().contains("No API key found"));
+        let chat = json!(conv.snapshot("s").unwrap().1).to_string();
+        assert!(!chat.contains("Role."), "{chat}");
     }
 
     #[test]
