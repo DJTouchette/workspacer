@@ -44,7 +44,7 @@ use super::{number, owner, ChatDb, Writer};
 
 /// Counted up when [`fold`], [`pieces`] or what somebody said (`said`) changes:
 /// a chat indexed by another version is indexed anew.
-const FORMAT: i64 = 4;
+const FORMAT: i64 = 5;
 /// How much of what was said one part holds, about.
 pub const PART_BYTES: usize = 128 * 1024;
 /// This many messages are a part, however short they are: a search reads the
@@ -53,15 +53,16 @@ const PART_MESSAGES: usize = 64;
 /// Pieces of a query that are looked up. More of a long one say nothing new.
 const MAX_PIECES: usize = 32;
 
-/// The kinds of item that somebody said, as they are stored.
+/// The kinds of item that somebody said, and those that link to something by
+/// its name, as they are stored.
 macro_rules! said {
     () => {
-        "('user_message', 'assistant_text', 'assistant_questions', 'slash_command', 'decision')"
+        "('user_message', 'assistant_text', 'assistant_questions', 'slash_command', 'decision',
+          'board', 'pull_request', 'ticket', 'agent')"
     };
 }
 
-const SCHEMA: &str = concat!(
-    "
+const TABLES_SQL: &str = "
 CREATE TABLE search_chats (
     chat   INTEGER PRIMARY KEY,
     format INTEGER NOT NULL,
@@ -85,7 +86,10 @@ CREATE TABLE search_index (
     pair  INTEGER NOT NULL,
     items BLOB NOT NULL,
     PRIMARY KEY (chat, first, pair)
-) WITHOUT ROWID;
+) WITHOUT ROWID;";
+
+const TRIGGERS: &str = concat!(
+    "
 CREATE TRIGGER search_item_deleted AFTER DELETE ON items
 WHEN old.kind IN ",
     said!(),
@@ -194,9 +198,27 @@ pub(super) fn open(conn: &Connection) -> Result<()> {
             |r| r.get(0),
         )?;
     if there == 6 && !is_hollow {
-        return Ok(());
+        return renew_triggers(conn);
     }
     make_anew(conn)
+}
+
+/// Have the triggers of this version: those an earlier one made do not know
+/// every kind that is indexed now.
+fn renew_triggers(conn: &Connection) -> Result<()> {
+    let is_of_now: bool = conn.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'trigger'
+            AND name IN ('search_item_deleted', 'search_item_changed') AND instr(sql, ?1) > 0",
+        [said!()],
+        |r| r.get(0),
+    )?;
+    if is_of_now {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    tx.execute_batch(DROP_TRIGGERS)?;
+    tx.execute_batch(TRIGGERS)?;
+    Ok(tx.commit()?)
 }
 
 /// A new, empty index. What there is of the one before gets other names, which
@@ -216,7 +238,8 @@ fn make_anew(conn: &Connection) -> Result<()> {
         tx.execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}{OLD}{n}"))?;
     }
     drop(names);
-    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(TABLES_SQL)?;
+    tx.execute_batch(TRIGGERS)?;
     Ok(tx.commit()?)
 }
 

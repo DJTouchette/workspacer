@@ -187,6 +187,11 @@
     },
     {
       "method": "POST",
+      "pattern": "/sessions/:id/items",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
       "pattern": "/sessions/:id/mcp-reconnect",
       "server": "claudemon-api"
     },

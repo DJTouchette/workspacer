@@ -10,6 +10,7 @@ mod controls;
 mod conversation;
 mod handoff;
 mod input;
+mod items;
 mod load;
 mod maintenance;
 mod output;
@@ -28,6 +29,7 @@ use controls::*;
 use conversation::*;
 use handoff::*;
 use input::*;
+use items::post_items;
 use load::get_load;
 use maintenance::*;
 use output::*;
@@ -363,6 +365,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id/revert", post(post_revert))
         .route("/sessions/:id/ask-fork", post(post_ask_fork))
         .route("/sessions/:id/react", post(post_react))
+        .route("/sessions/:id/items", post(post_items))
         // Turn checkpoints (see session::checkpoints).
         .route("/sessions/:id/checkpoints", get(get_checkpoints))
         .route("/sessions/:id/checkpoints/:turn/diff", get(get_turn_diff))

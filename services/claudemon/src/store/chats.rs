@@ -572,6 +572,33 @@ impl ChatDb {
         Ok(found.map(|id| id as u64))
     }
 
+    /// The kind and the body of the items of these `kinds` with their ids in
+    /// `ids`, in order.
+    pub fn of_kinds(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        kinds: &[&str],
+        ids: std::ops::Range<u64>,
+    ) -> Result<Vec<(String, String)>> {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
+            return Ok(Vec::new());
+        }
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.kind, i.body FROM chats c JOIN items i ON i.chat = c.rowid
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id >= ?3 AND i.id < ?4
+                AND instr(?5, ',' || i.kind || ',') > 0
+              ORDER BY i.id",
+        )?;
+        let kinds = format!(",{},", kinds.join(","));
+        let (from, below) = (number(ids.start), number(ids.end));
+        let rows = found.query_map(params![session_id, agent_id, from, below, kinds], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The sessions whose import left no chat.
     pub fn import_notes(&self) -> Result<std::collections::HashMap<String, ImportNote>> {
         let conn = lock(&self.read);

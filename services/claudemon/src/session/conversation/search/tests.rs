@@ -1107,3 +1107,94 @@ fn a_store_without_a_file_searches_what_it_holds() {
     conv.push("s", vec![user("needle"), tool("needle")]);
     assert_eq!(finds(&conv, "needle"), ["needle"]);
 }
+
+/// What a chat links to is found by its name, and what is only mentioned by its
+/// number: the message beside it says the rest.
+#[test]
+fn what_a_chat_links_to_is_found() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    let item = |value| serde_json::from_value::<ConversationItem>(value).unwrap();
+    let linked = |value: serde_json::Value, open: &str, target: &str| {
+        let mut all =
+            json!({"by": {"who": "agent"}, "via": "hub", "link": {"open": open, "target": target}});
+        all.as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        item(all)
+    };
+    let url = "https://x.org";
+    conv.push("s", vec![
+        linked(json!({"kind": "agent", "id": "a1", "label": "Reviewer", "provider": "codex", "by": {"who": "user"}}), "session", "a1"),
+        user("see https://github.com/acme/shop/pull/12 and https://github.com/acme/shop/issues/7"),
+    ]);
+    conv.put_beside("s", vec![
+        linked(json!({"kind": "board", "id": "b1", "title": "Load test", "summary": "by route", "revision": 1}), "board", "b1"),
+        linked(json!({"kind": "pull_request", "id": "x#5", "repo": "acme/tools", "number": 5, "title": "Add a lathe", "action": "created"}), "url", url),
+        linked(json!({"kind": "ticket", "id": "x/PROJ-9", "key": "PROJ-9", "title": "Broken gauge", "action": "attached"}), "url", url),
+        linked(json!({"kind": "file", "id": "/w/zebra", "path": "/w/zebra", "change": "added"}), "file", "/w/zebra"),
+    ]);
+    let check = |when: &str| {
+        for (query, found) in [
+            ("load route", "Load test by route"),
+            ("tools#5", "acme/tools#5 Add a lathe"),
+            ("lathe", "acme/tools#5 Add a lathe"),
+            ("proj-9", "PROJ-9 Broken gauge"),
+            ("reviewer", "Reviewer"),
+            ("shop#12", "acme/shop#12"),
+            ("shop#7", "acme/shop#7"),
+        ] {
+            assert_eq!(finds(&conv, query), [found], "{query} {when}");
+        }
+        let by_repo = look(&conv, "acme shop").hits;
+        assert_eq!(by_repo.len(), 1, "{when}");
+        assert!(by_repo[0].snippet.starts_with("see "), "{when}");
+        assert!(finds(&conv, "zebra").is_empty(), "{when}");
+        let agent = &look(&conv, "reviewer").hits[0];
+        assert_eq!((agent.kind, &agent.opening), ("user", &None), "{when}");
+    };
+    check("in memory");
+    written(&conv);
+    check("saved");
+    index_all_for_good(&conv);
+    check("indexed");
+}
+
+/// An index that an earlier version made does not hear when such an item goes:
+/// its triggers are made anew.
+#[test]
+fn triggers_of_an_earlier_version_are_renewed() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("one walnut")]);
+    index_all_for_good(&conv);
+    drop(conv);
+    let of_now = text(
+        &path,
+        "sql FROM sqlite_master WHERE name = 'search_item_deleted'",
+    );
+    let before = of_now.replace(
+        ",\n          'board', 'pull_request', 'ticket', 'agent'",
+        "",
+    );
+    assert_ne!(before, of_now);
+    sql(
+        &path,
+        &format!("DROP TRIGGER search_item_deleted; {before};"),
+    );
+    let parts = count(&path, "search_parts");
+    let conv = engine(&path);
+    let now = text(
+        &path,
+        "sql FROM sqlite_master WHERE name = 'search_item_deleted'",
+    );
+    assert_eq!(now, of_now);
+    assert_eq!(
+        count(&path, "sqlite_master WHERE name LIKE 'search_%old%'"),
+        0
+    );
+    assert_eq!(count(&path, "search_parts"), parts);
+    assert_eq!(finds(&conv, "walnut"), ["one walnut"]);
+}
