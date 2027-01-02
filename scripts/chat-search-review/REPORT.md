@@ -1,5 +1,81 @@
 # Chat search: missed and wrong results
 
+## Round 2: pull request 234 at `d67e4e24`, 2027-01-02
+
+**Verdict:** no must-fix item is left. M1, M2 and M3 are fixed. Nothing that was taken back or deleted came up, and no match went missing in an ordinary search beyond the limits the pull request names. Three things are worth fixing (A, B, C); one is a silent loss while paging.
+
+Debug builds on Linux, the same agents and fake model as in round 1. Review only.
+
+### Must fix
+
+None.
+
+### Should fix
+
+**A. Paging: a chat drops out of the list when it says the words again before its match was shown.** Also in `fc653ee3` (run). Not in main, where search has no pages.
+- Steps: chat X says "walrus", then seven other chats do. `GET /search?q=walrus&limit=2`: X is not on page 1. X says it in two more turns. Go on with `next` to the end.
+- Got: X is on no page, and nothing says so. After one more turn instead of two, X is listed but one match is lost. Every time (2 runs by two people, with two and three more turns).
+- Expected: what matched when the search began is listed, as `claudemon-chat-store.md` says ("nothing that matched then is left out").
+- Cause (read): `Best` keeps the best three of a chat, and the newer ones push the old ones out. `Place::page` then drops the newer ones, as they rank above what was shown. Leaving out what was said after `began` should do. `services/claudemon/src/session/conversation/search.rs:167` and `:336`.
+- Any page size is affected by the code; tried with 2.
+- Script: `search_r2_life_push.py`
+
+**B. `/m-next`: an opened match slides out of view while the agent writes.** Also in `fc653ee3` (run).
+- Steps: in a running chat of 1,500 messages, open a match 700 back and let the agent do two turns.
+- Got: the view moves on by two messages a turn; the match is gone after two. Every run for 150, 700 and 1,000 back, while 45 and 333 back stayed.
+- Expected: it stays, as in the other two apps.
+- It happens when the line at the top of the view has the same HTML as others, such as "Worked for 10 sec". All turns of the test chat took 10 s, so real chats should show it less often.
+- Cause (read, fits the measured offsets): `patchBlocks` (`m-next/js/ui.js:145`) reuses elements by equal HTML, so the anchor of `firstVisible()` (`views/chat.js`) becomes the line of another turn.
+- Scripts: `search_r2_ui_next2.py`, `search_r2_ui_next3.py`
+
+**C. The `claudemon` check is red.** Clippy only, `search.rs:400`: `and_then(&hit)` borrows for nothing. Its 2,098 tests pass.
+
+### Minor
+
+- **Desktop app: one character often gets no reason.** `a`, `z`, `q`, `7` and `#` list actions or settings, and then the notice "Type at least two characters…" is left out. It shows for `#1`. (`is_short` in `apps/native/src/ui/shell/palette.rs`; `search_r2_ui_native2.py`)
+- **Paging over an engine restart** loses a chat that was brought up to its file between the pages, without `incomplete`. One run on each build, also in `fc653ee3`. `ChatDb::brought_up` is only in memory. (`search_r2_life_restartpage.py`)
+- **Paging with tickets:** taking a ticket off a session that was already shown hides another session's ticket, as the cursor is a count (`r<n>`). One run. What was said in that session still comes. (`search_r2_life_linked.py`)
+- **`/m-next` gives a wrong reason for a match that was taken back:** "The words are in work that is folded or cut short here". The desktop app says it right. (one run; the last notice in `views/match.js`)
+- **Terminal client:** a word that stands several times in one long message opens at another place of it than the list showed. The message is right. (one run)
+- **A provider file that was moved away:** what is new in it is missed silently and Session history names nothing, though the docs say it does. One that cannot be read is named. (`search_r2_life_file.py`)
+- **A message from the assistant of a linked machine** (`[Message from the assistant on …]`) counts as Workspacer's own by the rule, so its text is not found, while that of other agents is. (only the rule was run, not two assistants)
+- **An older linked machine** still gives at most `limit` matches in all, and the last page says `truncated: false`. It is named as partly searched.
+
+### Round 1 items
+
+| Item | Now |
+|---|---|
+| M1 terminal, second match | fixed: 42 of 42 right |
+| M2 terminal, same words | fixed: 30 of 30 right |
+| M3 desktop, far matches | fixed: 24 of 24 right |
+| S1 Workspacer's own text | fixed: fleet reports are not found, and an agent's task counts as that agent's words, also in a fork and after a kill |
+| S2 silent seconds | fixed for the subagents of a running session. For a chat continued outside it is 4 to 5 s and now written down |
+| S3 hyphens, emoji, hidden characters | fixed, in all three apps too |
+| S4 one character | fixed but for the notice in the desktop app (above) |
+| Unlinked between pages; tickets over pages; CLI `-n`; deleted chat; `/m-next` reach in the notes | fixed |
+
+### What held up
+
+- **Words:** four more rounds of random text with an independent rule, one with messages of 200 KB, before and after indexing and again after changes. About 1,900 messages, and no difference. The rules of the engine and of `search.js` agreed on 120,000 random cases but for one that does not matter (a space at the end of an open quote). One message of 850 KB was found by its start, middle and end.
+- **Whose words:** the user's own messages that start like one of Workspacer's, or hold such tags, were found, live and after an import from the transcripts. `AGENTS.md`, `CLAUDE.md` and the text of a custom command were not.
+- **Taken back:** about 925 searches every 50 ms around reverts and `kill -9`, and none showed it. Also forks with one side reverted, compaction, Esc Esc, and chats rewound outside Workspacer.
+- **Deletes** during searches, during a resume, after `/clear`, and killed at 8 points: never back after two restarts.
+- **Import** of 600 chats with four kills, for Claude and for Codex: no silent miss.
+- **Who can search what:** the same as in round 1, no leak.
+- **Opened matches** stay in view while the agent writes in the terminal client and the desktop app, up to 1,200 and 3,100 back.
+
+### Not tested
+
+- macOS and Windows, real Antigravity, a phone that was really paired, a plugin's identity.
+- Pi and OpenCode in the apps, chats over 32 MB in the desktop app, touch scrolling on `/m-next`.
+- A subagent of a turn that was taken back (named as a limit), compressed Codex files, more than 300 recent sessions.
+- A reorder of a chat in the moment before it is written, on a second page. By the code a match could be missed there; the attempt did not reach that case.
+- `search_smoke.py` was not run again.
+
+---
+
+# Round 1
+
 Review round 1 of `fc653ee30` (search, on top of #229), compared with `8f8d6ba2d` (before search), 2027-01-01. Review only: no product code was changed.
 
 **Verdict:** the search itself holds up. Nothing it should have found was missing without the answer saying so, apart from a few seconds' delay (S2), and nothing taken back or deleted came up. The must-fix items are all in opening a match: two in the terminal client, which are new, and one in the desktop app, which is older.

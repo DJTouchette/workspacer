@@ -8,7 +8,9 @@ SAID = ('user_message', 'assistant_text', 'assistant_questions', 'slash_command'
 LETTERS = str.maketrans({'đ': 'd', 'ł': 'l', 'ø': 'o', 'ı': 'i', 'ς': 'σ', '‘': "'", '’': "'", '“': '"', '”': '"', '„': '"', '\0': ' '})
 
 
-WIDE = re.compile('[\ufb00-\uffef][\u0300-\u036f\uff9e\uff9f]*')
+HIDDEN = re.compile('[\u00ad\u061c\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\U000e0000-\U000e0fff]')
+DASH = re.compile('[\u058a\u05be\u2010-\u2015\u2212]')
+WIDE = re.compile('[\ufb00-\ufdff\ufe10-\ufefe\uff00-\uffef][\u0300-\u036f\uff9e\uff9f]*')
 
 
 @functools.lru_cache(None)
@@ -19,7 +21,7 @@ def fold(text):
         d = unicodedata.normalize('NFD', c)
         out.append(d[0] if all('\u0300' <= m <= '\u036f' for m in d[1:]) else c)
     s = ''.join(c for c in out if not '\u0300' <= c <= '\u036f').translate(LETTERS)
-    return re.sub(r'\s+', ' ', s)
+    return re.sub(r'\s+', ' ', DASH.sub('-', HIDDEN.sub('', s)))
 
 
 def words(query):
@@ -73,7 +75,9 @@ def audit(rig, known, queries, limit=100, bus=False, gone=()):
     for q in queries:
         hits, incomplete = pages(rig, q, limit, bus)
         ws = words(q); by = {}
-        if sum(len(w.lstrip('#') if re.match(r'#\d', w) else w) for w in set(ws)) < 2: ws = []
+        said_ = ''.join(w.lstrip('#') if re.match(r'#\d', w) else w for w in set(ws))
+        if len(said_) < 2 and not said_ >= '\u2000': ws = []
+        if len(said_) < 2 and not ws and not (incomplete or {}).get('too_short') and q.strip(): bad.append('%r: empty without too_short' % q)
         for h in hits:
             if h.get('kind') == 'reference': continue
             if (h.get('agent_id'), h['item']) in by.setdefault(h['session_id'], {}): bad.append('%r: twice %s/%s' % (q, h['session_id'], h['item']))
@@ -93,9 +97,9 @@ def sampled(known, n=40, seed=1):
     r, out = random.Random(seed), []
     texts = [t for said in known.values() for t in said.values() if len(t.strip()) > 2]
     while texts and len(out) < n:
-        t = r.choice(texts); at = r.randrange(len(t)); cut = ' '.join(t[at:at + r.choice((2, 3, 4, 7, 12, 30))].split())
+        t = r.choice(texts); at = r.randrange(len(t)); cut = ' '.join(t[at:at + r.choice((1, 1, 2, 3, 4, 7, 12, 30))].split())
         cut = cut.replace('"', ' ').strip()
-        if sum(map(len, set(fold(cut).split()))) >= 2: out.append(cut)
+        if sum(map(len, set(fold(cut).split()))) >= 2 or ''.join(fold(cut).split()) >= '\u2000': out.append(cut)
     return out
 
 

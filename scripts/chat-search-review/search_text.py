@@ -26,7 +26,7 @@ try:
             db.execute('INSERT INTO items (chat, id, seq, kind, at, body) VALUES (?,?,?,?,?,?)', (row, k * 2, k * 2, kind, stamp(at), json.dumps(body, ensure_ascii=False)))
     db.commit(); db.close(); rig.start()
     def run(name, n):
-        known = o.chats(rig, ids); qs = o.sampled(known, n, seed) + ['tooltrap1', 'tooltrap', 'straße', 'gaß', '東京', 'かき', '❤', '❤️', '42', '0x', '::<', '/usr', '\\n', '%20', '…“', 'PR-7', '"1.2"']
+        known = o.chats(rig, ids); qs = o.sampled(known, n, seed) + ['tooltrap1', 'tooltrap', 'straße', 'gaß', '東京', 'かき', '❤', '❤️', '42', '0x', '::<', '/usr', '\\n', '%20', '…“', 'PR-7', '"1.2"', '東', 'か', '각', '🎉', '…', 'é', '#1', '\u2011', '\u200b', 'я', '"東"', '東 a', '👩', '👩\u200d👩\u200d👧', '“', 'ﬁ', '１', 'ｶ', 'ไ', '--', '東 東']
         t = time.time(); bad = o.audit(rig, known, qs, R.choice([30, 100])); print(name, sum(map(len, known.values())), 'messages', len(qs), 'queries', round(time.time() - t, 1), 's; problems', len(bad), flush=True)
         for b in bad[:14]: print('  ', b.replace('\n', '⏎')[:420])
     run('before the index', 40); print('indexed', o.until_indexed(rig, 40)); run('indexed', 120)
