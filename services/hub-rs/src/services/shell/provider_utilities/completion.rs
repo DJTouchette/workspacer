@@ -1,4 +1,5 @@
 use super::{
+    reader,
     text::{self, Failure},
     tools,
 };
@@ -58,7 +59,8 @@ pub struct Limits {
     pub chars: usize,
     /// Bytes captured from a CLI's stdout (JSON event lines included).
     pub output: usize,
-    /// Claude only: no built-in or MCP tools, no hooks, no persisted session.
+    /// Claude only: no built-in or MCP tools, no hooks, no persisted session
+    /// (the others are never left any here, and keep no session).
     pub no_tools: bool,
 }
 impl Limits {
@@ -92,11 +94,9 @@ pub async fn title(
 /// How long one reading of a conversation may take, CLI start included.
 pub const READER_TIMEOUT: Duration = Duration::from_secs(120);
 /// One disposable Claude turn over a conversation someone else wrote: the
-/// engine's `{text, model?, usage, cost_usd?}`. Claude only, because it is the
-/// only harness whose one-shot confirms that it has no tools (the engine
-/// drops the answer otherwise); `codex exec --sandbox read-only`, for one,
-/// still runs the user's MCP servers.
-pub async fn reader(
+/// engine's `{text, model?, usage, cost_usd?}`, its answer dropped unless
+/// Claude confirms that it has no tools. The others: [`reader::read`].
+pub async fn claude_reader(
     model: &str,
     config: &Value,
     engine: Option<&EmbeddedClient>,
@@ -105,13 +105,15 @@ pub async fn reader(
     let binary = binary("claude", config).ok_or(Failure::Missing)?;
     let argv = tools::launcher("claude", &binary).map_err(|_| Failure::Unsupported)?;
     let engine = engine.ok_or(Failure::Unsupported)?;
-    let value = tokio::time::timeout(
+    let mut value = tokio::time::timeout(
         READER_TIMEOUT + Duration::from_secs(5),
         engine.request(EngineCommand::Request {
             method: "POST".into(),
             path: "/oneshot".into(),
-            payload: Some(json!({"argv":argv,"model":model,"prompt":prompt,
-                "timeout_secs":READER_TIMEOUT.as_secs(),"report":true})),
+            payload: Some(
+                json!({"argv":argv,"model":model,"prompt":reader::sent("claude", prompt),
+                "timeout_secs":READER_TIMEOUT.as_secs(),"report":true}),
+            ),
         }),
     )
     .await
@@ -120,9 +122,9 @@ pub async fn reader(
     if value["ok"] != true {
         return Err(text::classify(value["error"].as_str().unwrap_or("failed")));
     }
-    if value["text"].as_str().is_none_or(|t| t.trim().is_empty()) {
-        return Err(Failure::Empty);
-    }
+    let text = value["text"].as_str().map(reader::received);
+    let text = text.filter(|text| !text.trim().is_empty());
+    value["text"] = json!(text.ok_or(Failure::Empty)?);
     Ok(value)
 }
 /// One disposable turn with the configured harness: the prompt in, text out.
@@ -148,8 +150,10 @@ pub async fn oneshot(
             engine.request(EngineCommand::Request {
                 method: "POST".into(),
                 path: "/oneshot".into(),
-                payload: Some(json!({"argv":argv,"model":model,"prompt":prompt,
-                    "timeout_secs":limits.timeout.as_secs(),"no_tools":limits.no_tools})),
+                payload: Some(
+                    json!({"argv":argv,"model":model,"prompt":reader::sent("claude", prompt),
+                    "timeout_secs":limits.timeout.as_secs(),"no_tools":limits.no_tools}),
+                ),
             }),
         )
         .await
@@ -160,24 +164,20 @@ pub async fn oneshot(
         }
         return value["text"]
             .as_str()
-            .map(|text| text::clip(text, limits.chars))
+            .map(|text| text::clip(&reader::received(text), limits.chars))
             .filter(|s| !s.trim().is_empty())
             .ok_or(Failure::Empty);
     }
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]).current_dir(home);
+    // What the run needs goes when it is over.
+    let mut codex = None;
+    let session = reader::Session::of(provider, &argv, home);
     let input = match provider {
         "codex" => {
-            command.args([
-                "exec",
-                "--skip-git-repo-check",
-                "--ephemeral",
-                "--sandbox",
-                "read-only",
-                "--color",
-                "never",
-                "--json",
-            ]);
+            command.args(reader::CODEX_EXEC);
+            // Whatever an older one cannot turn off stays, in its sandbox.
+            command.args(&codex.insert(reader::codex_flags(&argv, home).await).args);
             if let Some(model) = &model {
                 command.args(["--model", model]);
             }
@@ -185,7 +185,8 @@ pub async fn oneshot(
             prompt
         }
         "opencode" => {
-            command.args(["run", "--pure", "--format", "json"]);
+            command = reader::opencode_command(&argv, home)?;
+            command.args(reader::opencode_run(&session.title));
             if let Some(model) = &model {
                 command.args(["--model", model]);
             }
@@ -196,25 +197,17 @@ pub async fn oneshot(
             if let Some(model) = &model {
                 command.args(["--model", model]);
             }
-            command.arg(prompt);
-            ""
+            prompt
         }
         "copilot" => {
-            command.args([
-                "--silent",
-                "--no-auto-update",
-                "--no-remote",
-                "--no-remote-export",
-                "--no-ask-user",
-                "--no-color",
-                "--no-custom-instructions",
-                "--available-tools=",
-            ]);
+            command
+                .arg("--silent")
+                .args(reader::COPILOT_FLAGS)
+                .args(["--session-id", &session.id]);
             if let Some(model) = &model {
                 command.args(["--model", model]);
             }
-            command.args(["--prompt", prompt]);
-            ""
+            prompt
         }
         "antigravity" => {
             command.args([
@@ -231,9 +224,14 @@ pub async fn oneshot(
         }
         _ => return Err(Failure::Unsupported),
     };
-    // Launcher never uses cmd.exe: Pi/Copilot positional text has no shell grammar.
-    let raw = run(&mut command, input, limits.output, limits.timeout).await?;
-    let result = text::clip(text::extract(provider, &raw).trim(), limits.chars);
+    // Launcher never uses cmd.exe: Antigravity's positional text has no shell
+    // grammar.
+    let input = reader::sent(provider, input);
+    let raw = run(&mut command, &input, limits.output, limits.timeout).await?;
+    let result = text::clip(
+        reader::received(&text::extract(provider, &raw)).trim(),
+        limits.chars,
+    );
     if result.is_empty() {
         Err(Failure::Empty)
     } else {

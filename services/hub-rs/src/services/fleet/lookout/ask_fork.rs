@@ -97,7 +97,7 @@ impl Lookout {
 
     /// `lookout.askFork`: ask a read-only fork of a running thread
     /// `question`, or a reader of its stored conversation when it cannot be
-    /// forked. Returns `{sessionId, working, source, answer, note, model?,
+    /// forked. Returns `{sessionId, working, source, answer, note, provider?, model?,
     /// usage, costUsd?, durationMs}`, plus `{firstRequest, requests,
     /// toolsUsed, toolsRefused}` from a fork and `{transcript}` from a
     /// reader.
@@ -159,7 +159,12 @@ impl Lookout {
             let source = self
                 .source()
                 .ok_or_else(|| anyhow!("{METHOD}: this hub cannot read conversations"))?;
-            let mut reply = transcript::ask(source.as_ref(), id, question, working).await?;
+            let readers = [
+                record.provider.clone(),
+                session.provider_wire().unwrap_or("claude").to_owned(),
+            ];
+            let mut reply =
+                transcript::ask(source.as_ref(), &readers, id, question, working).await?;
             reply["sessionId"] = json!(id);
             reply["working"] = json!(working);
             return Ok(reply);

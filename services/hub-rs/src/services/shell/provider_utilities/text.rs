@@ -151,28 +151,33 @@ pub fn title_target(config: &Value, agent_provider: &str) -> TitleTarget {
         .or_else(|| of_lookout("summaryProvider").or_else(|| of_lookout("provider")))
         .unwrap_or(agent_provider)
         .to_owned();
-    let chosen = auto["models"][provider.as_str()]
+    let (model, explicit) = title_model(auto, &provider);
+    TitleTarget {
+        provider,
+        model,
+        explicit,
+    }
+}
+/// The model that reads and writes short texts on `provider`; `None` is the
+/// CLI's own default.
+pub fn model_for(config: &Value, provider: &str) -> Option<String> {
+    title_model(&config["agents"]["autoTitle"], provider).0
+}
+fn title_model(auto: &Value, provider: &str) -> (Option<String>, bool) {
+    let chosen = auto["models"][provider]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if let Some(model) = chosen {
-        return TitleTarget {
-            provider,
-            model: Some(model.into()),
-            explicit: true,
-        };
+        return (Some(model.into()), true);
     }
     let model = auto["model"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && serves(&provider, s))
+        .filter(|s| !s.is_empty() && serves(provider, s))
         .map(str::to_owned)
         .or_else(|| (provider == "claude").then(|| "haiku".into()));
-    TitleTarget {
-        provider,
-        model,
-        explicit: false,
-    }
+    (model, false)
 }
 pub fn strip_ansi(raw: &str) -> String {
     static ANSI: OnceLock<regex::Regex> = OnceLock::new();

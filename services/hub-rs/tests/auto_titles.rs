@@ -14,11 +14,14 @@ use std::{
 };
 use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
+/// What the titler was asked. Codex is also run to list its features, models and
+/// servers, which asks no model.
 fn calls(root: &Path) -> Vec<Value> {
     std::fs::read_to_string(root.join("titler-calls.jsonl"))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(|call: &Value| !call["stdin"].as_str().unwrap_or("").is_empty())
         .collect()
 }
 async fn until(phase: &str, mut condition: impl AsyncFnMut() -> bool) {

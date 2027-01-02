@@ -704,7 +704,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
 | `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesChangedDuringTurns?, perhapsByAnotherAgent?, filesDeleted?, filesMore?, filesNotRead?, commandChangesUnknown?}], note}`; Lookout caller only (see *Old sessions*) |
-| `lookout.askFork` | operator | `{sessionId, question}` | `{sessionId, working, source: "fork"\|"transcript", answer, note, model?, usage, costUsd?, durationMs}`, plus `{firstRequest, requests, toolsUsed, toolsRefused}` from a fork or `{transcript: {entries, leftOut, olderUnread}}` from a reader; Lookout caller only (see *Asking a fork*) |
+| `lookout.askFork` | operator | `{sessionId, question}` | `{sessionId, working, source: "fork"\|"transcript", answer, note, provider?, model?, usage, costUsd?, durationMs}`, plus `{firstRequest, requests, toolsUsed, toolsRefused}` from a fork or `{transcript: {entries, leftOut, olderUnread}}` from a reader; Lookout caller only (see *Asking a fork*) |
 | `lookout.react` | operator | `{}` | `{ok, emoji, message, note}`; a thumbs up on the user's latest message, for the Lookout's own Session only (tool `react`) |
 | `sessions.react` | triage | `{sessionId, messageId, emoji\|null}` | `{ok, emoji, previous}`; the user's reaction to a message of the Lookout's; an agent's or a Peer's call is refused |
 | `lookout.resume` | operator | `{sessionId, message}` | `{sessionId, rootId, resumed, restored, delivered, note?}`; Lookout caller only (see *Resume*) |
@@ -1153,19 +1153,32 @@ cover that; none needs a model unless asked.
     own are refused.
   - **A thread that cannot be forked** (another Provider's, a terminal's, a
     stopped one) is read instead, and the reply says `source:
-    "transcript"`. A separate one-shot Claude reads the stored
+    "transcript"`. A separate one-shot model reads the stored
     conversation; only its answer reaches the Lookout. A fork that was
     started and failed is an error, not a reason to read.
     - It gets the messages, the shown reasoning, the tool names and which
       calls failed; never what tools printed. Credentials are masked in
       what it reads and in its answer.
-    - It has no tools: the engine drops the answer unless the CLI itself
-      reports that it started with no tool and no MCP server. Only Claude
-      Code confirms that, so the reader is always Claude, whatever wrote the
-      conversation. The model is `agents.lookout.summaryModel` when
-      `summaryProvider` is `claude`, else Haiku.
+    - Who reads: `agents.lookout.summaryProvider` if it is set, else the
+      Lookout's own Provider, else the one the thread runs on; the next one
+      when one cannot. No chat goes to a Provider that nobody chose for it.
+      The model is `summaryModel` for `summaryProvider`, else the Provider's
+      title model (`agents.autoTitle`), else Haiku for Claude and the CLI's
+      own default for the others. The reply names both.
+    - It has no tools, and a flag that should take them away is not taken as
+      proof (`provider_utilities/reader.rs`). Claude Code lists what
+      it started with, Pi runs an extension of the hub's that ends it if it has
+      any, Copilot says what it turned off, OpenCode is asked what its reading
+      agent has, and Codex is first run against an address of the hub's own,
+      every time, which looks at the tools in its request. An answer without
+      that proof, or with a tool call in it, is dropped. OpenCode and Copilot
+      save what they are sent; the hub deletes that session again.
+    - Antigravity and custom (ACP) agents have no such proof and do not read.
+      When nobody else can, the ask is refused, and the Lookout reads with
+      `get_conversation`.
     - The conversation is given as data, between markers with a random id.
-    - It pays for what it reads uncached. Measured with Haiku 5.5: $0.0007
+    - It pays for what it reads uncached, so a cheap `summaryModel` is worth
+      setting where the CLI's default is a large one. Measured with Haiku 5.5: $0.0007
       for a short chat, about $0.01 for one at the limit. Past 100k tokens
       the whole prompt costs five times as much, which is why the limit is
       where it is.
