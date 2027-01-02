@@ -1,6 +1,7 @@
 //! Chat message submission: the deferred queue held until a session reaches
 //! its prompt, the guarded flush and its submit-verify ladder.
 
+use super::composer::Look;
 use super::*;
 
 /// Max deferred inputs held per session while it isn't yet accepting input.
@@ -594,7 +595,7 @@ impl SessionStore {
         }
         let epoch = self.bump_flush_epoch(session_id);
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            self.flush_pending_messages(session_id);
+            self.flush_pending_messages(session_id, None);
             return;
         };
         let store = self.clone();
@@ -626,20 +627,37 @@ impl SessionStore {
                 // sequence.
                 return;
             }
+            store.draft_comes_back(&sid).await;
+            if !is_ready() {
+                return;
+            }
             store.clear_put_back(&sid).await;
             if !is_ready() {
                 return;
             }
-            let sent = store.flush_pending_messages(&sid);
-            if sent.is_empty() {
+            let look = store.look_at_composer(&sid).await;
+            if !is_ready() {
                 return;
             }
             let flushed_at = tokio::time::Instant::now();
+            let (sent, is_behind_draft) = store.flush_pending_messages(&sid, look);
+            if sent.is_empty() {
+                return;
+            }
+            if is_behind_draft {
+                let (store, sid) = (store.clone(), sid.clone());
+                tokio::spawn(async move { store.bring_draft_back(&sid, flushed_at).await });
+            }
             // Slash commands (e.g. `/model opus`) can complete without a
             // UserPromptSubmit hook, so "still Input" is not evidence the Enter
             // was swallowed — and a corrective CR could activate whatever picker
             // the command opened. Only verify sends that must start a turn.
             if sent.iter().all(|t| t.trim_start().starts_with('/')) {
+                // What waits behind a draft: no turn has to begin, so none has to
+                // end either. Behind a `/clear` the next conversation begins.
+                if is_behind_draft && sent.iter().all(|t| t.trim() != "/clear") && is_ready() {
+                    store.schedule_pending_flush(&sid);
+                }
                 return;
             }
             for _ in 0..SUBMIT_VERIFY_ATTEMPTS {
@@ -655,6 +673,12 @@ impl SessionStore {
                     return; // someone typed raw bytes since the flush — the
                             // composer is no longer known-ours, a CR could
                             // submit their draft
+                }
+                if store.has_taken_message(&sid) {
+                    return; // and was done with it in no time
+                }
+                if is_behind_draft && !store.stands_before_draft(&sid).await {
+                    break; // the draft is back, and an Enter would send it
                 }
                 // No UserPromptSubmit arrived — the Enter was swallowed and the
                 // text is sitting in the composer. Submit it.
@@ -689,10 +713,19 @@ impl SessionStore {
     ///
     /// Claude drops what is typed while it clears its conversation: what is
     /// queued behind a `/clear` waits for the next one to begin.
-    pub(super) fn flush_pending_messages(&self, session_id: &str) -> Vec<String> {
+    ///
+    /// Behind a draft of a person's only the first one goes, and the draft is put
+    /// aside for it (`true`): it comes back before the next one could be typed.
+    pub(super) fn flush_pending_messages(
+        &self,
+        session_id: &str,
+        look: Option<Look>,
+    ) -> (Vec<String>, bool) {
         let mut queued = self.take_queue(session_id);
+        let is_behind_draft = self.has_draft(session_id, look);
         let clear = queued.iter().position(|next| next.text.trim() == "/clear");
-        let waits = queued.split_off(clear.map_or(queued.len(), |at| at + 1));
+        let last = if is_behind_draft { Some(0) } else { clear };
+        let waits = queued.split_off(last.map_or(queued.len(), |at| queued.len().min(at + 1)));
         if !waits.is_empty() {
             if let Some(mut queue) = self.pending_messages.get_mut(session_id) {
                 queue.splice(0..0, waits);
@@ -707,13 +740,15 @@ impl SessionStore {
             if let Some(uuid) = &uuid {
                 way.type_in(uuid, &text, prompts);
             }
-            if self.send_message_now(session_id, text.clone()) == MessageOutcome::Sent {
+            if self.send_message_now(session_id, text.clone(), is_behind_draft)
+                == MessageOutcome::Sent
+            {
                 sent.push(text);
             } else if let Some(uuid) = &uuid {
                 way.take_back(uuid);
             }
         }
-        sent
+        (sent, is_behind_draft)
     }
 
     /// Atomically drain the queue (`mem::take` under the shard lock), leaving
@@ -742,7 +777,12 @@ impl SessionStore {
     /// Encode a chat line — appending the `\r` that Claude Code's input field
     /// treats as submit — and write it to the child as a single atomic input
     /// frame, so the submit can't race a mid-flight redraw and get dropped.
-    pub(super) fn send_message_now(&self, session_id: &str, text: String) -> MessageOutcome {
+    pub(super) fn send_message_now(
+        &self,
+        session_id: &str,
+        text: String,
+        is_behind_draft: bool,
+    ) -> MessageOutcome {
         let Some(handle) = self.wrapper(session_id) else {
             return MessageOutcome::NoWrapper;
         };
@@ -760,7 +800,7 @@ impl SessionStore {
         bytes.extend_from_slice(b"\x1b[200~");
         bytes.extend_from_slice(body.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~\r");
-        match self.write_message(session_id, &handle, body, &bytes) {
+        match self.write_message(session_id, &handle, body, &bytes, is_behind_draft) {
             true => MessageOutcome::Sent,
             false => MessageOutcome::WrapperGone,
         }

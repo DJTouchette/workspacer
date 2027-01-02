@@ -36,6 +36,10 @@ pub(super) struct PtyHub {
     /// Those of them where a person may have put a draft aside (Ctrl-S), which
     /// Claude brings back after any message.
     pub(super) drafts_aside: Arc<DashSet<String>>,
+    /// When a message last went in behind a draft that was put aside.
+    pub(super) behind_draft_at: Arc<DashMap<String, tokio::time::Instant>>,
+    /// What a person types while a message goes in, to be written right after.
+    pub(super) held_keys: Arc<DashMap<String, VecDeque<Vec<u8>>>>,
 }
 
 impl PtyHub {
@@ -57,6 +61,8 @@ impl PtyHub {
         self.bytes_tx.remove(session_id);
         self.composers.remove(session_id);
         self.drafts_aside.remove(session_id);
+        self.held_keys.remove(session_id);
+        self.behind_draft_at.remove(session_id);
     }
 }
 

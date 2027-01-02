@@ -4,6 +4,9 @@
 //! there, and so does a `/compact`. What is pasted next stands behind it and is
 //! sent as one message with it. So it is taken out before, but only where it is
 //! certain that all of it was typed here: what a person typed never is.
+//!
+//! What a person has half typed is put aside with Claude's own key for that
+//! (Ctrl-S), and Claude brings it back once it has the message.
 
 use std::time::Duration;
 
@@ -29,6 +32,47 @@ const REST: [&[u8]; 5] = [BEFORE, BEFORE, BEHIND, BEHIND, BEHIND];
 const DRAWS: Duration = Duration::from_secs(30);
 const BETWEEN_WRITES: Duration = Duration::from_millis(30);
 const BEFORE_THE_MESSAGE: Duration = Duration::from_millis(120);
+
+/// Puts what stands in the composer aside. In an empty one it brings back what is
+/// aside, or does nothing. Claude takes it in one read with the message behind it,
+/// so nothing that is typed can come between.
+const PUT_ASIDE: &[u8] = b"\x13";
+/// What Claude reads at once with a message goes into it, behind its Enter too.
+const MESSAGE_GOES_IN: Duration = Duration::from_millis(100);
+const BETWEEN_KEYS: Duration = Duration::from_millis(5);
+/// By then Claude has brought a draft back, if it does.
+const BROUGHT_BACK: Duration = Duration::from_millis(1000);
+/// And by then what this engine brought back is there.
+const NEXT_MESSAGE: Duration = Duration::from_millis(1300);
+
+/// What the screen shows of Claude's composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Look {
+    /// Not even a suggestion stands there.
+    is_blank: bool,
+    /// Claude says that a draft is put aside.
+    is_aside: bool,
+}
+
+impl Look {
+    /// `None` where no composer is to be seen.
+    fn at(rows: &[String]) -> Option<Self> {
+        let is_rule = |row: &String| row.starts_with("──");
+        let below = rows.iter().rposition(is_rule)?;
+        let above = rows[..below].iter().rposition(is_rule)?;
+        let first = rows[above + 1..below].first()?;
+        let is_prompt = first.starts_with(['❯', '>', '!']);
+        let says_aside = |row: &String| {
+            let row = row.to_lowercase();
+            row.contains("draft stashed") || row.contains("› stashed")
+        };
+        let around = rows[above.saturating_sub(2)..above].iter();
+        is_prompt.then(|| Self {
+            is_blank: above + 2 == below && matches!(first.trim(), "❯" | ">"),
+            is_aside: around.chain(&rows[below..]).any(says_aside),
+        })
+    }
+}
 
 /// The composer of a terminal whose input all comes through this engine.
 pub(super) enum Composer {
@@ -123,9 +167,13 @@ impl SessionStore {
         if let Some(composer) = composer.as_deref_mut().filter(|_| is_typing(bytes)) {
             composer.take(bytes);
         }
-        let bytes = B64.encode(bytes);
-        if handle.tx.send(WrapperMessage::Input { bytes }).is_err() {
-            return false;
+        if let Some(mut held) = self.pty.held_keys.get_mut(session_id) {
+            held.push_back(bytes.to_vec());
+        } else {
+            let bytes = B64.encode(bytes);
+            if handle.tx.send(WrapperMessage::Input { bytes }).is_err() {
+                return false;
+            }
         }
         drop(composer);
         self.client_input_at
@@ -133,15 +181,135 @@ impl SessionStore {
         true
     }
 
-    /// Paste a message into the terminal, of which `bytes` are the keys.
+    /// How the composer of a Claude terminal looks.
+    pub(super) async fn look_at_composer(&self, session_id: &str) -> Option<Look> {
+        let session = self.native_get(session_id);
+        if session.is_some_and(|session| session.provider != Provider::Claude) {
+            return None;
+        }
+        let bytes = self.output_snapshot(session_id).await?;
+        let (cols, rows) = self.term_size(session_id);
+        let mut parser = vt100::Parser::new(rows, cols, 0);
+        parser.process(&bytes);
+        let rows: Vec<String> = parser.screen().rows(0, cols).collect();
+        Look::at(&rows)
+    }
+
+    /// Whether a draft of a person's may stand in the composer, and can be put
+    /// aside. Not if one is aside already: it would be lost, or come back before
+    /// the message.
+    pub(super) fn has_draft(&self, session_id: &str, look: Option<Look>) -> bool {
+        let composer = self.pty.composers.get(session_id);
+        let may_be_aside = self.pty.drafts_aside.contains(session_id);
+        let is_known = matches!(
+            composer.as_deref(),
+            Some(Composer::Untouched | Composer::Begun | Composer::Typed(_, true))
+        );
+        match look {
+            _ if is_known && !may_be_aside => false,
+            Some(look) => !look.is_aside,
+            None => composer.is_some() && !may_be_aside,
+        }
+    }
+
+    /// A message went in behind a draft that was put aside. Claude brings a
+    /// command that was begun (`/`, `!`) not back by itself.
+    pub(super) async fn bring_draft_back(&self, session_id: &str, since: tokio::time::Instant) {
+        tokio::time::sleep_until(since + BROUGHT_BACK).await;
+        let Some(look) = self.look_at_composer(session_id).await else {
+            return;
+        };
+        let mode = self.states.get(session_id).map(|state| state.mode);
+        let Some(handle) = self.wrapper(session_id) else {
+            return;
+        };
+        // What is typed from here on comes behind it.
+        let _composer = self.pty.composers.get_mut(session_id);
+        if self.client_typed_since(session_id, since) {
+            return;
+        }
+        // Else the message may still stand there.
+        let is_gone = mode == Some(SessionMode::Responding)
+            || look.is_blank && mode == Some(SessionMode::Input);
+        if look.is_aside && is_gone {
+            let bytes = B64.encode(PUT_ASIDE);
+            let _ = handle.tx.send(WrapperMessage::Input { bytes });
+        } else if look.is_blank && !look.is_aside {
+            // There was none.
+            self.pty.drafts_aside.remove(session_id);
+        }
+    }
+
+    /// Whether the message still stands in the composer, with the draft aside:
+    /// another Enter cannot send that one.
+    pub(super) async fn stands_before_draft(&self, session_id: &str) -> bool {
+        let look = self.look_at_composer(session_id).await;
+        look.is_some_and(|look| look.is_aside && !look.is_blank)
+    }
+
+    /// Whether Claude began with the message that was typed last. Its turn may be
+    /// over already.
+    pub(super) fn has_taken_message(&self, session_id: &str) -> bool {
+        let composer = self.pty.composers.get(session_id);
+        composer.is_some_and(|composer| !matches!(*composer, Composer::Typed(..)))
+    }
+
+    /// The draft that the last message went in behind has to be back before the next.
+    pub(super) async fn draft_comes_back(&self, session_id: &str) {
+        let at = { self.pty.behind_draft_at.get(session_id) }.map(|at| *at);
+        if let Some(at) = at {
+            tokio::time::sleep_until(at + NEXT_MESSAGE).await;
+        }
+    }
+
+    /// Keep back what is typed until Claude has read the message.
+    fn hold_keys(&self, session_id: &str) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.pty.held_keys.entry(session_id.to_owned()).or_default();
+        let (store, session_id) = (self.clone(), session_id.to_owned());
+        runtime.spawn(async move {
+            tokio::time::sleep(MESSAGE_GOES_IN).await;
+            while store.write_held_key(&session_id) {
+                tokio::time::sleep(BETWEEN_KEYS).await;
+            }
+        });
+    }
+
+    /// Write the next one. `false` when there are no more, and none is held again.
+    fn write_held_key(&self, session_id: &str) -> bool {
+        let _composer = self.pty.composers.get_mut(session_id);
+        let next = { self.pty.held_keys.get_mut(session_id) }.and_then(|mut held| held.pop_front());
+        let Some((bytes, handle)) = next.zip(self.wrapper(session_id)) else {
+            // Not if one came just now.
+            let is_over = |_: &_, held: &VecDeque<_>| held.is_empty();
+            let over = self.pty.held_keys.remove_if(session_id, is_over);
+            return over.is_none() && self.pty.held_keys.contains_key(session_id);
+        };
+        let bytes = B64.encode(bytes);
+        handle.tx.send(WrapperMessage::Input { bytes }).is_ok()
+    }
+
+    /// Paste a message into the terminal, of which `bytes` are the keys, and put
+    /// aside what stands there before if `is_behind_draft`.
     pub(super) fn write_message(
         &self,
         session_id: &str,
         handle: &WrapperHandle,
         message: &str,
         bytes: &[u8],
+        is_behind_draft: bool,
     ) -> bool {
         let mut composer = self.pty.composers.get_mut(session_id);
+        let mut keys = Vec::new();
+        if is_behind_draft {
+            self.pty.drafts_aside.insert(session_id.to_owned());
+            let now = tokio::time::Instant::now();
+            self.pty.behind_draft_at.insert(session_id.to_owned(), now);
+            keys.extend_from_slice(PUT_ASIDE);
+        }
+        keys.extend_from_slice(bytes);
         if let Some(composer) = composer.as_deref_mut() {
             let is_ours = matches!(
                 composer,
@@ -149,7 +317,8 @@ impl SessionStore {
             );
             *composer = Composer::Typed(message.to_owned(), is_ours);
         }
-        let bytes = B64.encode(bytes);
+        self.hold_keys(session_id);
+        let bytes = B64.encode(keys);
         handle.tx.send(WrapperMessage::Input { bytes }).is_ok()
     }
 
@@ -348,7 +517,7 @@ mod tests {
         store.composer_begins("a", true);
         for step in steps {
             match step.split_at(1) {
-                (">", message) => assert!(store.write_message("a", &handle, message, b"")),
+                (">", message) => assert!(store.write_message("a", &handle, message, b"", false)),
                 ("=", prompt) => store.composer_sent("a", prompt),
                 _ => assert!(store.write_client_input("a", &handle, step.as_bytes())),
             }
@@ -400,6 +569,51 @@ mod tests {
     }
 
     #[test]
+    fn a_composer_is_told_from_the_rest_of_the_screen() {
+        let look = |screen: &str| {
+            let rows: Vec<String> = screen.lines().map(str::to_owned).collect();
+            Look::at(&rows).map(|look| (look.is_blank, look.is_aside))
+        };
+        let screens = [
+            // 2.0.77, 2.1.172, 2.1.358, and that one in 30 columns.
+            (
+                "  › Stashed (auto-restores after submit)\n────\n❯ \n────\n  ? for shortcuts",
+                (true, true),
+            ),
+            (
+                "~/work\n────\n❯\n────\n  ? for shortcuts     ● high · › stashed",
+                (true, true),
+            ),
+            (
+                "  ◐ medium · /effort · draft stashed\n────\n❯ new\n────\n  auto mode on",
+                (false, true),
+            ),
+            (
+                "     ◐ medium … · draft stashed\n────\n❯\n────\n",
+                (true, true),
+            ),
+            (
+                "  draft restored\n────\n❯ one\n  two\n────\n",
+                (false, false),
+            ),
+            ("  \n────\n! ls\n────\n", (false, false)),
+            // What Claude itself said of a stash is further up.
+            ("● A draft stashed\n\n  \n────\n❯\n────\n", (true, false)),
+        ];
+        for (screen, is) in screens {
+            assert_eq!(look(screen), Some(is), "{screen}");
+        }
+        for screen in [
+            "",
+            "$ ls\nfile",
+            "────\n Do you want to proceed?\n ❯ 1. Yes",
+            "────\n› codex\n────",
+        ] {
+            assert_eq!(look(screen), None, "{screen}");
+        }
+    }
+
+    #[test]
     fn a_terminal_of_which_not_all_input_was_seen_is_left_alone() {
         // A wrapper's own, and one that an earlier engine ran.
         for is_taken_over in [false, true] {
@@ -410,13 +624,13 @@ mod tests {
             if is_taken_over {
                 store.composer_begins("a", false);
             }
-            store.write_message("a", &handle, "one", b"");
+            store.write_message("a", &handle, "one", b"", false);
             assert!(!store.composer_is_ours("a"));
             store.composer_sent("a", "one");
             store.composer_put_back("a");
             assert!(!store.rub_out("a", FIRST));
             // Once a message stood there alone, so does the next.
-            store.write_message("a", &handle, "two", b"");
+            store.write_message("a", &handle, "two", b"", false);
             assert_eq!(store.composer_is_ours("a"), is_taken_over);
         }
     }
