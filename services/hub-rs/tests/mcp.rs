@@ -1025,7 +1025,7 @@ async fn mcp_calls_the_in_memory_hub_and_revalidates_each_http_request() {
     assert_eq!(names, vec!["chat_schema", "get_config", "help"]);
     // It reads a file of the build, so the smallest credential gets it.
     for (arguments, expected, failed) in [
-        (json!({}), "\nboard: ", false),
+        (json!({}), "\nplan: ", false),
         (json!({"kind":"board"}), "\n- revision: integer", false),
         (json!({"kind":"boards"}), "unknown kind \"boards\"", true),
     ] {

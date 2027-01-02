@@ -136,6 +136,15 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     {
         bail!("beforeSeq must be a non-negative integer");
     }
+    if matches!(
+        method,
+        "sessions.conversation" | "sessions.subagentConversation"
+    ) && params.get("kinds").is_some_and(|value| {
+        let names = value.as_array();
+        !value.is_null() && !names.is_some_and(|names| names.iter().all(Value::is_string))
+    }) {
+        bail!("kinds must be a list of names");
+    }
     if method == "sessions.conversation"
         && params
             .get("resultChars")

@@ -38,7 +38,12 @@ pub(super) fn render(kind: Option<&str>) -> Result<String, String> {
         let mut lines = vec!["What a chat can hold. Call again with a kind for its fields.".into()];
         lines.extend(kinds().map(|kind| {
             let item = &schema()["$defs"][kind];
-            format!("{kind}: {}", text(&item["description"]))
+            // An empty answer about one of these means nothing.
+            let unwritten = match text(&item["x-writers"]).starts_with("Nothing yet") {
+                true => " (not saved by this version yet)",
+                false => "",
+            };
+            format!("{kind}: {}{unwritten}", text(&item["description"]))
         }));
         return Ok(lines.join("\n"));
     };

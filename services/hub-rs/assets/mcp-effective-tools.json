@@ -339,7 +339,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, boards, pull requests, tickets, changed files, agents …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
+      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, plans, decisions …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -835,7 +835,7 @@
             "type": "string"
           },
           "kinds": {
-            "description": "return only items of these kinds, e.g. [\"board\",\"pull_request\"] (chat_schema lists them): the newest 50, or limit. olderBeforeSeq in the answer is the beforeSeq for older ones",
+            "description": "return only items of these kinds, e.g. [\"plan\",\"decision\"] (chat_schema lists them): the newest 50, or limit. For older ones, pass the answer's olderBeforeSeq as beforeSeq",
             "items": {
               "type": "string"
             },
@@ -3595,7 +3595,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, boards, pull requests, tickets, changed files, agents …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
+      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, plans, decisions …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3658,7 +3658,7 @@
             "type": "string"
           },
           "kinds": {
-            "description": "return only items of these kinds, e.g. [\"board\",\"pull_request\"] (chat_schema lists them): the newest 50, or limit. olderBeforeSeq in the answer is the beforeSeq for older ones",
+            "description": "return only items of these kinds, e.g. [\"plan\",\"decision\"] (chat_schema lists them): the newest 50, or limit. For older ones, pass the answer's olderBeforeSeq as beforeSeq",
             "items": {
               "type": "string"
             },
@@ -4015,7 +4015,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, boards, pull requests, tickets, changed files, agents …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
+      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, plans, decisions …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4061,7 +4061,7 @@
             "type": "string"
           },
           "kinds": {
-            "description": "return only items of these kinds, e.g. [\"board\",\"pull_request\"] (chat_schema lists them): the newest 50, or limit. olderBeforeSeq in the answer is the beforeSeq for older ones",
+            "description": "return only items of these kinds, e.g. [\"plan\",\"decision\"] (chat_schema lists them): the newest 50, or limit. For older ones, pass the answer's olderBeforeSeq as beforeSeq",
             "items": {
               "type": "string"
             },

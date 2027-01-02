@@ -614,7 +614,7 @@ impl ServerHandler for Adapter {
         }
         let conversation = request.name == "get_conversation";
         let kinds = if conversation {
-            match conversation::prepare_kinds(&mut params) {
+            match conversation::of_kinds(&mut params) {
                 Ok(kinds) => kinds,
                 Err(error) => {
                     return Ok(CallToolResult::error(vec![Content::text(error)]).into());
@@ -906,12 +906,12 @@ impl ServerHandler for Adapter {
                 value
             };
             let mut value = match &kinds {
-                Some((kinds, limit)) => conversation::of_kinds(value, kinds, *limit),
+                Some(kinds) => kinds.answer(value),
                 None => conversation::reduce(value, last_message, text_only, newest),
             };
-            if let (true, Some(reply)) = (lost, value.as_object_mut()) {
+            if lost {
                 let note = "sinceSeq is past the end of this conversation, which was counted anew since: this answer is not limited to what came after it. Go on from this seq.";
-                reply.insert("note".into(), note.into());
+                conversation::add_note(&mut value, note);
             }
             if last_message && value["seq"].is_u64() {
                 conversation::fell_short(&client, &method, &session, &mut value).await;
