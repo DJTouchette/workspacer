@@ -336,6 +336,23 @@
       "name": "brief_check"
     },
     {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, boards, pull requests, tickets, changed files, agents …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "one kind, for its fields",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "chat_schema"
+    },
+    {
       "description": "Clone a definition at expectedRevision into a new custom id.",
       "inputSchema": {
         "additionalProperties": false,
@@ -816,6 +833,14 @@
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
+          },
+          "kinds": {
+            "description": "return only items of these kinds, e.g. [\"board\",\"pull_request\"] (chat_schema lists them): the newest 50, or limit. olderBeforeSeq in the answer is the beforeSeq for older ones",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "lastMessage": {
             "description": "return just the session's FINAL assistant message as { seq, lastMessage }, with turnFailed (why) when its last turn failed — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
@@ -3567,6 +3592,23 @@
       "name": "approve"
     },
     {
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, boards, pull requests, tickets, changed files, agents …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "one kind, for its fields",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "chat_schema"
+    },
+    {
       "description": "Bring one agent session to the front of the workspacer desktop UI (switches the user's view to it).",
       "inputSchema": {
         "additionalProperties": false,
@@ -3614,6 +3656,14 @@
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
+          },
+          "kinds": {
+            "description": "return only items of these kinds, e.g. [\"board\",\"pull_request\"] (chat_schema lists them): the newest 50, or limit. olderBeforeSeq in the answer is the beforeSeq for older ones",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "lastMessage": {
             "description": "return just the session's FINAL assistant message as { seq, lastMessage }, with turnFailed (why) when its last turn failed — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",
@@ -3965,6 +4015,23 @@
       "annotations": {
         "readOnlyHint": true
       },
+      "description": "What a chat can hold: one line for each kind of item (messages, tool calls, boards, pull requests, tickets, changed files, agents …), or with kind its fields and an example. For reading get_conversation, and its kinds.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "one kind, for its fields",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "chat_schema"
+    },
+    {
+      "annotations": {
+        "readOnlyHint": true
+      },
       "description": "Get the full workspacer config (theme, keybindings, pane and session settings).",
       "inputSchema": {
         "additionalProperties": false,
@@ -3992,6 +4059,14 @@
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
+          },
+          "kinds": {
+            "description": "return only items of these kinds, e.g. [\"board\",\"pull_request\"] (chat_schema lists them): the newest 50, or limit. olderBeforeSeq in the answer is the beforeSeq for older ones",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "lastMessage": {
             "description": "return just the session's FINAL assistant message as { seq, lastMessage }, with turnFailed (why) when its last turn failed — the cheap way to read a finished worker's report; composes with sinceSeq (wins over textOnly)",

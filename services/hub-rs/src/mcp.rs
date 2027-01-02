@@ -6,6 +6,7 @@ mod agent_rows;
 mod assistant;
 mod boards;
 mod browser;
+mod chat_schema;
 mod config_save;
 pub(crate) mod conversation;
 mod fleet;
@@ -205,6 +206,7 @@ fn method(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         "help" => "__facade.help",
+        "chat_schema" => "__facade.chatSchema",
         "spawn_agent" => "launch.spawn",
         "notify_when" => "fleet.notifyWhen",
         "close_session" => "sessions.close",
@@ -438,7 +440,7 @@ impl ServerHandler for Adapter {
             .flatten()
             .filter(|tool| identity.offers(&tool.name))
             .filter(|tool| {
-                tool.name.as_ref() == "help"
+                matches!(tool.name.as_ref(), "help" | "chat_schema")
                     || ui::topic(&tool.name).is_some()
                     || method(&tool.name).is_some_and(|m| {
                         self.upstream.is_some() || registered.iter().any(|v| v == m)
@@ -536,6 +538,13 @@ impl ServerHandler for Adapter {
             ))])
             .into());
         }
+        if request.name == "chat_schema" {
+            return Ok(match chat_schema::render(params["kind"].as_str()) {
+                Ok(text) => CallToolResult::success(vec![Content::text(text)]),
+                Err(error) => CallToolResult::error(vec![Content::text(error)]),
+            }
+            .into());
+        }
         if let Some(event) = ui::event(&request.name, &params) {
             let mut connection =
                 identity
@@ -604,6 +613,16 @@ impl ServerHandler for Adapter {
             return Ok(CallToolResult::error(vec![Content::text(error)]).into());
         }
         let conversation = request.name == "get_conversation";
+        let kinds = if conversation {
+            match conversation::prepare_kinds(&mut params) {
+                Ok(kinds) => kinds,
+                Err(error) => {
+                    return Ok(CallToolResult::error(vec![Content::text(error)]).into());
+                }
+            }
+        } else {
+            None
+        };
         // A subagent's chat has a method of its own.
         let method = if conversation && params["agentId"].as_str().is_some_and(|id| !id.is_empty())
         {
@@ -886,7 +905,10 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            let mut value = conversation::reduce(value, last_message, text_only, newest);
+            let mut value = match &kinds {
+                Some((kinds, limit)) => conversation::of_kinds(value, kinds, *limit),
+                None => conversation::reduce(value, last_message, text_only, newest),
+            };
             if let (true, Some(reply)) = (lost, value.as_object_mut()) {
                 let note = "sinceSeq is past the end of this conversation, which was counted anew since: this answer is not limited to what came after it. Go on from this seq.";
                 reply.insert("note".into(), note.into());

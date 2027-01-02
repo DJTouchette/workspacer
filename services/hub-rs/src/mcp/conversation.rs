@@ -20,6 +20,69 @@ pub(super) async fn fell_short(client: &Client, method: &str, session: &Value, r
     }
 }
 
+/// How many items `kinds` answers with when nobody says.
+const OF_KINDS: u64 = 50;
+
+/// Turn the `kinds` of `params` into what the engine takes, with the newest
+/// [`OF_KINDS`] as its limit unless there is one. Returns both.
+pub(super) fn prepare_kinds(params: &mut Value) -> Result<Option<(Vec<String>, u64)>, String> {
+    let Some(kinds) = params["kinds"].as_array() else {
+        return Ok(None);
+    };
+    let kinds: Vec<String> = kinds
+        .iter()
+        .filter_map(|kind| kind.as_str().map(str::to_owned))
+        .collect();
+    for kind in &kinds {
+        super::chat_schema::known(kind)?;
+    }
+    if params["lastMessage"] == true || params["textOnly"] == true {
+        return Err("give either kinds, or lastMessage or textOnly".into());
+    }
+    let limit = params["limit"].as_u64().unwrap_or(OF_KINDS);
+    params["limit"] = limit.into();
+    Ok(Some((kinds, limit)))
+}
+
+/// The answer to a read of some `kinds`, at most `limit` of them. An engine
+/// that predates the filter (its reply does not name them) answered with items
+/// of every kind, which are then sorted out here.
+pub(super) fn of_kinds(value: Value, kinds: &[String], limit: u64) -> Value {
+    let (Some(seq), Some(items)) = (value["seq"].as_u64(), value["items"].as_array()) else {
+        return value;
+    };
+    let filtered = value["kinds"].is_array();
+    let wanted = |item: &&Value| filtered || kinds.iter().any(|kind| kind == stored_kind(item));
+    let found: Vec<&Value> = items.iter().filter(wanted).collect();
+    let mut reply = json!({"seq":seq,"items":found});
+    // A subagent's reply gives the place of its first item as `first_seq`.
+    let from = value["window_first_seq"]
+        .as_u64()
+        .or(value["first_seq"].as_u64());
+    let whole =
+        value["window_first_seq"].is_u64() && value["first_seq"] == value["window_first_seq"];
+    if items.len() as u64 >= limit
+        && !whole
+        && let Some(from) = from
+    {
+        reply["olderBeforeSeq"] = from.into();
+        if !filtered {
+            reply["note"] = "this session's machine runs an older Workspacer, which cannot look for kinds: only its newest items were looked through. Go on with beforeSeq set to olderBeforeSeq.".into();
+        }
+    }
+    reply
+}
+
+/// The kind an item is stored under, which tells apart what is sent as
+/// `assistant_text`.
+fn stored_kind(item: &Value) -> &str {
+    match item["kind"].as_str().unwrap_or("") {
+        "assistant_text" if item["notice"] == true => "assistant_notice",
+        "assistant_text" if item["questions"].is_array() => "assistant_questions",
+        kind => kind,
+    }
+}
+
 pub(crate) fn reduce(
     value: Value,
     last_message: bool,
@@ -95,6 +158,59 @@ mod tests {
         wakes::final_turn,
     };
     use crate::services::sessions::service::titles::opening;
+
+    #[test]
+    fn kinds_are_checked_and_limited() {
+        let mut params = json!({"sessionId":"s","kinds":["board","file"]});
+        let kinds = prepare_kinds(&mut params).unwrap().unwrap();
+        assert_eq!(kinds, (vec!["board".into(), "file".into()], 50));
+        assert_eq!(params["limit"], 50);
+        let mut params = json!({"kinds":["board"],"limit":3});
+        assert_eq!(prepare_kinds(&mut params).unwrap().unwrap().1, 3);
+        assert_eq!(prepare_kinds(&mut json!({"limit":3})), Ok(None));
+        let error = prepare_kinds(&mut json!({"kinds":["boards"]})).unwrap_err();
+        assert!(error.contains("pull_request"), "{error}");
+        for both in ["lastMessage", "textOnly"] {
+            assert!(prepare_kinds(&mut json!({"kinds":["board"],both:true})).is_err());
+        }
+    }
+
+    /// The schema's own names tell every case apart, on an engine that did not.
+    #[test]
+    fn an_older_engines_answer_is_sorted_out_here() {
+        let cases = include_str!("../../../../contracts/schemas/chat-item-cases.json");
+        let cases: Value = serde_json::from_str(cases).unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            assert_eq!(stored_kind(&case["item"]), case["stored"], "{case}");
+        }
+        let board = json!({"kind":"board","id":"b"});
+        let items = json!([{"kind":"user_message","text":"go"}, board]);
+        let kinds = ["board".to_owned()];
+        let page = |more: Value| {
+            let mut page = json!({"seq":9,"first_seq":1,"window_first_seq":8,"items":items});
+            page.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            page
+        };
+        let old = of_kinds(page(json!({})), &kinds, 2);
+        assert_eq!(old["items"], json!([board]));
+        assert_eq!(old["olderBeforeSeq"], 8);
+        assert!(old["note"].as_str().unwrap().contains("older Workspacer"));
+        // All of it was looked through.
+        let whole = of_kinds(page(json!({"first_seq":8})), &kinds, 2);
+        assert_eq!(whole, json!({"seq":9,"items":[board]}));
+        // One that filters is believed, and says where to go on.
+        let new = json!({"kinds":["board"],"items":[board]});
+        assert_eq!(
+            of_kinds(page(new.clone()), &kinds, 1),
+            json!({"seq":9,"items":[board],"olderBeforeSeq":8})
+        );
+        assert_eq!(
+            of_kinds(page(new), &kinds, 2),
+            json!({"seq":9,"items":[board]})
+        );
+    }
 
     /// The streams of `contracts/schemas/chat-item-cases.json`, each with every
     /// item that can be beside what was said where it has a `*`, and the messages
