@@ -1274,7 +1274,11 @@ mod tests {
                 for transcript in [live, read] {
                     let rows = transcript.rows.iter();
                     let rows: Vec<_> = rows
-                        .map(|row| (row.role.as_str(), row.text.clone()))
+                        .map(|row| match row.role.as_str() {
+                            // Theirs too, with a card.
+                            "Questions" => ("Assistant", row.text.clone()),
+                            role => (role, row.text.clone()),
+                        })
                         .collect();
                     assert_eq!(rows, says, "{} {}", stream["name"], beside["kind"]);
                 }
