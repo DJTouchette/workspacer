@@ -957,6 +957,13 @@ async fn the_hub_adds_to_a_chat_after_a_kill(agent: Agent) {
             "by": {"who": "agent"}, "link": {"open": "board", "target": "b1"},
         }]})
     };
+    // The file is written a moment later, and nobody says it again.
+    let saved = async |engine: &Engine, revision: u64| {
+        let text = format!("\"revision\":{revision}");
+        engine
+            .until("it is saved", async |_| in_the_files(home, &text))
+            .await;
+    };
     let boards = async |engine: &Engine| {
         let chat = engine
             .get(&format!("/sessions/{SESSION}/conversation"))
@@ -976,6 +983,7 @@ async fn the_hub_adds_to_a_chat_after_a_kill(agent: Agent) {
     engine
         .until("the board is in", async |e| boards(e).await == [1])
         .await;
+    saved(&engine, 1).await;
     engine.kill();
 
     let engine = Engine::start(home, &shim).await;
@@ -986,6 +994,7 @@ async fn the_hub_adds_to_a_chat_after_a_kill(agent: Agent) {
     engine
         .until("the next one is in", async |e| boards(e).await == [1, 2])
         .await;
+    saved(&engine, 2).await;
     engine.stop().await;
     engine.kill();
     let engine = Engine::start(home, &shim).await;
