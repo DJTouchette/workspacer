@@ -213,6 +213,22 @@ An empty `/conversation` with `deleted: true` is of a session that neither runs 
 History: it was deleted there. A client that opened it from an older list says so and offers no
 resume. An older engine does not say it.
 
+## Which files an agent changed
+
+`GET /sessions/:id/changed-files` (`sessions.changedFiles` on the bus, VIEW tier) gives the files
+changed in a chat, or in the part of it after `since` and before `before`: each once, in the
+order they were last changed, the newest `limit` (100; `more` counts the rest). It reads the chat
+and runs no git. An old chat has no `file` items, so its saved tool calls are looked through with
+the same function (`session/conversation/changed_files.rs`). Easy to get wrong:
+
+- A call counts where its **result** is. One that waited for an approval before the cursor is
+  found by the read after it.
+- `via: "folder"`: no tool call names it, the turn checkpoint saw it. `shared: true`: other
+  sessions worked in that folder at the time, so do not say that this agent did it.
+- `commands.checked` is false when a command's changes could not be seen (`reason`), and null when
+  that is not known, as for a stopped chat. Then no files does not mean that none changed.
+- An older linked hub answers "no provider for sessions.changedFiles".
+
 ## Route contracts and validation
 
 `contracts/claudemon-routes.json` and the cross-language caller sweeps pin
