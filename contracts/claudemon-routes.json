@@ -11,6 +11,46 @@
   ],
   "routes": [
     {
+      "method": "POST",
+      "pattern": "/chats/backup",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/backup/import",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
+      "pattern": "/chats/import",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/import",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
+      "pattern": "/chats/retention",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/retention",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/chats/retention/preview",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
+      "pattern": "/chats/retention/work",
+      "server": "claudemon-api"
+    },
+    {
       "method": "GET",
       "pattern": "/conversation/stream",
       "server": "claudemon-api"
@@ -173,6 +213,11 @@
     {
       "method": "POST",
       "pattern": "/sessions/:id/input",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/sessions/:id/items",
       "server": "claudemon-api"
     },
     {

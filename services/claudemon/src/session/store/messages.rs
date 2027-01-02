@@ -640,10 +640,20 @@ impl SessionStore {
     /// batch needs submit verification). Called via
     /// [`Self::schedule_pending_flush`] on the `Input` transition. No-op when
     /// the queue is empty.
+    ///
+    /// Claude drops what is typed while it clears its conversation: what is
+    /// queued behind a `/clear` waits for the next one to begin.
     pub(super) fn flush_pending_messages(&self, session_id: &str) -> Vec<String> {
-        let queued = self.take_pending_messages(session_id);
+        let mut queued = self.take_queue(session_id);
+        let clear = queued.iter().position(|next| next.text.trim() == "/clear");
+        let waits = queued.split_off(clear.map_or(queued.len(), |at| at + 1));
+        if !waits.is_empty() {
+            if let Some(mut queue) = self.pending_messages.get_mut(session_id) {
+                queue.splice(0..0, waits);
+            }
+        }
         let mut sent = Vec::with_capacity(queued.len());
-        for text in queued {
+        for PendingMessage { text, .. } in queued {
             if self.send_message_now(session_id, text.clone()) == MessageOutcome::Sent {
                 sent.push(text);
             }
@@ -655,25 +665,15 @@ impl SessionStore {
     /// delivery to the caller. The PTY flush writes the batch to the child;
     /// `register_managed_input` pushes it down the provider's prompt channel.
     /// Atomicity is what lets the two drains coexist without ever double-sending.
-    /// [`Self::take_pending_messages`] keeping each message's frame uuid.
-    pub(super) fn take_pending_prompts(&self, session_id: &str) -> Vec<(String, Option<String>)> {
-        self.pending_messages
-            .get_mut(session_id)
-            .map(|mut q| std::mem::take(&mut *q))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|message| (message.text, message.uuid))
-            .collect()
+    fn take_queue(&self, session_id: &str) -> Vec<PendingMessage> {
+        let queue = self.pending_messages.get_mut(session_id);
+        queue.map_or_else(Vec::new, |mut queue| std::mem::take(&mut *queue))
     }
 
-    pub(super) fn take_pending_messages(&self, session_id: &str) -> Vec<String> {
-        self.pending_messages
-            .get_mut(session_id)
-            .map(|mut q| std::mem::take(&mut *q))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|message| message.text)
-            .collect()
+    /// [`Self::take_queue`], each message with its frame uuid.
+    pub(super) fn take_pending_prompts(&self, session_id: &str) -> Vec<(String, Option<String>)> {
+        let queued = self.take_queue(session_id).into_iter();
+        queued.map(|message| (message.text, message.uuid)).collect()
     }
 
     pub(super) fn clear_pending_messages(&self, session_id: &str) {

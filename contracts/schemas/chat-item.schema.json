@@ -1,0 +1,607 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workspacer.dev/contracts/chat-item.schema.json",
+  "title": "ChatItem",
+  "description": "One item of a chat (`ConversationItem` in services/claudemon/src/session/conversation/mod.rs), as GET /sessions/:id/conversation, its stream and `sessions.conversation` give it. `$defs` has one schema for each kind, under the name it is stored by in chats.db; `x-kinds` lists them. Two stored kinds go out as `assistant_text`.",
+  "$comment": "`x-readers` names who does something with the kind: juno is what the Lookout reads of other chats, mcp the short answers of `get_conversation` (it passes on every kind otherwise), wakes the report of a worker that is done. Rules. Readers: pass over a kind you do not know, and do not take it for the end of a message; ignore a field you do not know. Writers: a field that is unknown is left out, never null. Only ever add: what is written stays readable. Apps in use read a whole page into one struct and lose all of it over one field of another type, so a name that one kind has keeps its type in every other: `id`, `summary` and `content` are strings. They also take `type` for `kind`, `updatedAt` for `timestamp` and `contextWindow` for `context_window`, and fail on an item with both: never add `type` or `contextWindow`, nor `updatedAt` beside `timestamp`. Do not raise `user_version` of chats.db for a new kind: an older engine keeps a row it cannot read, and hides it, but refuses a file of a higher version.",
+  "x-kinds": [
+    "user_message",
+    "assistant_text",
+    "assistant_questions",
+    "assistant_notice",
+    "tool_use",
+    "tool_result",
+    "plan",
+    "slash_command",
+    "command_output",
+    "reasoning",
+    "model_switch",
+    "decision",
+    "compaction",
+    "board",
+    "pull_request",
+    "ticket",
+    "file",
+    "agent"
+  ],
+  "type": "object",
+  "required": ["kind"],
+  "properties": {"kind": {"type": "string", "description": "A kind that is not in `x-kinds` is of a later version"}},
+  "additionalProperties": true,
+  "$defs": {
+    "user_message": {
+      "description": "A message to the agent: what the user typed, or an agent's or the Hub's words in their place.",
+      "x-why": "The chat is read as an exchange, and a rewind or fork goes back to one.",
+      "x-stored": "user_message",
+      "x-wire": "user_message",
+      "x-writers": "Engine: each driver as it sends, and the readers of the providers' own files",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp", "search", "handoff"],
+      "type": "object",
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": {"const": "user_message"},
+        "text": {"type": "string"},
+        "uuid": {"type": "string", "description": "The provider's id, which a rewind names"},
+        "receipt_uuid": {"type": "string", "description": "The id its delivery receipts have, where `uuid` cannot"},
+        "message_id": {"type": "string", "description": "The id a reaction names it by"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "user_message",
+          "text": "Fix the build",
+          "uuid": "u1",
+          "message_id": "u1",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "assistant_text": {
+      "description": "Words of the agent, or an error, which then has `error`.",
+      "x-why": "What the agent answered. Errors are here because older apps show no other kind, so the text says it as well (`⚠️ Error: …`).",
+      "x-stored": "assistant_text",
+      "x-wire": "assistant_text",
+      "x-writers": "Engine: each driver, a piece at a time; the log keeps one item for each message. `error`: nothing yet",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp", "search", "handoff", "wakes"],
+      "type": "object",
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": {"const": "assistant_text"},
+        "text": {"type": "string"},
+        "message_id": {
+          "type": "string",
+          "description": "The id a reaction names it by. Text with another one is another message; an error has none"
+        },
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"},
+        "error": {"$ref": "#/$defs/error"}
+      },
+      "additionalProperties": true,
+      "examples": [{"kind": "assistant_text", "text": "Done.", "message_id": "m1", "timestamp": "2026-01-02T03:04:05Z"}]
+    },
+    "assistant_questions": {
+      "description": "Questions of the agent that do not stop its turn.",
+      "x-why": "The user answers with a message, when they like. An app that does not know `questions` shows `text`, which has them too.",
+      "x-stored": "assistant_questions",
+      "x-wire": "assistant_text",
+      "x-writers": "Engine: Codex",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp", "search", "handoff"],
+      "type": "object",
+      "required": ["kind", "text", "questions", "async"],
+      "properties": {
+        "kind": {"const": "assistant_text"},
+        "text": {"type": "string"},
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["title", "options"],
+            "properties": {"title": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}},
+            "additionalProperties": true
+          }
+        },
+        "async": {"const": true},
+        "item_id": {"type": "string", "description": "The provider's id, which the answer names"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "assistant_text",
+          "text": "Which one?",
+          "questions": [{"title": "Which one?", "options": ["a", "b"]}],
+          "async": true,
+          "item_id": "i1",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "assistant_notice": {
+      "description": "Words of Workspacer's, not the agent's.",
+      "x-why": "To tell the user what the agent does not know of. Never part of a reply.",
+      "x-stored": "assistant_notice",
+      "x-wire": "assistant_text",
+      "x-writers": "Engine: drivers, hooks",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp"],
+      "type": "object",
+      "required": ["kind", "text", "notice"],
+      "properties": {
+        "kind": {"const": "assistant_text"},
+        "text": {"type": "string"},
+        "notice": {"const": true},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "assistant_text",
+          "text": "An MCP server asked for input that Workspacer cannot show.",
+          "notice": true,
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "tool_use": {
+      "description": "A tool call, as the agent made it.",
+      "x-why": "What the agent does, and the place its result and a decision on it belong to.",
+      "x-stored": "tool_use",
+      "x-wire": "tool_use",
+      "x-writers": "Engine: each driver and file reader",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "handoff"],
+      "type": "object",
+      "required": ["kind", "id", "name", "input"],
+      "properties": {
+        "kind": {"const": "tool_use"},
+        "id": {"type": "string", "description": "The provider's id for the call"},
+        "name": {"type": "string"},
+        "input": {"description": "The tool's own arguments, of any shape"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "tool_use",
+          "id": "t1",
+          "name": "Bash",
+          "input": {"command": "cargo test"},
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "tool_result": {
+      "description": "What came of the call `tool_use_id`.",
+      "x-why": "Without one a call still runs, or its agent went away.",
+      "x-stored": "tool_result",
+      "x-wire": "tool_result",
+      "x-writers": "Engine: each driver and file reader",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "handoff"],
+      "type": "object",
+      "required": ["kind", "tool_use_id", "content", "is_error"],
+      "properties": {
+        "kind": {"const": "tool_result"},
+        "tool_use_id": {"type": "string"},
+        "content": {"type": "string", "description": "A long one is saved with its start and end only"},
+        "is_error": {"type": "boolean"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "tool_result",
+          "tool_use_id": "t1",
+          "content": "ok",
+          "is_error": false,
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "plan": {
+      "description": "The agent's whole plan as it stands from here on.",
+      "x-why": "The newest one is the plan that is shown; it is no message and ends none.",
+      "x-stored": "plan",
+      "x-wire": "plan",
+      "x-writers": "Engine: `TodoWrite`, `update_plan` and the like",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "handoff"],
+      "type": "object",
+      "required": ["kind", "steps"],
+      "properties": {
+        "kind": {"const": "plan"},
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["content", "status"],
+            "properties": {
+              "content": {"type": "string"},
+              "status": {"enum": ["pending", "in_progress", "completed"]},
+              "activeForm": {"type": "string", "description": "How it reads while it is being done"}
+            },
+            "additionalProperties": true
+          }
+        },
+        "updatedAt": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "plan",
+          "steps": [{"content": "Run the tests", "status": "in_progress", "activeForm": "Running the tests"}],
+          "updatedAt": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "slash_command": {
+      "description": "A command the user ran.",
+      "x-why": "It is no message to the agent, and what it prints is no answer.",
+      "x-stored": "slash_command",
+      "x-wire": "slash_command",
+      "x-writers": "Engine: Claude and ACP drivers, Claude's file",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "search", "handoff"],
+      "type": "object",
+      "required": ["kind", "name"],
+      "properties": {
+        "kind": {"const": "slash_command"},
+        "name": {"type": "string", "description": "Without the slash"},
+        "args": {"type": "string"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "slash_command",
+          "name": "compact",
+          "args": "keep the plan",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "command_output": {
+      "description": "What a command of the user's printed.",
+      "x-why": "Belongs to the last `slash_command` before it.",
+      "x-stored": "command_output",
+      "x-wire": "command_output",
+      "x-writers": "Engine: Claude's file",
+      "x-readers": ["desktop", "m-next", "tui"],
+      "type": "object",
+      "required": ["kind", "output"],
+      "properties": {
+        "kind": {"const": "command_output"},
+        "output": {"type": "string"},
+        "is_error": {"type": "boolean"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [{"kind": "command_output", "output": "Compacted", "timestamp": "2026-01-02T03:04:05Z"}]
+    },
+    "reasoning": {
+      "description": "What the provider shows of the agent's thinking.",
+      "x-why": "Shown apart: it is no answer.",
+      "x-stored": "reasoning",
+      "x-wire": "reasoning",
+      "x-writers": "Engine: each driver, a piece at a time",
+      "x-readers": ["desktop", "juno"],
+      "type": "object",
+      "required": ["kind", "item_id", "text"],
+      "properties": {
+        "kind": {"const": "reasoning"},
+        "item_id": {"type": "string", "description": "More with the same id goes on here"},
+        "text": {"type": "string"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "reasoning",
+          "item_id": "r1",
+          "text": "The test fails because",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "model_switch": {
+      "description": "The user chose another model, context window or thinking level.",
+      "x-why": "Says from where on the other one answers. What is absent stayed as it was.",
+      "x-stored": "model_switch",
+      "x-wire": "model_switch",
+      "x-writers": "Engine: `POST /sessions/:id/model`",
+      "x-readers": ["desktop"],
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"const": "model_switch"},
+        "model": {"type": "string"},
+        "context_window": {"type": "integer", "minimum": 0, "description": "In tokens"},
+        "effort": {"type": "string"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [{"kind": "model_switch", "model": "opus", "effort": "high", "timestamp": "2026-01-02T03:04:05Z"}]
+    },
+    "decision": {
+      "description": "What was decided on a request of the agent's: an approval, a plan, a question.",
+      "x-why": "No provider's file says so. It is known from nowhere else what was allowed, and for how long.",
+      "x-stored": "decision",
+      "x-wire": "decision",
+      "x-writers": "Engine: the card that was answered, and refusals by rule",
+      "x-readers": ["desktop", "m-next", "search"],
+      "type": "object",
+      "required": ["kind", "subject", "outcome"],
+      "properties": {
+        "kind": {"const": "decision"},
+        "subject": {"enum": ["approval", "plan", "question", "elicitation"]},
+        "outcome": {"enum": ["allowed", "allowed_always", "denied", "answered", "declined", "blocked"]},
+        "request_id": {"type": "string", "description": "The card's"},
+        "tool_use_id": {"type": "string", "description": "The call it was about"},
+        "tool": {"type": "string"},
+        "summary": {"type": "string"},
+        "rule": {"type": "string", "description": "The words of the \"Always allow …\" option"},
+        "note": {"type": "string", "description": "Given with a refusal"},
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["question"],
+            "properties": {
+              "question": {"type": "string"},
+              "header": {"type": "string"},
+              "multi_select": {"type": "boolean"},
+              "options": {"type": "array", "items": {"type": "string"}},
+              "answer": {"type": "string"},
+              "secret": {"type": "boolean", "description": "The answer is not kept"}
+            },
+            "additionalProperties": true
+          }
+        },
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "decision",
+          "subject": "approval",
+          "outcome": "allowed",
+          "tool_use_id": "t1",
+          "tool": "Bash",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "compaction": {
+      "description": "The provider made the conversation shorter here.",
+      "x-why": "The agent no longer knows what was said before it word for word.",
+      "x-stored": "compaction",
+      "x-wire": "compaction",
+      "x-writers": "Engine: Claude, Codex and ACP",
+      "x-readers": ["desktop"],
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"const": "compaction"},
+        "trigger": {"type": "string", "description": "`manual` or `auto`, where it is known"},
+        "pre_tokens": {"type": "integer", "minimum": 0},
+        "post_tokens": {"type": "integer", "minimum": 0},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "compaction",
+          "trigger": "auto",
+          "pre_tokens": 180000,
+          "post_tokens": 20000,
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "board": {
+      "description": "A page an agent published.",
+      "x-why": "To open it from the chat. Another item for each revision.",
+      "x-stored": "board",
+      "x-wire": "board",
+      "x-writers": "Hub, as it is published: `POST /sessions/:id/items`",
+      "x-readers": ["search"],
+      "type": "object",
+      "required": ["kind", "id", "title", "revision", "link", "by", "via"],
+      "properties": {
+        "kind": {"const": "board"},
+        "id": {"type": "string", "description": "The board's"},
+        "title": {"type": "string"},
+        "summary": {"type": "string"},
+        "revision": {"type": "integer", "minimum": 0},
+        "link": {"$ref": "#/$defs/link"},
+        "by": {"$ref": "#/$defs/by"},
+        "via": {"$ref": "#/$defs/via"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "board",
+          "id": "3f2a",
+          "title": "Load test",
+          "summary": "p95 by route",
+          "revision": 2,
+          "link": {"open": "board", "target": "3f2a"},
+          "by": {"who": "agent"},
+          "via": "hub",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "pull_request": {
+      "description": "A pull request that was made, attached or mentioned here.",
+      "x-why": "To find the chat by it, and to open it. Whether it is merged is not here: ask when it is shown. One for each pull request, and another when the action gets stronger. A mentioned one gets no card.",
+      "x-stored": "pull_request",
+      "x-wire": "pull_request",
+      "x-writers": "Hub, where it makes or attaches one (`POST /sessions/:id/items`); engine, for the addresses in messages and what `gh pr create` or `glab mr create` prints",
+      "x-readers": ["search"],
+      "type": "object",
+      "required": ["kind", "id", "repo", "number", "action", "link", "by", "via"],
+      "properties": {
+        "kind": {"const": "pull_request"},
+        "id": {"type": "string", "description": "`host/owner/name#number`"},
+        "repo": {"type": "string", "description": "`owner/name`"},
+        "number": {"type": "integer", "minimum": 0},
+        "title": {"type": "string"},
+        "action": {"enum": ["mentioned", "attached", "created"]},
+        "link": {"$ref": "#/$defs/link"},
+        "by": {"$ref": "#/$defs/by"},
+        "via": {"$ref": "#/$defs/via"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "pull_request",
+          "id": "github.com/o/r#12",
+          "repo": "o/r",
+          "number": 12,
+          "action": "created",
+          "link": {"open": "url", "target": "https://github.com/o/r/pull/12"},
+          "by": {"who": "agent", "tool_use_id": "t1"},
+          "via": "hub",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "ticket": {
+      "description": "An issue in Jira, Linear or GitHub that was attached or mentioned here.",
+      "x-why": "As for a pull request.",
+      "x-stored": "ticket",
+      "x-wire": "ticket",
+      "x-writers": "Hub, where one is attached (`POST /sessions/:id/items`); engine, for the addresses in messages",
+      "x-readers": ["search"],
+      "type": "object",
+      "required": ["kind", "id", "key", "action", "link", "by", "via"],
+      "properties": {
+        "kind": {"const": "ticket"},
+        "id": {"type": "string", "description": "`host/key`"},
+        "key": {"type": "string", "description": "As people write it"},
+        "title": {"type": "string"},
+        "action": {"enum": ["mentioned", "attached"]},
+        "link": {"$ref": "#/$defs/link"},
+        "by": {"$ref": "#/$defs/by"},
+        "via": {"$ref": "#/$defs/via"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "ticket",
+          "id": "acme.atlassian.net/PROJ-7",
+          "key": "PROJ-7",
+          "action": "attached",
+          "link": {"open": "url", "target": "https://acme.atlassian.net/browse/PROJ-7"},
+          "by": {"who": "user"},
+          "via": "hub",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "file": {
+      "description": "A file that changed.",
+      "x-why": "One answer to what an agent changed, whichever provider and tool it used. `via: \"folder\"`: no tool named it, but it was different after the turn (\"changed during this turn\").",
+      "x-stored": "file",
+      "x-wire": "file",
+      "x-writers": "Nothing yet. The engine, from tool calls and from the folder",
+      "x-readers": [],
+      "type": "object",
+      "required": ["kind", "id", "path", "change", "link", "by", "via"],
+      "properties": {
+        "kind": {"const": "file"},
+        "id": {"type": "string", "description": "The path"},
+        "path": {"type": "string", "description": "Absolute"},
+        "old_path": {"type": "string", "description": "Where it was before it was renamed"},
+        "change": {"enum": ["added", "modified", "deleted", "renamed", "unknown"]},
+        "shared": {"type": "boolean", "description": "Other agents worked in the folder too"},
+        "more": {"type": "integer", "minimum": 0, "description": "On the last of many: how many more there were"},
+        "link": {"$ref": "#/$defs/link"},
+        "by": {"$ref": "#/$defs/by"},
+        "via": {"$ref": "#/$defs/via"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "file",
+          "id": "/w/src/a.rs",
+          "path": "/w/src/a.rs",
+          "change": "modified",
+          "link": {"open": "file", "target": "/w/src/a.rs"},
+          "by": {"who": "agent", "tool_use_id": "t2"},
+          "via": "tool",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "agent": {
+      "description": "Another agent that was started from this chat.",
+      "x-why": "To go to it. Apps guess it from the output of tools today.",
+      "x-stored": "agent",
+      "x-wire": "agent",
+      "x-writers": "Hub, as it starts one: `POST /sessions/:id/items`",
+      "x-readers": ["search"],
+      "type": "object",
+      "required": ["kind", "id", "label", "provider", "link", "by", "via"],
+      "properties": {
+        "kind": {"const": "agent"},
+        "id": {"type": "string", "description": "Its session"},
+        "label": {"type": "string"},
+        "provider": {"type": "string"},
+        "link": {"$ref": "#/$defs/link"},
+        "by": {"$ref": "#/$defs/by"},
+        "via": {"$ref": "#/$defs/via"},
+        "timestamp": {"type": "string", "description": "When it happened (RFC 3339)", "format": "date-time"}
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "kind": "agent",
+          "id": "5b1c",
+          "label": "Review",
+          "provider": "codex",
+          "link": {"open": "session", "target": "5b1c"},
+          "by": {"who": "agent"},
+          "via": "hub",
+          "timestamp": "2026-01-02T03:04:05Z"
+        }
+      ]
+    },
+    "link": {
+      "description": "What opens it. `target` is a URL; the id of a board (its address can change); a path on the session's computer; a session's id; or the id of a tool call of this chat (`item`, of an error only).",
+      "type": "object",
+      "required": ["open", "target"],
+      "properties": {"open": {"enum": ["url", "board", "file", "session", "item"]}, "target": {"type": "string"}},
+      "additionalProperties": true
+    },
+    "by": {
+      "description": "Who did it.",
+      "type": "object",
+      "required": ["who"],
+      "properties": {
+        "who": {"enum": ["agent", "user", "workspacer"]},
+        "session": {"type": "string", "description": "The agent's session, if it is another than this"},
+        "tool_use_id": {"type": "string", "description": "The call it came from"}
+      },
+      "additionalProperties": true
+    },
+    "via": {
+      "description": "How it is known: a tool call said so, the folder was different, it was in a message, or the Hub did it.",
+      "enum": ["tool", "folder", "text", "hub"]
+    },
+    "error": {
+      "description": "What is known of an error. Such a text is whole: it never goes on another, nor another on it.",
+      "type": "object",
+      "required": ["id", "scope", "message", "by"],
+      "properties": {
+        "id": {"type": "string"},
+        "scope": {"description": "Whether the turn failed, or something beside it", "enum": ["turn", "session"]},
+        "message": {"type": "string", "description": "Without the `⚠️ Error:` of the text"},
+        "by": {"$ref": "#/$defs/by"},
+        "link": {"$ref": "#/$defs/link"}
+      },
+      "additionalProperties": true,
+      "examples": [{"id": "e1", "scope": "turn", "message": "rate limited", "by": {"who": "agent"}}]
+    }
+  }
+}

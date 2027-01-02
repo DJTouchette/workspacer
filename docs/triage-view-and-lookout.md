@@ -54,6 +54,15 @@ not move a row, and neither does opening it. A session from an engine that does
 not say is placed by its last turn's end, else its last activity at rest, and
 by when it was made while a turn runs (kernel `list::event_at`).
 
+In native the order of this section also holds while the pointer is over the
+list, so that a chat which starts a turn does not jump over the row about to
+be clicked: marks and words change in place, and a new lineage waits below the
+others. Only the order is held: a row above that grows, or gains a child, still
+pushes those below it, and Undo makes up for a click that went wrong. The list
+sorts
+itself again once the pointer leaves it, lies still for 10 to 20 seconds, or
+a key is pressed.
+
 **Marks replace the state headings** (kernel `mark::Mark`, `mark` on a
 `sidebar.get` row), one per row, at its left edge:
 
@@ -65,9 +74,14 @@ by when it was made while a turn runs (kernel `list::event_at`).
 | `working` | It, or an agent it handed work to, is at work | blue bar |
 
 A row without one asks nothing; its title is dimmed and it does not say "Idle".
-Beside **SESSIONS**, one count per mark says how many rows show it (Later and
-Done are not counted). Clicking a count lists only those rows, with their
-managers and workers, as a search does; clicking it again lists all. The collapsed rail shows the same marks.
+A paused one says so, as quietly.
+Beside **SESSIONS**, one count per mark says how many rows show it, or, with no
+mark, how many there are (Later and Done are not counted; they have their own).
+Clicking a count lists only those rows, with their
+managers and workers, as a search does; clicking it again lists all. In native,
+a session opened from that list stays in it although opening it clears its mark,
+and a session started under a filter that would hide it ends the filter. The
+collapsed rail shows the same marks.
 
 **Rows** gain a relative time (`4m`, `2h`, `Tue`) taken from `resurfacedAt`.
 
@@ -109,8 +123,9 @@ managers and workers, as a search does; clicking it again lists all. The collaps
   after Bring back it stays. Sending it a message or an answer brings it back
   too; typing in its terminal, or writing from a linked hub, does not.
 - Archiving (including the cleanup prompt) or forgetting a Session drops its
-  triage entries, so an invisible pin never counts against the cap. Undoing
-  an archive does not put them back.
+  triage entries, so an invisible pin never counts against the cap. Restoring
+  one does not put them back; the desktop app's Undo, offered for a few seconds
+  after an archive, sets the pin, Later or Done mark again (a pin goes last).
 
 ### Hub state: `sessionTriage`
 
@@ -214,6 +229,9 @@ written by another writer reads as Juno. Blank or null resets it to Juno.
   something needs you (warning). Unread fleet events are not shown: they
   clear only when the Lookout takes a turn. The dot is the
   hub's summary of the fleet, not the agent's state, so it costs no tokens.
+  Its own conversation has a mark beside the name, as a session row has. While
+  nothing in the fleet needs you, the line says how its turn went wrong, or that
+  it is paused.
 - Provider is configurable (`agents.lookout.provider/model`) and can be
   **any** Provider the facade supports. Defaults to a cheap model.
 - It uses the ordinary facade tools (list sessions, read conversation, send
@@ -267,9 +285,17 @@ are involved.
   `list_agents`, `get_conversation` and `close_session`, loaded from the start
   with short schemas. `close_session` also stops an agent it started. The Fleet
   Manager and worker tools are not in its list.
-- **Not covered.** An agent started on a linked machine does not report, nor
-  does a thread the Lookout picked back up with `resume_session`; for the
-  latter, and any session it did not start, `notify_when` still works.
+- **On a linked machine.** All of this also holds for an agent it starts there
+  (`spawn_agent` with `hub`). A report names the machine: `Errand (on box)`.
+  Reports are kept there until this hub has saved them, so a restart of either
+  machine or a link that drops loses none and repeats none. A link that stays
+  down for 15 minutes is told once. To read more the Lookout uses
+  `get_conversation` with `hub`; summaries stay on the machine they are made on.
+  A machine on an older Workspacer still runs the agent, but cannot report: the
+  receipt says so (`reportsToYou: false`).
+- **Not covered.** A thread the Lookout picked back up with `resume_session`
+  does not report; for it, and any session it did not start, `notify_when`
+  still works. Nor does a custom ACP agent on a linked machine.
 
 ### Not systematized: lazy wakes
 
@@ -391,7 +417,7 @@ Memory is the user's preferences, how they like to work, what the
 Lookout promised and what it watches for. It lives in the hub, never in a
 Provider's own memory, and reaches every conversation.
 
-- **Notes** (`lookout-notes`, through `lookout_note`) have a kind:
+- **Notes** (through `lookout_note`) have a kind:
   `preference` (how the user likes to work or be talked to), `decision`
   (a choice that should hold), `promise` (something the Lookout said it
   would do or tell), `watch` (something to keep an eye on) and `fact`.
@@ -409,8 +435,9 @@ Provider's own memory, and reaches every conversation.
   the conversation (in the background). Each read starts where the last
   recap's stopped; a running recap of a conversation that a reset
   replaced while it was written is dropped, and never moves the new
-  conversation's cursor. The newest 4 recaps are kept
-  in `lookout-memory.json`, each at most 1,500 characters.
+  conversation's cursor. The newest 4 recaps are kept,
+  each at most 1,500 characters. `lookout_recall` finds them by topic while
+  summaries are on.
 - **Capture at reset.** The reset's one model call, in the background
   after the new conversation started, also proposes notes.
   The answer must be one JSON object, `{"recap": "...", "notes": [{"kind",
@@ -431,7 +458,9 @@ Provider's own memory, and reaches every conversation.
   decision and promise notes outside a project). Captured notes carry
   `origin: "capturedAtReset"` and the old conversation as their author
   (provider `hub`), and are shown as the hub's suggestions.
-- **Opening.** The first message of a fresh conversation begins with a
+- **Opening.** A report of its agents that comes before the user has written
+  carries no memory, only a note to call `lookout_briefing` first. The user's
+  first message of a fresh conversation begins with a
   line saying it is fresh, then fenced blocks: the style profile, open
   promises and watches, the recap and, with summaries off, the user's
   recent requests and the other notes. `lookout.briefing` returns the
@@ -444,13 +473,15 @@ the MCP facade sets from the session credential) and no Peer hub sent it
 (the caller's federated identity). An agent's message stamped by the
 facade carries a `[fleet] session:<id> says:` header even without
 `fromSessionId`. Once such a message is delivered, the hub keeps a digest
-of its text per Lookout conversation (`heard` in `lookout-memory.json`,
+of its text per Lookout conversation (`heard` in the hub's memory,
 the newest 500 for each of the newest 8 conversations), and the recap and
 capture read a user message only when its text, the hub's blocks taken
 off, is one of those (and passes the running-summary filter: never a
 `[fleet]` or `[supervisor]` message, a Peer's tell or a provider notice).
-They read the Lookout's own replies to those messages, never tool
-results, session output or a Peer's text. The user's text is kept (for
+They read the Lookout's own replies to those messages, and what it told the
+user after one of the hub's reports of its agents (not the report itself, and
+not a "Noted"), or the recap would go on calling a result owed that the user
+has had. They never read tool results, session output or a Peer's text. The user's text is kept (for
 "Your recent requests") only once its send succeeded; it is kept with
 summaries on too, capped at 30 messages of 1,000 characters, redacted,
 so that turning summaries off later still carries it over. Everything is
@@ -481,13 +512,19 @@ the rules matter more than the store.
 Claude has auto-memory and `CLAUDE.md`, Codex has `memories`, and other
 Providers have their own. None of them follow a Session across a Handoff, and
 each would split the truth. Lookout notes live in the hub
-(`<data>/lookout/notes.json`). They are read and written only through facade
+(`<data>/memory.db`, see
+[Saved notes](../.rivet/context/modules/memory-db.md)). They are read and written only through facade
 tools, which every supported Provider already reaches:
 
 - `lookout_recall({ topic?, project? })`: a bounded digest, sized for the
   smallest supported Context window.
 - `lookout_note({ kind, key?, text, supersedes? })`: add or replace one note.
 - `lookout_forget({ id })`
+
+What was *said* is in the saved chats, a database of their own: the Lookout
+finds it with `search_conversations`, the same tool every agent has, and keeps
+notes only of what should hold next time. Deleting a chat leaves the notes, and
+`lookout.ask` shows a Peer notes, never chats.
 
 The Lookout is launched with Provider-native memory **off** where the Provider
 CLI allows it (Claude's auto-memory, Codex's `features.memories`, passed
@@ -659,8 +696,8 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.status` | view | — | `{name, summaries, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
 | `lookout.open` | operator | `{provider?, model?, fresh?}` | `{sessionId, started, fresh?}`: resumes the recorded Lookout, or spawns one; `fresh: true` ends the recorded conversation and starts a new one, and `fresh` in the answer says why one was started (`asked`, `idle` or `folder`; see *Fresh conversations*). Not for a Peer |
 | `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on). Not for a Peer |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?}}`. Not for a Peer (it carries the user's memory, and events' `by` and `reason`): a Peer's Lookout reads `lookout.ask` |
-| `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?, problem?}}`. Not for a Peer (it carries the user's memory, and events' `by` and `reason`): a Peer's Lookout reads `lookout.ask` |
+| `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated, recaps?:[{text, at}]}`; Lookout caller only. `recaps`: the kept ones that match `topic`, while summaries are on |
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only. `kind` is `fact`, `preference`, `decision`, `promise` or `watch` |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
 | `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated, fleet, fleetTruncated}`: this hub's newest events by lineage, its fleet picture and matching notes, for a Peer's Lookout. Events carry no `by` or `reason` |

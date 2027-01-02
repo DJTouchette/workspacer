@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
     routing::post,
@@ -10,6 +10,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::session::{ConversationStore, HookEvent, SessionStore, Transport};
+use crate::store::Db;
 
 /// How long we hold a PreToolUse hook open waiting for a decision when the
 /// session has its gate enabled. Claude Code's own hook timeout is 60s by
@@ -17,17 +18,15 @@ use crate::session::{ConversationStore, HookEvent, SessionStore, Transport};
 /// session if no client is listening, hence the per-session opt-in.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub fn router(store: SessionStore) -> Router {
-    router_with_host(store, ConversationStore::new(), None)
-}
-
-/// The hook router's state: the session store everything lands in, and the
+/// The hook router's state: the session store everything lands in, the
 /// conversation store a held hook writes its notices to (a PTY session's
-/// conversation is otherwise the transcript tailer's).
+/// conversation is otherwise the transcript tailer's), and what is on record
+/// of a transcript that may be another session's.
 #[derive(Clone)]
 pub struct HookState {
     store: SessionStore,
     conv: ConversationStore,
+    db: Db,
 }
 
 impl axum::extract::FromRef<HookState> for SessionStore {
@@ -42,6 +41,12 @@ impl axum::extract::FromRef<HookState> for ConversationStore {
     }
 }
 
+impl axum::extract::FromRef<HookState> for Db {
+    fn from_ref(state: &HookState) -> Self {
+        state.db.clone()
+    }
+}
+
 /// Build the hook ingress router with the same `Host` allowlist the API router
 /// enforces. The hook port is a write surface — everything posted here lands in
 /// the session state machine, the broadcast fanout and SQLite — so it needs the
@@ -51,6 +56,7 @@ impl axum::extract::FromRef<HookState> for ConversationStore {
 pub fn router_with_host(
     store: SessionStore,
     conv: ConversationStore,
+    db: Db,
     bind_host: Option<String>,
 ) -> Router {
     let allowed_hosts = crate::daemon::api::AllowedHosts::new(bind_host);
@@ -71,19 +77,32 @@ pub fn router_with_host(
             allowed_hosts,
             crate::daemon::api::host_guard,
         ))
-        .with_state(HookState { store, conv })
+        .with_state(HookState { store, conv, db })
 }
 
 async fn health() -> &'static str {
     "ok"
 }
 
+/// Which launch a hook or statusline is of; see [`super::init::launch_settings`].
+#[derive(serde::Deserialize)]
+struct Launch {
+    terminal: Option<String>,
+}
+
 async fn receive(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
-    Json(event): Json<HookEvent>,
+    State(db): State<Db>,
+    Query(launch): Query<Launch>,
+    Json(mut event): Json<HookEvent>,
 ) -> impl IntoResponse {
-    process(&store, &conv, event).await
+    if let Some(terminal) = launch.terminal {
+        let source = event.payload.get("source").and_then(Value::as_str);
+        let started = (event.event == "SessionStart").then_some(source.unwrap_or_default());
+        event.session_id = store.session_in(&terminal, &event.session_id, started);
+    }
+    process(&store, &conv, &db, event).await
 }
 
 /// `POST /hook/:kind` — per-event subroutes from v2 spec §13. Kind comes from
@@ -93,6 +112,7 @@ async fn receive(
 async fn receive_named(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
+    State(db): State<Db>,
     Path(kind): Path<String>,
     Json(mut body): Json<Value>,
 ) -> impl IntoResponse {
@@ -113,7 +133,7 @@ async fn receive_named(
             .into_response();
     }
     match serde_json::from_value::<HookEvent>(body) {
-        Ok(event) => process(&store, &conv, event).await,
+        Ok(event) => process(&store, &conv, &db, event).await,
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "invalid hook event", "detail": err.to_string()})),
@@ -130,16 +150,38 @@ async fn receive_named(
 /// (the user's own statusLine script still renders the terminal line).
 async fn receive_status_line(
     State(store): State<SessionStore>,
-    Json(body): Json<Value>,
+    Query(launch): Query<Launch>,
+    Json(mut body): Json<Value>,
 ) -> impl IntoResponse {
+    if let (Some(terminal), Some(id)) = (launch.terminal, body["session_id"].as_str()) {
+        body["session_id"] = json!(store.session_in(&terminal, id, None));
+    }
     let matched = store.ingest_status_line(&body).is_some();
     tracing::debug!(matched, "statusline received");
     (StatusCode::OK, Json(json!({})))
 }
 
+/// The session's hook is about to tell where it is. If that is not in the
+/// transcript which may be another's, its chat has to know whether it is.
+async fn look_whose_it_is(store: &SessionStore, db: &Db, session_id: &str) {
+    let in_doubt = store.get(session_id).filter(|state| state.may_be_anothers);
+    let Some(path) = in_doubt.and_then(|state| state.transcript_path) else {
+        return;
+    };
+    let (db, id) = (db.clone(), session_id.to_owned());
+    let look = tokio::task::spawn_blocking(move || db.is_anothers(&id, &path));
+    match look.await {
+        Ok(Ok(true)) => store.is_in_anothers(session_id),
+        Ok(Ok(false)) => {}
+        Ok(Err(err)) => tracing::warn!(?err, "looking whose a transcript is failed"),
+        Err(err) => tracing::warn!(?err, "looking whose a transcript is failed"),
+    }
+}
+
 async fn process(
     store: &SessionStore,
     conv: &ConversationStore,
+    db: &Db,
     event: HookEvent,
 ) -> axum::response::Response {
     tracing::debug!(event = %event.event, session = %event.session_id, "hook received");
@@ -149,10 +191,9 @@ async fn process(
         .get("tool_name")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    // ingest() resolves alias / binds pending spawn by cwd; use the canonical
-    // session_id it returns for everything below (gate lookup, park_decision)
-    // so a /sessions/spawn → /gate flow works even though Claude's hook arrives
-    // with a different session_id.
+    look_whose_it_is(store, db, &event.session_id).await;
+    // ingest() may resolve an alias; use the canonical session_id it returns
+    // for everything below (gate lookup, park_decision).
     let state = store.ingest(event);
     let session_id = state.session_id.clone();
 
@@ -338,6 +379,11 @@ mod tests {
     use axum::body::Body;
     use axum::http::{header, Request};
     use tower::ServiceExt; // for `oneshot`
+
+    fn router(store: SessionStore) -> Router {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        router_with_host(store, ConversationStore::new(), db, None)
+    }
 
     /// Dispatch one request through the hook router (layers included) and return
     /// the status plus body bytes.

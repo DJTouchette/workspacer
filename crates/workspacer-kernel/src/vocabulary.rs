@@ -208,6 +208,13 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_SEND_MESSAGE,
     methods::SESSIONS_FOR_DIRECTORY,
     methods::SESSIONS_OUTSIDE,
+    methods::SESSIONS_CHAT_IMPORT,
+    methods::SESSIONS_IMPORT_CHATS,
+    methods::CHATS_RETENTION,
+    methods::CHATS_RETENTION_PREVIEW,
+    methods::CHATS_SET_RETENTION,
+    methods::CHATS_BACKUP,
+    methods::CHATS_IMPORT_BACKUP,
     methods::SESSIONS_SET_EFFORT,
     methods::SESSIONS_SET_FAST_MODE,
     methods::SESSIONS_SET_GOAL,
@@ -794,6 +801,20 @@ pub mod methods {
     pub const SESSIONS_FOR_DIRECTORY: &str = "sessions.forDirectory";
     /// `sessions.outside`
     pub const SESSIONS_OUTSIDE: &str = "sessions.outside";
+    /// `sessions.chatImport`
+    pub const SESSIONS_CHAT_IMPORT: &str = "sessions.chatImport";
+    /// `sessions.importChats`
+    pub const SESSIONS_IMPORT_CHATS: &str = "sessions.importChats";
+    /// `chats.retention`
+    pub const CHATS_RETENTION: &str = "chats.retention";
+    /// `chats.retentionPreview`
+    pub const CHATS_RETENTION_PREVIEW: &str = "chats.retentionPreview";
+    /// `chats.setRetention`
+    pub const CHATS_SET_RETENTION: &str = "chats.setRetention";
+    /// `chats.backup`
+    pub const CHATS_BACKUP: &str = "chats.backup";
+    /// `chats.importBackup`
+    pub const CHATS_IMPORT_BACKUP: &str = "chats.importBackup";
     /// `sessions.setEffort`
     pub const SESSIONS_SET_EFFORT: &str = "sessions.setEffort";
     /// `sessions.setFastMode`

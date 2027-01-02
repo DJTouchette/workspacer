@@ -392,14 +392,12 @@ pub(super) struct Reparent {
     pub(super) to_session_id: Option<SessionId>,
 }
 
-/// `sessions.transcript { sessionId, cwd?, view?, known? }`.
+/// `sessions.transcript { sessionId, view?, known? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Transcript {
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
-    #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
     /// `"chat"`: only what a chat page draws (see [`chat_view`]), with a
     /// `hash` of it.
     #[serde(deserialize_with = "lenient")]
@@ -408,46 +406,6 @@ struct Transcript {
     /// has it answers `{same: true, hash}` instead of itself.
     #[serde(deserialize_with = "lenient")]
     known: Option<String>,
-}
-
-/// A chat as the messages of a Claude file, one for each of its items.
-fn chat_as_transcript(mut chat: Value) -> Value {
-    let Value::Array(items) = chat["items"].take() else {
-        return json!({ "messages": [] });
-    };
-    let messages: Vec<Value> = items
-        .into_iter()
-        .filter_map(|mut item| {
-            let kind = item["kind"].as_str()?.to_owned();
-            let timestamp = item["timestamp"].take();
-            let mut take = |key: &str| item[key].take();
-            let (role, block) = match kind.as_str() {
-                "user_message" => ("user", json!({"type": "text", "text": take("text")})),
-                "assistant_text" => ("assistant", json!({"type": "text", "text": take("text")})),
-                "thinking" => (
-                    "assistant",
-                    json!({"type": "thinking", "thinking": take("text")}),
-                ),
-                "tool_use" => (
-                    "assistant",
-                    json!({"type": "tool_use", "id": take("id"), "name": take("name"),
-                        "input": take("input")}),
-                ),
-                "tool_result" => (
-                    "user",
-                    json!({"type": "tool_result", "tool_use_id": take("tool_use_id"),
-                        "content": take("content"), "is_error": take("is_error")}),
-                ),
-                _ => return None,
-            };
-            let mut message = json!({"role": role, "content": [block]});
-            if !timestamp.is_null() {
-                message["raw"] = json!({ "timestamp": timestamp });
-            }
-            Some(message)
-        })
-        .collect();
-    json!({ "messages": messages })
 }
 
 /// How much of a tool call's input the chat view keeps, per string.
@@ -491,7 +449,7 @@ fn chat_view(transcript: Value, known: Option<&str>) -> Value {
     Value::Object(transcript)
 }
 
-/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid?, reactions? }`.
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid?, reactions?, kinds? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Conversation {
@@ -513,6 +471,27 @@ struct Conversation {
     message_uuid: Option<String>,
     #[serde(deserialize_with = "lenient")]
     reactions: Option<String>,
+    /// Not lenient: taken for none, it would answer with every kind.
+    kinds: Option<Vec<String>>,
+}
+
+/// claudemon's `kinds` parameter: only items of these kinds, by the names in
+/// `contracts/schemas/chat-item.schema.json`. `limit` then counts those, and
+/// the reply names them (`kinds`); one that does not is of an engine that
+/// predates it, and has every kind. A name that is none is refused: left out,
+/// it would answer with more than was asked for.
+fn kinds_query(kinds: &Option<Vec<String>>) -> Result<Option<String>> {
+    let Some(kinds) = kinds.as_ref().filter(|kinds| !kinds.is_empty()) else {
+        return Ok(None);
+    };
+    let is_name = |kind: &String| {
+        (1..=64).contains(&kind.len())
+            && (kind.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    if kinds.len() > 64 || !kinds.iter().all(is_name) {
+        bail!("invalid kinds");
+    }
+    Ok(Some(format!("kinds={}", kinds.join(","))))
 }
 
 impl Conversation {
@@ -530,8 +509,9 @@ impl Conversation {
     /// cannot be said. `reactions` is the version of the reactions the caller
     /// holds: the reply carries them (`reactions: {version, items}`) only
     /// when they are others.
-    fn query(&self) -> String {
-        query([
+    fn query(&self) -> Result<String> {
+        Ok(query([
+            kinds_query(&self.kinds)?,
             self.since_seq.map(|since| format!("since={since}")),
             self.limit
                 .filter(|limit| *limit > 0)
@@ -556,11 +536,11 @@ impl Conversation {
                 .as_deref()
                 .filter(|held| held.bytes().all(|b| b.is_ascii_hexdigit()) && !held.is_empty())
                 .map(|held| format!("reactions={held}")),
-        ])
+        ]))
     }
 }
 
-/// `sessions.subagentConversation { sessionId, agentId, sinceSeq?, resultChars?, known? }`.
+/// `sessions.subagentConversation { sessionId, agentId, sinceSeq?, beforeSeq?, limit?, resultChars?, known?, kinds? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SubagentConversation {
@@ -573,6 +553,11 @@ struct SubagentConversation {
     /// predates it, or a transcript it cannot continue) is whole.
     #[serde(deserialize_with = "lenient")]
     since_seq: Option<u64>,
+    /// Page back, as in [`Conversation`]. The reply echoes it as `before`.
+    #[serde(deserialize_with = "lenient")]
+    before_seq: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    limit: Option<u64>,
     /// Clip each tool result and command output to this many characters.
     #[serde(deserialize_with = "lenient")]
     result_chars: Option<u64>,
@@ -581,6 +566,8 @@ struct SubagentConversation {
     /// Absent: a plain reply, without a hash.
     #[serde(deserialize_with = "lenient")]
     known: Option<String>,
+    /// As in [`Conversation`].
+    kinds: Option<Vec<String>>,
 }
 
 /// A sub-agent's conversation for a caller on a slow link, which reads it
@@ -1074,16 +1061,8 @@ impl Sessions {
     }
 
     async fn transcript(self: Arc<Self>, params: Transcript) -> Result<Value> {
-        let mut path = format!("{}/transcript", root(session(&params.session_id)?));
-        if let Some(cwd) = non_empty(&params.cwd) {
-            path.push('?');
-            path.push_str(
-                &url::form_urlencoded::Serializer::new(String::new())
-                    .append_pair("cwd", cwd)
-                    .finish(),
-            );
-        }
-        let transcript = self.transcript_or_chat(path, &params).await?;
+        let path = format!("{}/transcript", root(session(&params.session_id)?));
+        let transcript = self.request("GET", path, None).await?;
         if params.view.as_deref() != Some("chat") {
             return Ok(transcript);
         }
@@ -1093,31 +1072,24 @@ impl Sessions {
         )
     }
 
-    /// The session's Claude file, or its chat in the same shape: only Claude
-    /// writes such a file.
-    async fn transcript_or_chat(&self, path: String, params: &Transcript) -> Result<Value> {
-        let transcript = self.request("GET", path, None).await;
-        let written = |t: &Value| t["messages"].as_array().is_some_and(|m| !m.is_empty());
-        if transcript.as_ref().is_ok_and(written) {
-            return transcript;
-        }
-        let path = format!("{}/conversation", root(session(&params.session_id)?));
-        match self.request("GET", path, None).await {
-            Ok(chat) if chat["seq"].as_u64().unwrap_or(0) > 0 => Ok(chat_as_transcript(chat)),
-            _ => transcript,
-        }
-    }
-
     async fn conversation(self: Arc<Self>, params: Conversation) -> Result<Value> {
         let root = root(session(&params.session_id)?);
-        let path = format!("{root}/conversation{}", params.query());
+        let path = format!("{root}/conversation{}", params.query()?);
         self.request("GET", path, None).await
     }
 
     async fn subagent_conversation(self: Arc<Self>, params: SubagentConversation) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let agent = segment(params.agent_id.as_deref().unwrap_or(""))?;
-        let query = query([params.since_seq.map(|since| format!("since={since}"))]);
+        let query = query([
+            params.since_seq.map(|since| format!("since={since}")),
+            params.before_seq.map(|before| format!("before={before}")),
+            params
+                .limit
+                .filter(|limit| *limit > 0)
+                .map(|limit| format!("limit={limit}")),
+            kinds_query(&params.kinds)?,
+        ]);
         let path = format!("{root}/subagents/{agent}/conversation{query}");
         let reply = self.request("GET", path, None).await?;
         if params.result_chars.is_none() && params.known.is_none() {
@@ -1227,6 +1199,17 @@ impl Sessions {
             let row = self.local_row(author);
             let text = text.unwrap_or_default();
             tokio::task::spawn_blocking(move || lookout.agent_message(&row, &text)).await??;
+            return Ok(json!({"ok": true, "queued": true}));
+        }
+
+        // So is one to the assistant of the linked machine that started it.
+        if let Some(author) = agent_caller(params.caller_session_id.as_deref()).filter(|_| !peer)
+            && let Some(wakes) = self.wakes.clone()
+            && self.rows.read().unwrap().get(id.as_str()).is_none()
+            && wakes
+                .tell_assistant(author, &id, text.as_deref().unwrap_or(""))
+                .await?
+        {
             return Ok(json!({"ok": true, "queued": true}));
         }
 
@@ -1494,7 +1477,7 @@ impl Sessions {
             return Ok(json!({"ok":true}));
         }
         // Whoever waits for this session is told who ended it.
-        if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP")
+        if matches!(signal, "SIGTERM" | "SIGKILL" | "SIGHUP" | "SIGINT")
             && let Some(wakes) = &self.wakes
         {
             let by_user = !caller.hub_service && !self.is_agent(caller.token_id).await;
@@ -1814,32 +1797,6 @@ mod tests {
         assert_eq!(child_view(longer, Some(4), Some(hash))["seq"], 3);
         // Without `known` the reply keeps its old shape.
         assert_eq!(child_view(reply.clone(), Some(0), None), reply);
-    }
-
-    #[test]
-    fn a_chat_reads_as_the_messages_of_a_claude_file() {
-        let chat = json!({"seq":6,"items":[
-            {"kind":"user_message","text":"fix it","timestamp":"2026-01-01T00:00:00Z"},
-            {"kind":"thinking","text":"hm"},
-            {"kind":"tool_use","id":"t","name":"Read","input":{"file_path":"/a"}},
-            {"kind":"tool_result","tool_use_id":"t","content":"text","is_error":false},
-            {"kind":"assistant_text","text":"fixed"},
-            {"kind":"system","text":"not said by anyone"},
-        ]});
-        let read = chat_as_transcript(chat);
-        assert_eq!(
-            read["messages"],
-            json!([
-                {"role":"user","content":[{"type":"text","text":"fix it"}],"raw":{"timestamp":"2026-01-01T00:00:00Z"}},
-                {"role":"assistant","content":[{"type":"thinking","thinking":"hm"}]},
-                {"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/a"}}]},
-                {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"text","is_error":false}]},
-                {"role":"assistant","content":[{"type":"text","text":"fixed"}]},
-            ])
-        );
-        // The chat view leaves out thinking and results, as of a Claude file.
-        let view = chat_view(read, None);
-        assert_eq!(view["messages"].as_array().unwrap().len(), 3);
     }
 
     #[test]
@@ -2235,6 +2192,7 @@ mod tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         })
     }
 
@@ -2271,17 +2229,13 @@ mod tests {
             json!({"type":"assistant","uuid":"a1","timestamp":"2026-12-24T10:00:04Z",
                 "message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Yes, all green."}]}}),
         ];
-        std::fs::write(&transcript, "")?;
-        let mut opened = engine.client().subscribe_conversations()?;
+        std::fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat())?;
         reqwest::Client::new()
             .post(format!("http://{}/hook", ready.hook_addr))
             .json(&json!({"event":"SessionStart","session_id":"lookout-1","cwd":dir.path(),"transcript_path":transcript}))
             .send()
             .await?
             .error_for_status()?;
-        // The tail opens an empty log, then reads what is written.
-        tokio::time::timeout(std::time::Duration::from_secs(5), opened.recv()).await??;
-        std::fs::write(&transcript, rows.map(|row| format!("{row}\n")).concat())?;
         let hub = crate::Hub::start(crate::Options::default())?;
         hub.ready().await?;
         let lookout = Arc::new(FakeLookout {
@@ -2803,9 +2757,28 @@ mod tests {
 
     #[test]
     fn forwards_since_and_limit() {
-        let conversation_query =
-            |params: &Value| parse::<Conversation>(params.clone()).unwrap().query();
+        let conversation_query = |params: &Value| {
+            parse::<Conversation>(params.clone())
+                .unwrap()
+                .query()
+                .unwrap()
+        };
         assert_eq!(conversation_query(&json!({})), "");
+        assert_eq!(
+            conversation_query(&json!({"kinds":["board","file"],"limit":50})),
+            "?kinds=board,file&limit=50"
+        );
+        assert_eq!(conversation_query(&json!({"kinds":[]})), "");
+        for odd in [json!(["a&limit=1"]), json!([""]), json!(["board", "A"])] {
+            let params = parse::<Conversation>(json!({"kinds":odd})).unwrap();
+            assert!(params.query().is_err());
+        }
+        for odd in [json!("plan"), json!(["plan", 1])] {
+            let params = json!({"sessionId":"s","kinds":odd});
+            assert!(parse::<Conversation>(params.clone()).is_err());
+            assert!(parse::<SubagentConversation>(params).is_err());
+        }
+        assert_eq!(conversation_query(&json!({"kinds":null})), "");
         assert_eq!(conversation_query(&json!({"sinceSeq":4})), "?since=4");
         assert_eq!(conversation_query(&json!({"limit":200})), "?limit=200");
         assert_eq!(

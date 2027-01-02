@@ -5,6 +5,13 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Mutex};
 
+/// The answer of a close that first ended the session's work itself: to its
+/// caller, the session was not "already ended".
+pub(crate) fn stopped_first(answer: &mut Value) {
+    answer["daemon"] = "stopped".into();
+    answer["wasLive"] = true.into();
+}
+
 pub fn ended(row: &Value) -> bool {
     SessionRow::new(row).ended()
 }

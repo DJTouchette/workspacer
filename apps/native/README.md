@@ -26,6 +26,9 @@ General → Chats side by side). Ctrl/Cmd-click or middle-click a session, choos
 beside in its menu, or press Ctrl/Cmd+\. Each split is a row in the sidebar and is kept
 per hub in `native-splits.json` beside the settings.
 
+A start opens the split or the chat that was open last time, kept in the same file. When
+there is none, or it was archived since, none opens: a chat on screen counts as read.
+
 A chat can also have a window of its own: "Open in its own window" in its menu. It
 closes with the main window and is not opened again after a restart.
 
@@ -763,7 +766,8 @@ Sessions on linked machines (hub federation peers) are listed beside the
 connected hub's own, keyed `hub:<peer>/<id>` so the same id on two machines
 stays two rows. Each carries its machine's name; a filter above the list shows
 All hosts, This machine, or one linked machine; a machine that goes offline
-keeps its rows, greyed as Unreachable. Their controls (conversation, reply,
+keeps its rows, greyed as Unreachable, also when the app starts meanwhile (they
+are kept beside the settings: the rows with their titles, no messages). Their controls (conversation, reply,
 approve/deny, interrupt, stop, model) are sent as `hub:<peer>/…` with that
 machine's own id; anything that would run on this machine's files (Changes,
 editor, terminal, attachments, archive, handoff) is off with a tooltip.
@@ -990,7 +994,7 @@ cargo run --locked --bin native-harness -- serve --bind 127.0.0.1:17996 --sessio
 # In another terminal:
 cargo run --locked --bin wks-native -- --bus ws://127.0.0.1:17996/bus
 # Linux/X11 automation against that fixture:
-python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --no-input --scroll-pages 10
+python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --session demo-0000 --no-input --scroll-pages 10
 ```
 
 Choose **Dark**, **Light**, **Nord**, **Tokyo Night**, **Catppuccin Mocha**,
@@ -1070,6 +1074,12 @@ next to `native-theme.json`. These are local client preferences; the shared hub
 configuration and running agents are unaffected. Missing settings use defaults;
 invalid files produce a startup diagnostic. Save errors are shown in the view.
 
+**Settings → Background → Saved chats** sets how long the connected hub keeps chats
+(forever unless you choose a number of days) and their tool output (90 days to start
+with), whether chats are backed up before they expire, and backs up or imports chats
+now. Keeping less first says how many chats would go and asks. Linked machines keep
+their own settings, and a hub from before them shows no such group.
+
 Vim navigation is enabled by default. The sidebar shows **NORMAL** when navigation
 has focus and **INSERT** when a text field has focus. Text fields retain ordinary
 editing; this is Vim-style app navigation, not a modal text editor.
@@ -1138,6 +1148,9 @@ be expanded, and attachment controls share the composer action row.
   for that provider; the original is never written. Shown only when the hub has
   both methods and this connection may call them, and only for the hub's own
   machine, not its linked ones.
+  The hub saves the chats of earlier Claude and Codex sessions from their transcripts by
+  itself; the page says how far it is (`sessions.chatImport`), names the ones it
+  could not read, and has it look again (`sessions.importChats`).
   A message written to a paused session resumes it. For a paused manager or
   Lookout conversation the hub does that, or passes the message to the one that
   took its place, which this window then opens.
@@ -1770,6 +1783,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/sessions/history.rs` | Session history grouped by project (worktrees to their repository), ordering and search |
 | `src/ui/sessions/history.rs` | Session history page: search field, folding groups, Show more, keyboard cursor |
 | `src/sessions/outside.rs`, `src/ui/sessions/outside.rs` | History's From a terminal: conversations started with plain `claude` or `codex`, and continuing one |
+| `src/sessions/chat_import.rs`, `src/ui/sessions/chat_import.rs` | History's line about the chats of earlier sessions being saved |
 | `src/ui/sessions/questions.rs` | Pending question sets: picker, answers and submission |
 | `src/sessions/message_queue.rs` | A session's hub-owned message queue from its row, and the `sessions.queue*` calls |
 | `src/ui/sessions/message_queue.rs` | Queue panel above the composer: edit, reorder, remove, send now, paused and may-have-been-sent |

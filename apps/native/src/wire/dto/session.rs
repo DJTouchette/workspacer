@@ -36,6 +36,19 @@ pub fn merge_session_row(session: &mut Session, row: &Value) {
     session.merge(row);
 }
 
+/// A `sessions.snapshots` row with the lists it left out as empty: that read
+/// says all there is of a session, unlike an event's patch, and the engine
+/// omits a list with nothing in it. Without this, a row merged into a session
+/// kept across the read would leave it the children it had before.
+pub fn whole_row(mut row: Value) -> Value {
+    if let Some(fields) = row.as_object_mut() {
+        for list in ["subagents", "workflows"] {
+            fields.entry(list).or_insert_with(|| Value::Array(vec![]));
+        }
+    }
+    row
+}
+
 /// The rows of a `sessions.snapshots` reply this hub owns, up to `limit`
 /// (a row a peer relayed names its `hub`); `None` unless an array.
 pub fn roster_rows(reply: Value, limit: usize) -> Option<Vec<Value>> {
@@ -1284,19 +1297,33 @@ impl crate::requests::Reply for crate::sessions::history::HistoryList {
             .or_else(|| reply.get("sessions").and_then(Value::as_array))?;
         let rows = rows
             .iter()
-            .map(|row| {
+            .filter_map(|row| {
+                // One of a linked machine is keyed as its live row is.
+                let linked = row["hub"].as_str().filter(|host| !host.is_empty());
+                let linked = match linked {
+                    None => None,
+                    Some(host) => {
+                        let mut row = row.clone();
+                        row.as_object_mut()?.remove("hub");
+                        Some(crate::topology::federation::qualify_row(host, row)?)
+                    }
+                };
+                let row = linked.as_ref().unwrap_or(row);
                 let mut session = Session::default();
                 merge_session_row(&mut session, row);
-                crate::sessions::history::HistoryRow {
+                Some(crate::sessions::history::HistoryRow {
                     session,
                     updated_at: row["updatedAt"].as_i64().unwrap_or(0),
                     hidden: row["hidden"] == true,
-                }
+                })
             })
             .collect();
+        let reach = workspacer_kernel::linked::Reach::of(reply);
         Some(Self {
             paged: reply["history"] == true,
             query: reply["query"].as_str().unwrap_or("").to_owned(),
+            linked: reach.asked(),
+            missing: reach.missing("listed"),
             next: reply["next"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -1360,6 +1387,27 @@ impl crate::requests::Reply for crate::sessions::servers::Servers {
         });
         Some(Self {
             rows: rows.collect(),
+        })
+    }
+}
+
+/// `sessions.chatImport` and `sessions.importChats`.
+impl crate::requests::Reply for crate::sessions::chat_import::ChatImport {
+    fn parse(reply: &Value) -> Option<Self> {
+        let count = |key: &str| reply[key].as_u64().unwrap_or(0);
+        let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
+        // Nothing more is saved while the engine cannot save at all.
+        let stuck = !text(&reply["problem"]).is_empty();
+        Some(Self {
+            going: !stuck && (reply["running"] == true || count("waiting") > 0),
+            summary: text(reply.get("summary")?),
+            failed: { reply["failed"].as_array().into_iter().flatten() }
+                .map(|row| crate::sessions::chat_import::Failed {
+                    title: text(&row["title"]),
+                    why: text(&row["why"]),
+                })
+                .collect(),
+            gone: count("gone") > 0,
         })
     }
 }

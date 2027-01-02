@@ -34,10 +34,13 @@ pub(super) fn next_input(rx: &mut mpsc::UnboundedReceiver<WrapperMessage>) -> Ve
 /// before dispatching a request.
 pub(super) fn test_state() -> ApiState {
     let db_path = crate::testtmp::db_path("api-test");
+    let db = Db::open(&db_path).expect("open test db");
+    let conv = ConversationStore::new();
+    conv.save_chats_in(&crate::testtmp::db_path("api-test-chats"), &db);
     ApiState {
         store: SessionStore::new(),
-        db: Db::open(&db_path).expect("open test db"),
-        conv: ConversationStore::new(),
+        db,
+        conv,
     }
 }
 

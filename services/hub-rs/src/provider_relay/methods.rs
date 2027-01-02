@@ -87,6 +87,8 @@ const FULL: &[&str] = &[
     "sessions.recent",
     "sessions.history",
     "sessions.outside",
+    "sessions.chatImport",
+    "sessions.importChats",
     "sessions.search",
     "sessions.find",
     "sessions.forget",
@@ -202,8 +204,9 @@ pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<St
             crate::auth::owner_methods()
                 // Its frames do not cross the relay, so neither does the
                 // built-in browser, nor the boards it opens on loopback.
+                // How long chats are kept is each machine's own.
                 .filter(|method| {
-                    !["remote.", "browser.", "boards."]
+                    !["remote.", "browser.", "boards.", "chats."]
                         .iter()
                         .any(|own| method.starts_with(own))
                 })

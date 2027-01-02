@@ -36,7 +36,9 @@ for (const c of cases) {
       if (want[f] === undefined || want[f] === false) continue;
       // A blocked entry prints what it is blocked on in place of its cwd.
       if (f === 'cwd' && got.blockedOn) continue;
-      const w = f === 'failed' || f === 'crossed' ? String(want[f]).replace(/\s+/g, ' ').trim() : want[f];
+      // Where it runs is part of its name.
+      const given = f === 'label' && want.hub ? `${want.label} (on ${want.hub})` : want[f];
+      const w = f === 'failed' || f === 'crossed' ? String(given).replace(/\s+/g, ' ').trim() : given;
       const g = typeof got[f] === 'string' ? got[f].replace(/\s+/g, ' ').trim() : got[f];
       if (f === 'failed' || f === 'crossed' ? !String(w).startsWith(String(g).replace(/…$/, '')) : g !== w) failures.push(`${c.name}: entry ${i} ${f} ${JSON.stringify(g)} != ${JSON.stringify(w)}`);
     }

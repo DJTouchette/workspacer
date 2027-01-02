@@ -1213,6 +1213,7 @@ async fn a_queued_message_begins_a_turn_of_its_own() {
             text: "Done".into(),
             message_id: None,
             timestamp: stamp(),
+            error: None,
         }],
     );
     mode(&store, id, SessionMode::Input);

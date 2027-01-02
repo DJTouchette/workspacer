@@ -292,6 +292,21 @@ async fn run(root: PathBuf) {
             })
     })
     .await;
+    until("parent-chat-names-the-child", async || {
+        client
+            .call("sessions.conversation", json!({"sessionId":parent_id}))
+            .await
+            .is_ok_and(|chat| {
+                chat["items"].as_array().unwrap().iter().any(|item| {
+                    item["kind"] == "agent"
+                        && item["id"] == child_id
+                        && item["label"] == "Fixture child"
+                        && item["provider"] == "claude"
+                        && item["by"] == json!({"who":"agent"})
+                })
+            })
+    })
+    .await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let event = events.recv().await.unwrap();
@@ -817,6 +832,16 @@ async fn run(root: PathBuf) {
     assert_eq!((&rest["seq"], &rest["since"]), (&json!(2), &json!(1)));
     assert_eq!(rest["items"].as_array().unwrap().len(), 1);
     assert_eq!(rest["items"][0]["text"], "child fixture result");
+    // Or only the kinds it asks for.
+    let said = client
+        .call(
+            "sessions.subagentConversation",
+            json!({"sessionId":codex_id,"agentId":"fixture-codex-child","kinds":["user_message"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(said["kinds"], json!(["user_message"]), "{said}");
+    assert_eq!(said["items"], json!([conversation["items"][0]]), "{said}");
     for params in [
         json!({"sessionId":codex_id,"agentId":"hidden-codex-child"}),
         json!({"sessionId":codex_id}),

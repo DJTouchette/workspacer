@@ -6,16 +6,21 @@ use std::collections::{HashMap, VecDeque};
 
 use axum::extract::Path;
 
+use workspacer_kernel::hub_blocks;
+
 use super::*;
+use crate::session::conversation::is_told_by_message;
 
 /// Items read at a time, newest first.
 const PAGE: usize = 1_000;
-/// Matches named; past it the oldest are only counted.
+/// Matches named; past it the oldest are only counted, but for one asked for.
 const MAX_MATCHES: usize = 500;
 
 #[derive(Debug, Deserialize)]
 pub(in crate::daemon::api) struct FindParams {
     q: Option<String>,
+    /// Name the match in this item, however many there are after it.
+    item: Option<u64>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -40,6 +45,8 @@ struct Found {
     total: usize,
     /// Items looked at so far.
     read: usize,
+    /// Looked for ([`FindParams::item`]).
+    wanted: Option<u64>,
     /// Results named here whose call was not come to yet.
     calls: HashMap<String, Vec<u64>>,
 }
@@ -60,12 +67,11 @@ impl Found {
             let Some((kind, text, timestamp)) = searchable(item) else {
                 continue;
             };
-            let lower = text.to_lowercase();
-            if !words.all_in(&lower) {
+            if !words.all_in_text(&text) || is_told_by_message(item, words) {
                 continue;
             }
             self.total += 1;
-            if self.matches.len() >= MAX_MATCHES {
+            if self.matches.len() >= MAX_MATCHES && self.wanted != Some(*id) {
                 continue;
             }
             if let ConversationItem::ToolResult { tool_use_id, .. } = item {
@@ -77,24 +83,75 @@ impl Found {
                 row: *id,
                 from_end: self.read,
                 kind,
-                snippet: palette_snippet(&text, &lower, words),
+                snippet: words.snippet(&text),
                 timestamp: timestamp.clone(),
             });
         }
     }
 }
 
-/// Cut as `/search` cuts it, which holds only the start of a long text: a
-/// client goes from its hit to this match by it.
-fn palette_snippet(text: &str, lower: &str, words: &Words) -> String {
-    if let Some((end, _)) = text.char_indices().nth(MAX_ENTRY_CHARS) {
-        let start = &text[..end];
-        let start_lower = start.to_lowercase();
-        if words.all_in(&start_lower) {
-            return snippet(start, &start_lower, words);
+/// An item's kind, whole text and time, when it is one to look in: what was
+/// said, as `/search` has it, and what else the chat shows.
+fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &Option<String>)> {
+    Some(match item {
+        ConversationItem::UserMessage {
+            text, timestamp, ..
+        } => match said(item) {
+            Some((kind, text)) => (kind, text.into(), timestamp),
+            // The chat shows what Workspacer wrote for the user.
+            None => ("user", hub_blocks::user_words(text).into(), timestamp),
+        },
+        ConversationItem::AssistantText { timestamp, .. }
+        | ConversationItem::AssistantQuestions { timestamp, .. }
+        | ConversationItem::SlashCommand { timestamp, .. } => {
+            let (kind, text) = said(item)?;
+            (kind, text.into(), timestamp)
         }
+        ConversationItem::Decision(decision) => {
+            let (kind, text) = said(item)?;
+            (kind, text.into(), &decision.timestamp)
+        }
+        ConversationItem::AssistantNotice {
+            text, timestamp, ..
+        } => ("assistant", text.into(), timestamp),
+        ConversationItem::ToolUse {
+            name,
+            input,
+            timestamp,
+            ..
+        } => (
+            "tool",
+            format!("{name} {}", tool_text(input)).into(),
+            timestamp,
+        ),
+        ConversationItem::ToolResult {
+            content, timestamp, ..
+        } => ("result", content.into(), timestamp),
+        ConversationItem::CommandOutput {
+            output, timestamp, ..
+        } => ("command", output.into(), timestamp),
+        ConversationItem::Board { linked, .. }
+        | ConversationItem::PullRequest { linked, .. }
+        | ConversationItem::Ticket { linked, .. }
+        | ConversationItem::Agent { linked, .. } => {
+            let (kind, text) = said(item)?;
+            (kind, text.into(), &linked.timestamp)
+        }
+        _ => return None,
+    })
+}
+
+/// A tool input as words: its string values, not its JSON punctuation.
+fn tool_text(input: &serde_json::Value) -> String {
+    match input {
+        serde_json::Value::Object(map) => map
+            .values()
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
-    snippet(text, lower, words)
 }
 
 pub(in crate::daemon::api) async fn get_find(
@@ -109,13 +166,14 @@ pub(in crate::daemon::api) async fn get_find(
     }
     let query = p.q.as_deref().map(str::trim).unwrap_or_default().to_owned();
     let words = Words::new(&query);
-    let mut found = Found::default();
+    let mut found = Found {
+        wanted: p.item,
+        ..Found::default()
+    };
     let mut older_omitted = false;
     if !words.is_empty() {
         let log = retained_conversation(&store, &conv, &db, &id).await;
         let mut before = None;
-        // An earlier part that cannot be read ends the pages early.
-        let mut whole = false;
         loop {
             let window = match log.snapshot_window(&id, None, before, Some(PAGE)).await {
                 Ok(Some(window)) => window,
@@ -142,17 +200,13 @@ pub(in crate::daemon::api) async fn get_find(
             }
             // No first item is an empty conversation, or, once a page before
             // was asked for, one that could not be read.
-            whole = first.map_or(before.is_none(), |first| first <= oldest);
-            if whole || first.is_none() {
+            if first.is_none_or(|first| first <= oldest) {
+                older_omitted |= first.is_none() && before.is_some();
                 break;
             }
             before = first;
         }
-        older_omitted |= match &log {
-            Retained::Live(_) => log.truncated(&id),
-            // What it does not hold in memory was read from the file above.
-            Retained::Replayed(_) => log.omits_older() || (before.is_some() && !whole),
-        };
+        older_omitted |= log.truncated(&id);
     }
     let mut reply = json!({
         "session_id": id,
@@ -172,13 +226,16 @@ pub(in crate::daemon::api) async fn get_find(
 mod tests {
     use super::*;
     use crate::daemon::api::test_support::{get, request, test_state};
+    use crate::session::{Provider, SessionState, Transport};
     use serde_json::Value;
+    use workspacer_kernel::hub_blocks;
 
     fn said(text: &str) -> ConversationItem {
         ConversationItem::AssistantText {
             text: text.into(),
             message_id: Some(text.into()),
             timestamp: Some("2026-10-07T10:00:00Z".into()),
+            error: None,
         }
     }
 
@@ -235,6 +292,15 @@ mod tests {
         assert_eq!(v["matches"][1]["kind"], "result");
         assert_eq!(v["matches"][1]["snippet"], "ok: RETRY of webhook");
 
+        // More than are named, and the one asked for beside them.
+        for (query, named) in [("", 0), ("&item=5", 1)] {
+            let v = find(&state, &format!("/sessions/s/find?q=filler{query}")).await;
+            assert_eq!(v["total"], PAGE + 5);
+            let matches = v["matches"].as_array().unwrap();
+            assert_eq!(matches.len(), (PAGE + 5).min(MAX_MATCHES) + named);
+            assert_eq!(matches[0]["item"] == 5, named == 1);
+        }
+
         let v = find(&state, "/sessions/s/find?q=%20").await;
         assert_eq!((&v["matches"], &v["total"]), (&json!([]), &json!(0)));
     }
@@ -261,24 +327,6 @@ mod tests {
         );
         assert_eq!(find(&state, "/sessions/s/find?q=secret").await["total"], 0);
         assert_eq!(find(&state, "/sessions/s/find?q=plan").await["total"], 1);
-    }
-
-    /// The palette holds the start of a long text; both cut the same piece.
-    #[test]
-    fn a_long_text_is_cut_as_the_palette_cuts_it() {
-        let apart = format!("retry {} webhook ", "x ".repeat(200));
-        let text = format!("{apart}{} retry webhook at last", "y ".repeat(4_000));
-        let item = said(&text);
-        let words = Words::new("retry webhook");
-        let entries = extract(std::slice::from_ref(&item));
-        let hit = snippet(&entries[0].text, &entries[0].lower, &words);
-        let mut found = Found::default();
-        found.add(&[item], &[1], &words);
-        assert_eq!(found.matches[0].snippet, hit);
-        let late = Words::new("last");
-        let mut found = Found::default();
-        found.add(&[said(&text)], &[1], &late);
-        assert!(found.matches[0].snippet.contains("at last"));
     }
 
     /// One longer than what is held in memory is still looked through from

@@ -14,6 +14,11 @@ path = "src/lib.rs"
 # reason in review (see docs/architecture/domain-model.md §4).
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# Which letter an accented one is, for `search_text`: a table of the standard.
+unicode-normalization = "0.1"
+# Which pull request or ticket an address names (`remote`, `web_refs`): the
+# engine and the Hub must read one alike.
+url = "2"
 
 [dev-dependencies]
 serde_json = "1"

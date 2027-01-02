@@ -30,6 +30,9 @@ use crate::sessions::{
 pub struct SessionsState {
     pub roster: Arc<Vec<Session>>,
     pub selected: Option<SessionId>,
+    /// Linked machines whose rows are those this device kept: none of them
+    /// has listed its sessions since the start.
+    pub kept_hosts: std::collections::BTreeSet<String>,
     /// The roster is being (re-)read.
     pub loading: bool,
     pub pending_messages: Vec<PendingMessage>,
@@ -115,6 +118,8 @@ pub struct SessionsState {
     pub outside_more: Slot<OutsideList, SessionsRequest>,
     /// The ports programs of the sessions and terminals listen on.
     pub servers: Slot<crate::sessions::servers::Servers, SessionsRequest>,
+    /// How far the hub is with saving the chats of earlier sessions.
+    pub chat_import: Slot<crate::sessions::chat_import::ChatImport, SessionsRequest>,
     /// Text said in sessions, for one query (`sessions.search`).
     pub search: Slot<crate::sessions::search::SearchResults, SessionsRequest>,
     /// Automatic session names (`agents.autoTitle`); a write's request
@@ -234,6 +239,7 @@ crate::typed_slots!(SessionsState {
     "outside-more" => outside_more,
     "session-search" => search,
     "running-servers" => servers,
+    "chat-import" => chat_import,
     "titles" => titles,
     "terminal-shell" => terminal_shell,
     "task-output" => task_output,

@@ -91,6 +91,11 @@ pub(crate) async fn install(
     let receiver = services.remote_receiver.clone();
     if let Some(receiver) = &receiver {
         receiver.handlers(registrar, services.spawn_coordinator.is_some());
+        let awaited = receiver.clone();
+        services.wanted.add(
+            "the work for linked machines",
+            move || Ok(awaited.awaited()),
+        );
     }
     let nodes_owner = nodes::install(registrar, host, handle.clone()).await?;
     let push_observer = push::install(registrar, host, handle.clone());
@@ -115,11 +120,22 @@ pub(crate) async fn install(
         extra_peers,
         federation.reloader(),
     );
+    let _ = services.linked_machines.set(federation.routes());
     if let Some(queue) = &services.work_queue {
         queue.attach_federation(federation.routes());
     }
     if let Some(lookout) = &services.lookout {
         lookout.attach_federation(federation.routes());
+    }
+    if let Some(reports) = &services.lookout_reports {
+        let routes = federation.routes();
+        reports.attach_afar(Arc::new(move |hub, session| {
+            let routes = routes.clone();
+            Box::pin(async move {
+                let ask = serde_json::json!({"sessionId": session});
+                routes.forward(&hub, methods::SESSIONS_SNAPSHOT, ask).await
+            })
+        }));
     }
     let started =
         remote_dispatch::runtime::install(registrar, services, paired_target, federation.routes())?;

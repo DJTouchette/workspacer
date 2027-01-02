@@ -54,12 +54,13 @@ had is listed under [What is not here](#what-is-not-here).
 | Pins, Later and Done | One list in the order something last happened, with a mark on each session: waiting on you, failed, finished or working. Click a count to see only those. Pin sessions, set them aside or mark them done, on every device of the hub. See [triage-view-and-lookout.md](triage-view-and-lookout.md) | Working |
 | Juno | An assistant that watches the other sessions, at the top of the sidebar. Ask what finished or is stuck, have it start work and hear when that is done, tidy the list or write jobs. It and the agents it starts have full access unless `agents.lookout.fullAccess` is `false` | Working |
 | Shared memory | Off by default (Settings → Providers → Shared memory). New Claude and Codex sessions outside a terminal save what they learn where the next one finds it, whichever provider it runs on, instead of in Claude's or Codex's own memory: notes about you, read in every project, and notes about a project. Settings lists the notes and deletes them. A note that looks like it holds a password or key is refused. Not yet run with a real Codex model | Partial |
-| Search | `Ctrl/Cmd+K` finds sessions, messages, tickets, pull requests, projects, commands and settings | Working |
+| Search | `Ctrl/Cmd+K` finds sessions, messages, tickets, pull requests, projects, commands and settings. Messages come from every saved chat, earlier ones and those of linked machines too. Also in Session history on the phone page, in the terminal client, as `workspacer search`, and for agents | Working |
 | Chats side by side | In the app, up to three chats in one window. `Ctrl`-click (`⌘`-click on a Mac) or middle-click a session, "Open beside" in its menu, or `Ctrl/Cmd+\`; `Ctrl+Alt+←/→` moves between them, where the desktop does not use those keys itself. Each split is a row in the sidebar and is kept over a restart. Settings → General turns it off | Working |
 | Chat in its own window | In the app, "Open in its own window" in a session's menu, or in `Ctrl/Cmd+K`, for another monitor or workspace of the desktop. Going to that session in the main window brings its window forward; the button in its title brings the chat back. Not opened again after a restart | Working |
 | Next session waiting | `Ctrl/Cmd+J` opens the next request, failure or unread finish. `y` allows once and `x` denies | Working |
 | Projects | A named group of folders, kept by the hub. The phone page and the terminal client still list folders. See [projects.md](features/projects.md) | Working |
-| History | Every session the hub knows, grouped by project, with resume | Working |
+| History | Every session of this and the linked machines, grouped by project, with resume | Working |
+| How long chats are kept | Chats stay forever, or for a number of days you choose, and can be backed up before they expire. Tool output stays for 90 days unless you choose otherwise. Back up now and Import a backup, in Settings → Background, cover the saved notes and the memory of your assistant too | Working |
 
 ## The browser
 

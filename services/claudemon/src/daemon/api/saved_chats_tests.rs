@@ -96,7 +96,7 @@ async fn a_saved_chat_is_read_in_every_way_with_no_agent_and_no_log() {
     assert_eq!(texts(&all).len(), 20);
     assert_eq!((&all["seq"], &all["first_seq"]), (&json!(20), &json!(1)));
     assert!(all["epoch"].is_null(), "there is no live log");
-    let name = state.conv.idle_epoch(&state.store, "s").unwrap();
+    let name = state.conv.idle_epoch("s").unwrap();
     assert_eq!(all["idle_epoch"], json!(name));
 
     let end = read(&state, "/sessions/s/conversation?limit=2").await;
@@ -108,6 +108,24 @@ async fn a_saved_chat_is_read_in_every_way_with_no_agent_and_no_log() {
     let news = read(&state, "/sessions/s/conversation?since=19").await;
     assert_eq!(texts(&news), ["answer 10 of s"]);
 
+    assert!(all["kinds"].is_null());
+    let asked = "/sessions/s/conversation?kinds=user_message,hologram&limit=2";
+    let asked = read(&state, asked).await;
+    assert_eq!(texts(&asked), ["question 9 of s", "question 10 of s"]);
+    assert_eq!(asked["kinds"], json!(["user_message", "hologram"]));
+    assert_eq!(asked["window_first_seq"], 17);
+    assert_eq!(
+        (&asked["seq"], &asked["first_seq"]),
+        (&json!(20), &json!(1))
+    );
+    let none = read(&state, "/sessions/s/conversation?kinds=board").await;
+    assert_eq!((texts(&none).len(), &none["seq"]), (0, &json!(20)));
+    assert!(none["window_first_seq"].is_null());
+    let every = read(&state, "/sessions/s/conversation?kinds=").await;
+    assert_eq!((texts(&every).len(), &every["kinds"]), (20, &Value::Null));
+    let unknown = read(&state, "/sessions/nobody/conversation?kinds=board").await;
+    assert_eq!(unknown["kinds"], json!(["board"]), "of no chat as well");
+
     let source = read(&state, "/sessions/s/conversation?summary_source=1").await;
     assert_eq!(source["throughSeq"], 20, "{source}");
     assert!(source.to_string().contains("answer 10 of s"), "{source}");
@@ -117,7 +135,9 @@ async fn a_saved_chat_is_read_in_every_way_with_no_agent_and_no_log() {
     for _ in 0..2 {
         // The second time from what is kept of the first.
         let found = read(&state, "/search?q=answer%207%20of").await;
-        assert_eq!(found["results"][0]["session_id"], "s", "{found}");
+        let hit = &found["results"][0];
+        assert_eq!(hit["session_id"], "s", "{found}");
+        assert_eq!(hit["provider"], "opencode", "who it is resumed with");
     }
     let handoff = post_json("/sessions/s/handoff", json!({ "no_persist": true }));
     let (status, brief) = request(state.clone(), handoff).await;

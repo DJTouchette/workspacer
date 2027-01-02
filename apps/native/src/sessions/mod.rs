@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod attachments;
 pub mod background_tasks;
+pub mod chat_import;
 pub mod checkpoints;
 pub mod child_agents;
 pub mod codex_extras;
@@ -12,6 +13,7 @@ pub mod elicitation;
 pub mod history;
 pub mod inventory;
 pub mod kept_drafts;
+pub mod linked_rows;
 pub mod lookout;
 pub mod message_queue;
 pub mod outside;

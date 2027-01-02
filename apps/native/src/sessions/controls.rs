@@ -287,6 +287,12 @@ impl Action {
         }
     }
 
+    /// What a row of the list offers without opening its chat. Everything
+    /// else acts on what the open chat shows.
+    pub fn without_opening(&self) -> bool {
+        matches!(self, Self::Stop | Self::Continue)
+    }
+
     /// The message a send delivers to the transcript now.
     pub fn sent_text(&self) -> Option<&str> {
         match self {

@@ -1,16 +1,13 @@
-//! Subagent and workflow progress, read from Claude Code's on-disk artifacts.
+//! Workflow progress, read from Claude Code's on-disk artifacts.
 //!
-//! claudemon does not model either: it tails a session's sub-agent transcripts
-//! only to get their token usage into the session's totals, and workflow runs
-//! never reach it at all. The desktop's `workflowWatcher` reads the files
-//! directly, and so does this — the TUI is a native process on the same machine,
-//! already reading profiles, the agent library and session names off disk.
+//! claudemon does not model workflow runs. The desktop's `workflowWatcher` reads
+//! the files directly, and so does this — the TUI is a native process on the
+//! same machine, already reading profiles, the agent library and session names
+//! off disk. Plain subagents are in the engine's row of their session.
 //!
 //! Layout (sessionDir = the session's `transcript_path` minus `.jsonl`):
 //!
 //! ```text
-//! <sessionDir>/subagents/agent-<id>.meta.json          { agentType, description, toolUseId }
-//! <sessionDir>/subagents/agent-<id>.jsonl              transcript, appended live
 //! <sessionDir>/subagents/workflows/wf_<runId>/         one dir per run, created at run start
 //!     agent-<id>.meta.json / agent-<id>.jsonl          the run's agents
 //!     journal.jsonl                                    { type: started|result, agentId, … }
@@ -74,23 +71,6 @@ impl RunState {
     }
 }
 
-/// A plain Agent-tool subagent — one `Task`/`Agent` call the session made.
-#[derive(Debug, Clone)]
-pub struct Subagent {
-    pub id: String,
-    /// The subagent type (`Explore`, `general-purpose`, …), from its meta file.
-    pub agent_type: Option<String>,
-    pub description: Option<String>,
-    /// The `tool_use` id of the call that spawned it. This is the join back to
-    /// the conversation: the call is finished exactly when its result has landed,
-    /// which the fold already knows — no second source of truth for status.
-    pub tool_use_id: Option<String>,
-    /// Set once the caller resolves `tool_use_id` against the conversation.
-    pub state: RunState,
-    /// Last tool the subagent invoked, from the tail of its transcript.
-    pub last_tool: Option<String>,
-}
-
 /// One agent inside a workflow run.
 #[derive(Debug, Clone)]
 pub struct WorkflowAgent {
@@ -138,19 +118,6 @@ impl WorkflowRun {
     }
 }
 
-/// Everything on disk for one session.
-#[derive(Debug, Clone, Default)]
-pub struct SessionRuns {
-    pub subagents: Vec<Subagent>,
-    pub workflows: Vec<WorkflowRun>,
-}
-
-impl SessionRuns {
-    pub fn is_empty(&self) -> bool {
-        self.subagents.is_empty() && self.workflows.is_empty()
-    }
-}
-
 /// The session's artifact directory: its transcript path minus `.jsonl`.
 /// `None` for a path that doesn't have that shape, rather than inventing one.
 pub fn session_dir(transcript_path: &str) -> Option<PathBuf> {
@@ -158,18 +125,12 @@ pub fn session_dir(transcript_path: &str) -> Option<PathBuf> {
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
-/// Read a session's subagents and workflow runs. Cheap enough to call on a
+/// Read a session's workflow runs. Cheap enough to call on a
 /// refresh tick: it stats a couple of directories and reads the small metadata
 /// files, and only ever reads a bounded tail of a transcript.
-pub fn read(transcript_path: &str) -> SessionRuns {
-    let Some(dir) = session_dir(transcript_path) else {
-        return SessionRuns::default();
-    };
-    let subagents_root = dir.join("subagents");
-    SessionRuns {
-        subagents: read_plain_subagents(&subagents_root),
-        workflows: read_workflows(&dir, &subagents_root),
-    }
+pub fn read(transcript_path: &str) -> Vec<WorkflowRun> {
+    let dir = session_dir(transcript_path);
+    dir.map(|dir| read_workflows(&dir)).unwrap_or_default()
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -242,37 +203,12 @@ fn last_tool_from_transcript(path: &Path) -> Option<String> {
     last
 }
 
-/// Plain Agent-tool subagents. State is left `Running` here and resolved by the
-/// caller against the conversation (see [`Subagent::tool_use_id`]).
-fn read_plain_subagents(root: &Path) -> Vec<Subagent> {
-    let Ok(entries) = fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Some(id) = meta_id(&name) else { continue };
-        let meta = read_json(&entry.path()).unwrap_or(Value::Null);
-        out.push(Subagent {
-            id: id.to_string(),
-            agent_type: str_field(&meta, "agentType"),
-            description: str_field(&meta, "description"),
-            tool_use_id: str_field(&meta, "toolUseId"),
-            state: RunState::Running,
-            last_tool: last_tool_from_transcript(&root.join(format!("agent-{id}.jsonl"))),
-        });
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    out
-}
-
-fn read_workflows(dir: &Path, subagents_root: &Path) -> Vec<WorkflowRun> {
+fn read_workflows(dir: &Path) -> Vec<WorkflowRun> {
     let workflows_dir = dir.join("workflows");
     let mut runs: HashMap<String, WorkflowRun> = HashMap::new();
 
     // Live runs: one dir per run under subagents/workflows/.
-    if let Ok(entries) = fs::read_dir(subagents_root.join("workflows")) {
+    if let Ok(entries) = fs::read_dir(dir.join("subagents/workflows")) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let run_id = name.to_string_lossy().to_string();
@@ -508,50 +444,6 @@ mod tests {
         assert!(read("/nope/missing.jsonl").is_empty());
     }
 
-    #[test]
-    fn plain_subagents_come_from_their_meta_files() {
-        let fx = Fixture::new("plain");
-        fx.write(
-            "subagents/agent-a1.meta.json",
-            r#"{"agentType":"Explore","description":"Trace the boot flow","toolUseId":"toolu_9"}"#,
-        );
-        fx.write(
-            "subagents/agent-a1.jsonl",
-            &format!("{}\n{}\n", tool_row("Grep"), tool_row("Read")),
-        );
-        // A meta file with nothing in it still yields a row — the agent exists.
-        fx.write("subagents/agent-a2.meta.json", "{}");
-
-        let runs = read(&fx.transcript());
-        assert_eq!(runs.subagents.len(), 2);
-        let a1 = &runs.subagents[0];
-        assert_eq!(a1.id, "a1");
-        assert_eq!(a1.agent_type.as_deref(), Some("Explore"));
-        assert_eq!(a1.description.as_deref(), Some("Trace the boot flow"));
-        assert_eq!(a1.tool_use_id.as_deref(), Some("toolu_9"));
-        assert_eq!(
-            a1.last_tool.as_deref(),
-            Some("Read"),
-            "the most recent tool, not the first"
-        );
-        assert_eq!(runs.subagents[1].agent_type, None);
-        assert_eq!(runs.subagents[1].last_tool, None, "no transcript yet");
-    }
-
-    #[test]
-    fn malformed_metadata_degrades_instead_of_failing() {
-        let fx = Fixture::new("malformed");
-        fx.write("subagents/agent-bad.meta.json", "{ not json");
-        fx.write("subagents/agent-bad.jsonl", "half a line");
-        // Not a meta file at all — must be ignored, not misparsed.
-        fx.write("subagents/notes.txt", "hello");
-
-        let runs = read(&fx.transcript());
-        assert_eq!(runs.subagents.len(), 1);
-        assert_eq!(runs.subagents[0].id, "bad");
-        assert_eq!(runs.subagents[0].agent_type, None);
-    }
-
     /// A live run: agents from the dir, states from the journal, and the name off
     /// the script copy's filename (no JS evaluation).
     #[test]
@@ -572,8 +464,8 @@ mod tests {
         fx.write("workflows/scripts/find-bugs-wf_abc123.js", "// script");
 
         let runs = read(&fx.transcript());
-        assert_eq!(runs.workflows.len(), 1);
-        let wf = &runs.workflows[0];
+        assert_eq!(runs.len(), 1);
+        let wf = &runs[0];
         assert_eq!(wf.run_id, "wf_abc123");
         assert_eq!(
             wf.name.as_deref(),
@@ -628,8 +520,8 @@ mod tests {
         );
 
         let runs = read(&fx.transcript());
-        assert_eq!(runs.workflows.len(), 1, "not one live + one final");
-        let wf = &runs.workflows[0];
+        assert_eq!(runs.len(), 1, "not one live + one final");
+        let wf = &runs[0];
         assert_eq!(wf.name.as_deref(), Some("hub-bug-hunt"));
         assert_eq!(wf.state, RunState::Done);
         assert_eq!(wf.total_tokens, Some(1_263_590));
@@ -658,8 +550,8 @@ mod tests {
             r#"{"status":"completed","workflowName":"old"}"#,
         );
         let runs = read(&fx.transcript());
-        assert_eq!(runs.workflows.len(), 2);
-        assert_eq!(runs.workflows[0].run_id, "wf_live", "live work first");
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].run_id, "wf_live", "live work first");
     }
 
     /// The tail bound is the point: the runs overlay re-reads every subagent

@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde_json::Value;
+use workspacer_kernel::user_request::{claude_command, is_claude_meta};
 
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::transcript::{blocks, flatten_tool_result, Block};
@@ -18,27 +19,6 @@ use super::ConversationItem;
 /// folded from the transcript itself (`session::usage`), and as items they took
 /// up nearly half of every page.
 /// Thinking blocks and meta rows are skipped.
-/// Injected, non-conversational user blocks Claude Code writes into the
-/// transcript: system reminders, the caveat wrapper around local-command
-/// output, and the background-task notifications workflows emit. They're UI
-/// noise — never what the user typed — so they're filtered out of the
-/// conversation surfaced to clients. Slash-command echoes and local-command
-/// output are NOT dropped here anymore: [`command_items_from_text`] parses
-/// them into `SlashCommand` / `CommandOutput` items first; this filter only
-/// catches the command-shaped tags it didn't recognize (e.g. a stray
-/// `<command-message>`-only row, `<local-command-caveat>`).
-fn is_injected_meta(text: &str) -> bool {
-    const TAGS: [&str; 5] = [
-        "<task-notification",
-        "<system-reminder",
-        "<local-command",
-        "<command-name",
-        "<command-message",
-    ];
-    let t = text.trim_start();
-    TAGS.iter().any(|tag| t.starts_with(tag))
-}
-
 /// Extract the inner text of the first `<tag>…</tag>` pair, if present.
 fn tag_content<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
@@ -165,6 +145,11 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
     {
         return out;
     }
+    // What a compaction left the model: the CLI does not show it either, only
+    // the `compact_boundary` before it.
+    if value.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
+        return out;
+    }
     let row_type = value.get("type").and_then(Value::as_str).unwrap_or("");
     let ts = value
         .get("timestamp")
@@ -222,7 +207,9 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     let Block::Text { text } = b else { continue };
                     // Slash-command traffic first (invocation echoes, local
                     // output) — surfaced as typed items, in timeline order.
-                    let cmd = command_items_from_text(text, &ts);
+                    let cmd = claude_command(text)
+                        .map(|text| command_items_from_text(text, &ts))
+                        .unwrap_or_default();
                     if !cmd.is_empty() {
                         out.extend(cmd);
                         continue;
@@ -231,11 +218,17 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     // blocks (system reminders, command caveats, our
                     // background-task notifications) — transcript plumbing,
                     // not something the user typed.
-                    if !is_injected_meta(text) {
+                    if !is_claude_meta(text) {
                         texts.push(*text);
                     }
                 }
-                let text = texts.join("\n");
+                let mut text = texts.join("\n");
+                let image = |b: &Value| b["type"] == "image";
+                let images = content.as_array().is_some_and(|b| b.iter().any(image));
+                if text.trim().is_empty() && out.is_empty() && images {
+                    // Only pictures were sent.
+                    text = "[Image]".into();
+                }
                 if !text.trim().is_empty() {
                     out.push(ConversationItem::UserMessage {
                         text,
@@ -269,8 +262,12 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     .get("isApiErrorMessage")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+            let own = msg.get("model").and_then(Value::as_str) == Some("<synthetic>");
             for b in blocks(msg.get("content").unwrap_or(&Value::Null)) {
                 match b {
+                    // The CLI closes a turn that was cut off with this row
+                    // when it is resumed. Nobody said it.
+                    Block::Text { text } if own && text.trim() == "No response requested." => {}
                     Block::Text { text } if !text.trim().is_empty() => {
                         let text = if is_api_error {
                             format!("⚠️ Error: {}\n", text.trim())
@@ -285,6 +282,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                                 .filter(|id| !id.is_empty())
                                 .map(str::to_owned),
                             timestamp: ts.clone(),
+                            error: None,
                         });
                     }
                     Block::ToolUse { name, input, id } => {
@@ -336,7 +334,7 @@ fn queued_message(value: &Value, ts: Option<String>) -> Option<ConversationItem>
     let texts: Vec<&str> = blocks(queued.get("prompt")?)
         .into_iter()
         .filter_map(|block| match block {
-            Block::Text { text } if !is_injected_meta(text) => Some(text),
+            Block::Text { text } if !is_claude_meta(text) => Some(text),
             _ => None,
         })
         .collect();

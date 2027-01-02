@@ -6,7 +6,8 @@
 //! decisions, the **Message queue**, terminals, live conversation streams,
 //! uploads and image previews, discovery of resumable sessions and of
 //! **Outside conversations** (`outside`: `sessions.outside`), the
-//! external-daemon bridge, and the shared **open / seen / archive / kept**
+//! external-daemon bridge, what the hub adds to a saved chat (`chat_items`),
+//! and the shared **open / seen / archive / kept**
 //! sets. `service` is the session service itself (the `sessions.*` calls
 //! against the engine).
 //!
@@ -15,9 +16,12 @@
 //! `sessions.pullRequest`, and its attached tickets and links,
 //! `sessions.references`, `sessions.attachReference`,
 //! `sessions.detachReference` and `sessions.setReferenceNotify`), `sessionOpen.*`, `sessionSeen.*`, `sessionRead.*`,
-//! `sessionTriage.*`, `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
+//! `sessionTriage.*`, `sessionArchive.*`, `chats.*` (how long chats are kept,
+//! and backups of them), `terminals.*`, `files.*` (uploads). The live controls
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
+pub(crate) mod chat_import;
+pub(crate) mod chat_items;
 pub mod discovery;
 pub(crate) mod fleet_hooks;
 pub(crate) mod forget;
@@ -30,6 +34,7 @@ pub mod live_streams;
 pub mod message_queue;
 pub(crate) mod outside;
 pub(crate) mod peer_lookout;
+pub(crate) mod retention;
 pub mod roster;
 pub mod row;
 pub(crate) mod running_servers;
@@ -44,7 +49,7 @@ pub(crate) mod sidebar;
 pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
-pub(crate) mod user_request;
+pub(crate) mod wanted;
 
 use crate::{
     Handle, Registrar,
@@ -144,6 +149,23 @@ impl ViewSets {
     }
 }
 
+/// What the sidebar and its marks say is still needed.
+fn wanted(sets: &ViewSets, services: &Services) {
+    let wanted = &services.wanted;
+    if let Some(directory) = &services.host.data_dir {
+        wanted.add_file("the sidebar", directory.join("session-open.json"));
+        wanted.add_file("the pinned sessions", directory.join("session-triage.json"));
+    }
+    let open = sets.open.clone();
+    wanted.add("the sidebar", move || Ok(open.unended()));
+    let triage = sets.triage.clone();
+    wanted.add_lineages("the pinned sessions", move || Ok(triage.kept_roots()));
+    let triage = sets.triage.clone();
+    wanted.add("the waiting sessions", move || Ok(triage.waiting()));
+    let triage = sets.triage.clone();
+    wanted.add_parents(move || triage.parents());
+}
+
 /// Registers Sessions: uploads, the shared open/seen/archive sets (with a data
 /// directory), discovery and idle shutdown (on a configured hub), terminals,
 /// the session service and live controls.
@@ -159,6 +181,7 @@ pub(crate) async fn install(
         sets.forgotten_with(&services.forgetters);
         sets.forgotten_with(&services.linked_forgetters);
         forget_republished(sets, services);
+        wanted(sets, services);
         install_view_sets(registrar, sets, services);
         sidebar::install(registrar, sets, services);
     }
@@ -201,8 +224,12 @@ pub(crate) async fn install(
                 eprintln!("turn checkpoint settings unavailable: {error:#}");
             }
         }
+        if let Some(engine) = host.engine.clone() {
+            chat_import::install(registrar, engine);
+        }
         if let Some(home) = host.home_dir.clone() {
-            discovery::install(registrar, home, host.engine.clone());
+            let outside = services.outside.clone();
+            discovery::install(registrar, home, host.engine.clone(), outside);
         }
         if let Some(outside) = services.outside.clone() {
             outside::install(registrar, outside);
@@ -227,6 +254,7 @@ pub(crate) async fn install(
             services.enrichers.clone(),
         );
     }
+    services.chat_items.start();
     let started = Instant::now();
     let session_task = service::install(registrar, services).await?;
     tracing::info!(
@@ -239,8 +267,9 @@ pub(crate) async fn install(
     Ok(session_task)
 }
 
-/// A linked machine's rows reach the open and unseen sets under their bare id,
-/// which is not this hub's own session. They go when it is deleted there.
+/// A linked machine's rows reach the open set, and up to 0.172 the unseen one,
+/// under their bare id, which is not this hub's own session. They go when it is
+/// deleted there.
 fn forget_republished(sets: &ViewSets, services: &Services) {
     let (open, unseen) = (sets.open.clone(), sets.unseen.clone());
     let (rows, lifecycle) = (
@@ -272,6 +301,12 @@ fn forget_republished(sets: &ViewSets, services: &Services) {
 /// The link and the session id that `hub:<name>/<id>` names.
 pub(crate) fn linked_session(key: &str) -> Option<(&str, &str)> {
     key.strip_prefix("hub:")?.split_once('/')
+}
+
+/// What [`linked_session`] reads: session `id` on the linked machine `host`, as
+/// every client lists it.
+pub(crate) fn linked_key(host: &str, id: &str) -> String {
+    format!("hub:{host}/{id}")
 }
 
 /// `sessionTriage.*`: pin, Later, Done and restore, each returning the whole

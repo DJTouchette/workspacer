@@ -19,7 +19,7 @@ axum = { version = "0.7", features = ["ws"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "cors"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -50,20 +50,25 @@ memchr = "2"
 # Headless screen reconstruction of a session's TUI from its output ring —
 # used to read the footer's permission-mode marker for the live mode switch.
 vt100 = "0.15"
-rusqlite = { version = "0.32", features = ["bundled"] }
+# At least 0.44 (SQLite 3.55): with the ones before, text of a deleted chat could
+# stay in an unused part of a page, `secure_delete` or not.
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 # Shared kernel: Provider / Transport / SessionMode wire enums (domain-model §4).
 workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 # Agent shims: the protocol and journal format `wks-shim` speaks (see
 # src/agent_shim.rs). Only the library; the binary ships separately.
 workspacer-shim = { path = "../../crates/workspacer-shim" }
+# Reads rollouts that Codex compressed.
+ruzstd = "0.9"
+# Takes the shell off the commands Codex reports.
+shell-words = "1"
 
 # Real POSIX signal delivery (SIGTERM) to PTY children. Unix only; on Windows
 # the portable-pty kill() path (TerminateProcess) is used instead.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "user"] }
-
-# The allocator controls behind src/memory.rs (glibc only).
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# How a backup is synced (src/store/chats/backup.rs); on glibc also the allocator
+# controls behind src/memory.rs.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
@@ -76,6 +81,10 @@ tokio = { version = "1", features = ["full", "test-util"] }
 # Unix transcript/task fixtures and the Windows job/ConPTY fixtures own
 # temporary directories.
 tempfile = "3"
+
+# The processor time of a test's own work, whatever runs beside it.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.29", features = ["time"] }
 
 # Windows version resource (FileDescription etc.) — what Task Manager shows.
 [build-dependencies]

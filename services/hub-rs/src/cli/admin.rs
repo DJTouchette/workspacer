@@ -9,6 +9,7 @@ use std::{
     path::Path,
     time::Duration,
 };
+use workspacer_kernel::methods;
 /// Where an engine's API is unless `serve` was told otherwise.
 pub(super) const DEFAULT_API_PORT: u16 = 7891;
 
@@ -141,6 +142,41 @@ pub(super) async fn status(
         }
     }
     Ok(if success { 0 } else { 1 })
+}
+/// Exits 1 when some could not be read.
+pub(super) async fn import_chats(
+    args: &CommandLine,
+    only_status: bool,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let mut status = if only_status {
+        call(args, methods::SESSIONS_CHAT_IMPORT, json!({})).await?
+    } else {
+        call(args, methods::SESSIONS_IMPORT_CHATS, json!({})).await?
+    };
+    while !only_status && status["running"] == true {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        status = call(args, methods::SESSIONS_CHAT_IMPORT, json!({})).await?;
+    }
+    let failed = status["failed"].as_array().cloned().unwrap_or_default();
+    if args.json {
+        print_json(out, &status)?;
+    } else {
+        let summary = status["summary"].as_str().unwrap_or("");
+        let none = "No earlier session has a transcript to read.";
+        writeln!(out, "{}", if summary.is_empty() { none } else { summary })?;
+        for session in &failed {
+            let text = |key: &str| session[key].as_str().unwrap_or("").to_owned();
+            writeln!(
+                out,
+                "  {} {}: {}",
+                text("session_id"),
+                text("title"),
+                text("why")
+            )?;
+        }
+    }
+    Ok(if failed.is_empty() { 0 } else { 1 })
 }
 async fn find_job(args: &CommandLine, prefix: &str) -> Result<Value> {
     let result = call(args, "jobs.list", json!({})).await?;

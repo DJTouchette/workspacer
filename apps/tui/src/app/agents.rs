@@ -64,6 +64,10 @@ impl App {
             row
         }));
         list.extend(self.remote.agents());
+        let past = self.past.iter();
+        let unlisted = past.filter(|row| !list.iter().any(|a| a.session_id == row.session_id));
+        let unlisted: Vec<Agent> = unlisted.cloned().collect();
+        list.extend(unlisted);
         // Keep a stable order, like the Electron app: agents stay where they are
         // across polls and new sessions are appended at the end, rather than
         // re-sorting (e.g. floating waiting agents up) and making rows jump.

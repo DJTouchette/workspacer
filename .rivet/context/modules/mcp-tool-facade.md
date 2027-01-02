@@ -27,8 +27,8 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 129
-operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 136
+operator tools, 20 triage, 12 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
 Every tool is either marked `annotations.readOnlyHint: true` in
@@ -46,7 +46,19 @@ each such schema is in every request of the session, so `spawn_agent`,
 `send_message` and `close_session` are shown to it in a short form (calls are
 still checked against the whole schema). The Fleet Manager and worker tools are
 not offered to it at all (`HIDDEN`). Its `close_session` first stops a session
-it started; for anyone else, and any other session, one at work is refused.
+it started (the answer then says `daemon: "stopped"`, where the close itself
+found it "already-ended"); for anyone else, and any other session, one at work is
+refused. With `hub` both happen in `Origin::controlling` instead, since a
+linked machine cannot tell who calls.
+
+`chat_schema` (`mcp/chat_schema.rs`, every tier) asks the hub nothing: it tells
+`contracts/schemas/chat-item.schema.json` in short, and a test keeps the list of
+kinds within 3 KB and one kind within 1.5 KB. `get_conversation` with `kinds`
+takes those names, which are the stored ones: `assistant_notice` and
+`assistant_questions` apart from `assistant_text`, as which both are sent. The
+engine filters and counts `limit` (50 unless given) in what matches, and its reply
+names the `kinds`. One without them is of an older linked machine: the facade then
+sorts the page itself and says that older items were not looked through.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
 session unless `sessionId` names another. `create_pull_request` (operator)
@@ -223,8 +235,7 @@ The app's `@` menu offers sessions by these rules (`apps/native/src/workspace/se
 
 - A session's own credential may call `get_conversation` with `hub: <peer>`, one hop.
   What a linked hub is itself linked to is not known here.
-- A stopped session reads back only for Claude and Codex: the other adapters keep no
-  `replay_transcript`, so their conversation goes with the live log.
+- A stopped session reads back whatever its provider, from its saved chat.
 - Pi gets no facade and the hub starts no OpenCode. A session whose tools must ask
   (`settings.toolsAsk`) gets one only on Claude and Codex. An ACP agent gets the tools only when
   it says it takes HTTP MCP servers; the engine logs that and no row reports it.

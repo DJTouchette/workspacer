@@ -18,31 +18,28 @@
 //! - `<child_uuid>/.system_generated/logs/transcript.jsonl`:
 //!   - Full child conversation (`thinking`, `tool_calls`, `GENERIC` tool
 //!     outputs, `model`, `input_tokens`, `cache_read_tokens`, `output_tokens`),
-//!     powering both live telemetry on the parent card and drill-in child
-//!     conversation replay via `GET /sessions/:id/subagents/:agent_id/conversation`.
+//!     powering live telemetry on the parent card, and read into the child's
+//!     saved chat ([`ChildFile`]).
 //! - `<acp_session_id>/.system_generated/tasks/task-<N>.log`:
 //!   - Live shell output served by `GET /sessions/:id/tasks/:task_id/output`.
 //!
 //! All paths are strictly derived from validated IDs inside `brain/` — never
 //! from arbitrary URIs parsed out of transcript prose.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{bail, Result};
 use directories::BaseDirs;
 use serde_json::{json, Value};
 
 use crate::session::background_tasks::{self as bg, BackgroundTask, TaskUsage};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{record_id, ConversationItem, FileReader, Record};
 use crate::session::state::{SessionState, SubagentInfo, SubagentStatus};
 
 const MAX_CHILDREN: usize = 64;
-const MAX_CHILD_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_REPLAY_ITEMS: usize = 2000;
 const MAX_TEXT: usize = 512;
 
 /// Strict identifier check for conversation UUIDs and `task-<N>` ids.
@@ -114,14 +111,6 @@ pub struct ArtifactSnapshot {
     pub tasks: Vec<BackgroundTask>,
     /// File stamps of the parent + child transcripts observed during this scan.
     pub stamps: Vec<(PathBuf, Option<FileStamp>)>,
-}
-
-/// Parsed replay of a child subagent's conversation.
-#[derive(Debug, Clone)]
-pub struct ChildReplay {
-    pub seq: usize,
-    pub first_seq: usize,
-    pub items: Vec<ConversationItem>,
 }
 
 fn clip(s: &str, limit: usize) -> String {
@@ -658,131 +647,135 @@ fn clean_tool_output(content: &str) -> String {
     }
 }
 
-/// Replay a child Antigravity subagent's conversation from
-/// `~/.gemini/antigravity-cli/brain/<agent_id>/.system_generated/logs/transcript.jsonl`.
-pub async fn replay_subagent(agent_id: &str) -> Result<ChildReplay> {
-    let Some(brain) = brain_root() else {
-        bail!("no home directory");
-    };
-    let id = agent_id.to_owned();
-    tokio::task::spawn_blocking(move || replay_subagent_in(&brain, &id)).await?
+/// The transcript of the subagent `agent_id`, if it has one.
+pub fn child_transcript(brain: &Path, agent_id: &str) -> Option<PathBuf> {
+    let path = transcript_path_in(brain, agent_id)?;
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    meta.file_type().is_file().then_some(path)
 }
 
-/// [`replay_subagent`] against an explicit `brain/` directory for unit tests.
-pub fn replay_subagent_in(brain: &Path, agent_id: &str) -> Result<ChildReplay> {
-    let Some(path) = transcript_path_in(brain, agent_id) else {
-        bail!("invalid subagent id");
-    };
-    let meta = std::fs::symlink_metadata(&path)?;
-    if !meta.file_type().is_file() {
-        bail!("subagent transcript is not a regular file");
-    }
-    if meta.len() > MAX_CHILD_BYTES {
-        bail!("subagent transcript exceeds size bound");
-    }
-    let file = File::open(&path)?;
-    let mut items: Vec<ConversationItem> = Vec::new();
-    let mut pending_tool_ids: VecDeque<String> = VecDeque::new();
+/// Reads a subagent's transcript into its saved chat. Its steps are numbered,
+/// and what each says is named by that number. The results do not say which
+/// call they answer: they come in the order of the calls.
+#[derive(Default)]
+pub struct ChildFile {
+    /// Calls that have no result yet.
+    waiting: VecDeque<String>,
+    /// The call that the result ending at a byte answers.
+    answers: HashMap<u64, String>,
+    seen: u64,
+}
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+fn parse_step(line: &[u8]) -> Option<(u64, Value)> {
+    let step: Value = serde_json::from_slice(line).ok()?;
+    Some((step["step_index"].as_u64()?, step))
+}
+
+fn calls_of(step: &Value) -> impl Iterator<Item = (usize, &str, &Value)> {
+    let calls = step["tool_calls"].as_array().into_iter().flatten();
+    calls
+        .enumerate()
+        .filter_map(|(n, call)| Some((n, call["name"].as_str()?, call)))
+}
+
+fn call_id(index: u64, n: usize) -> String {
+    format!("agy-sub-call-{index}-{n}")
+}
+
+impl ChildFile {
+    fn pair(&mut self, index: u64, step: &Value, end: u64) {
+        match step["type"].as_str() {
+            Some("PLANNER_RESPONSE") => {
+                let calls = calls_of(step).map(|(n, ..)| call_id(index, n));
+                self.waiting.extend(calls);
+            }
+            Some("GENERIC") => {
+                let answered = self.waiting.pop_front();
+                self.answers.extend(answered.map(|call| (end, call)));
+            }
+            _ => {}
         }
-        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let step_index = v.get("step_index").and_then(Value::as_u64).unwrap_or(0);
-        let step_type = v.get("type").and_then(Value::as_str).unwrap_or("");
-        let status = v.get("status").and_then(Value::as_str).unwrap_or("");
-        let ts = v
-            .get("created_at")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        self.seen = end;
+    }
+}
 
-        match step_type {
+impl FileReader for ChildFile {
+    fn look_over(&mut self, line: &[u8], end: u64) -> Option<u64> {
+        let (index, step) = parse_step(line)?;
+        self.pair(index, &step, end);
+        Some(record_id(&format!("step:{index}")))
+    }
+
+    fn read(&mut self, line: &[u8], end: u64) -> Record {
+        let Some((index, step)) = parse_step(line) else {
+            return Record::default();
+        };
+        if end > self.seen {
+            self.pair(index, &step, end);
+        }
+        let kind = step["type"].as_str().unwrap_or("");
+        let timestamp = step["created_at"].as_str().map(str::to_owned);
+        let content = step["content"].as_str().unwrap_or("");
+        let mut items = Vec::new();
+        match kind {
             "USER_INPUT" | "SYSTEM_MESSAGE" => {
-                if let Some(raw) = v.get("content").and_then(Value::as_str) {
-                    let text = clean_child_prompt(step_type, raw);
-                    if !text.is_empty() {
-                        items.push(ConversationItem::UserMessage {
-                            text,
-                            uuid: None,
-                            receipt_uuid: None,
-                            message_id: None,
-                            timestamp: ts,
-                        });
-                    }
+                let text = clean_child_prompt(kind, content);
+                if !text.is_empty() {
+                    items.push(ConversationItem::UserMessage {
+                        text,
+                        uuid: None,
+                        receipt_uuid: None,
+                        message_id: None,
+                        timestamp,
+                    });
                 }
             }
             "PLANNER_RESPONSE" => {
-                if let Some(thinking) = v
-                    .get("thinking")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                let thinking = step["thinking"].as_str().unwrap_or("").trim();
+                if !thinking.is_empty() {
                     items.push(ConversationItem::Reasoning {
-                        item_id: format!("agy-sub-thought-{step_index}"),
+                        item_id: format!("agy-sub-thought-{index}"),
                         text: thinking.to_owned(),
-                        timestamp: ts.clone(),
+                        timestamp: timestamp.clone(),
                     });
                 }
-                if let Some(calls) = v.get("tool_calls").and_then(Value::as_array) {
-                    for (idx, call) in calls.iter().enumerate() {
-                        let Some(name) = call.get("name").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let id = format!("agy-sub-call-{step_index}-{idx}");
-                        let input = decode_transcript_args(call.get("args"));
-                        pending_tool_ids.push_back(id.clone());
-                        items.push(ConversationItem::ToolUse {
-                            id,
-                            name: name.to_owned(),
-                            input,
-                            timestamp: ts.clone(),
-                        });
-                    }
+                for (n, name, call) in calls_of(&step) {
+                    items.push(ConversationItem::ToolUse {
+                        id: call_id(index, n),
+                        name: name.to_owned(),
+                        input: decode_transcript_args(call.get("args")),
+                        timestamp: timestamp.clone(),
+                    });
                 }
-                if let Some(text) = v
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                let text = content.trim();
+                if !text.is_empty() {
                     items.push(ConversationItem::AssistantText {
                         text: text.to_owned(),
-                        message_id: None,
-                        timestamp: ts,
+                        message_id: Some(format!("agy-sub-text-{index}")),
+                        timestamp,
+                        error: None,
                     });
                 }
             }
             "GENERIC" => {
-                let raw = v.get("content").and_then(Value::as_str).unwrap_or("");
-                let content = clean_tool_output(raw);
-                if let Some(tool_use_id) = pending_tool_ids.pop_front() {
+                if let Some(tool_use_id) = self.answers.remove(&end) {
+                    let status = step["status"].as_str().unwrap_or("");
                     items.push(ConversationItem::ToolResult {
                         tool_use_id,
-                        content,
+                        content: clean_tool_output(content),
                         is_error: status.eq_ignore_ascii_case("ERROR"),
-                        timestamp: ts,
+                        timestamp,
                     });
                 }
             }
             _ => {}
         }
+        Record {
+            id: Some(record_id(&format!("step:{index}"))),
+            items,
+            ..Record::default()
+        }
     }
-
-    let total = items.len();
-    let first_seq = total.saturating_sub(MAX_REPLAY_ITEMS);
-    if first_seq > 0 {
-        items.drain(..first_seq);
-    }
-    Ok(ChildReplay {
-        seq: total,
-        first_seq,
-        items,
-    })
 }
 
 #[cfg(test)]
@@ -870,31 +863,60 @@ mod tests {
             shell_task.output_file.as_deref(),
             Some(tasks_dir.join("task-42.log").as_path())
         );
+    }
 
-        // Replay child conversation.
-        let replay = replay_subagent_in(brain, child_id).unwrap();
-        assert_eq!(replay.seq, 5);
-        assert!(matches!(
-            &replay.items[0],
-            ConversationItem::UserMessage { text, .. } if text == "Inspect parser"
-        ));
-        assert!(matches!(
-            &replay.items[1],
-            ConversationItem::Reasoning { text, .. } if text == "Checking files"
-        ));
-        assert!(matches!(
-            &replay.items[2],
-            ConversationItem::ToolUse { name, input, .. }
-            if name == "read_file" && input["Path"] == "src/lib.rs"
-        ));
-        assert!(matches!(
-            &replay.items[3],
-            ConversationItem::ToolResult { content, is_error: false, .. } if content == "fn main() {}"
-        ));
-        assert!(matches!(
-            &replay.items[4],
-            ConversationItem::AssistantText { text, .. } if text == "Looks good!"
-        ));
+    /// The file grows while the subagent works, and is read again each time.
+    #[test]
+    fn a_subagents_transcript_is_read_into_its_chat_once() {
+        let steps = [
+            json!({"step_index": 0, "type": "SYSTEM_MESSAGE", "created_at": "2026-11-20T20:15:23Z", "content": "<SYSTEM_MESSAGE>\n[Message] sender=p priority=HIGH content=Inspect parser\n</SYSTEM_MESSAGE>"}),
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "thinking": "Checking files", "tool_calls": [
+                {"name": "read_file", "args": {"Path": "\"src/lib.rs\""}}, {"name": "list", "args": {}}]}),
+            json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Created At: 2026-11-20\nCompleted At: 2026-11-20\nfn main() {}"}),
+            json!({"step_index": 3, "type": "GENERIC", "status": "ERROR", "content": "Created At: 2026-11-20\nno such folder"}),
+            json!({"step_index": 4, "type": "PLANNER_RESPONSE", "content": "Looks good!"}),
+        ];
+        // Nothing in the file names a user message, so the store does.
+        let said = json!([
+            {"kind": "user_message", "message_id": "r-7b4422236462cf6f", "text": "Inspect parser", "timestamp": "2026-11-20T20:15:23Z"},
+            {"kind": "reasoning", "item_id": "agy-sub-thought-1", "text": "Checking files"},
+            {"kind": "tool_use", "id": "agy-sub-call-1-0", "name": "read_file", "input": {"Path": "src/lib.rs"}},
+            {"kind": "tool_use", "id": "agy-sub-call-1-1", "name": "list", "input": {}},
+            {"kind": "tool_result", "tool_use_id": "agy-sub-call-1-0", "content": "fn main() {}", "is_error": false},
+            {"kind": "tool_result", "tool_use_id": "agy-sub-call-1-1", "content": "no such folder", "is_error": true},
+            {"kind": "assistant_text", "text": "Looks good!", "message_id": "agy-sub-text-4"},
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = transcript_path_in(tmp.path(), "child").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(child_transcript(tmp.path(), "child"), None);
+        let chat = crate::session::conversation::child_chat("s", "child");
+        for whole in 0..steps.len() {
+            let chats = tmp.path().join(format!("{whole}.db"));
+            let conv = crate::session::ConversationStore::new();
+            let db = crate::store::Db::open(chats.with_extension("state")).unwrap();
+            conv.save_chats_in(&chats, &db);
+            let mut text = String::new();
+            for (n, step) in steps.iter().enumerate() {
+                text += &format!("{step}\n");
+                if n < whole {
+                    continue;
+                }
+                std::fs::write(&path, &text).unwrap();
+                let path = child_transcript(tmp.path(), "child").unwrap();
+                let reader = || Box::<ChildFile>::default() as Box<dyn FileReader>;
+                conv.import_chat(&chat, "antigravity", &path, reader, &Default::default())
+                    .unwrap();
+            }
+            let chat = conv.snapshot_window(&chat, None, None, None).unwrap();
+            assert_eq!(json!(chat.items), said, "read from {whole} on");
+            for (words, found) in [("looks good", 1), ("parser", 1), ("checking", 0)] {
+                let words = workspacer_kernel::search_text::Words::new(words);
+                let hits = (conv.search(&words, None, 30, &Default::default())).unwrap();
+                let of: Vec<_> = hits.hits.iter().map(|hit| &hit.agent_id).collect();
+                assert_eq!(of, vec![&Some("child".to_string()); found]);
+            }
+        }
     }
 
     #[test]

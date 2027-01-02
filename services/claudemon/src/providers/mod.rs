@@ -33,11 +33,13 @@ pub(crate) mod elicitation;
 mod models;
 pub mod opencode;
 pub mod pi;
+pub(crate) mod port;
 mod spawn;
 #[cfg(test)]
 mod tests;
 mod updates;
 mod usage_acc;
+mod yielding;
 
 /// Workspacer MCP facade wiring for a managed supervisor: the facade MCP server
 /// URL to register with the provider, and the launch's role instructions (a
@@ -163,7 +165,10 @@ pub fn reattach_session(
 /// Whether picking up such an agent takes an answer of its own, not only what
 /// its shim kept.
 pub fn must_answer(provider: &str, transport: &str) -> bool {
-    matches!((provider, transport), ("opencode", "serve"))
+    matches!(
+        (provider, transport),
+        ("opencode", "serve") | ("codex", "appserver")
+    )
 }
 
 /// Whether the state of such an agent's shim holds something the chat still
@@ -345,17 +350,7 @@ pub fn revive_dormant(
 }
 
 /// Whether `text` sent to an agent is the user's own words, not the hub's or
-/// another agent's (as the hub words them: its `sessions::user_request`).
+/// another agent's. Pictures alone are theirs.
 pub(crate) fn from_the_user(text: &str) -> bool {
-    const NOT_THE_USER: [&str; 7] = [
-        "[fleet]",
-        "[supervisor]",
-        "[Message from the assistant on",
-        "[pull request] New review comments on ",
-        "[pull request] Updates on ",
-        "[ticket] Updates on ",
-        "[ticket proposal] The user decided on ",
-    ];
-    let text = text.trim_start();
-    !NOT_THE_USER.iter().any(|mark| text.starts_with(mark))
+    text.trim().is_empty() || workspacer_kernel::user_request::is_user_request(text)
 }

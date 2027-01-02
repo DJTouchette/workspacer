@@ -9,10 +9,10 @@ use crate::keys::{Action, Chord, Context, KeyMatch};
 use crate::profiles;
 use crate::types::{Provider, SessionId};
 
-use super::tasks::{bracketed_paste, complete_path, fetch_search_index, seed_prompt};
+use super::tasks::{bracketed_paste, complete_path, seed_prompt};
 use super::{
     App, AppMsg, ChatMode, NotesState, PaletteAction, PaletteItem, Picker, PickerKind, RenameForm,
-    SearchState, SpawnForm, SplitDir, Tab, TabKind, View, Workspace,
+    SpawnForm, SplitDir, Tab, TabKind, View, Workspace,
 };
 
 /// Ex-command verbs surfaced in the Ctrl-K palette as a "command" source — the
@@ -29,7 +29,7 @@ const COMMAND_PALETTE: &[(&str, &str)] = &[
     ("runs", "workflow runs, subagents + plan"),
     ("changes", "files the agent changed (docked pane)"),
     ("pin", "pin / unpin the agent (harpoon)"),
-    ("search", "search transcripts across all agents"),
+    ("search", "search in every chat, stopped sessions too"),
     ("model", "switch the model (live)"),
     ("permission", "cycle the permission mode"),
     ("handoff", "hand off to another provider"),

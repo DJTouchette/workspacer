@@ -23,8 +23,8 @@
 //! lastSeq, lastTurnAt, mayTell?, lastReceivedDepth?, lastReceivedFrom?,
 //! cwd?, lastUserAt?, opening?}`; on while one is recorded),
 //! `lookout-events.json` (saved a moment after it changes, never under the
-//! state lock, and on close and shutdown), `lookout-notes.json` and
-//! `lookout-memory.json`.
+//! state lock, and on close and shutdown), and its notes and memory in
+//! `memory.db`.
 //!
 //! Who may do what: `lookout.status` is a view read, open to anyone
 //! (a Peer's included); `lookout.briefing` is a view read for this hub's own
@@ -63,6 +63,7 @@ use crate::{
     services::{
         Rows, Services,
         launch::agent_spawn::SpawnCoordinator,
+        platform::blocking,
         sessions::{
             fleet_hooks::LookoutDelivery,
             fleet_hooks::LookoutObserver,
@@ -78,6 +79,7 @@ use crate::{
             config::{self, Config},
             provider_utilities,
         },
+        workspace::memory_db::MemoryDb,
     },
 };
 use anyhow::{Result, anyhow, bail};
@@ -103,7 +105,6 @@ use workspacer_kernel::{SessionId, methods};
 
 pub const RECORD_FILE: &str = "lookout.json";
 pub const EVENTS_FILE: &str = "lookout-events.json";
-pub const NOTES_FILE: &str = "lookout-notes.json";
 /// The record file's list of every session ever recorded as the Lookout.
 const LOOKOUT_SESSIONS: &str = "lookoutSessions";
 /// The record file's key for the user's reactions the Lookout has yet to hear
@@ -1076,6 +1077,8 @@ pub struct Lookout {
     /// and neither is taken while `state` is held (nor `state` under
     /// either), so no two paths wait on each other.
     memory: Mutex<memory::Memory>,
+    /// Where `notes` and `memory` are kept.
+    memory_db: Arc<MemoryDb>,
     /// A running recap is being written.
     recapping: AtomicBool,
     /// A user's message going into a Lookout conversation holds this for
@@ -1176,6 +1179,14 @@ pub(crate) struct Turn {
 }
 
 impl Lookout {
+    /// Whether the conversation `session` started over and the user has not
+    /// written in it yet: what the hub kept comes with their first message.
+    pub(crate) fn unbriefed(&self, session: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        let record = state.record.as_ref();
+        record.is_some_and(|record| record.session_id == session && record.opening)
+    }
+
     /// Open the Lookout's state in `dir` (none: in memory, for tests).
     pub(crate) fn open(
         dir: Option<PathBuf>,
@@ -1186,8 +1197,11 @@ impl Lookout {
     ) -> Arc<Self> {
         let now = now_ms();
         let mut state = State::default();
-        let mut notes = Notes::default();
-        let mut kept = memory::Memory::default();
+        let memory_db = dir
+            .as_deref()
+            .map_or_else(MemoryDb::in_memory, MemoryDb::at);
+        let notes = Notes::open(memory_db.clone());
+        let kept = memory::Memory::open(&memory_db);
         if let Some(dir) = &dir {
             let record = read(&dir.join(RECORD_FILE), "record");
             state.lookouts = record[LOOKOUT_SESSIONS]
@@ -1212,8 +1226,6 @@ impl Lookout {
                     .filter(|d| (0..=MAX_TELL_DEPTH).contains(d));
             }
             state.events = EventLog::load(&read(&dir.join(EVENTS_FILE), "event log"), now);
-            notes = Notes::load(&read(&dir.join(NOTES_FILE), "notes"));
-            kept = memory::Memory::load(&read(&dir.join(memory::MEMORY_FILE), "memory"));
         }
         let lookout = Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -1240,6 +1252,7 @@ impl Lookout {
             watches: OnceLock::new(),
             reports: OnceLock::new(),
             memory: Mutex::new(kept),
+            memory_db,
             recapping: AtomicBool::new(false),
             conversation: Arc::new(tokio::sync::RwLock::new(())),
             retiring: Mutex::new(None),
@@ -1341,13 +1354,6 @@ impl Lookout {
         let value = self.state.lock().unwrap().events.to_value();
         crate::services::platform::atomic_json(&dir.join(EVENTS_FILE), &value, true)
             .inspect_err(|_| self.events_dirty.store(true, Ordering::SeqCst))?;
-        Ok(())
-    }
-
-    fn save_notes(&self, notes: &Notes) -> Result<()> {
-        if let Some(dir) = &self.dir {
-            crate::services::platform::atomic_json(&dir.join(NOTES_FILE), &notes.to_value(), true)?;
-        }
         Ok(())
     }
 
@@ -1621,14 +1627,8 @@ impl Lookout {
         let record = self.require_lookout(caller, claimed.as_deref(), "lookout.note")?;
         let input: NoteInput = crate::runtime::params::parse(params)?;
         let by = self.author(&record);
-        let mut notes = self.notes.lock().unwrap();
-        let before = notes.to_value();
+        let notes = self.notes.lock().unwrap();
         let note = notes.add(&input, by, uuid::Uuid::new_v4().to_string(), now_ms())?;
-        if let Err(error) = self.save_notes(&notes) {
-            // Not saved: take it back so memory and disk agree.
-            *notes = Notes::load(&before);
-            return Err(error);
-        }
         Ok(json!({"note": note}))
     }
 
@@ -1639,11 +1639,16 @@ impl Lookout {
             "lookout.recall",
         )?;
         let topic = params.topic.as_deref().map(|t| clip(t, 2_000));
-        Ok(self.notes.lock().unwrap().recall(
+        let mut answer = self.notes.lock().unwrap().recall(
             topic.as_deref(),
             params.project.as_deref(),
             RECALL_BUDGET,
-        ))
+        )?;
+        let recaps = self.recaps_about(topic.as_deref());
+        if !recaps.is_empty() {
+            answer["recaps"] = json!(recaps);
+        }
+        Ok(answer)
     }
 
     pub fn forget_notes(&self, caller: &Caller, params: &Forget) -> Result<Value> {
@@ -1652,21 +1657,12 @@ impl Lookout {
             params.caller_session_id.as_deref(),
             "lookout.forget",
         )?;
-        let mut notes = self.notes.lock().unwrap();
-        let before = notes.to_value();
-        let forgotten = notes.forget(
+        let forgotten = self.notes.lock().unwrap().forget(
             params.id.as_deref(),
             params.by_session.as_deref(),
             params.by_provider.as_deref(),
             now_ms(),
         )?;
-        if forgotten > 0
-            && let Err(error) = self.save_notes(&notes)
-        {
-            // Not saved: take it back so memory and disk agree.
-            *notes = Notes::load(&before);
-            return Err(error);
-        }
         Ok(json!({"forgotten": forgotten}))
     }
 
@@ -1844,11 +1840,13 @@ impl Lookout {
             )
         };
         let question = question.map(|q| clip(q, 2_000));
-        let notes = self.notes.lock().unwrap().recall(
-            Some(question.as_deref().unwrap_or("")),
-            None,
-            ASK_NOTES_BUDGET,
-        );
+        let asked = question.as_deref().unwrap_or("");
+        let notes = blocking(|| {
+            let notes = self.notes.lock().unwrap();
+            notes.recall(Some(asked), None, ASK_NOTES_BUDGET)
+        });
+        // A Peer hears of no trouble with them, only of none.
+        let notes = notes.unwrap_or_else(|_| json!({"notes": [], "truncated": false}));
         json!({
             "status": status,
             "events": events,
@@ -3491,7 +3489,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             methods::LOOKOUT_RECALL,
             move |caller: Caller, params: Recall| {
                 let lookout = recall.clone();
-                async move { lookout.recall(&caller, &params) }
+                async move { blocking(|| lookout.recall(&caller, &params)) }
             },
         )
         .typed(

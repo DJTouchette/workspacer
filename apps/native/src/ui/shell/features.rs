@@ -150,6 +150,9 @@ pub(in crate::ui) struct Extras {
     /// A `queue.submit` from the form is on its way.
     pub queue_sent: bool,
     pub queue_receipt: u64,
+    /// The item that launch became (its host and id), and when: its chat
+    /// opens if it starts while its confirmation is still being read.
+    pub queue_follow: Option<(String, String, std::time::Instant)>,
     /// The job whose Remove was clicked once; the second click removes it.
     pub job_confirm_remove: Option<String>,
     /// The access the user picked for a proposal, by its id, until they
@@ -322,6 +325,8 @@ pub(in crate::ui) struct Extras {
     /// hub's value last copied into it.
     pub assistant_folder: Entity<InputState>,
     pub assistant_folder_applied: Option<String>,
+    /// Settings' "Saved chats": how long chats are kept, and backups.
+    pub saved_chats: crate::ui::shell::saved_chats::SavedChats,
     /// The hub's `agents.autoTitle` as last read or saved (see
     /// `features::title_settings`); `None` until read.
     pub titles: Option<std::sync::Arc<wks_native::sessions::titles::TitleSettings>>,
@@ -397,6 +402,9 @@ pub(in crate::ui) struct Extras {
     pub prewarm_sent: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
     pub archive_inflight: std::collections::BTreeMap<String, bool>,
+    /// Where an undone archive's chat goes once the hub has it back.
+    pub archive_places:
+        std::collections::BTreeMap<String, wks_native::kernel::sidebar::triage::Triage>,
     pub archive_receipt: u64,
     /// Device-only archives already offered to the hub this run.
     pub archive_migrating: std::collections::BTreeSet<String>,
@@ -532,6 +540,7 @@ impl Extras {
             link_choose: None,
             queue_sent: false,
             queue_receipt: 0,
+            queue_follow: None,
             job_confirm_remove: None,
             job_access_picks: HashMap::new(),
             job_worktree_picks: HashMap::new(),
@@ -635,6 +644,7 @@ impl Extras {
                     .placeholder(wks_native::shell::hub_settings::DEFAULT_LOOKOUT_FOLDER)
             }),
             assistant_folder_applied: None,
+            saved_chats: crate::ui::shell::saved_chats::SavedChats::new(window, cx),
             titles: None,
             titles_receipt: 0,
             terminal_shell: None,
@@ -672,6 +682,7 @@ impl Extras {
             suggestions: Default::default(),
             prewarm_sent: None,
             archive_inflight: Default::default(),
+            archive_places: Default::default(),
             archive_receipt: 0,
             archive_migrating: Default::default(),
             handoff_brief: Default::default(),
@@ -957,7 +968,7 @@ impl Workspace {
         self.extras.confirm_end = None;
         match screen {
             Screen::Recent => {
-                self.request(SessionsRequest::Recent, cx);
+                self.read_history(cx);
                 self.enter_recent(window, cx);
             }
             Screen::Jobs => {
@@ -1147,6 +1158,7 @@ impl Workspace {
                 }
             }
         }
+        self.sync_saved_chats(next, window, cx);
         let profiles = &next.shell.claude_profiles;
         if let Some(state) = profiles.status()
             && !state.loading
@@ -1284,6 +1296,11 @@ impl Workspace {
                     .roster
                     .iter()
                     .find(|old| old.id == s.id)?;
+                // Kept since an earlier run, it says nothing of what is new.
+                let host = wks_native::topology::federation::host_of(s.id.as_str());
+                if host.is_some_and(|host| self.view.sessions.kept_hosts.contains(host)) {
+                    return None;
+                }
                 let wants = |kind| self.alerts(kind, s.id.as_str());
                 let (kind, title) = attention_transition(old, s, wants)?;
                 // It is in front of the user, in a window of its own.
@@ -1435,9 +1452,7 @@ impl Workspace {
                     self.view.shell.connected,
                 )
                 .when(self.view.shell.connected, |d| {
-                    d.on_click(
-                        cx.listener(|this, _, _, cx| this.request(SessionsRequest::Recent, cx)),
-                    )
+                    d.on_click(cx.listener(|this, _, _, cx| this.read_history(cx)))
                 })
                 .into_any_element(),
             ),

@@ -323,6 +323,18 @@ impl SessionOpen {
         document["open"].get(id).is_some() && document["ended"].get(id).is_none()
     }
 
+    /// Every session that runs, or is on the sidebar and not marked ended.
+    pub(crate) fn unended(&self) -> BTreeSet<String> {
+        let document = self.document.lock().unwrap();
+        let open = document["open"].as_object().into_iter().flatten();
+        let mut ids: BTreeSet<String> = open
+            .filter(|(id, _)| document["ended"].get(id.as_str()).is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.extend(self.live_now.lock().unwrap().iter().cloned());
+        ids
+    }
+
     /// Whether `id` is on the sidebar marked ended.
     pub(crate) fn marked_ended(&self, id: &str) -> bool {
         self.document.lock().unwrap()["ended"].get(id).is_some()
@@ -720,12 +732,14 @@ impl SessionOpen {
     }
 
     /// [`Self::observe`] for a row a Peer's hub republished (`peer`): its
-    /// bare id is not this hub's session, so triage, which its own hub
-    /// keeps, does not see it.
+    /// bare id is not this hub's session, so neither the unseen marks nor
+    /// triage see it: the sidebar tells them, under the key it lists it by.
     pub fn observe_from(&self, row: &Value, shells: &BTreeSet<String>, peer: bool) -> bool {
         if !shells.contains(row_id(row).unwrap_or("")) {
             let unseen = self.unseen.lock().unwrap().clone();
-            if let Some(unseen) = unseen {
+            if let Some(unseen) = unseen
+                && !peer
+            {
                 unseen.observe(row);
             }
             let triage = self.triage.lock().unwrap().clone();
@@ -1042,6 +1056,17 @@ mod tests {
         // A resume clears the mark.
         assert!(open.observe(&live("a"), &none()));
         assert!(ended(&open).is_empty());
+    }
+
+    #[test]
+    fn a_running_and_a_paused_session_are_wanted_and_an_ended_one_is_not() {
+        let open = SessionOpen::open(None, None, None, None);
+        for id in ["runs", "ended"] {
+            open.observe(&live(id), &none());
+        }
+        open.observe(&stopped("ended"), &none());
+        open.set(json!({"sessionId":"paused","open":true})).unwrap();
+        assert_eq!(open.unended(), ["paused", "runs"].map(str::to_owned).into());
     }
 
     #[test]

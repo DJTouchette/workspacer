@@ -872,6 +872,27 @@ struct OlderRecord {
     definitive_rejection: bool,
 }
 
+/// A development version wrote how the task begins, not a hash of it.
+#[tokio::test]
+async fn an_agents_task_in_words_leaves_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.json");
+    let hash = workspacer_hub::services::launch::agent_task::mark("count them");
+    let record = |task: &str| {
+        json!({"generation":"g","provider":"claude","cwd":dir.path(),"phase":"stopped","revocationPending":false,
+            "receipt":null,"metadata":{"parentSessionId":"old","agentTask":task}})
+    };
+    let records = json!({"words":record("count them"),"hash":record(&hash),"other":record(&hash)});
+    std::fs::write(&path, records.to_string()).unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = Lifecycle::open(path.clone(), fake.clone(), fake).unwrap();
+    let task = |id: &str| service.records()[id].metadata["agentTask"].clone();
+    assert_eq!((task("words"), task("hash")), (Value::Null, json!(hash)));
+    service.forget("other", vec![]).await.unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(!written.contains("count them"), "{written}");
+}
+
 #[tokio::test]
 async fn a_deleted_sessions_record_says_nothing_but_that_its_id_was_used() {
     let dir = tempfile::tempdir().unwrap();
@@ -893,20 +914,31 @@ async fn a_deleted_sessions_record_says_nothing_but_that_its_id_was_used() {
     let live = json!({"session_id":"child","mode":"input"});
     fake.live_rows.lock().unwrap().push(live.clone());
     let before = on_disk(&journal, "child").unwrap();
-    assert_eq!(service.forget("child").await.unwrap(), Forgotten::Live);
+    assert_eq!(
+        service.forget("child", vec![]).await.unwrap(),
+        Forgotten::Live
+    );
     assert_eq!(on_disk(&journal, "child").unwrap(), before);
     fake.live_rows.lock().unwrap().clear();
 
     // It cannot be saved: it is all still there for the next try.
     std::fs::rename(&folder, dir.path().join("away")).unwrap();
     std::fs::write(&folder, "").unwrap();
-    assert!(service.forget("child").await.is_err());
+    assert!(service.forget("child", vec![]).await.is_err());
     assert_eq!(service.record("child").unwrap().metadata["label"], "worker");
     std::fs::remove_file(&folder).unwrap();
     std::fs::rename(dir.path().join("away"), &folder).unwrap();
-    assert_eq!(service.forget("child").await.unwrap(), Forgotten::Cleared);
-    assert_eq!(service.forget("child").await.unwrap(), Forgotten::Nothing);
-    assert_eq!(service.forget("unknown").await.unwrap(), Forgotten::Nothing);
+    let conversations = vec!["after-clear".to_owned()];
+    let forgotten = service.forget("child", conversations).await.unwrap();
+    assert_eq!(forgotten, Forgotten::Cleared);
+    assert_eq!(
+        service.forget("child", vec![]).await.unwrap(),
+        Forgotten::Nothing
+    );
+    assert_eq!(
+        service.forget("unknown", vec![]).await.unwrap(),
+        Forgotten::Nothing
+    );
 
     let bytes = std::fs::read(&journal).unwrap();
     let older: std::collections::BTreeMap<String, OlderRecord> =
@@ -914,7 +946,7 @@ async fn a_deleted_sessions_record_says_nothing_but_that_its_id_was_used() {
     let record = &older["child"];
     assert_eq!(
         record.metadata,
-        json!({"forgotten":true,"lookout":true,"settings":{"toolsAsk":true}})
+        json!({"forgotten":true,"conversations":["after-clear"],"lookout":true,"settings":{"toolsAsk":true}})
     );
     assert_eq!((record.cwd.as_str(), &record.receipt), ("", &None));
     assert_eq!(record.phase, Phase::Stopped);
@@ -922,6 +954,8 @@ async fn a_deleted_sessions_record_says_nothing_but_that_its_id_was_used() {
 
     let service = Lifecycle::open(journal, fake.clone(), fake.clone()).unwrap();
     assert!(service.contains("child") && service.session_ids().is_empty());
+    let known = service.conversations();
+    assert!(known.contains("child") && known.contains("after-clear"));
     assert_eq!(service.copied_from("child"), None);
     // Nothing late writes into it again.
     let generation = service.generation("child").unwrap();
@@ -956,7 +990,7 @@ async fn a_deleted_sessions_workflow_reservation_can_still_be_given_back() {
     requested.metadata["workflowReservationToken"] = json!("token");
     requested.metadata["taskId"] = json!("task");
     service.launch(requested).await.unwrap();
-    service.forget("child").await.unwrap();
+    service.forget("child", vec![]).await.unwrap();
     let record = service.record("child").unwrap();
     assert!(!record.engine_attempted && record.receipt.is_none());
     assert_eq!(

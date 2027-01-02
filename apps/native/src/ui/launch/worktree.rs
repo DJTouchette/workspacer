@@ -259,6 +259,7 @@ impl Workspace {
     /// The bases a worktree could start from, over everything.
     pub(in crate::ui) fn render_start_menu(
         &self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let at = self.extras.worktree.menu?;
@@ -318,6 +319,7 @@ impl Workspace {
             at,
             menu,
             menu_closer(cx, |this| this.extras.worktree.menu = None),
+            window,
         ))
     }
 

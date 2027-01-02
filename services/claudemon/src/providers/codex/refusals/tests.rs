@@ -286,9 +286,10 @@ fn the_shell_around_a_command_is_left_out() {
     for (command, written) in [
         ("/bin/bash -lc 'echo x > /etc/y'", "echo x > /etc/y"),
         ("touch /etc/x", "touch /etc/x"),
-        ("/bin/sh -lc 'echo '\\''x'", "/bin/sh -lc 'echo '\\''x'"),
+        ("/bin/sh -lc 'echo '\\''x'", "echo 'x"),
+        ("grep -c 'a b'", "grep -c 'a b'"),
     ] {
-        assert_eq!(as_written(command), written);
+        assert_eq!(command_as_written(&json!(command)).unwrap(), written);
     }
 }
 

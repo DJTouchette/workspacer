@@ -726,6 +726,28 @@ async fn run(root: PathBuf) {
         .set_modified(SystemTime::now() + Duration::from_secs(5))
         .unwrap();
     assert!(fixture.listed().await.contains(&CLAUDE.to_owned()));
+
+    // Cleared, it goes on in a file with another id, which is this session's
+    // too: also once it is deleted.
+    let files = || std::fs::read_dir(folder(&project)).unwrap().count();
+    let before = (files(), fixture.listed().await);
+    for text in ["/clear", "from here on"] {
+        let message = json!({"sessionId": again, "text": text});
+        let sent = fixture.client.call("sessions.sendMessage", message);
+        sent.await.unwrap();
+    }
+    fixture.says(&again, "I remember 0 rows").await;
+    fixture.stop(&again).await;
+    assert_eq!(
+        (files(), fixture.listed().await),
+        (before.0 + 1, before.1.clone())
+    );
+    until("deleted", async || {
+        let target = json!({"sessionId": again});
+        fixture.client.call("sessions.forget", target).await.is_ok()
+    })
+    .await;
+    assert_eq!((files(), fixture.listed().await), (before.0 + 1, before.1));
     fixture.client.close();
     backend.shutdown().await.unwrap();
 }

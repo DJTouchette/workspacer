@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
+use crate::session::state::SubagentStatus;
 use crate::session::{SessionMode, SessionState, SessionStore};
 use crate::store::history::{self, HistoryFacts};
 use crate::store::Db;
@@ -56,7 +57,8 @@ struct Recorder {
 /// transport and config root it runs with (what a restarted engine needs to
 /// read and resume it, stamped once at its launch), whether it was used, and
 /// why it stopped and how and when its last turn ended (dropped when a paused or cut
-/// off session is ended), and when it last surfaced.
+/// off session is ended), when it last surfaced, which subagents it has, and
+/// which transcripts it left behind.
 type Mark = (
     SessionMode,
     crate::session::state::Transport,
@@ -65,6 +67,8 @@ type Mark = (
     Option<String>,
     Option<(crate::session::state::TurnOutcome, i64)>,
     Option<i64>,
+    Vec<(String, SubagentStatus)>,
+    Vec<String>,
 );
 
 fn mark(state: &SessionState) -> Mark {
@@ -76,6 +80,10 @@ fn mark(state: &SessionState) -> Mark {
         state.stop_reason.clone(),
         state.last_turn.as_ref().map(|turn| (turn.outcome, turn.at)),
         state.surfaced_at,
+        { state.subagents.iter() }
+            .map(|sub| (sub.id.clone(), sub.status))
+            .collect(),
+        state.earlier_transcripts.clone(),
     )
 }
 
@@ -266,7 +274,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         store.register_spawn("sh", "/w", crate::session::store::WrapperHandle { tx });
         let generation = store.claim_generation("sh");
-        store.release_spawn("sh", "/w", generation);
+        store.release_spawn("sh", generation);
         assert_eq!(store.get("sh").unwrap().mode, SessionMode::Stopped);
 
         // A managed Codex session working, then stopping.

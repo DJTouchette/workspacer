@@ -6,6 +6,7 @@ mod agent_rows;
 mod assistant;
 mod boards;
 mod browser;
+mod chat_schema;
 mod config_save;
 pub(crate) mod conversation;
 mod fleet;
@@ -205,6 +206,7 @@ fn method(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         "help" => "__facade.help",
+        "chat_schema" => "__facade.chatSchema",
         "spawn_agent" => "launch.spawn",
         "notify_when" => "fleet.notifyWhen",
         "close_session" => "sessions.close",
@@ -229,6 +231,7 @@ fn method(name: &str) -> Option<&'static str> {
         "get_snapshot" => "sessions.snapshot",
         "list_agents" => "sessions.snapshots",
         "get_conversation" => "sessions.conversation",
+        "search_conversations" => "sessions.search",
         "list_snapshots" => "sessions.snapshots",
         "get_transcript" => "sessions.transcript",
         "get_host_cwd" => "fs.cwd",
@@ -350,11 +353,6 @@ async fn lookout_name(client: &Client, session: &str) -> anyhow::Result<Option<S
             .to_owned()
     }))
 }
-/// [`lookout_check`] where an unknown answer may read as "not the
-/// Lookout" (it only decides whether a spawn is parented).
-async fn is_lookout(client: &Client, session: &str) -> bool {
-    lookout_check(client, session).await.unwrap_or(false)
-}
 /// [`lookout_check`] for a path the Lookout must not take: an unknown
 /// answer refuses (fails closed) with an error the caller may retry.
 async fn not_the_lookout(client: &Client, session: &str, tool: &str) -> anyhow::Result<()> {
@@ -442,7 +440,7 @@ impl ServerHandler for Adapter {
             .flatten()
             .filter(|tool| identity.offers(&tool.name))
             .filter(|tool| {
-                tool.name.as_ref() == "help"
+                matches!(tool.name.as_ref(), "help" | "chat_schema")
                     || ui::topic(&tool.name).is_some()
                     || method(&tool.name).is_some_and(|m| {
                         self.upstream.is_some() || registered.iter().any(|v| v == m)
@@ -540,6 +538,13 @@ impl ServerHandler for Adapter {
             ))])
             .into());
         }
+        if request.name == "chat_schema" {
+            return Ok(match chat_schema::render(params["kind"].as_str()) {
+                Ok(text) => CallToolResult::success(vec![Content::text(text)]),
+                Err(error) => CallToolResult::error(vec![Content::text(error)]),
+            }
+            .into());
+        }
         if let Some(event) = ui::event(&request.name, &params) {
             let mut connection =
                 identity
@@ -608,6 +613,23 @@ impl ServerHandler for Adapter {
             return Ok(CallToolResult::error(vec![Content::text(error)]).into());
         }
         let conversation = request.name == "get_conversation";
+        let kinds = if conversation {
+            match conversation::of_kinds(&mut params) {
+                Ok(kinds) => kinds,
+                Err(error) => {
+                    return Ok(CallToolResult::error(vec![Content::text(error)]).into());
+                }
+            }
+        } else {
+            None
+        };
+        // A subagent's chat has a method of its own.
+        let method = if conversation && params["agentId"].as_str().is_some_and(|id| !id.is_empty())
+        {
+            workspacer_kernel::methods::SESSIONS_SUBAGENT_CONVERSATION.into()
+        } else {
+            method
+        };
         let last_message = conversation && params["lastMessage"] == true;
         let text_only = conversation && params["textOnly"] == true;
         let session = params["sessionId"].clone();
@@ -622,6 +644,9 @@ impl ServerHandler for Adapter {
             if last_message || text_only {
                 params.as_object_mut().unwrap().remove("limit");
             }
+        }
+        if request.name == "search_conversations" {
+            params["linked"] = true.into();
         }
         let include_ended = request.name == "list_agents"
             && params
@@ -652,6 +677,7 @@ impl ServerHandler for Adapter {
                 | "send_message"
                 | "set_model"
                 | "spawn_agent"
+                | "close_session"
         );
         let method = if routed && let Some(peer) = params["hub"].as_str().filter(|s| !s.is_empty())
         {
@@ -802,20 +828,19 @@ impl ServerHandler for Adapter {
                     .await?
             } else if spawning {
                 // Sessions the Lookout starts belong to the user, not to it.
-                // This hub's launcher drops the claim itself, and needs it to
-                // know who asked (`agents.lookout.fullAccess`); a Peer's
-                // cannot tell, so it goes here.
-                if method.starts_with("hub:") && is_lookout(&client, &identity.session_id).await {
-                    spawn::unparent(&mut params);
-                }
+                // This hub's launcher drops the claim itself, and for one on a
+                // linked machine its dispatch does: both need it to know who
+                // asked.
                 spawn::call(&client, &method, params.clone()).await?
             } else {
-                if identity.lookout
+                let stopped = if identity.lookout
                     && method == "sessions.close"
                     && let Some(id) = params["sessionId"].as_str()
                 {
-                    assistant::stop(&client, id).await?;
-                }
+                    assistant::stop(&client, id).await?
+                } else {
+                    false
+                };
                 if pending::handles(&request.name) {
                     pending::named(&client, &request.name, &method, &params).await?;
                 }
@@ -844,9 +869,26 @@ impl ServerHandler for Adapter {
                 } else {
                     crate::protocol::provider_timeout(&method, crate::protocol::CALL_BUDGET)
                 };
-                client
+                let mut value = client
                     .call_with_timeout(&method, params.clone(), budget)
-                    .await?
+                    .await?;
+                if stopped {
+                    crate::services::sessions::agent_ops::stopped_first(&mut value);
+                }
+                value
+            };
+            // A place kept from before its engine counted the conversation as
+            // it does now: what came since cannot be told from it.
+            let since = params["sinceSeq"].as_u64();
+            let lost = conversation
+                && since.is_some_and(|since| value["seq"].as_u64().is_some_and(|seq| seq < since));
+            let value = if lost {
+                if let Some(params) = params.as_object_mut() {
+                    params.remove("sinceSeq");
+                }
+                client.call(&method, params.clone()).await?
+            } else {
+                value
             };
             let value = if fleet {
                 fleet::merge(&client, &method, params, value).await
@@ -863,7 +905,14 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            let mut value = conversation::reduce(value, last_message, text_only, newest);
+            let mut value = match &kinds {
+                Some(kinds) => kinds.answer(value),
+                None => conversation::reduce(value, last_message, text_only, newest),
+            };
+            if lost {
+                let note = "sinceSeq is past the end of this conversation, which was counted anew since: this answer is not limited to what came after it. Go on from this seq.";
+                conversation::add_note(&mut value, note);
+            }
             if last_message && value["seq"].is_u64() {
                 conversation::fell_short(&client, &method, &session, &mut value).await;
             }

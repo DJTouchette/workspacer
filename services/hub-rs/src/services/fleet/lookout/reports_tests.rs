@@ -145,6 +145,27 @@ impl Desk {
     }
 }
 
+/// What the hub kept comes with the user's next message, so a report before
+/// that says that there is something to look up.
+#[tokio::test]
+async fn a_report_that_opens_a_fresh_conversation_says_so() {
+    let desk = Desk::new().await;
+    desk.juno.say("count the words");
+    for fresh in [false, true] {
+        if fresh {
+            desk.juno.reset().await;
+            let id = desk.juno.current();
+            desk.see(agent(&id, "idle"));
+        }
+        desk.start("counter");
+        desk.finish("counter", if fresh { "two" } else { "one" });
+        desk.pass(2_000).await;
+        let told = desk.told().join("\n");
+        assert!(told.contains("last reply: "), "{told}");
+        assert_eq!(told.contains("This is a fresh conversation"), fresh);
+    }
+}
+
 #[tokio::test]
 async fn an_agent_it_started_reports_every_time_it_finishes() {
     let desk = Desk::new().await;
@@ -520,4 +541,79 @@ async fn nothing_to_tell_runs_no_timer() {
         desk.reports.clone().step(desk.now.get() + 60_000).await,
         None
     );
+}
+
+/// What an agent on a linked machine reports: saved before the other machine is
+/// told so, told once, and with where it runs.
+#[tokio::test]
+async fn reports_from_a_linked_machine_are_told_once_and_say_where_from() {
+    use crate::services::topology::remote_dispatch::Kind as Sent;
+    let root = tempfile::tempdir().unwrap();
+    let juno = juno(json!({}));
+    juno.open(false).await;
+    let desk = Desk::with(juno, Fleet::default(), Some(root.path()));
+    let entry = |note: &str| json!({"label":"Fix","sessionId":"far-1","cwd":"/there","note":note});
+    let put = |reports: &Reports, seq: u64, kind: Sent, entry: Value| {
+        reports
+            .hear_from_afar("dispatch-1", "box", seq, kind, &entry)
+            .unwrap();
+    };
+    put(&desk.reports, 1, Sent::Progress, entry("halfway"));
+    let finished = json!({"label":"Fix","sessionId":"far-1","cwd":"/there","lastReply":"all done"});
+    put(&desk.reports, 2, Sent::WorkerFinished, finished.clone());
+    // Sent again: the acknowledgement was lost, or this hub was restarted.
+    put(&desk.reports, 2, Sent::WorkerFinished, finished.clone());
+    let again = Reports::open(Some(root.path().to_path_buf()));
+    put(&again, 2, Sent::WorkerFinished, finished);
+    desk.pass(3_000).await;
+    let sent = std::mem::take(&mut *desk.sent.lock().unwrap());
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let text = &sent[0].1;
+    assert!(
+        text.contains("- Fix (on box) (session:far-1, cwd /there) — reports: halfway"),
+        "{text}"
+    );
+    assert_eq!(text.matches("all done").count(), 1, "{text}");
+    assert!(text.contains("pass hub"), "{text}");
+    desk.pass(3_000).await;
+    assert!(desk.sent.lock().unwrap().is_empty());
+}
+
+/// One that waits on someone there is asked for before it is told.
+#[tokio::test]
+async fn a_question_on_a_linked_machine_is_told_while_it_waits() {
+    use crate::services::topology::remote_dispatch::Kind as Sent;
+    let desk = Desk::new().await;
+    let row = Arc::new(Mutex::new(Some(json!({"ambientState":"waiting_approval",
+        "pendingApproval":{"toolName":"Bash","toolInput":{"command":"rm -r build"}}}))));
+    let asked = row.clone();
+    desk.reports.attach_afar(Arc::new(move |hub, id| {
+        assert_eq!((hub.as_str(), id.as_str()), ("box", "far-1"));
+        let row = asked.lock().unwrap().clone();
+        Box::pin(async move { row.ok_or_else(|| anyhow!("the link is down")) })
+    }));
+    let waits = |seq: u64| {
+        let entry = json!({"label":"Fix","sessionId":"far-1","blockedOn":"approval"});
+        let put = desk
+            .reports
+            .hear_from_afar("dispatch-1", "box", seq, Sent::Blocked, &entry);
+        put.unwrap();
+    };
+    waits(1);
+    desk.pass(3_000).await;
+    let text = desk.sent.lock().unwrap().pop().unwrap().1;
+    assert!(
+        text.contains("(on box) (session:far-1, approval)") && text.contains("rm -r build"),
+        "{text}"
+    );
+    // Settled meanwhile.
+    *row.lock().unwrap() = Some(json!({"ambientState":"thinking"}));
+    waits(2);
+    desk.pass(3_000).await;
+    assert!(desk.sent.lock().unwrap().is_empty());
+    // It cannot be asked: told as it was reported.
+    *row.lock().unwrap() = None;
+    waits(3);
+    desk.pass(3_000).await;
+    assert_eq!(desk.sent.lock().unwrap().len(), 1);
 }

@@ -147,10 +147,15 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     // next start. A trigger, so an older engine, which knows neither the table
     // nor the chats, notes its deletes as well. Unversioned like the above.
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS deleted_sessions (session_id TEXT PRIMARY KEY);
-        CREATE TRIGGER IF NOT EXISTS note_deleted_session AFTER DELETE ON sessions
-        BEGIN INSERT OR IGNORE INTO deleted_sessions (session_id) VALUES (OLD.id); END",
+        "CREATE TABLE IF NOT EXISTS deleted_sessions (session_id TEXT PRIMARY KEY)",
     )?;
+    // Looked up first: SQLite takes the write lock for a trigger it has.
+    if !has(conn, "trigger", "note_deleted_session")? {
+        conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS note_deleted_session AFTER DELETE ON sessions
+            BEGIN INSERT OR IGNORE INTO deleted_sessions (session_id) VALUES (OLD.id); END",
+        )?;
+    }
     // A delete that takes the saved chat first: what a crash before the row
     // went leaves here, the next start finishes (`Db::finish_deletes`).
     conn.execute_batch(
@@ -181,16 +186,17 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     drop_spare_indexes(conn)
 }
 
+fn has(conn: &Connection, kind: &str, name: &str) -> rusqlite::Result<bool> {
+    conn.prepare("SELECT 1 FROM sqlite_master WHERE type = ?1 AND name = ?2")?
+        .exists([kind, name])
+}
+
 /// Two indexes every hook write had to keep up that no query needs since
 /// `events_session_type` and `sessions_history` cover theirs. Unversioned like
 /// those: an older binary creates them only in a new database, and finds the
 /// better ones here. After every numbered step, as v6's backfill of a very old
 /// database does use the first.
 fn drop_spare_indexes(conn: &Connection) -> Result<()> {
-    let has = |name: &str| -> rusqlite::Result<bool> {
-        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1")?
-            .exists([name])
-    };
     // They hold ids and times only, not worth writing all their pages for.
     let secure: bool = conn.pragma_query_value(None, "secure_delete", |r| r.get(0))?;
     conn.pragma_update(None, "secure_delete", false)?;
@@ -199,7 +205,7 @@ fn drop_spare_indexes(conn: &Connection) -> Result<()> {
         ("sessions_last_event", "sessions_history"),
     ] {
         // Looked up first: a start with nothing to do takes no write lock.
-        if has(spare)? && has(instead)? {
+        if has(conn, "index", spare)? && has(conn, "index", instead)? {
             if let Err(err) = conn.execute_batch(&format!("DROP INDEX IF EXISTS {spare}")) {
                 tracing::warn!(?err, spare, "dropping a spare index failed; will retry");
             }
@@ -231,6 +237,10 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     ("last_turn", "TEXT"),
     // When something somebody follows last happened (epoch ms).
     ("surfaced_at", "INTEGER"),
+    // Its subagents (`SubagentInfo` JSON, an array).
+    ("subagents", "TEXT"),
+    // `HistoryFacts::transcripts`, a JSON array.
+    ("earlier_transcripts", "TEXT"),
 ];
 
 fn history_columns_present(conn: &Connection) -> rusqlite::Result<bool> {

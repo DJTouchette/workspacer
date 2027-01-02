@@ -1,0 +1,1 @@
+- A Pi agent that exits right behind a long answer no longer loses the end of it in the chat.

@@ -516,6 +516,40 @@ mod republish_tests {
         assert!(ctl.dirty && !ctl.take_urgent(), "a later reconciling read");
     }
 
+    /// By which a match of a search finds its message among others that say the
+    /// same.
+    #[tokio::test]
+    async fn a_subagents_rows_know_their_messages_also_those_that_came_later() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input"}),
+        ))
+        .await;
+        let child = ChildTarget {
+            parent: "a".into(),
+            agent: "kid".into(),
+        };
+        ctl.handle_command(Command::ViewChild(Some(child))).await;
+        let said = json!({"kind":"user_message","text":"go on"});
+        for reply in [
+            json!({"seq":9,"item_ids":[7,9],"items":[said,said]}),
+            json!({"seq":10,"since":9,"item_ids":[10],"items":[said]}),
+        ] {
+            let mut reply = reply;
+            reply["session_id"] = "a".into();
+            reply["agent_id"] = "kid".into();
+            let read = Completion::Child(ctl.epoch, ctl.selection, Ok(reply));
+            ctl.complete(read).await;
+        }
+        let rows = ctl.view.conversation.transcript.rows.iter();
+        assert_eq!(
+            rows.map(|row| row.place).collect::<Vec<_>>(),
+            [Some(7), Some(9), Some(10)]
+        );
+    }
+
     /// A message far up is read back to in pages a connection can carry, past
     /// the budget of a chat read at its end. One whose top was dropped starts
     /// over at its end, and a read that keeps failing ends.
@@ -568,6 +602,16 @@ mod republish_tests {
         assert_eq!(conversation.transcript.rows.len() as u64, 4001 - before);
         let ix = conversation.transcript.row_at(500).unwrap();
         assert_eq!(conversation.transcript.rows[ix].text, "m500");
+
+        // A read that reconciles the chat holds less: the rest stays, and can
+        // still be paged on from.
+        let whole = Completion::Conversation(ctl.epoch, ctl.selection, page(2001, 2100, None));
+        ctl.conversation_pending = true;
+        ctl.complete(whole).await;
+        let transcript = &ctl.view.conversation.transcript;
+        assert_eq!(transcript.rows[ix].text, "m500");
+        assert_eq!(transcript.rows.back().unwrap().text, "m4100");
+        assert_eq!(transcript.page_cursor(), Some(before));
 
         ctl.in_flight.clear();
         ctl.handle_command(back(3)).await;
@@ -1606,10 +1650,10 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, "a"), "Working");
     }
 
-    /// The engine's `never_written` on a whole read is kept with the
-    /// transcript it read, and a read without it clears it.
+    /// The engine's `never_written` and `deleted` on a whole read are kept with
+    /// the transcript it read, and a read without them clears them.
     #[tokio::test]
-    async fn a_whole_read_carries_the_engines_never_written() {
+    async fn a_whole_read_carries_why_the_engine_says_it_is_empty() {
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
         ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
@@ -1617,14 +1661,19 @@ mod republish_tests {
         for (reply, said) in [
             (
                 json!({"seq":0,"first_seq":0,"items":[],"never_written":true}),
-                true,
+                [true, false],
             ),
-            (json!({"seq":0,"first_seq":0,"items":[]}), false),
+            (
+                json!({"seq":0,"first_seq":0,"items":[],"deleted":true}),
+                [false, true],
+            ),
+            (json!({"seq":0,"first_seq":0,"items":[]}), [false; 2]),
         ] {
             ctl.conversation_pending = true;
             let read = Completion::Conversation(ctl.epoch, ctl.selection, Ok(reply));
             ctl.complete(read).await;
-            assert_eq!(ctl.view.conversation.transcript.never_written, said);
+            let transcript = &ctl.view.conversation.transcript;
+            assert_eq!([transcript.never_written, transcript.deleted], said);
         }
     }
 
@@ -3665,9 +3714,8 @@ mod federation_tests {
         assert!(ctl.sessions.contains_key(&key));
         assert!(ctl.sessions.contains_key("local"));
         assert_eq!(
-            ctl.view.sessions.selected.as_ref().map(|id| id.as_str()),
-            Some("local"),
-            "this machine's session opens first"
+            ctl.view.sessions.selected, None,
+            "no chat opens by itself: one on screen counts as read"
         );
         // A stamped snapshot is a sign of life.
         ctl.event(stamped("studio", json!({"sessionId":"s1","label":"Back"})))
@@ -3676,6 +3724,22 @@ mod federation_tests {
         // A peers read that no longer lists the machine forgets its rows.
         assert!(ctl.peers_read(Ok(json!([]))));
         assert!(!ctl.sessions.contains_key(&key));
+    }
+
+    /// The chat that was open is gone: another is not opened in its place.
+    #[tokio::test]
+    async fn a_fleet_read_lets_go_of_a_session_without_a_row_and_opens_no_other() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let rows = || Ok(json!([{"sessionId":"a"},{"sessionId":"b"}]));
+        ctl.fleet_read(rows()).await;
+        ctl.select(Some("b".into())).await;
+        ctl.fleet_read(rows()).await;
+        assert_eq!(ctl.view.selected_id(), Some("b"), "stays");
+        ctl.follow_up(FollowUp::Forgotten("b".into())).await;
+        ctl.sessions.remove("b");
+        ctl.fleet_read(Ok(json!([{"sessionId":"a"}]))).await;
+        assert_eq!(ctl.view.selected_id(), None);
     }
 
     #[tokio::test]
@@ -4400,6 +4464,29 @@ mod federation_tests {
         ctl.view.sessions.selected = Some(worker.clone());
         ctl.act(worker, crate::sessions::controls::Action::Stop);
         assert_eq!(ctl.in_flight.len(), 1, "the stop was sent");
+    }
+}
+
+/// The hub lists a closed assistant's session no more, and says so with no
+/// event: its row would stay until the next read of the roster.
+#[tokio::test]
+async fn closing_the_assistant_reads_the_roster_again() {
+    use crate::sessions::requests::Request::CloseLookout;
+    let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+    let mut ctl = ControllerLoop::new(Backend::connect(config).0);
+    ctl.event(Event::Connected).await;
+    ctl.fleet_pending = false;
+    let juno = json!({"sessionId": "look", "mode": "input", "lookout": true});
+    ctl.upsert(&juno);
+    ctl.select(Some("look".into())).await;
+    for (result, read) in [(Err(anyhow::anyhow!("no")), false), (Ok(json!({})), true)] {
+        ctl.request(CloseLookout);
+        let number = ctl.view.status("lookout-close").unwrap().number;
+        let done = Completion::Request(ctl.epoch, number, CloseLookout.into(), result);
+        ctl.complete(done).await;
+        assert_eq!(ctl.fleet_pending, read);
+        // Left open, its row would be kept.
+        assert_eq!(ctl.view.sessions.selected.is_none(), read);
     }
 }
 
