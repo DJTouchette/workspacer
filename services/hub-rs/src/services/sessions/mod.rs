@@ -6,7 +6,8 @@
 //! decisions, the **Message queue**, terminals, live conversation streams,
 //! uploads and image previews, discovery of resumable sessions and of
 //! **Outside conversations** (`outside`: `sessions.outside`), the
-//! external-daemon bridge, and the shared **open / seen / archive / kept**
+//! external-daemon bridge, what the hub adds to a saved chat (`chat_items`),
+//! and the shared **open / seen / archive / kept**
 //! sets. `service` is the session service itself (the `sessions.*` calls
 //! against the engine).
 //!
@@ -20,6 +21,7 @@
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
 pub(crate) mod chat_import;
+pub(crate) mod chat_items;
 pub mod discovery;
 pub(crate) mod fleet_hooks;
 pub(crate) mod forget;
@@ -252,6 +254,7 @@ pub(crate) async fn install(
             services.enrichers.clone(),
         );
     }
+    services.chat_items.start();
     let started = Instant::now();
     let session_task = service::install(registrar, services).await?;
     tracing::info!(

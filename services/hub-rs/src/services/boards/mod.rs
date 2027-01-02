@@ -21,7 +21,10 @@ use crate::{
     services::{
         Services,
         namespaces::Context,
-        sessions::snapshots::{RowLookup, with_auto_title},
+        sessions::{
+            chat_items::ChatItems,
+            snapshots::{RowLookup, with_auto_title},
+        },
     },
 };
 use anyhow::Result;
@@ -33,6 +36,8 @@ pub struct Boards {
     /// The sessions, for the name and project of who makes a board.
     /// A Session's row, with the name it goes by.
     session: RowLookup,
+    /// Says in its maker's chat that a board was published.
+    chat: Arc<ChatItems>,
     /// The user's rules as each Session last heard them.
     heard: std::sync::Mutex<HashMap<String, String>>,
     /// Where pages are served; unset when no port could be had.
@@ -41,7 +46,11 @@ pub struct Boards {
 }
 
 /// The boards of a hub that runs Sessions and keeps data.
-pub(crate) fn open(host: &Options, session: RowLookup) -> Option<Arc<Boards>> {
+pub(crate) fn open(
+    host: &Options,
+    session: RowLookup,
+    chat: Arc<ChatItems>,
+) -> Option<Arc<Boards>> {
     if host.control_plane_only {
         return None;
     }
@@ -54,6 +63,7 @@ pub(crate) fn open(host: &Options, session: RowLookup) -> Option<Arc<Boards>> {
         store,
         design: design::Designs::open(config),
         session,
+        chat,
         heard: Default::default(),
         address: OnceLock::new(),
         tasks: Default::default(),
@@ -172,7 +182,7 @@ mod tests {
             "assistant" => Some(json!({"label": "Juno", "lookout": true, "cwd": "/x/lookout"})),
             _ => None,
         });
-        let boards = open(&host, session).unwrap();
+        let boards = open(&host, session, Default::default()).unwrap();
         for (id, name, project) in [
             ("named", "Cart fixes", "shop"),
             ("titled", "Fix carts", "shop"),
