@@ -223,3 +223,12 @@ Known and left:
 Runs on `e661bb0fc`: `close_open.py` 8, `cleared_close.py` 12, `upgrade.py` 3, 22 live flows, the update list once (21 comparable runs: no session shows less than main did just before), one or two of each older finding. On the commits before it, which differ only in the parts above: `recheck.sh` 162 of 162, walks of Codex (145) and Claude (about 100 with older versions), 97 trees of forks and going back, stored states of older versions, bad files, fuzz, every provider once, and many agents at full speed.
 
 Not finished when this was written: `hidden/own_stays.txt` and the stored states on `e661bb0fc`, the last fuzz, and one Claude walk. Not tested: macOS and Windows beyond GitHub's own run, release builds, real accounts and models.
+
+### Afterwards: `e014ec0d0`
+
+The fixes for K1 and K2 came after that verdict. **Verdict for `e014ec0d0`: merge.**
+- K2 is fixed: 28 of 28 chats whole (`others/fast.py pi rpc ... exits`, `others/pi_exit.py`), and a session still stops within 0.1 s.
+- K1 is fixed where the other terminal has spoken since the update (`live-open-bbothkilled`, 3 of 3). Where it has been silent its words still stay (`live-open-bkilled`, 3 of 3): nothing says yet whose they are. To go by the terminal's own hooks alone could take words of its own, so this is left as a limit.
+- The new rule takes words out of a chat at a start. In 24 flows from main with `/clear`, `/branch`, `/resume` back and forth, a late subagent and kills, one run each, every own word is in some listed session (`hidden/own_stays.txt`).
+- The update list: 21 comparable runs, no session shows less than main did just before. Six new walks held.
+- Not finished when this was written: the same flows from `d86be390` and on the new build alone, and the stored states.
