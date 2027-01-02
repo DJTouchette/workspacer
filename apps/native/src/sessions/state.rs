@@ -137,6 +137,7 @@ pub struct SessionsState {
     pub checkpoints: Slot<CheckpointList, SessionsRequest>,
     /// One recorded turn's files and patch; its request names the turn.
     pub turn_diff: Slot<TurnDiff, SessionsRequest>,
+    pub changed_files: Slot<crate::conversation::changed::ChangedFiles, SessionsRequest>,
     /// A restore to before a turn (or its Undo), previewed or applied.
     pub restore_checkpoint: Slot<RestorePlan, SessionsRequest>,
     /// The composer's attachment thumbnails.
@@ -247,6 +248,7 @@ crate::typed_slots!(SessionsState {
     "rewind-files" => rewind,
     "checkpoints" => checkpoints,
     "turn-diff" => turn_diff,
+    "changed-files" => changed_files,
     "restore-checkpoint" => restore_checkpoint,
     "previews" => previews,
     "archive" => archive_read,

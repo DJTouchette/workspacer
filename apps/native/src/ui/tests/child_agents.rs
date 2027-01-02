@@ -643,11 +643,11 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContext) {
+fn a_started_agents_card_opens_only_an_available_child(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("a");
     view.conversation.transcript.snapshot(ConversationSnapshot {
-        seq: 2,
+        seq: 3,
         first_seq: 1,
         items: vec![
             Item {
@@ -663,6 +663,10 @@ fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContex
                 content: serde_json::json!({"sessionId":"b"}).to_string(),
                 ..Default::default()
             },
+            serde_json::from_value(serde_json::json!({"kind": "agent", "id": "b",
+                "label": "Review parsing", "provider": "codex",
+                "link": {"open": "session", "target": "b"}}))
+            .unwrap(),
         ],
     });
     visual.update(|window, cx| {

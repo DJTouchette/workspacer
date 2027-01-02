@@ -664,7 +664,7 @@ impl Writer<'_> {
         // A search that is under way may be past their time.
         let now = now_ms();
         for chat in chats {
-            self.db.brought_up.insert(chat, now);
+            self.db.note_brought_up(chat, now, u64::MAX);
         }
         self.know(session, head);
         Ok(true)
