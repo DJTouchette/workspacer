@@ -195,6 +195,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_HISTORY,
     methods::SESSIONS_SEARCH,
     methods::SESSIONS_FIND,
+    methods::SESSIONS_CHANGED_FILES,
     methods::SESSIONS_RECENT,
     methods::SESSIONS_RENAME,
     methods::SESSIONS_REPARENT,
@@ -775,6 +776,8 @@ pub mod methods {
     pub const SESSIONS_SEARCH: &str = "sessions.search";
     /// `sessions.find`
     pub const SESSIONS_FIND: &str = "sessions.find";
+    /// `sessions.changedFiles`
+    pub const SESSIONS_CHANGED_FILES: &str = "sessions.changedFiles";
     /// `sessions.recent`
     pub const SESSIONS_RECENT: &str = "sessions.recent";
     /// `sessions.rename`

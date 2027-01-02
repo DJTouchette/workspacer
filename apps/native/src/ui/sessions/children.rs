@@ -123,6 +123,7 @@ impl Workspace {
                 .by_tool
                 .values()
                 .flatten()
+                .chain(self.child_ui.agents.carded.values())
                 .chain(self.child_ui.agents.unanchored.iter())
                 .any(ChildAgent::running);
         if !ticking {
@@ -183,12 +184,7 @@ impl Workspace {
             let known = child
                 .session_id
                 .as_ref()
-                .map(|id| {
-                    self.view.sessions.roster.iter().any(|s| {
-                        &s.id == id
-                            && (s.parent_session_id.is_empty() || s.parent_session_id == parent)
-                    })
-                })
+                .map(|id| self.view.sessions.roster.iter().any(|s| &s.id == id))
                 .unwrap_or_else(|| {
                     self.selected_session()
                         .is_some_and(|s| s.subagents.iter().any(|s| s.is(&child.id)))
@@ -294,11 +290,7 @@ impl Workspace {
                                 return;
                             }
                             if let Some(id) = &target {
-                                if this.view.sessions.roster.iter().any(|s| {
-                                    &s.id == id
-                                        && (s.parent_session_id.is_empty()
-                                            || s.parent_session_id == owner)
-                                }) {
+                                if this.view.sessions.roster.iter().any(|s| &s.id == id) {
                                     this.go_to_session(id.clone(), window, cx);
                                 }
                             } else {

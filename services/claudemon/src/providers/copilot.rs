@@ -230,7 +230,7 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
 
     match ty {
         // The org-policy refusal the scout hit: the CLI reports it as a
-        // *warning* on an otherwise clean stream. Surfacing it as an Error is
+        // *warning* on an otherwise clean stream. Putting it in the chat is
         // the "announce, never silently degrade" rule — a facade-less session
         // must not look like a working one.
         "session.warning" => {
@@ -240,7 +240,8 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
                 .unwrap_or("copilot session warning");
             let kind = data.get("warningType").and_then(Value::as_str);
             if kind == Some("policy") {
-                out.push(AgentUpdate::Error(msg.to_string()));
+                // The turn goes on without them.
+                out.push(AgentUpdate::SideError(msg.to_string()));
             } else {
                 tracing::debug!(warning = %msg, ?kind, "copilot session warning");
             }
@@ -787,9 +788,6 @@ pub struct TurnReport {
     pub process_exit_code: Option<i32>,
     /// Did the turn produce anything at all — assistant text or a tool call?
     pub produced_output: bool,
-    /// Did the stream already carry an error-shaped event that `translate` has
-    /// surfaced (a policy `session.warning`)? Then don't double-report.
-    pub saw_stream_error: bool,
     /// The turn was interrupted on purpose (the user hit stop) — an incomplete
     /// turn is the expected outcome, not a failure.
     pub interrupted: bool,
@@ -840,7 +838,7 @@ pub fn turn_outcome(report: &TurnReport) -> Vec<AgentUpdate> {
         out.push(AgentUpdate::Error(format!(
             "copilot exited with status {code}"
         )));
-    } else if !report.produced_output && !report.saw_stream_error {
+    } else if !report.produced_output {
         out.push(AgentUpdate::Error(
             "copilot finished the turn without producing any output".to_string(),
         ));
@@ -2316,7 +2314,7 @@ fn handle_event(
                 // Every message is a process that connects anew: once is
                 // enough for the chat.
                 if !names.is_empty() && !says(conv, session_id, &text) {
-                    updates.push(AgentUpdate::Error(text));
+                    updates.push(AgentUpdate::SideError(text));
                 }
             }
         }
@@ -2352,9 +2350,6 @@ fn handle_event(
         )
     }) {
         report.produced_output = true;
-    }
-    if updates.iter().any(|u| matches!(u, AgentUpdate::Error(_))) {
-        report.saw_stream_error = true;
     }
     if !updates.is_empty() {
         apply_updates(store, conv, session_id, updates, cur_mode, acc);
@@ -2396,7 +2391,7 @@ fn announce_decision(
         store,
         conv,
         session_id,
-        vec![AgentUpdate::Error(note.to_string())],
+        vec![AgentUpdate::SideError(note.to_string())],
         cur_mode,
         acc,
     );
@@ -2542,8 +2537,15 @@ mod tests {
             );
         }
         let chat = serde_json::to_string(&conv.snapshot("s").unwrap().1).unwrap();
-        assert_eq!(chat.matches("could not connect to").count(), 1, "{chat}");
+        assert_eq!(
+            chat.matches("Error: Copilot could not connect to").count(),
+            1,
+            "{chat}"
+        );
         assert!(!chat.contains("policy"), "{chat}");
+        // It works without them: no turn failed.
+        assert!(chat.contains(r#""scope":"session""#), "{chat}");
+        assert_eq!(store.turn_fault("s"), None);
     }
 
     #[test]
@@ -3202,7 +3204,7 @@ mod tests {
         });
         assert_eq!(
             translate(&ev),
-            vec![AgentUpdate::Error(
+            vec![AgentUpdate::SideError(
                 "Third-party MCP servers are disabled by your organization's Copilot policy. Only built-in servers are available.".into()
             )]
         );
@@ -3498,7 +3500,6 @@ mod tests {
             result_exit_code: Some(0),
             process_exit_code: Some(0),
             produced_output: true,
-            saw_stream_error: false,
             interrupted: false,
             missing_servers: Vec::new(),
         }
@@ -3597,14 +3598,6 @@ mod tests {
                 AgentUpdate::Idle
             ]
         );
-        // …unless the stream already reported the error itself, in which case
-        // saying it twice is noise.
-        let report = TurnReport {
-            produced_output: false,
-            saw_stream_error: true,
-            ..good()
-        };
-        assert_eq!(turn_outcome(&report), vec![AgentUpdate::Idle]);
     }
 
     #[test]
@@ -3617,7 +3610,6 @@ mod tests {
             process_exit_code: None,
             produced_output: false,
             stderr: "some teardown noise".into(),
-            saw_stream_error: false,
             missing_servers: Vec::new(),
         };
         assert_eq!(turn_outcome(&report), vec![AgentUpdate::Idle]);

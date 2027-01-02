@@ -1,7 +1,9 @@
 use super::super::codex_file::tests::{home, items, records, shown};
 use super::super::saving::tests::{engine, file, open, LONG};
 use super::super::tests::{cannot_be_read, is_away, Scratch};
-use super::super::{turn_end, ApiErrorMarking, ClaudeFile, CodexFile, ConversationItem, Step};
+use super::super::{
+    turn_end, ApiErrorMarking, ClaudeFile, CodexFile, ConversationItem, Linked, Step,
+};
 use super::*;
 use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
 use serde_json::json;
@@ -20,9 +22,22 @@ fn chat() -> ConversationStore {
     conv
 }
 
+/// Without what the chat has beside it, as the files that a call changed: that
+/// is there once.
 fn said(conv: &ConversationStore) -> Vec<String> {
     let chat = conv.whole_chat("s").unwrap();
-    shown(&chat.map(|chat| chat.items).unwrap_or_default())
+    let mut items = chat.map(|chat| chat.items).unwrap_or_default();
+    let mut beside = std::collections::HashSet::new();
+    items.retain(|item| {
+        let linked = item.linked();
+        let is_new = |linked: &Linked| {
+            let call = linked.by.tool_use_id.clone();
+            beside.insert((call, linked.id.clone()))
+        };
+        assert!(linked.is_none_or(is_new), "twice: {item:?}");
+        linked.is_none()
+    });
+    shown(&items)
 }
 
 /// The rollout at `from`, of which `written` lines are there at first.

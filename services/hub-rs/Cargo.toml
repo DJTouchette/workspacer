@@ -47,7 +47,7 @@ ring = "0.17"
 # system's add a private CA (a company proxy, a self-hosted Jira).
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots", "blocking"] }
 # The same as claudemon, and for its reason.
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 rmcp = { version = "3.5.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

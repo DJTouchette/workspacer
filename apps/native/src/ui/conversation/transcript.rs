@@ -1,6 +1,6 @@
 //! One renderer for live and retained messages; native actions stay in trusted UI.
 use super::*;
-use crate::ui::sessions::{async_questions, changes_card};
+use crate::ui::sessions::async_questions;
 use crate::ui::workspace::file_viewer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use wks_native::workspace::line_comments;
 use wks_native::{
     conversation::agent_message,
     conversation::link_updates::link_update,
-    conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
+    conversation::presentation::{self as content, AssistantBlock, CardAction},
     conversation::transcript::Row,
     requests::SessionsRequest,
     requests::WorkspaceRequest,
@@ -28,8 +28,6 @@ pub(in crate::ui) struct ChatUi {
     preview_number: u64,
     preview_scheduled: bool,
     preview_inflight: bool,
-    frozen: BTreeMap<String, Frozen>,
-    capture_number: u64,
     /// The message whose reaction is being picked.
     pub reacting: Option<String>,
 }
@@ -38,19 +36,12 @@ struct Preview {
     bytes: usize,
     at: Instant,
 }
-struct Frozen {
-    files: Vec<FileChange>,
-    estimated: bool,
-}
 
 /// Whether all the row shows is a decision (its receipt, or its line).
 fn shows_decision(row: &Row) -> bool {
     row.decision
         .as_ref()
         .is_some_and(|d| d.is_receipt() || row.tool.is_none())
-}
-fn turn_id(rows: &std::collections::VecDeque<Arc<Row>>, start: usize) -> String {
-    wks_native::conversation::reading::turn_key(rows, start)
 }
 pub(in crate::ui) fn literal(
     id: String,
@@ -150,85 +141,7 @@ impl Workspace {
             // Invalidate heights after asynchronous thumbnail arrival.
             self.remeasure_chat();
         }
-        let turn_changes = &view.workspace.turn_changes;
-        if let Some(state) = turn_changes
-            .status()
-            .filter(|s| !s.loading && s.number > self.chat.capture_number)
-        {
-            self.chat.capture_number = state.number;
-            if let WorkspaceRequest::TurnChanges { session, turn, cwd } = state.request
-                && let Some(frozen) = self.chat.frozen.get_mut(&format!("{session}\0{turn}"))
-                && state.error.is_none()
-                && let Some(counts) = turn_changes.value.as_deref()
-            {
-                let cwd = fed::there(cwd);
-                let mut all_exact = true;
-                for file in &mut frozen.files {
-                    let relative = file
-                        .path
-                        .strip_prefix(&format!("{}/", cwd.trim_end_matches('/')))
-                        .unwrap_or(&file.path);
-                    if let Some((added, removed)) = counts.counted(relative) {
-                        file.added = added as usize;
-                        file.removed = removed as usize;
-                    } else {
-                        all_exact = false;
-                    }
-                }
-                frozen.estimated = !all_exact;
-            }
-        }
-        // Freeze on the observed end of a live turn. Historical rows use clearly
-        // labelled tool estimates, rather than querying today's repository state.
-        if view.sessions.selected == self.view.sessions.selected
-            && let Some(id) = &view.sessions.selected
-        {
-            let old = self.view.sessions.roster.iter().find(|s| &s.id == id);
-            let new = view.sessions.roster.iter().find(|s| &s.id == id);
-            if old.is_some_and(|s| !s.stopped() && !s.at_rest())
-                && new.is_some_and(Session::at_rest)
-            {
-                let rows = &view.conversation.transcript.rows;
-                let start = rows
-                    .iter()
-                    .rposition(|r| r.role == "You")
-                    .map_or(0, |i| i + 1);
-                let files = content::turn_changes(rows.iter().skip(start).map(AsRef::as_ref));
-                if !files.is_empty() {
-                    let turn = turn_id(rows, start);
-                    let key = format!("{id}\0{turn}");
-                    if let std::collections::btree_map::Entry::Vacant(e) =
-                        self.chat.frozen.entry(key)
-                    {
-                        e.insert(Frozen {
-                            files,
-                            estimated: true,
-                        });
-                        while self.chat.frozen.len() > 100
-                            || self
-                                .chat
-                                .frozen
-                                .values()
-                                .flat_map(|f| &f.files)
-                                .map(|f| f.path.len() + std::mem::size_of::<FileChange>())
-                                .sum::<usize>()
-                                > 4 * 1024 * 1024
-                        {
-                            let key = self.chat.frozen.keys().next().cloned().unwrap();
-                            self.chat.frozen.remove(&key);
-                        }
-                        self.request(
-                            WorkspaceRequest::TurnChanges {
-                                session: id.to_string(),
-                                turn,
-                                cwd: new.unwrap().folder(),
-                            },
-                            cx,
-                        );
-                    }
-                }
-            }
-        }
+        self.receive_turn_files(view);
         self.schedule_previews(cx);
     }
     /// A host-backed thumbnail for a draft attachment, through the same
@@ -384,60 +297,13 @@ impl Workspace {
             body = body.child(div().relative().children(wash).child(message));
         }
         body = body.children(browser);
-        // A turn the engine recorded shows its exact changes instead of the
-        // tools' estimate.
+        // A turn the engine recorded shows its counts and diffs too.
         let recorded = self.render_turn_changes(ix, cx);
-        let estimate_shown = recorded.is_none();
         // Your next message keeps the same distance from it as from a reply.
-        body = body.children(recorded.map(|card| div().mb_2().child(card)));
-        if estimate_shown
-            && row.role != "You"
-            && (ix + 1 == rows.len() || rows[ix + 1].role == "You")
-        {
-            let start = (0..=ix)
-                .rev()
-                .find(|i| rows[*i].role == "You")
-                .map_or(0, |i| i + 1);
-            let key = format!("{session}\0{}", turn_id(rows, start));
-            // Only finished calls count towards it, so a reply streaming
-            // after them does not derive it again.
-            let turn = rows
-                .range(start..=ix)
-                .filter(|row| row.tool.as_ref().is_some_and(|tool| tool.complete));
-            let estimate = self.turn_files.get(&key, turn.clone(), || {
-                content::turn_changes(turn.map(AsRef::as_ref))
-            });
-            let frozen = self.chat.frozen.get(&key);
-            let files = frozen.map_or(&*estimate, |f| &f.files);
-            if !files.is_empty() {
-                let estimated = frozen.is_none_or(|f| f.estimated);
-                let open_key = format!("turn-estimate:{key}");
-                let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
-                let last = ix + 1 == rows.len();
-                let head = changes_card::Head {
-                    id: format!("turn-estimate-{ix}"),
-                    files: files.len() as u64,
-                    added: files.iter().map(|f| f.added as u64).sum(),
-                    removed: files.iter().map(|f| f.removed as u64).sum(),
-                    note: Some(
-                        if estimated {
-                            "Estimated from tools"
-                        } else {
-                            "Captured at turn end"
-                        }
-                        .into(),
-                    ),
-                    open,
-                    enabled: true,
-                    review: open || last,
-                };
-                body = body.child(
-                    div()
-                        .mb_2()
-                        .child(self.render_estimated_changes(head, open_key, files, cx)),
-                );
-            }
-        }
+        body = match recorded {
+            Some(card) => body.child(div().mb_2().child(card)),
+            None => body.children(self.render_turn_end(ix, cx)),
+        };
         let tail_probe = (ix + 1 == rows.len()).then(|| {
             let entity = cx.entity().downgrade();
             let session = session.clone();
@@ -580,6 +446,18 @@ impl Workspace {
                 .child(card)
                 .when(has_meta, |d| d.child(meta_line().child(footer)));
         }
+        // What the agent made has a card of its own.
+        if let Some(made) = row.made.as_deref() {
+            let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
+            let card = self.render_made_card(&key, made, namespace == "live", window, cx);
+            let copy = self.hover_copy(&key, row.copy_text());
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(div().w_full().relative().child(card).child(copy))
+                .when(has_meta, |d| d.child(meta_line().child(footer)));
+        }
         // So does what the hub says about a linked pull request.
         if row.role == "You"
             && !continued
@@ -662,6 +540,24 @@ impl Workspace {
             IconName::Copy,
         )
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
+    }
+
+    /// Copy, at the top right of a card: there while the pointer is on it.
+    fn hover_copy(&self, key: &str, copy: String) -> Div {
+        div().absolute().top_1().right_2().child(
+            self.icon_button(
+                SharedString::from(format!("copy-{key}")),
+                "Copy message",
+                IconName::Copy,
+                true,
+            )
+            .size(px(control::HEIGHT_XS))
+            .opacity(0.)
+            .group_hover("message", |style| style.opacity(1.))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+            }),
+        )
     }
 
     /// A message of yours, or a command: a bubble as wide as its words, on
@@ -1177,7 +1073,6 @@ impl Workspace {
         if let Some(tool) = &row.tool {
             let live = namespace == "live";
             let input = tool.value();
-            let board = wks_native::conversation::boards::published(tool);
             // Orchestration detail; live cards hold it inside the card body.
             let mut lead: Vec<gpui::AnyElement> = Vec::new();
             let mut trail: Vec<gpui::AnyElement> = Vec::new();
@@ -1298,9 +1193,7 @@ impl Workspace {
                     );
                 }
             }
-            if let Some(board) = &board {
-                body = body.child(self.board_card(row.key, board, cx));
-            } else if live {
+            if live {
                 lead.append(&mut trail);
                 body = body.child(tools::card(
                     row,
@@ -1366,23 +1259,7 @@ impl Workspace {
                 }
                 body = body.children(trail);
             }
-            let tool_copy = row.copy_text();
-            return body.child(
-                div().absolute().top_1().right_2().child(
-                    self.icon_button(
-                        SharedString::from(format!("copy-{key}")),
-                        "Copy message",
-                        IconName::Copy,
-                        true,
-                    )
-                    .size(px(control::HEIGHT_XS))
-                    .opacity(0.)
-                    .group_hover("message", |style| style.opacity(1.))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(tool_copy.clone()))
-                    }),
-                ),
-            );
+            return body.child(self.hover_copy(&key, row.copy_text()));
         }
         if row.role == "Plan"
             && let Some(steps) = wks_native::conversation::plan::row_steps(&row.text)
@@ -2274,6 +2151,7 @@ fn row_estimate(
     };
     let (kind, prose) = match row.role.as_str() {
         _ if row.tool.is_some() => (1, false),
+        _ if row.made.is_some() => (6, false),
         "You" => (2, true),
         "Assistant" => (3, true),
         "Thinking" => (4, false),

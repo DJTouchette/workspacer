@@ -7,7 +7,7 @@ use crate::workspace::file_mentions::FileMatches;
 use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
 use crate::workspace::git::{
     BranchChanges, CardDiff, DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus,
-    TurnChanges, Worktree, WorktreeBases, Worktrees,
+    Worktree, WorktreeBases, Worktrees,
 };
 use crate::workspace::pr_merge::Outcome as Merged;
 use crate::workspace::pr_review::{Inbox, Submitted};
@@ -75,8 +75,6 @@ pub struct WorkspaceState {
     pub git_log: Slot<GitLog, WorkspaceRequest>,
     /// A stage, unstage, commit, push, pull or discard.
     pub git_action: Slot<GitDone, WorkspaceRequest>,
-    /// A finished turn's exact line counts.
-    pub turn_changes: Slot<TurnChanges, WorkspaceRequest>,
     /// An HTML card's before/after text.
     pub card_diff: Slot<CardDiff, WorkspaceRequest>,
     /// Whether a folder exists on the hub and what git says; its request
@@ -199,7 +197,6 @@ crate::typed_slots!(WorkspaceState {
     "diff" => diff,
     "git-log" => git_log,
     "git-action" => git_action,
-    "turn-changes" => turn_changes,
     "card-diff" => card_diff,
     "project-inspect" => inspect,
     "project-browse" => browse,

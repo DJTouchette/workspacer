@@ -73,6 +73,59 @@ pub fn partial(to: &Path) -> PathBuf {
     with_end(to, ".partial")
 }
 
+/// Make the empty file that a backup at `to` is written into: nobody else's, and
+/// nobody else's to read from the first byte on.
+pub fn new_partial(to: &Path) -> Result<PathBuf> {
+    ensure!(
+        !to.exists(),
+        "there is a file named {} already",
+        to.display()
+    );
+    let partial = partial(to);
+    let mut new = std::fs::File::options();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    new.open(&partial)
+        .with_context(|| format!("{} cannot be written", to.display()))?;
+    Ok(partial)
+}
+
+/// Sync what was written for `to`, have it checked as the disk has it, and give
+/// it its name. Returns how long the file is.
+pub fn make_whole(to: &Path, check: &mut dyn FnMut(&Path) -> Result<()>) -> Result<u64> {
+    let partial = partial(to);
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&partial)?;
+    sync(&file).context("the disk did not take the backup")?;
+    // What is compared is what the disk has, not what is still in memory.
+    forget_cached(&file);
+    let len = file.metadata()?.len();
+    drop(file);
+    check(&partial).context("the backup does not read back as it was written")?;
+    ensure!(
+        !to.exists(),
+        "there is a file named {} already",
+        to.display()
+    );
+    std::fs::rename(&partial, to)?;
+    #[cfg(unix)]
+    if let Some(folder) = to.parent() {
+        let synced = std::fs::File::open(folder).and_then(|folder| match sync(&folder) {
+            // Some network folders cannot be asked for it.
+            Err(err) if cannot_sync(&err) => Ok(()),
+            synced => synced,
+        });
+        if let Err(err) = synced {
+            let _ = std::fs::remove_file(to);
+            return Err(err).context("the disk did not take the backup's name");
+        }
+    }
+    Ok(len)
+}
+
 struct ChatRow {
     rowid: i64,
     agent_id: String,
@@ -192,19 +245,7 @@ impl Adding {
 impl Backup {
     /// Begin one that will be at `to`, in a folder that is there.
     pub fn begin(to: &Path) -> Result<Self> {
-        ensure!(
-            !to.exists(),
-            "there is a file named {} already",
-            to.display()
-        );
-        let partial = partial(to);
-        // Nobody else's, and nobody else's to read from the first byte on.
-        let mut new = std::fs::File::options();
-        new.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
-        new.open(&partial)
-            .with_context(|| format!("{} cannot be written", to.display()))?;
+        let partial = new_partial(to)?;
         // From here on it is removed when this fails.
         let mut backup = Self {
             conn: Connection::open_in_memory().map_err(untyped)?,
@@ -290,36 +331,7 @@ impl Backup {
             )?;
         }
         conn.close().map_err(|(_, err)| err)?;
-        let file = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open(&self.partial)?;
-        sync(&file).context("the disk did not take the backup")?;
-        // What is compared is what the disk has, not what is still in memory.
-        forget_cached(&file);
-        let len = file.metadata()?.len();
-        drop(file);
-        self.check(rest)
-            .context("the backup does not read back as it was written")?;
-        ensure!(
-            !self.to.exists(),
-            "there is a file named {} already",
-            self.to.display()
-        );
-        std::fs::rename(&self.partial, &self.to)?;
-        #[cfg(unix)]
-        if let Some(folder) = self.to.parent() {
-            let synced = std::fs::File::open(folder).and_then(|folder| match sync(&folder) {
-                // Some network folders cannot be asked for it.
-                Err(err) if cannot_sync(&err) => Ok(()),
-                synced => synced,
-            });
-            if let Err(err) = synced {
-                let _ = std::fs::remove_file(&self.to);
-                return Err(err).context("the disk did not take the backup's name");
-            }
-        }
-        Ok(len)
+        make_whole(&self.to, &mut |_| self.check(rest))
     }
 
     fn check(&self, rest: &mut dyn FnMut() -> Result<()>) -> Result<()> {
@@ -652,7 +664,7 @@ impl Writer<'_> {
         // A search that is under way may be past their time.
         let now = now_ms();
         for chat in chats {
-            self.db.brought_up.insert(chat, now);
+            self.db.note_brought_up(chat, now, u64::MAX);
         }
         self.know(session, head);
         Ok(true)

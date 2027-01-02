@@ -4,7 +4,7 @@
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::session::conversation::{ConversationItem, Decision};
+use crate::session::conversation::{changed_files, ConversationItem, Decision, ErrorScope};
 use crate::session::state::{
     Capabilities, Pending, PendingOwner, PendingWrite, Plan, PlanStatus, PlanStep, SessionMode,
     SubagentUpdate,
@@ -91,6 +91,12 @@ pub enum AgentUpdate {
         content: String,
         is_error: bool,
     },
+    /// The files a tool call changed, right after its result, where the call's
+    /// name and input do not tell (see `conversation::changed_files`).
+    Files {
+        tool_use_id: String,
+        files: Vec<changed_files::Changed>,
+    },
     /// Token/cost telemetry for the session.
     Usage {
         model: Option<String>,
@@ -175,9 +181,10 @@ pub enum AgentUpdate {
     },
     /// The agent got on after the refusal: a later tool call of its worked.
     Unblocked,
-    /// An error beside the turn (an extension's), which does not end it.
+    /// An error beside the turn (an extension's, a tool server that did not
+    /// attach), which does not end it.
     SideError(String),
-    /// A session-level error message.
+    /// The turn failed, unless the agent gets on after it.
     Error(String),
     /// The agent's current plan / checklist (Codex's `update_plan` / todo list).
     /// Last-write-wins full replacement — carried into the conversation store as
@@ -633,9 +640,7 @@ fn apply_updates_current(
                 }
                 // A managed provider (Codex/OpenCode/Pi) reported an agent-side
                 // failure. Log it and surface it in the conversation so the GUI
-                // shows it instead of silently swallowing it. The renderer only
-                // renders known item kinds, so ride it in as assistant text with
-                // a clear marker rather than a bespoke variant it would drop.
+                // shows it instead of silently swallowing it.
                 tracing::warn!(session = %session_id, error = %msg, "managed session error");
                 // Codex reports a failure by itself, then with the turn's end.
                 // The next turn can fail in the same words.
@@ -644,19 +649,12 @@ fn apply_updates_current(
                 if is_told && items.is_empty() && conv.ends_in_error(session_id, msg) {
                     continue;
                 }
-                // The trailing newline is load-bearing, not cosmetic: the
-                // conversation store COALESCES consecutive assistant_text
-                // items, so an error followed by the turn's real reply ran
-                // straight into it — "…no structured questions).OK" was the
-                // live shape on a copilot session whose facade failed to
-                // attach. `errorMarkerReason` (the wake path) reads only the
-                // first line, so it is unaffected either way.
-                items.push(ConversationItem::AssistantText {
-                    text: format!("⚠️ Error: {msg}\n"),
-                    message_id: None,
-                    timestamp: None,
-                    error: None,
-                });
+                let scope = match update {
+                    AgentUpdate::SideError(_) => ErrorScope::Session,
+                    _ => ErrorScope::Turn,
+                };
+                let id = uuid::Uuid::new_v4().to_string();
+                items.push(ConversationItem::agent_error(id, scope, msg, None));
             }
             AgentUpdate::Blocked { decision, holds } => {
                 // Below the call it refuses.
@@ -723,6 +721,11 @@ fn apply_updates_current(
                 });
                 compaction = Some(Compaction::Boundary);
             }
+            AgentUpdate::Files { tool_use_id, files } => items.extend(changed_files::tool_items(
+                tool_use_id,
+                files.clone(),
+                now_rfc3339(),
+            )),
             AgentUpdate::AssistantText(_)
             | AgentUpdate::AssistantQuestions { .. }
             | AgentUpdate::Notice(_)

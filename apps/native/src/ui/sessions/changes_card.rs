@@ -1,13 +1,13 @@
 //! The chat's card for the files a turn changed. Two sources draw it, so a
 //! turn looks the same whichever knows about it: the engine's recorded turns
-//! (`turn_changes`) and, without a recording, the tools' own estimate.
+//! (`turn_changes`) and, without a recording, the files it told of in the chat
+//! (`conversation::turn_files`), which have no counts.
 //!
 //! Closed, it is one line: how many files, lines added and removed, and
 //! their share as a bar. Open, it lists the files, name first and folder
 //! after; a recorded file's row opens that file's diff.
 use super::*;
-use crate::ui::sessions::turn_changes::MAX_LISTED_FILES;
-use wks_native::conversation::presentation::FileChange;
+pub(in crate::ui) use crate::ui::sessions::turn_changes::MAX_LISTED_FILES;
 
 /// Marks in the added/removed bar.
 const BAR: u64 = 5;
@@ -19,8 +19,7 @@ pub(in crate::ui) struct Head {
     pub files: u64,
     pub added: u64,
     pub removed: u64,
-    /// Where the numbers come from when they are not a recorded turn's, or
-    /// whose work else they may count.
+    /// Whose work else the numbers may count.
     pub note: Option<SharedString>,
     pub open: bool,
     /// Opening it works now (a recorded turn's diff needs the connection).
@@ -38,6 +37,8 @@ pub(in crate::ui) struct FileLine<'a> {
     pub added: u64,
     pub removed: u64,
     pub binary: bool,
+    /// Said of a file that no tool call names.
+    pub note: Option<&'static str>,
     /// Its diff is showing; `None` when the row has none to open.
     pub open: Option<bool>,
 }
@@ -56,7 +57,7 @@ pub(in crate::ui) fn body(p: Palette) -> Div {
 
 /// `src/ui/mod.rs` → (`mod.rs`, `src/ui`).
 fn split_path(path: &str) -> (&str, &str) {
-    match path.rsplit_once('/') {
+    match path.rsplit_once(['/', '\\']) {
         Some((dir, name)) if !name.is_empty() => (name, dir),
         _ => (path, ""),
     }
@@ -150,6 +151,7 @@ pub(in crate::ui) fn file_row(file: FileLine, p: Palette) -> Div {
                 .min_w_0()
                 .truncate()
                 .text_color(rgb(p.text))
+                .debug_selector(|| "file-name".into())
                 .child(name.to_owned()),
         )
         .child(
@@ -161,6 +163,15 @@ pub(in crate::ui) fn file_row(file: FileLine, p: Palette) -> Div {
                 .text_color(rgb(p.muted))
                 .child(place),
         )
+        .children(file.note.map(|note| {
+            let mut line = div().min_w_0().truncate();
+            // The name keeps its room before this does.
+            line.style().flex_shrink = Some(50.);
+            line.text_size(px(scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .debug_selector(|| "file-during-turn".into())
+                .child(note)
+        }))
         .child(if file.binary {
             div()
                 .flex_shrink_0()
@@ -270,50 +281,6 @@ impl Workspace {
                 )
             })
     }
-
-    /// The card for a turn known only from its tool calls: the files and
-    /// their counts, with no diffs to open.
-    pub(in crate::ui) fn render_estimated_changes(
-        &self,
-        head: Head,
-        open_key: String,
-        files: &[FileChange],
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette();
-        let cwd = self
-            .selected_session()
-            .map(|s| format!("{}/", s.cwd.as_str().trim_end_matches('/')))
-            .unwrap_or_default();
-        let open = head.open;
-        let head = self.render_changes_head(
-            head,
-            move |this, cx| this.toggle_open(open_key.clone(), false, cx),
-            cx,
-        );
-        card(p).mt_2().child(head).when(open, |d| {
-            d.child(
-                body(p)
-                    .debug_selector(|| "turn-estimate-files".into())
-                    .py_1()
-                    .children(files.iter().take(MAX_LISTED_FILES).map(|file| {
-                        file_row(
-                            FileLine {
-                                path: file.path.strip_prefix(&cwd).unwrap_or(&file.path),
-                                old_path: None,
-                                letter: None,
-                                added: file.added as u64,
-                                removed: file.removed as u64,
-                                binary: false,
-                                open: None,
-                            },
-                            p,
-                        )
-                    }))
-                    .children(more_files(files.len(), p)),
-            )
-        })
-    }
 }
 
 #[cfg(test)]
@@ -324,6 +291,7 @@ mod tests {
     fn a_path_reads_name_first() {
         assert_eq!(split_path("src/ui/mod.rs"), ("mod.rs", "src/ui"));
         assert_eq!(split_path("README.md"), ("README.md", ""));
+        assert_eq!(split_path(r"src\ui\mod.rs"), ("mod.rs", r"src\ui"));
         assert_eq!(split_path("vendor/gpui/"), ("vendor/gpui/", ""));
     }
 
