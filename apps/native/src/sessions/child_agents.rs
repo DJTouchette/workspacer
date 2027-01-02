@@ -201,6 +201,9 @@ pub struct Subagent {
     pub agent_type: Option<String>,
     pub status: Option<String>,
     pub model: Option<String>,
+    /// The Claude workflow run it is an agent of, and the phase of that.
+    pub workflow_run: Option<String>,
+    pub workflow_phase: Option<String>,
     pub telemetry: Telemetry,
     /// The bounded row the hub reported (truncated text, numbers and
     /// nulls), which the next sparse report is folded over.
@@ -284,6 +287,15 @@ pub struct ChildAgents {
     /// Sessions with a card in the chat, by their id.
     pub carded: BTreeMap<String, ChildAgent>,
     pub unanchored: Vec<ChildAgent>,
+    /// The agents of the session's workflow runs, by the run.
+    pub by_run: BTreeMap<String, Vec<ChildAgent>>,
+}
+impl ChildAgents {
+    /// The provider's own: each with a chat that opens by its id.
+    pub fn of_provider(&self) -> impl Iterator<Item = &ChildAgent> {
+        let by_call = self.by_tool.values().chain(self.by_run.values());
+        by_call.flatten().chain(&self.unanchored)
+    }
 }
 fn from_session(s: &Session) -> ChildAgent {
     ChildAgent {
@@ -363,6 +375,28 @@ pub fn project<'a>(
             ..Default::default()
         };
         native.push((field(&sub.tool_use_id), child));
+    }
+    for sub in parent.workflow_agents.iter() {
+        let (id, description) = (field(&sub.id), field(&sub.description));
+        let (run, phase) = (field(&sub.workflow_run), field(&sub.workflow_phase));
+        if id.is_empty() || !native_ids.insert(id.clone()) {
+            continue;
+        }
+        let child = ChildAgent {
+            id,
+            label: if phase.is_empty() {
+                description.clone()
+            } else {
+                phase
+            },
+            description,
+            agent_type: field(&sub.agent_type),
+            status: field(&sub.status),
+            model: field(&sub.model),
+            telemetry: sub.telemetry.clone(),
+            ..Default::default()
+        };
+        out.by_run.entry(run).or_default().push(child);
     }
     let mut claimed_native = BTreeSet::new();
     for row in &rows {

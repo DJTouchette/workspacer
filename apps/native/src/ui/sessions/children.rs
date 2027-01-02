@@ -120,11 +120,8 @@ impl Workspace {
             && self
                 .child_ui
                 .agents
-                .by_tool
-                .values()
-                .flatten()
+                .of_provider()
                 .chain(self.child_ui.agents.carded.values())
-                .chain(self.child_ui.agents.unanchored.iter())
                 .any(ChildAgent::running);
         if !ticking {
             self.child_ui.clock = None;
@@ -187,7 +184,7 @@ impl Workspace {
                 .map(|id| self.view.sessions.roster.iter().any(|s| &s.id == id))
                 .unwrap_or_else(|| {
                     self.selected_session()
-                        .is_some_and(|s| s.subagents.iter().any(|s| s.is(&child.id)))
+                        .is_some_and(|s| s.provider_agent(&child.id).is_some())
                 });
             let enabled = self.view.shell.connected && known;
             let color = if !self.view.shell.connected
@@ -654,10 +651,9 @@ impl Workspace {
         let projected =
             wks_native::sessions::child_agents::project(&parent, &[], std::iter::empty());
         let child = projected
-            .unanchored
-            .into_iter()
-            .chain(projected.by_tool.into_values().flatten())
-            .find(|c| c.id == target.agent);
+            .of_provider()
+            .find(|c| c.id == target.agent)
+            .cloned();
         Some((parent, child))
     }
 

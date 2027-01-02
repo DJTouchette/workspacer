@@ -1192,6 +1192,13 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
+                let of_run = run_id.and_then(|id| self.child_ui.agents.by_run.get(&id));
+                if live && let Some(children) = of_run.cloned() {
+                    trail.push(
+                        self.render_overview(session.as_str(), &children, window, cx)
+                            .into_any_element(),
+                    );
+                }
             }
             if live {
                 lead.append(&mut trail);

@@ -108,7 +108,7 @@ impl ControllerLoop {
         };
         self.sessions
             .get(&target.parent)
-            .and_then(|s| s.subagents.iter().find(|c| c.is(target.agent.as_str())))
+            .and_then(|s| s.provider_agent(target.agent.as_str()))
             .is_some_and(|c| {
                 matches!(
                     c.status.as_deref(),

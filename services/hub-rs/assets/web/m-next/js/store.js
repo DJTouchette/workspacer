@@ -638,6 +638,12 @@ export function childrenOf(s) {
   const rows = ((s && s.subagents) || []).filter((c) => c && c.id).slice(-32);
   return rows;
 }
+/** The agents of its Claude workflow runs, in the order they began. They are
+ *  none of its subagents, and open as those do. */
+export const runAgentsOf = (s) => ((s && s.workflowAgents) || []).filter((c) => c && c.id)
+  .sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0) || (a.id < b.id ? -1 : 1));
+/** The provider's own agent `id`: a subagent, or one of a run. */
+export const childOf = (s, id) => childrenOf(s).find((c) => c.id === id) || runAgentsOf(s).find((c) => c.id === id);
 const CHILD_ACTIVE = new Set(['running', 'responding', 'streaming', 'working', 'thinking', 'background', 'approval', 'question', 'waiting_approval', 'waiting_input']);
 export const childActive = (c) => CHILD_ACTIVE.has(c.status || 'running');
 export function childStatus(c) {

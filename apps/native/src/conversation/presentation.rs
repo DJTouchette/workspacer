@@ -1031,13 +1031,19 @@ impl Tool {
         serde_json::to_string_pretty(&self.value()).unwrap_or_else(|_| self.input.clone())
     }
 
-    /// A Workflow tool's run id, from its input or its JSON output.
+    /// A Workflow tool's run id, from its input or its output: JSON, or the
+    /// words Claude Code answers with ("Run ID: wf_…").
     pub fn workflow_run_id(&self) -> Option<String> {
         let input = self.value();
         let output = serde_json::from_str::<Value>(&self.output).unwrap_or_default();
         [&input, &output]
             .into_iter()
             .find_map(|v| v["runId"].as_str().or_else(|| v["run_id"].as_str()))
+            .or_else(|| {
+                let mut lines = self.output.lines().map(str::trim);
+                let run = lines.find_map(|line| line.strip_prefix("Run ID:"))?.trim();
+                run.starts_with("wf_").then_some(run)
+            })
             .map(str::to_owned)
     }
 }
@@ -1065,6 +1071,25 @@ mod tests {
         ] {
             assert!(!signed_out(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_workflow_call_names_its_run_in_json_or_in_words() {
+        let run = |output: &str| {
+            let tool = Tool {
+                name: "Workflow".into(),
+                input: "{}".into(),
+                output: output.into(),
+                ..Default::default()
+            };
+            tool.workflow_run_id()
+        };
+        // Claude Code 2.1.358.
+        let said = "Workflow launched in background. Task ID: w1\nTranscript dir: /p/s/subagents/workflows/wf_84842a04-f3b\nRun ID: wf_84842a04-f3b\nTo resume: …";
+        assert_eq!(run(said).as_deref(), Some("wf_84842a04-f3b"));
+        assert_eq!(run(r#"{"runId":"wf_1"}"#).as_deref(), Some("wf_1"));
+        assert_eq!(run("Run ID: none"), None);
+        assert_eq!(run("it failed"), None);
     }
 
     #[test]

@@ -77,6 +77,8 @@ pub struct Session {
     /// Provider-native subagents, unfinished ones first (at most
     /// [`crate::sessions::child_agents::MAX_PROVIDER_CHILDREN`]).
     pub subagents: Arc<Vec<crate::sessions::child_agents::Subagent>>,
+    /// The agents of its Claude workflow runs, none of its own subagents.
+    pub workflow_agents: Arc<Vec<crate::sessions::child_agents::Subagent>>,
     /// The workflow runs it started.
     pub workflows: Arc<Vec<crate::sessions::inventory::WorkflowRun>>,
     pub model: String,
@@ -221,6 +223,12 @@ impl TurnMark {
 }
 
 impl Session {
+    /// The provider's own agent `id`: a subagent, or one of a workflow run.
+    pub fn provider_agent(&self, id: &str) -> Option<&crate::sessions::child_agents::Subagent> {
+        let mut agents = self.subagents.iter().chain(self.workflow_agents.iter());
+        agents.find(|agent| agent.is(id))
+    }
+
     /// What it has cost so far, briefly; see [`SessionCost::short`].
     ///
     /// [`SessionCost::short`]: crate::usage::session_cost::SessionCost::short

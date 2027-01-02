@@ -916,3 +916,54 @@ fn clearing_a_child_takes_its_own_children_along(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn the_card_of_a_workflow_lists_its_runs_agents_which_open(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster)[0].merge(&serde_json::json!({"provider":"claude","workflowAgents":[
+        {"id":"late","type":"workflow-subagent","description":"verify","workflowRun":"wf_1","workflowPhase":"Verify","status":"running","startedAt":2000},
+        {"id":"early","type":"workflow-subagent","description":"review","workflowRun":"wf_1","workflowPhase":"Review","status":"complete","startedAt":1000,"completedAt":4000},
+        {"id":"other","type":"workflow-subagent","description":"x","workflowRun":"wf_2","status":"complete","startedAt":1000,"completedAt":4000}
+    ]}));
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 2,
+        first_seq: 1,
+        items: vec![
+            Item {
+                kind: "tool_use".into(),
+                id: "flow".into(),
+                name: "Workflow".into(),
+                input: serde_json::json!({"script":"…"}),
+                ..Default::default()
+            },
+            Item {
+                kind: "tool_result".into(),
+                tool_use_id: "flow".into(),
+                content: "Workflow launched in background.\nRun ID: wf_1\n".into(),
+                ..Default::default()
+            },
+        ],
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    let early = visual.debug_bounds("child-agent-early").unwrap();
+    let late = visual.debug_bounds("child-agent-late").unwrap();
+    assert!(early.top() < late.top());
+    // Its call is not in view, so nothing else shows it.
+    assert!(visual.debug_bounds("child-agent-other").is_none());
+    assert!(visual.debug_bounds("sidebar-provider-1").is_none());
+    visual.simulate_click(
+        gpui::point(late.left() + px(60.), late.top() + px(14.)),
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+    assert!(matches!(
+        commands.try_effect().unwrap(),
+        Command::Request(wks_native::requests::ContextRequest::Conversation(
+            ConversationRequest::SubagentHistory { session, agent }
+        )) if session == "a" && agent == "late"
+    ));
+}

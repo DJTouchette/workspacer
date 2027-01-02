@@ -1134,12 +1134,10 @@ impl ControllerLoop {
         if let ContextRequest::Conversation(ConversationRequest::SubagentHistory { session, agent }) =
             &request
             && (self.view.sessions.selected.as_ref() != Some(session)
-                || !self.sessions.get(session).is_some_and(|parent| {
-                    parent
-                        .subagents
-                        .iter()
-                        .any(|child| child.is(agent.as_str()))
-                }))
+                || !self
+                    .sessions
+                    .get(session)
+                    .is_some_and(|parent| parent.provider_agent(agent.as_str()).is_some()))
         {
             return;
         }
