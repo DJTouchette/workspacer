@@ -1053,7 +1053,11 @@ Behaviour worth knowing before changing the driver:
   with `PI_PROGRAM_STATUS=1`, and is `working` through a retry's wait and a compaction
   (`pi::follow_status`). One that does not say: after 30 s without a new line (`GIVES_UP_AFTER`).
   Its file alone cannot tell: Pi writes `context_edit` before every retry, but also after a `length`
-  stop it then rests on. Until then the row stays at work. A later good end in the turn takes it
+  stop it then rests on. Until then the row stays at work. Over RPC, Pi before 0.80.4 has no
+  `agent_settled` (and before 0.76 no `--session-id`, so it does not start here): such a turn is given
+  up 2 s after an `agent_end` without `willRetry`, unless `compaction_start` or `agent_start` follows (`pi::Turn`, `SETTLES_WITHIN`). A prompt Pi refuses (no API
+  key) is answered with only `{"type":"response","command":"prompt","success":false}`, in every version:
+  a failed turn, or an error beside the one at work. A later good end in the turn takes it
   back. What ended so while no engine ran is not told. OpenCode tells a failed answer and `session.idle`
   again after the end: an answer that is over is no work (`Taken::take`). Copilot's JSON
   output (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
