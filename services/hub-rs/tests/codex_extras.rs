@@ -178,4 +178,7 @@ async fn codex_extras_validate_refuse_non_codex_and_stay_owner_only() {
             payload: Some(json!({"signal":"SIGTERM"})),
         })
         .await;
+    // The next test starts an engine of its own.
+    hub.shutdown().unwrap();
+    engine.shutdown().await.unwrap();
 }

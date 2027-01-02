@@ -16,6 +16,9 @@ use claudemon::daemon::embedded::{EmbeddedDaemon, Options};
 use claudemon::daemon::ServeConfig;
 use serde_json::{json, Value};
 
+#[path = "support/retention.rs"]
+mod retention;
+
 /// An agent that answers every prompt with `WORDS` numbered words, one a
 /// message, slowly enough to be interrupted (and gets no further than half of
 /// turn N while there is a file `half-N`); and recites the first turn when

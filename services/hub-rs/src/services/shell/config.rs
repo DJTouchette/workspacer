@@ -67,6 +67,11 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // afterwards of what an agent did there. allowAllSites answers for
         // the user which sites an agent opens. The agent does none of it.
         root.remove("browser");
+        // How long chats are kept, and the folder they are written to before
+        // they go: what an agent said and did is not the agent's to let
+        // expire, and a shorter time asks the user first
+        // (`chats.setRetention`).
+        root.remove("chats");
         for (section, key) in [
             ("agents", "binaries"),
             ("claude", "profiles"),
@@ -218,6 +223,12 @@ pub fn merge_patch(current: &Value, mut partial: Value, owner: bool) -> Result<V
     }
     normalize_claude(&mut merged, &partial)?;
     normalize_manager(&mut merged, &partial, true)?;
+    // One that was already wrong in the file stops no other save.
+    if partial.get("chats").is_some_and(|chats| !chats.is_null())
+        && merged["chats"] != current["chats"]
+    {
+        super::chat_keeping::read(&merged).map_err(anyhow::Error::msg)?;
+    }
     Ok(merged)
 }
 
@@ -756,6 +767,19 @@ impl Config {
             refresh(&self.path, &mut state);
         }
         state.current.clone()
+    }
+    /// As [`Self::get`], but an error when the file is not what it returns:
+    /// it could not be read, is no settings document, or has gone. `get`
+    /// answers with defaults then, which are not what the user chose.
+    pub fn read(&self) -> Result<Value> {
+        let mut state = self.state.lock().unwrap();
+        if stamp(&self.path) != state.stamp {
+            refresh(&self.path, &mut state);
+        }
+        if state.blocked {
+            bail!("config.yaml cannot be read");
+        }
+        Ok(state.current.clone())
     }
     pub fn reload(&self) -> Value {
         let mut state = self.state.lock().unwrap();

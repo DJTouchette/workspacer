@@ -244,6 +244,10 @@ fn install_origin(
     let origin = Origin::open(directory, hub.clone(), Arc::new(routes.clone()), delivery)?;
     origin.set_chat_items(services.chat_items.clone());
     origin.observer_ready(false);
+    let waiting = origin.clone();
+    services
+        .wanted
+        .add("the work on linked machines", move || Ok(waiting.waiting()));
     let paired = super::paired::Paired::install(
         registrar,
         services,

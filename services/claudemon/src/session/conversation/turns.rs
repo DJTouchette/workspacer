@@ -45,7 +45,8 @@ use super::file::{
 use super::import::{History, PART_BYTES};
 use super::stored::{self, source_of};
 use super::{
-    beside, reactions, ConversationDelta, ConversationItem, ConversationStore, LogEpoch, TailLog,
+    beside, reactions, trim, ConversationDelta, ConversationItem, ConversationStore, LogEpoch,
+    TailLog,
 };
 use crate::session::launch_preamble::SEPARATOR;
 use crate::store::chats::{owner, Select};
@@ -890,6 +891,17 @@ impl<'a> Matching<'a> {
                 }
             })
             .collect();
+        // The same where the chat has only what is left of it after a while.
+        let cut: Vec<Option<u64>> = said
+            .iter()
+            .map(|(at, _)| {
+                let said = &self.file[*at];
+                let cut = trim::cut(stored::capped(said.item))?;
+                Some(key_of(&cut, said.id.as_deref(), None).exact)
+            })
+            .collect();
+        let says_the_same =
+            |h: usize, s: usize| [Some(said[s].1.exact), cut[s]].contains(&Some(held[h].1.exact));
         let mut pairs = Vec::new();
         let mut left = vec![(0..held.len(), 0..said.len())];
         while let Some((of_chat, of_file)) = left.pop() {
@@ -911,7 +923,7 @@ impl<'a> Matching<'a> {
                     let here = u32::from(self.windows[at] == Some(self.file[of].turn));
                     if self.is_elsewhere(at, of) {
                         0
-                    } else if one.exact == other.exact {
+                    } else if says_the_same(h, s) {
                         8 + here
                     } else if one.id == other.id && self.may_be(at, of) && self.ids[at].is_some()
                         || self.file[of].unnamed
@@ -958,7 +970,7 @@ impl<'a> Matching<'a> {
                 continue;
             };
             let is_it = |s: &usize| {
-                let is_exact = said[*s].1.exact == key.exact;
+                let is_exact = says_the_same(h, *s);
                 let is_here = self.windows[at[0]] == Some(self.file[said[*s].0].turn);
                 self.may_be(at[0], said[*s].0) || is_exact && (is_here || is_only)
             };

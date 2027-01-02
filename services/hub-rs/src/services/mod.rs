@@ -137,6 +137,8 @@ pub struct Services {
     /// What each drops of a linked machine's session (`hub:<name>/<id>`) when
     /// that is deleted there.
     pub(crate) linked_forgetters: sessions::forget::Forgetters,
+    /// Which sessions each context still needs: they do not expire.
+    pub(crate) wanted: sessions::wanted::Wanted,
     /// The way to the linked machines, once they are known.
     pub(crate) linked_machines: Arc<std::sync::OnceLock<crate::federation::Routes>>,
 
@@ -363,6 +365,7 @@ impl Services {
             delivery: fleet_delivery.clone(),
         });
 
+        let wanted = sessions::wanted::Wanted::default();
         // Launch: the spawn coordinator, and the execution remote dispatch
         // runs paired workers' launches with.
         let mut remote_execution = host.remote_dispatch_execution.take();
@@ -398,6 +401,7 @@ impl Services {
                 )));
                 coordinator.set_events(handle.clone());
                 coordinator.set_chat_items(chat_items.clone());
+                coordinator.set_holds(wanted.holds.clone());
                 if let Some(wakes) = &wakes {
                     coordinator.set_returning(wakes.clone());
                 }
@@ -592,6 +596,7 @@ impl Services {
             live_streams,
             forgetters: Default::default(),
             linked_forgetters: Default::default(),
+            wanted,
             linked_machines: Default::default(),
             chat_items,
             browsers,

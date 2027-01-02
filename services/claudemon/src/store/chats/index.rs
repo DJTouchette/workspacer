@@ -40,6 +40,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use workspacer_kernel::search_text::{fold, stands_alone, Words};
 
+use super::aging::UNFINISHED;
 use super::{number, owner, ChatDb, Writer};
 
 /// Counted up when [`fold`], [`pieces`] or what somebody said (`said`) changes:
@@ -507,10 +508,11 @@ impl Reader {
         let mut found = self.conn.prepare_cached(
             "SELECT c.rowid, c.session_id, c.agent_id, c.updated_at
                FROM chats c LEFT JOIN search_chats s ON s.chat = c.rowid
-              WHERE s.seq IS NOT c.seq OR s.format IS NOT ?1
+              WHERE (s.seq IS NOT c.seq OR s.format IS NOT ?1)
+                AND c.agent_id NOT LIKE ?2 || '%'
               ORDER BY c.updated_at DESC",
         )?;
-        let chats = found.query_map([FORMAT], |r| {
+        let chats = found.query_map(params![FORMAT, UNFINISHED], |r| {
             let (session, agent): (String, String) = (r.get(1)?, r.get(2)?);
             let key = match agent.as_str() {
                 "" => session,
@@ -650,10 +652,10 @@ impl Snapshot<'_> {
             "SELECT c.rowid, c.session_id, c.agent_id, c.updated_at, s.upto, s.seq IS NOT c.seq
                FROM chats c
                LEFT JOIN search_chats s ON s.chat = c.rowid AND s.format = ?3
-              WHERE (c.updated_at, c.rowid) < (?1, ?2)
+              WHERE (c.updated_at, c.rowid) < (?1, ?2) AND c.agent_id NOT LIKE ?4 || '%'
               ORDER BY c.updated_at DESC, c.rowid DESC",
         )?;
-        let chats = found.query_map(params![after.0, after.1, FORMAT], |r| {
+        let chats = found.query_map(params![after.0, after.1, FORMAT, UNFINISHED], |r| {
             Ok(Searched {
                 chat: r.get(0)?,
                 session_id: r.get(1)?,

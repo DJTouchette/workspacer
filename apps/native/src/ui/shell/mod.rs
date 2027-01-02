@@ -16,6 +16,7 @@ pub(super) mod navigation;
 pub(super) mod palette;
 pub(super) mod portrait;
 pub(super) mod project_memory;
+pub(super) mod saved_chats;
 pub(super) mod settings;
 pub(super) mod start_local;
 pub(super) mod theme_editor;
