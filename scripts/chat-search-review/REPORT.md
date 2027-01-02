@@ -2,7 +2,9 @@
 
 ## Round 2: pull request 234 at `d67e4e24`, 2027-01-02
 
-**Verdict:** no must-fix item is left. M1, M2 and M3 are fixed. Nothing that was taken back or deleted came up, and no match went missing in an ordinary search beyond the limits the pull request names. Three things are worth fixing (A, B, C); one is a silent loss while paging.
+**Verdict:** no must-fix item is left. M1, M2 and M3 are fixed. Nothing that was taken back or deleted came up, and no match went missing in an ordinary search beyond the limits the pull request names. Two things are worth fixing (A, B); A is a silent loss while paging.
+
+The pull request was merged at `4ab5a418` while this ran. That differs from `d67e4e24` in one borrow for clippy only, so all of this holds for main.
 
 Debug builds on Linux, the same agents and fake model as in round 1. Review only.
 
@@ -27,8 +29,6 @@ None.
 - It happens when the line at the top of the view has the same HTML as others, such as "Worked for 10 sec". All turns of the test chat took 10 s, so real chats should show it less often.
 - Cause (read, fits the measured offsets): `patchBlocks` (`m-next/js/ui.js:145`) reuses elements by equal HTML, so the anchor of `firstVisible()` (`views/chat.js`) becomes the line of another turn.
 - Scripts: `search_r2_ui_next2.py`, `search_r2_ui_next3.py`
-
-**C. The `claudemon` check is red.** Clippy only, `search.rs:400`: `and_then(&hit)` borrows for nothing. Its 2,098 tests pass.
 
 ### Minor
 
