@@ -131,8 +131,9 @@ async fn old_output_stays_away(agent: Agent) {
     let whole = turn_of(agent, 1);
     comes_to(&engine, &whole).await;
     engine.stop().await;
+    // It is written a moment after it is shown.
+    (engine.until("it is saved", async |_| has_output(home, 1))).await;
     engine.kill();
-    assert!(has_output(home, 1));
     age(home, shim, 100).await;
 
     let engine = Engine::start(home, shim).await;
