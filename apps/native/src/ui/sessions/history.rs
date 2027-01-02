@@ -12,7 +12,10 @@ use wks_native::sessions::history::{self, Entry, Group, GroupKind};
 use wks_native::workspace::projects;
 
 const CLEARED_TOOLTIP: &str = "Cleared from the sidebar · show it under its parent again";
-const RECENT_FOOTER: &str = "History keeps every session. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good. A new name shows on every client.";
+const RECENT_FOOTER: &str = "History keeps every session. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good; the agent's own copy, Claude's or Codex's for example, stays where that program keeps it. A new name shows on every client.";
+/// Said where a delete is confirmed.
+const AGENTS_COPY: &str =
+    "The agent's own copy, Claude's or Codex's for example, stays where that program keeps it.";
 /// How long typing pauses before the hub is asked to search too.
 const SEARCH_DEBOUNCE_MS: u64 = 300;
 const SEARCH_PLACEHOLDER: &str = "Search by name, project, folder, provider or model";
@@ -48,6 +51,8 @@ pub(in crate::ui) struct RecentUi {
     pub confirm_delete: Option<String>,
     /// Conversations started in a terminal, and the one being continued.
     pub outside: super::outside::OutsideUi,
+    /// Looks at how far the chats of earlier sessions are saved.
+    pub chat_import: Option<gpui::Task<()>>,
     _watch: gpui::Subscription,
 }
 
@@ -79,6 +84,7 @@ impl RecentUi {
             search_task: None,
             confirm_delete: None,
             outside: Default::default(),
+            chat_import: None,
             _watch,
         }
     }
@@ -336,6 +342,7 @@ impl Workspace {
         self.extras.recent.scroll.set_offset(gpui::Point::default());
         self.load_projects(cx);
         self.enter_outside(cx);
+        self.watch_chat_import(cx);
         self.extras
             .recent
             .query
@@ -534,6 +541,15 @@ impl Workspace {
             self.render_outside_hint(cx)
                 .map(IntoElement::into_any_element),
         );
+        let import = self
+            .render_chat_import(cx)
+            .map(IntoElement::into_any_element);
+        let (import_first, import_last) = if self.chat_import_first() {
+            (import, None)
+        } else {
+            (None, import)
+        };
+        items.extend(import_first);
         items.push(self.feature_message("recent").into_any_element());
         items.push(self.feature_message("session-forget").into_any_element());
         if page.groups.is_empty() && !loading {
@@ -654,6 +670,7 @@ impl Workspace {
             );
             items.push(self.feature_message("recent-more").into_any_element());
         }
+        items.extend(import_last);
         items.push(
             div()
                 .mt_6()
@@ -1118,6 +1135,13 @@ impl Workspace {
                                 )
                             }),
                     )
+                    .children(confirming.then(|| {
+                        div()
+                            .debug_selector(move || format!("recent-delete-keeps-{ix}"))
+                            .text_size(px(chrome::scale::CAPTION))
+                            .text_color(rgb(p.muted))
+                            .child(AGENTS_COPY)
+                    }))
                     .children(warning.map(|warning| {
                         div()
                             .debug_selector(move || format!("recent-delete-warning-{ix}"))

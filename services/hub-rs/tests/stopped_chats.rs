@@ -2,8 +2,14 @@
 //! What a stopped session of a custom ACP agent said, through the real bus and
 //! the embedded engine: every read, find and handoff a running one has.
 use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
+use futures_util::FutureExt;
 use serde_json::{Value, json};
-use std::{os::unix::fs::PermissionsExt, time::Duration};
+use std::{
+    os::unix::fs::PermissionsExt,
+    panic::{AssertUnwindSafe, resume_unwind},
+    path::Path,
+    time::Duration,
+};
 use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 /// Answers every prompt with one message.
@@ -76,6 +82,18 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
     )
     .await
     .unwrap();
+    // The engine is gone before the next test starts one, whatever fails here.
+    let checked = AssertUnwindSafe(read_found_and_handed_on(&backend, &project))
+        .catch_unwind()
+        .await;
+    let stopped = backend.shutdown().await;
+    if let Err(panic) = checked {
+        resume_unwind(panic);
+    }
+    stopped.unwrap();
+}
+
+async fn read_found_and_handed_on(backend: &Backend, project: &Path) {
     until("the hub launches", async || {
         let health = backend.handle().health().await;
         health.is_ok_and(|health| health["launchReady"] == true)
@@ -113,25 +131,33 @@ async fn a_stopped_custom_agents_chat_is_read_found_and_handed_on() {
     let chat = call("sessions.conversation", named.clone()).await;
     assert!(chat.to_string().contains("The walrus is fixed"), "{chat}");
     let transcript = call("sessions.transcript", named.clone()).await;
-    // The engine's own notice comes first.
-    let said = transcript["messages"].as_array().unwrap()[1..]
+    // The engine's own notice is told apart from what was said.
+    let (notices, said): (Vec<_>, Vec<_>) = transcript["messages"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|m| (m["role"].as_str(), m["content"][0]["text"].as_str()));
+        .map(|m| (m["role"].as_str().unwrap(), &m["content"][0]))
+        .partition(|(_, block)| block["notice"] == true);
+    let said = said.iter().map(|(role, block)| (*role, &block["text"]));
     assert_eq!(
         said.collect::<Vec<_>>(),
         [
-            (Some("user"), Some("fix the walrus")),
-            (Some("assistant"), Some("The walrus is fixed")),
+            ("user", &json!("fix the walrus")),
+            ("assistant", &json!("The walrus is fixed")),
         ]
     );
+    assert_eq!(notices.len(), 1, "{transcript}");
     let listed = call("sessions.forDirectory", json!({"cwd":project})).await;
     assert!(listed.to_string().contains(id), "{listed}");
     let found = call("sessions.search", json!({"query":"walrus is fixed"})).await;
     assert_eq!(found["results"][0]["session_id"], id, "{found}");
+    // Nothing here has a transcript an earlier chat could be read from.
+    for method in ["sessions.chatImport", "sessions.importChats"] {
+        let import = call(method, json!({})).await;
+        assert_eq!(import["saved"], 0, "{import}");
+        assert_eq!(import["summary"], "", "{import}");
+    }
     let brief = call("launch.handoffBrief", named).await;
     let brief = std::fs::read_to_string(brief["path"].as_str().unwrap()).unwrap();
     assert!(brief.contains("The walrus is fixed"), "{brief}");
-
-    drop(client);
-    backend.shutdown().await.unwrap();
 }

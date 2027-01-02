@@ -22,7 +22,7 @@ use serde_json::json;
 
 use self::prefilter::{Prefilter, Rows};
 use super::*;
-use crate::providers::adapter::{adapter_for, session_adapter};
+use crate::providers::adapter::session_adapter;
 use crate::session::conversation::ConversationItem;
 use crate::session::{Provider, SessionMode, SessionState, Transport};
 use workspacer_kernel::{hub_blocks, search_text::Words};
@@ -83,6 +83,22 @@ struct Candidate {
     history: Option<crate::store::history::HistoryRow>,
 }
 
+impl Candidate {
+    /// The session, or what it was as far as History knows.
+    fn probe(&self) -> Option<SessionState> {
+        if self.state.is_some() {
+            return self.state.clone();
+        }
+        let row = self.history.as_ref()?;
+        let mut probe = SessionState::new(row.id.clone(), self.cwd.clone());
+        probe.provider = Provider::from(row.provider());
+        probe.transport = Transport::from(row.transport());
+        probe.mode = SessionMode::Stopped;
+        probe.transcript_path = row.transcript_path.clone();
+        Some(probe)
+    }
+}
+
 pub(super) async fn get_search(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -125,7 +141,8 @@ async fn find(
             break;
         }
         scanned += 1;
-        let Some(entries) = entries_for(conv, db, candidate, prefilter.as_ref()).await else {
+        let Some(entries) = entries_for(store, conv, db, candidate, prefilter.as_ref()).await
+        else {
             continue;
         };
         for entry in matches(&entries, words, PER_SESSION) {
@@ -216,10 +233,11 @@ fn row_title(row: &crate::store::history::HistoryRow) -> Option<String> {
         .find(|t| !t.is_empty())
 }
 
-/// What a session said: its live log, else its saved chat, else its transcript
-/// (both cached). `None` when that is nothing, or nothing `prefilter`'s query
+/// What a session said: its live log, else its saved chat (cached), which is
+/// first made from its transcript. `None` when that is nothing, or nothing `prefilter`'s query
 /// matches.
 async fn entries_for(
+    store: &SessionStore,
     conv: &ConversationStore,
     db: &Db,
     c: &Candidate,
@@ -229,27 +247,25 @@ async fn entries_for(
         let chat = whole_chat(conv, &c.id).await.ok()??;
         return Some(Arc::new(extract(&chat.items)));
     }
+    if conv.has_saved(&c.id) {
+        // What was said outside of Workspacer since; the rest is there anyway.
+        let _ = crate::daemon::chat_import::bring_up_as(conv, db, &c.id, c.probe()).await;
+    }
     if let Some(name) = conv.saved_name(&c.id) {
-        let key = CacheKey::Chat(name);
-        if let Some(hit) = cached(&c.id, &key) {
+        if let Some(hit) = cached(&c.id, name) {
             return Some(hit);
         }
         let chat = whole_chat(conv, &c.id).await.ok()??;
         let entries = Arc::new(extract(&chat.items));
-        remember(&c.id, key, entries.clone());
+        remember(&c.id, name, entries.clone());
         return Some(entries);
     }
     if !valid_session_id(&c.id) {
         return None;
     }
-    let source = locate(c).await?;
-    let meta = tokio::fs::metadata(&source.path).await.ok()?;
-    let key = CacheKey::File(source.path.clone(), meta.len(), meta.modified().ok()?);
-    if let Some(hit) = cached(&c.id, &key) {
-        return Some(hit);
-    }
-    if let Some((prefilter, rows)) = prefilter.zip(source.rows()) {
-        let (prefilter, path) = (prefilter.clone(), source.path.clone());
+    let path = locate(c).await?;
+    if let Some(prefilter) = prefilter {
+        let (prefilter, rows) = (prefilter.clone(), Rows::of(&c.probe()?.provider));
         let may_match = tokio::task::spawn_blocking(move || prefilter.may_match(&path, rows))
             .await
             .unwrap_or(true);
@@ -257,112 +273,33 @@ async fn entries_for(
             return None;
         }
     }
-    let items = match source.kind {
-        SourceKind::CodexRollout => {
-            let path = source.path.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::providers::codex_rollout::replay_conversation(&path)
-            })
-            .await
-            .ok()?
-        }
-        SourceKind::Adapter(adapter) => adapter.replay_transcript(&source.path).await,
-    };
-    // Through a scratch log, as `/conversation` serves it: a provider
-    // transcript's user messages lose the launch preamble a driver
-    // prepended, so a search never matches that boilerplate.
-    let scratch = ConversationStore::new();
-    scratch.set_launch_preambles(&c.id, launch_preambles(conv, db, &c.id).await);
-    scratch.push(&c.id, items);
-    let items = scratch
-        .snapshot(&c.id)
-        .map(|(_, items)| items)
-        .unwrap_or_default();
-    let entries = Arc::new(extract(&items));
-    if meta.len() >= crate::memory::LARGE_READ {
-        crate::memory::release_soon();
-    }
-    remember(&c.id, key, entries.clone());
+    crate::daemon::chat_import::bring_up(store, conv, db, &c.id)
+        .await
+        .ok()?;
+    let name = conv.saved_name(&c.id)?;
+    let chat = whole_chat(conv, &c.id).await.ok()??;
+    let entries = Arc::new(extract(&chat.items));
+    remember(&c.id, name, entries.clone());
     Some(entries)
 }
 
-enum SourceKind {
-    CodexRollout,
-    Adapter(&'static dyn crate::providers::adapter::ProviderAdapter),
-}
-
-struct Source {
-    path: PathBuf,
-    kind: SourceKind,
-}
-
-impl Source {
-    /// How its rows read, for a format the prefilter knows.
-    fn rows(&self) -> Option<Rows> {
-        match self.kind {
-            SourceKind::CodexRollout => Some(Rows::CodexRollout),
-            SourceKind::Adapter(adapter) => {
-                adapter.writes_claude_transcript().then_some(Rows::Claude)
-            }
-        }
-    }
-}
-
-/// The transcript a stopped session's conversation is replayed from, found
-/// the way `/conversation` finds it: a Codex rollout, the provider's file
-/// (recorded or discovered) or the history copy.
-async fn locate(c: &Candidate) -> Option<Source> {
-    if c.state
-        .as_ref()
-        .is_some_and(|s| s.mode != SessionMode::Stopped)
-    {
+/// The transcript the chat of a stopped session will be read from: the
+/// provider's file (recorded or discovered), or else the history copy.
+async fn locate(c: &Candidate) -> Option<PathBuf> {
+    let probe = c.probe()?;
+    if probe.mode != SessionMode::Stopped {
         // Live but with no log yet: nothing said to search.
         return None;
     }
-    let id = c.id.clone();
-    if let Some(path) = tokio::task::spawn_blocking(move || {
-        crate::providers::codex_rollout::thread_for(&id)
-            .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))
-    })
-    .await
-    .ok()
-    .flatten()
-    {
-        return Some(Source {
-            path,
-            kind: SourceKind::CodexRollout,
-        });
-    }
-    let probe = match (&c.state, &c.history) {
-        (Some(state), _) => state.clone(),
-        (None, Some(row)) => {
-            let mut probe = SessionState::new(row.id.clone(), c.cwd.clone());
-            probe.provider = Provider::from(row.provider());
-            probe.transport = Transport::from(row.transport());
-            probe.mode = SessionMode::Stopped;
-            probe.transcript_path = row.transcript_path.clone();
-            probe
-        }
-        (None, None) => return None,
-    };
     let adapter = session_adapter(&probe);
+    adapter.chat_file(false)?;
     if let Some(path) = adapter.source_transcript(&probe).await {
-        return Some(Source {
-            path,
-            kind: SourceKind::Adapter(adapter),
-        });
+        return Some(path);
     }
     // The provider's file is gone: the history copy, when one was made.
-    let row = c.history.as_ref()?;
-    let copy = row.copy.as_ref()?;
+    let copy = c.history.as_ref()?.copy.as_ref()?;
     let path = PathBuf::from(&copy.copy);
-    path.is_file().then(|| Source {
-        path,
-        kind: SourceKind::Adapter(adapter_for(
-            &Provider::from(row.provider()),
-            &Transport::from(row.transport()),
-        )),
-    })
+    path.is_file().then_some(path)
 }
 
 /// The searchable text of a conversation, oldest first.
@@ -510,18 +447,11 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What the text was read from, as it was then.
-#[derive(PartialEq)]
-enum CacheKey {
-    /// A transcript's path, length and mtime.
-    File(PathBuf, u64, std::time::SystemTime),
-    /// A saved chat's [`ConversationStore::saved_name`].
-    Chat(u64),
-}
-
 #[derive(Default)]
 struct TextCache {
-    entries: HashMap<String, (CacheKey, Arc<Vec<Entry>>, usize)>,
+    /// With the name of the saved chat the text is of
+    /// ([`ConversationStore::saved_name`]).
+    entries: HashMap<String, (u64, Arc<Vec<Entry>>, usize)>,
     order: VecDeque<String>,
     bytes: usize,
 }
@@ -537,16 +467,16 @@ impl TextCache {
 
 static CACHE: LazyLock<Mutex<TextCache>> = LazyLock::new(Default::default);
 
-fn cached(id: &str, key: &CacheKey) -> Option<Arc<Vec<Entry>>> {
+fn cached(id: &str, name: u64) -> Option<Arc<Vec<Entry>>> {
     let cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
     cache
         .entries
         .get(id)
-        .filter(|(held, ..)| held == key)
+        .filter(|(held, ..)| *held == name)
         .map(|(_, entries, _)| entries.clone())
 }
 
-fn remember(id: &str, key: CacheKey, entries: Arc<Vec<Entry>>) {
+fn remember(id: &str, name: u64, entries: Arc<Vec<Entry>>) {
     let size: usize = entries.iter().map(|e| e.text.len() + e.lower.len()).sum();
     if size > CACHE_BYTES {
         return;
@@ -563,7 +493,7 @@ fn remember(id: &str, key: CacheKey, entries: Arc<Vec<Entry>>) {
     }
     cache.bytes += size;
     cache.order.push_back(id.to_owned());
-    cache.entries.insert(id.to_owned(), (key, entries, size));
+    cache.entries.insert(id.to_owned(), (name, entries, size));
 }
 
 #[cfg(test)]
@@ -607,12 +537,9 @@ mod tests {
             ],
         );
         state.store.register_managed("live-1", "/repo", "claude");
-        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
-            &crate::session::conversation::tests::two_turn_rows(),
-        );
-        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let _scratch = crate::session::conversation::tests::found_by_id("searched");
         state.store.hydrate(vec![crate::store::RestoredSession {
-            id: "resumable".into(),
+            id: "searched".into(),
             cwd: Some("/work".into()),
             tool_calls: 0,
             created_at: 1000,
@@ -622,11 +549,14 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: None,
+            earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
 
@@ -643,20 +573,13 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             texts(&v),
-            [("resumable".into(), "Noted where we left off.".into())]
+            [("searched".into(), "Noted where we left off.".into())]
         );
         assert_eq!(v["results"][0]["kind"], "assistant");
-        // The second search is served from the cached text.
-        assert!(cached("resumable", &{
-            let path = scratch.0.join(".claude/projects/-work/resumable.jsonl");
-            let meta = std::fs::metadata(&path).unwrap();
-            CacheKey::File(
-                std::fs::canonicalize(&path).unwrap(),
-                meta.len(),
-                meta.modified().unwrap(),
-            )
-        })
-        .is_some());
+        // It has its chat saved now, and the second search is served from the
+        // cached text of that.
+        let name = state.conv.saved_name("searched").expect("a saved chat");
+        assert!(cached("searched", name).is_some());
     }
 
     #[tokio::test]

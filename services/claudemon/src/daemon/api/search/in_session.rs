@@ -114,8 +114,6 @@ pub(in crate::daemon::api) async fn get_find(
     if !words.is_empty() {
         let log = retained_conversation(&store, &conv, &db, &id).await;
         let mut before = None;
-        // An earlier part that cannot be read ends the pages early.
-        let mut whole = false;
         loop {
             let window = match log.snapshot_window(&id, None, before, Some(PAGE)).await {
                 Ok(Some(window)) => window,
@@ -142,17 +140,13 @@ pub(in crate::daemon::api) async fn get_find(
             }
             // No first item is an empty conversation, or, once a page before
             // was asked for, one that could not be read.
-            whole = first.map_or(before.is_none(), |first| first <= oldest);
-            if whole || first.is_none() {
+            if first.is_none_or(|first| first <= oldest) {
+                older_omitted |= first.is_none() && before.is_some();
                 break;
             }
             before = first;
         }
-        older_omitted |= match &log {
-            Retained::Live(_) => log.truncated(&id),
-            // What it does not hold in memory was read from the file above.
-            Retained::Replayed(_) => log.omits_older() || (before.is_some() && !whole),
-        };
+        older_omitted |= log.truncated(&id);
     }
     let mut reply = json!({
         "session_id": id,

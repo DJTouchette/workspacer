@@ -1,20 +1,22 @@
 //! The session driver loop (`run_session`) and the prompt plumbing it uses:
 //! role instructions, skill roots and fallback PTY prompt writes.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use workspacer_kernel::CodexAccess;
 
+use super::settling::Settling;
 use super::*;
 use crate::protocol::Signal;
 use crate::providers::SpawnExtras;
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, Facade, UsageAcc};
 use crate::session::codex_access::{CodexAccessHandle, LiveCodexAccess};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{codex_turns, turn_end, CodexFile, Settled, Step};
 use crate::session::state::SessionMode;
 use crate::session::store::ManagedSessionControl;
 use crate::session::{
@@ -74,6 +76,45 @@ pub(super) struct Reattached {
     pub(super) instructions_sent: bool,
     /// The access level it was started at, which a hybrid's TUI still has.
     pub(super) started_at: CodexAccess,
+    /// It was in a turn when the last engine went.
+    pub(super) was_working: bool,
+    /// Dropped once the row and the chat say what it did meanwhile.
+    pub(super) replayed: oneshot::Sender<()>,
+}
+
+/// How long a Codex that was picked up may take to answer before the chat is
+/// brought up to its rollout without it. Shorter than the engine's start waits.
+const ANSWERS_SLOWLY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Bring the chat in order with its thread's rollout. What a frame still to be
+/// read says too is then known by its id.
+async fn settle(
+    conv: &ConversationStore,
+    session_id: &str,
+    thread: Option<&str>,
+    settling: &mut Settling,
+) -> Option<Settled> {
+    let thread = thread?.to_owned();
+    let (conv, session) = (conv.clone(), session_id.to_owned());
+    let read = tokio::task::spawn_blocking(move || {
+        // None before the thread's first turn.
+        let Some(path) = crate::providers::codex_rollout::rollout_for_thread(&thread) else {
+            return Ok(None);
+        };
+        conv.catch_up(&session, &path, &CodexFile::new(false))
+    });
+    let settled = read
+        .await
+        .unwrap_or_else(|err| Err(std::io::Error::other(err)));
+    let settled = match settled {
+        Ok(settled) => settled?,
+        Err(err) => {
+            tracing::warn!(?err, session = %session_id, "a Codex chat could not be brought up to its rollout");
+            return None;
+        }
+    };
+    settling.settled(&settled.told);
+    Some(settled)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -152,6 +193,14 @@ pub(super) async fn run_session(
             live_access.thread_had(crate::providers::codex_rollout::last_turn_access(thread));
         }
     }
+    // Not the thread's first client.
+    let joins_running = reattached.is_some() || !headless;
+    // The chat may lack what the agent said without an engine. That goes
+    // first, so messages that come before it is there are `held_back`.
+    let picked_up = reattached.is_some();
+    let mut is_behind = picked_up;
+    let (mut replayed, mut was_working) = (None, false);
+    let mut held_back: VecDeque<ManagedPrompt> = VecDeque::new();
     let started = match reattached {
         Some(reattached) => {
             evidence.pid = Some(reattached.server.pid());
@@ -159,6 +208,13 @@ pub(super) async fn run_session(
             reattached_tui = Some(reattached.tui);
             instructions_sent = reattached.instructions_sent;
             terminal_access = reattached.started_at;
+            was_working = reattached.was_working;
+            // With no thread yet there is nothing to ask for.
+            if resume_thread.is_some() {
+                replayed = Some(reattached.replayed);
+            } else {
+                let _ = reattached.replayed.send(());
+            }
             if terminal_access != access {
                 live_access.state_it();
             }
@@ -209,6 +265,11 @@ pub(super) async fn run_session(
             .await;
         }
     };
+    // An app-server says nothing twice: what the chat has of its thread is
+    // told by the ids, never by counting.
+    let shown = conv;
+    let conv = &conv.from_source(session_id, &child.life());
+    conv.caught_up();
     let (ws_write, mut ws_read) = ws_stream.split();
 
     // Serialize all outgoing JSON-RPC through one task that owns the ws sink, so
@@ -394,7 +455,7 @@ pub(super) async fn run_session(
     let mut subscribed = false;
     let protocol_started = std::time::Instant::now();
     let mut readiness_logged = false;
-    let mut pending_prompts: Vec<String> = Vec::new();
+    let mut pending_prompts: Vec<Prompt> = Vec::new();
     // id 1 = initialize, 2 = thread/resume, 100 = thread/loaded/list poll,
     // 101 = thread/start (headless); the user's turns take ids from 3 up.
     let mut req_id: u64 = 2;
@@ -403,9 +464,7 @@ pub(super) async fn run_session(
     // `handle_message` picks the thread id off the id-101 response (or the
     // `thread/started` notification) and flushes any early prompts.
     // Resume: rejoin the prior life's persisted thread instead — the id-2
-    // response handler flips `subscribed`, exactly like a hybrid rejoin. Its
-    // conversation is pre-seeded from the rollout in spawn.rs, so the GUI
-    // shows the history the app-server already has.
+    // response handler flips `subscribed`, exactly like a hybrid rejoin.
     if headless {
         // A headless session states its access to the app-server itself —
         // `sandbox` + `approvalPolicy` — instead of relying on the adapter
@@ -439,7 +498,11 @@ pub(super) async fn run_session(
             }
         }
     }
-    let mut cur_mode = SessionMode::Input;
+    let mut cur_mode = if was_working {
+        SessionMode::Responding
+    } else {
+        SessionMode::Input
+    };
     let mut acc = UsageAcc::new();
     // OpenAI's wire never carries dollars; the token totals are cumulative,
     // so the status line prices them via the pricing table.
@@ -483,6 +546,18 @@ pub(super) async fn run_session(
     };
     // Which turn each of our messages landed in, for compact / revert / fork.
     let mut history = HistoryControls::default();
+    let mut messages = super::messages::Messages::default();
+    // The thread may be in the middle of a turn when we join it, or about to
+    // begin one. What we do not hear of that is only in its rollout, like what
+    // the source of a fork did after its chat was copied.
+    let is_unsettled = {
+        let (conv, session) = (conv.clone(), session_id.to_owned());
+        tokio::task::spawn_blocking(move || conv.is_unsettled(&session))
+    };
+    if joins_running || fork.is_some() || is_unsettled.await.unwrap_or(true) {
+        input.settling.missed();
+    }
+    let mut asks_of_turn = joins_running;
     // What codex refused without asking, at a sandboxed access level.
     let mut refusals = super::refusals::Refusals::default();
     // The skills its composer offers on `/` (asked again, reloading, once
@@ -511,8 +586,13 @@ pub(super) async fn run_session(
     // A respawned driver starts with no hook of its previous life running.
     crate::providers::claude_status::reset(store, session_id);
     let mut status_open = true;
+    let slow = tokio::time::sleep(ANSWERS_SLOWLY);
+    tokio::pin!(slow);
+    let mut is_slow = false;
 
+    let mut turns = crate::providers::yielding::Yielding::new();
     let reason = 'driver: loop {
+        turns.let_others().await;
         let mut incoming: Option<ManagedPrompt> = None;
         tokio::select! {
             msg = ws_read.next() => match msg {
@@ -543,32 +623,109 @@ pub(super) async fn run_session(
                             Some(true) => continue,
                             Some(false) => {}
                         }
-                        if let Some(method) = value.get("method").and_then(Value::as_str) {
-                            history.observe(method, value.get("params").unwrap_or(&Value::Null));
-                        }
                         let value = match &fork {
                             Some(fork) if thread_id.is_none() => super::tui::refuse_source(value, &fork.thread),
                             _ => value,
                         };
+                        let method = value["method"].as_str().unwrap_or_default();
+                        let params = &value["params"];
+                        let of = params["threadId"].as_str();
+                        let own = of.is_none() || of == thread_id.as_deref();
+                        let turn_over = own && matches!(method, "turn/completed" | "turn/failed");
+                        let turn = params.pointer("/turn/id").or_else(|| params.get("turnId"));
+                        let turn = turn.and_then(Value::as_str).filter(|_| turn_over);
+                        let mut heard_all = false;
+                        if let Some(turn) = turn {
+                            let settled = if input.settling.is_due(conv, session_id) {
+                                Some(settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await)
+                            } else {
+                                None
+                            };
+                            heard_all = input.settling.turn_over(turn, settled.as_ref().map(Option::as_ref));
+                        }
+                        let (mut torn, mut theirs) = (false, None);
+                        if own {
+                            torn = messages.is_torn(conv, session_id, method, params);
+                            theirs = history.observe(method, params);
+                        }
+                        // One the user typed in the TUI.
+                        let typed = theirs.filter(|sent| !headless && !conv.has_message(session_id, &sent.uuid));
+                        let typed = typed.filter(|sent| !input.settling.has_message(conv, session_id, params, &sent.text));
+                        let was_subscribed = subscribed;
                         let told = refusals.follow(&value, thread_id.as_deref(), policy.access.get());
+                        conv.begin(Step::Said);
                         let applied = store.with_generation(session_id, evidence.generation, || {
+                            if let Some(sent) = typed {
+                                conv.push(session_id, vec![sent.echo()]);
+                            }
                             if !told.before.is_empty() {
                                 apply_updates(store, conv, session_id, told.before, &mut cur_mode, &mut acc);
                             }
                             if live_status.observe(&value, store, conv, session_id, thread_id.as_deref()) {
                                 return;
                             }
+                            let silent = torn.then(|| conv.silent(session_id));
                             handle_message(
-                                &value, store, conv, session_id, &out_tx,
+                                &value, store, silent.as_ref().unwrap_or(conv), session_id, &out_tx,
                                 &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
                                 &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
                                 &mut pending_switch, headless,
                             );
+                            if own && method == "item/completed" {
+                                let rest = messages.rest(conv, session_id, params);
+                                if !rest.is_empty() {
+                                    apply_updates(store, conv, session_id, rest, &mut cur_mode, &mut acc);
+                                }
+                            }
                             if !told.after.is_empty() {
                                 apply_updates(store, conv, session_id, told.after, &mut cur_mode, &mut acc);
                             }
                         });
+                        // Up to here the chat has all that is in the rollout: but
+                        // for a message that Codex has not taken yet.
+                        if let Some(turn) = turn.filter(|_| heard_all && history.expected.is_empty()) {
+                            conv.heard(&turn_end(turn));
+                        }
+                        conv.end();
                         if applied.is_none() { break 'driver DriverExit::Superseded; }
+                        let joined = joins_running && subscribed && !was_subscribed;
+                        if joined || own && method == "thread/reverted" {
+                            settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
+                            is_behind = false;
+                        }
+                        let answer = value["result"].is_object() && value["id"] == 2;
+                        if answer && std::mem::take(&mut asks_of_turn) {
+                            let turn = super::reattach::last_turn(&value["result"]["thread"]);
+                            let told = turn.filter(|turn| match turn.ended_at {
+                                Some(at) => picked_up && !store.knows_end(session_id, at),
+                                None => true,
+                            });
+                            let nothing_ran = was_working && told.is_none();
+                            if let Some(turn) = told {
+                                let applied = store.with_generation(session_id, evidence.generation, || {
+                                    let _past = turn.past(store, session_id);
+                                    let silent = turn.is_shown(conv, session_id).then(|| conv.silent(session_id));
+                                    for frame in &turn.frames {
+                                        handle_message(
+                                            frame, store, silent.as_ref().unwrap_or(conv), session_id, &out_tx,
+                                            &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
+                                            &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
+                                            &mut pending_switch, headless,
+                                        );
+                                    }
+                                });
+                                if applied.is_none() { break 'driver DriverExit::Superseded; }
+                            }
+                            if nothing_ran && store.with_generation(session_id, evidence.generation, || {
+                                apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
+                            }).is_none() { break 'driver DriverExit::Superseded; }
+                        }
+                        // Refused, a hybrid asks again.
+                        if answer || headless && value["id"] == 2 {
+                            if let Some(replayed) = replayed.take() {
+                                let _ = replayed.send(());
+                            }
+                        }
                         if store.with_generation(session_id, evidence.generation, || {
                             aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed);
                             aux.hold_goal(conv, &out_tx, thread_id.as_deref());
@@ -585,6 +742,10 @@ pub(super) async fn run_session(
                 Some(Ok(_)) => {} // ping/pong/binary — ignore
                 Some(Err(_)) => break DriverExit::WebsocketReadFailed,
             },
+            () = &mut slow, if replayed.is_some() && !is_slow => {
+                is_slow = true;
+                settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
+            }
             // Drive discovery + rejoin until we're subscribed to the TUI's thread:
             // ask which threads are loaded (there's only ever one on this
             // per-session app-server) and (re)send `thread/resume` for it. The
@@ -613,7 +774,11 @@ pub(super) async fn run_session(
                     break DriverExit::TuiExited;
                 }
             },
+            () = std::future::ready(()), if !is_behind && !held_back.is_empty() => {
+                incoming = held_back.pop_front();
+            }
             msg = rx.recv() => match msg {
+                Some(prompt) if is_behind || !held_back.is_empty() => held_back.push_back(prompt),
                 Some(prompt) => incoming = Some(prompt),
                 None => break DriverExit::InputClosed, // managed input dropped → terminated
             },
@@ -710,6 +875,12 @@ pub(super) async fn run_session(
                 // A closed channel only means teardown is under way; the
                 // input channel closing is what ends the driver.
                 if let Some(control) = control {
+                    if let Some(thread) = thread_id.clone().filter(|_| history.is_new(&control.action)) {
+                        let turns = tokio::task::spawn_blocking(move || {
+                            codex_turns(&crate::providers::codex_rollout::rollout_for_thread(&thread)?).ok()
+                        });
+                        history.learn(turns.await.ok().flatten().unwrap_or_default());
+                    }
                     history.act(control, thread_id.as_deref().filter(|_| subscribed), &out_tx, &mut req_id);
                 }
             },
@@ -780,21 +951,12 @@ pub(super) async fn run_session(
             ..
         }) = incoming
         {
-            // The echo's uuid names this message to the history controls
-            // once codex places it in a turn (see `HistoryControls`).
-            let uuid = uuid::Uuid::new_v4().to_string();
+            // The echo's uuid names this message to Codex, and so to the
+            // history controls and in the rollout (see `Prompt`).
+            let mut prompt = Prompt::from(text.as_str());
             if store
                 .with_generation(session_id, evidence.generation, || {
-                    conv.push(
-                        session_id,
-                        vec![ConversationItem::UserMessage {
-                            text: text.clone(),
-                            uuid: Some(uuid.clone()),
-                            receipt_uuid: None,
-                            message_id: None,
-                            timestamp: crate::providers::updates::now_rfc3339(),
-                        }],
-                    );
+                    conv.push(session_id, vec![prompt.echo()]);
                     note_user_send(store, session_id, &mut cur_mode);
                     // The user's own words answer a refusal.
                     if crate::providers::from_the_user(&text) && refusals.forget() {
@@ -805,12 +967,18 @@ pub(super) async fn run_session(
             {
                 break DriverExit::Superseded;
             }
-            let sent = with_instructions(&mut pending_instructions, text);
-            history.expect(uuid, sent.clone());
+            prompt.text = with_instructions(&mut pending_instructions, text);
+            history.expect(prompt.clone());
             match &thread_id {
-                Some(tid) => {
-                    input.submit_images(&out_tx, &mut req_id, tid, sent, images, delivery, &policy)
-                }
+                Some(tid) => input.submit_images(
+                    &out_tx,
+                    &mut req_id,
+                    tid,
+                    prompt,
+                    images,
+                    delivery,
+                    &policy,
+                ),
                 // Thread not open yet — buffer the (already-wrapped) prompt;
                 // the buffer is text, so images travel as path markers to the
                 // uploads (the daemon's copies are not needed) — and say so.
@@ -826,7 +994,8 @@ pub(super) async fn run_session(
                             &mut acc,
                         );
                     }
-                    pending_prompts.push(crate::session::images::with_markers(sent, &images))
+                    prompt.text = crate::session::images::with_markers(prompt.text, &images);
+                    pending_prompts.push(prompt)
                 }
             }
         }
@@ -842,20 +1011,45 @@ pub(super) async fn run_session(
     } else {
         reason
     };
+    crate::providers::unless_leaving().await;
     evidence.reason = reason;
     // Messages still waiting for a turn go to the rollout fallback as text,
     // their images as markers to the uploads; the daemon's copies go now.
     let held_images = input.held.iter().any(|held| !held.images.is_empty());
-    let held_texts: Vec<String> = if needs_fallback {
+    let held_prompts: Vec<Prompt> = if needs_fallback {
         input
             .held
             .drain(..)
-            .map(|held| crate::session::images::with_markers(held.text, &held.images))
+            .map(|held| Prompt {
+                text: crate::session::images::with_markers(held.prompt.text, &held.images),
+                ..held.prompt
+            })
             .collect()
     } else {
         Vec::new()
     };
+    let left_waiting = input.held.len();
     input.discard_images();
+
+    // The last of the chat, whatever comes of the agent now.
+    let _ = store.with_generation(session_id, evidence.generation, || {
+        for prompt in held_back.drain(..) {
+            crate::session::images::discard(&prompt.images);
+            let mut prompt = Prompt::from(prompt.text.as_str());
+            conv.push(session_id, vec![prompt.echo()]);
+            prompt.text = with_instructions(&mut pending_instructions, prompt.text);
+            pending_prompts.push(prompt);
+        }
+        if reason == DriverExit::InputClosed {
+            let unread = pending_prompts.len() + left_waiting;
+            if let Some(notice) = crate::providers::stopped_before("Codex", unread) {
+                crate::providers::say(conv, session_id, notice);
+            }
+        }
+    });
+    if !needs_fallback && store.owns_generation(session_id, evidence.generation) {
+        store.said_last_words(session_id);
+    }
 
     // Tear down the ws attempt (app-server + the `--remote` TUI) before any
     // fallback, so the rollout path starts from a clean slate.
@@ -881,7 +1075,7 @@ pub(super) async fn run_session(
     // as sent still reaches the agent.
     if needs_fallback {
         // Anything still waiting for a turn has not reached the agent either.
-        pending_prompts.extend(held_texts);
+        pending_prompts.extend(held_prompts);
         if held_images {
             apply_updates(
                 store,
@@ -894,7 +1088,7 @@ pub(super) async fn run_session(
         }
         return run_rollout_fallback(
             store,
-            conv,
+            shown,
             session_id,
             cwd,
             model,

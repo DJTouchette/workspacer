@@ -258,8 +258,8 @@ every such client still reads:
 - `rows=parts`: only a hub's own link to a peer asks (with `z=deflate`); see
   "What a link carries" in [hub-federation](../modules/hub-federation.md).
 
-`sessions.transcript` answers for every agent: a Claude session's file, else the
-chat (`sessions.conversation`) as the messages of such a file. It takes `view: "chat"` (no raw rows, tool results or long
+`sessions.transcript` answers for every agent: the chat (`sessions.conversation`) as
+the messages of a Claude file. It takes `view: "chat"` (no raw rows, tool results or long
 inputs) and `known` (`{same: true}` when the held copy is current); no shipped
 client asks yet. `/m` and `/remote` ask for none of this: they are to be
 deprecated in favour of `/m-next`. The hub reads and writes a socket side by side, so a large

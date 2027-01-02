@@ -10,11 +10,9 @@ use super::{list_models, spawn_session, CodexFork};
 use crate::daemon::spawn::{
     codex_fork_plan, managed_codex_context_window_for_spawn, ForkPlan, SpawnManagedPayload,
 };
-use crate::providers::adapter::{
-    BoxFuture, ForkRefusal, ManagedLaunch, ProviderAdapter, SubagentReplay,
-};
+use crate::providers::adapter::{BoxFuture, ForkRefusal, ManagedLaunch, ProviderAdapter};
 use crate::providers::{codex_rollout, ModelInfo, SpawnExtras};
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{CodexFile, FileReader};
 use crate::session::images::ImageUse;
 use crate::session::state::{Provider, SessionState, Transport};
 use crate::session::store::PostSwitchContextConfirmation;
@@ -50,10 +48,8 @@ impl ProviderAdapter for CodexAdapter {
             generation,
         } = launch;
         // Resume: rejoin the prior life's app-server thread (persisted in the
-        // codex-threads sidecar) and pre-seed the conversation from its
-        // rollout, so the pane shows the history immediately. Resume is
-        // headless-only — the TUI can't rejoin an arbitrary thread — so it
-        // forces the stream transport.
+        // codex-threads sidecar). It is headless-only — the TUI can't rejoin
+        // an arbitrary thread — so it forces the stream transport.
         // A fork opens a NEW thread from the source's (`thread/fork`) instead
         // of rejoining it; the source thread is in the plan.
         let resume_thread = payload
@@ -88,9 +84,8 @@ impl ProviderAdapter for CodexAdapter {
             || payload.outside.is_some()
             || source.is_some_and(|source| codex_rollout::access_for(source).is_some());
         codex_rollout::record_access(session_id, left_ask.then_some(access));
-        if let Some(tid) = &resume_thread {
-            seed_resumed_log(conv, session_id, tid);
-        }
+        let home = payload.env.get("CODEX_HOME").map(String::as_str);
+        codex_rollout::record_home(session_id, home);
         spawn_session(
             store.clone(),
             conv.clone(),
@@ -229,11 +224,12 @@ impl ProviderAdapter for CodexAdapter {
         &self,
         store: &'a SessionStore,
         conv: &'a ConversationStore,
+        db: &'a crate::store::Db,
         _payload: &'a SpawnManagedPayload,
         source: &'a str,
         before: Option<&'a str>,
     ) -> Option<BoxFuture<'a, Result<ForkPlan, ForkRefusal>>> {
-        Some(Box::pin(codex_fork_plan(store, conv, source, before)))
+        Some(Box::pin(codex_fork_plan(store, conv, db, source, before)))
     }
 
     /// A daemon-owned copy whose path the app-server reads.
@@ -251,48 +247,50 @@ impl ProviderAdapter for CodexAdapter {
         true
     }
 
-    /// The thread's rollout under `$CODEX_HOME/sessions`.
+    fn chat_file(&self, child: bool) -> Option<Box<dyn FileReader>> {
+        Some(Box::new(CodexFile::new(child)))
+    }
+
+    /// The rollout its thread goes on in now, which need not be the one
+    /// recorded.
     fn source_transcript<'a>(&self, state: &'a SessionState) -> BoxFuture<'a, Option<PathBuf>> {
         let id = state.session_id.clone();
+        let recorded = state.transcript_path.clone().map(PathBuf::from);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let thread = codex_rollout::thread_for(&id)?;
-                let path = codex_rollout::rollout_for_thread(&thread)?;
-                let home = codex_rollout::codex_home()?;
-                path.starts_with(home.join("sessions")).then_some(path)
-            })
-            .await
-            .ok()
-            .flatten()
+            let find = move || codex_rollout::rollout_of(&id, recorded.as_deref());
+            tokio::task::spawn_blocking(find).await.ok().flatten()
         })
     }
 
-    fn replay_transcript<'a>(&self, path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
-        let path = path.to_path_buf();
+    fn unpacks(&self, dir: &Path) -> Option<codex_rollout::Unpacking> {
+        Some(codex_rollout::Unpacking::into(dir))
+    }
+
+    fn child_chat_files<'a>(&self, main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
+        let main = main.to_owned();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || codex_rollout::replay_conversation(&path))
-                .await
-                .unwrap_or_default()
+            let find = move || codex_rollout::child_rollouts(&main);
+            tokio::task::spawn_blocking(find).await.unwrap_or_default()
         })
     }
 
-    /// A child agent's own rollout (its id is the child thread's). The reply
-    /// has no `first_seq`.
-    fn subagent_conversation<'a>(
-        &self,
-        _state: &'a SessionState,
-        agent_id: &'a str,
-    ) -> Option<BoxFuture<'a, Result<SubagentReplay, String>>> {
-        Some(Box::pin(async move {
-            let items = codex_rollout::rollout_for_thread(agent_id)
-                .map(|path| codex_rollout::replay_conversation(&path))
-                .unwrap_or_default();
-            Ok(SubagentReplay {
-                seq: items.len(),
-                first_seq: None,
-                items,
-            })
-        }))
+    /// The driver hears of a subagent before the rollout of its parent names it.
+    fn children_of<'a>(&'a self, state: &'a SessionState) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
+        let ids: Vec<String> = state.subagents.iter().map(|sub| sub.id.clone()).collect();
+        Box::pin(async move {
+            let main = self.source_transcript(state).await;
+            let find = move || {
+                let named = main.map(|main| codex_rollout::child_rollouts(&main));
+                let mut found = named.unwrap_or_default();
+                for id in ids {
+                    if found.iter().all(|(known, _)| *known != id) {
+                        found.extend(codex_rollout::rollout_for_thread(&id).map(|path| (id, path)));
+                    }
+                }
+                found
+            };
+            tokio::task::spawn_blocking(find).await.unwrap_or_default()
+        })
     }
 }
 
@@ -306,25 +304,6 @@ fn launch_access(payload: &SpawnManagedPayload) -> CodexAccess {
         .as_deref()
         .and_then(codex_rollout::access_for)
         .map_or(requested, |recorded| recorded.resumed(requested))
-}
-
-/// Give a resumed session its thread's whole rollout as its log, unless the
-/// log is already resident (a resume in the same daemon life would otherwise
-/// duplicate it). A stopped session's VIEW of a long rollout is only its tail
-/// and is never stored, so it cannot be what "resident" means here.
-pub(crate) fn seed_resumed_log(conv: &ConversationStore, session_id: &str, thread: &str) {
-    let empty = conv
-        .snapshot(session_id)
-        .is_none_or(|(_, items)| items.is_empty());
-    if !empty {
-        return;
-    }
-    if let Some(path) = codex_rollout::rollout_for_thread(thread) {
-        let items = codex_rollout::replay_conversation(&path);
-        if !items.is_empty() {
-            conv.push(session_id, items);
-        }
-    }
 }
 
 #[cfg(test)]

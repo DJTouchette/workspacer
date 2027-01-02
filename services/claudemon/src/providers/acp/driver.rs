@@ -1412,7 +1412,6 @@ impl<P: Preset> Driver<P> {
                             trigger: Some("manual".into()),
                             pre_tokens,
                             post_tokens: self.ts.last_context_tokens,
-                            legacy: false,
                         });
                     }
                     let reason = result["stopReason"].as_str();
@@ -2158,8 +2157,10 @@ async fn drive<P: Preset>(
     let mut answer_deadline: Option<tokio::time::Instant> = None;
     let mut awaited_user = false;
     let mut held_until = None;
+    let mut turns = crate::providers::yielding::Yielding::new();
 
     loop {
+        turns.let_others().await;
         if replay.is_empty() {
             if gone {
                 d.conv.caught_up();

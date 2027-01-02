@@ -289,6 +289,14 @@ impl AppServer {
         !matches!(self, AppServer::Owned(_))
     }
 
+    /// Names this process, for as long as it lives.
+    pub(super) fn life(&self) -> String {
+        match self {
+            AppServer::Owned(_) => uuid::Uuid::new_v4().to_string(),
+            AppServer::Shim(server) => server.process.life(),
+        }
+    }
+
     pub(super) fn pid(&self) -> u32 {
         match self {
             AppServer::Owned(server) => server.pid,

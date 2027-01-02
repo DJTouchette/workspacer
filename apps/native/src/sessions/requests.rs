@@ -47,6 +47,12 @@ pub enum Request {
     /// The ports the sessions' and terminals' programs listen on
     /// (`sessions.servers`).
     Servers,
+    /// How far the hub is with saving the chats of earlier sessions
+    /// (`sessions.chatImport`), or with `again` having it look through
+    /// history again (`sessions.importChats`).
+    ChatImport {
+        again: bool,
+    },
     /// Text said in any session (`sessions.search`), for the `Ctrl+K`
     /// palette's Messages. A newer query supersedes one in flight.
     Search {
@@ -386,6 +392,7 @@ impl Policy for Request {
             | Self::Outside { .. }
             | Self::Search { .. }
             | Self::Servers
+            | Self::ChatImport { .. }
             | Self::Archive
             | Self::OpenSessions
             | Self::Unseen
@@ -417,6 +424,7 @@ impl Policy for Request {
             } => "outside-more",
             Self::Search { .. } => "session-search",
             Self::Servers => "running-servers",
+            Self::ChatImport { .. } => "chat-import",
             Self::ForgetSession { .. } => "session-forget",
             Self::Archive => "archive",
             Self::OpenSessions => "session-open",
@@ -500,6 +508,8 @@ impl Policy for Request {
             Self::Outside { .. } => Some(methods::SESSIONS_OUTSIDE),
             Self::Search { .. } => Some(methods::SESSIONS_SEARCH),
             Self::Servers => Some(methods::SESSIONS_SERVERS),
+            Self::ChatImport { again: false } => Some(methods::SESSIONS_CHAT_IMPORT),
+            Self::ChatImport { again: true } => Some(methods::SESSIONS_IMPORT_CHATS),
             Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
             Self::EndSession { .. } => Some(methods::SESSIONS_SIGNAL),
             _ => None,
@@ -523,7 +533,10 @@ impl Policy for Request {
 
     /// Read again while on screen: the list stays until the next arrives.
     fn keeps(&self, before: &Self, _before_failed: bool) -> bool {
-        matches!((self, before), (Self::Servers, Self::Servers))
+        matches!(
+            (self, before),
+            (Self::Servers, Self::Servers) | (Self::ChatImport { .. }, Self::ChatImport { .. })
+        )
     }
 
     /// Every archive and triage change, and every end, settles its own
@@ -566,6 +579,14 @@ impl Request {
                     .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
             }
             Self::Servers => backend.call(methods::SESSIONS_SERVERS, json!({})).await,
+            Self::ChatImport { again } => {
+                let method = if *again {
+                    methods::SESSIONS_IMPORT_CHATS
+                } else {
+                    methods::SESSIONS_CHAT_IMPORT
+                };
+                backend.call(method, json!({})).await
+            }
             Self::Outside { query, cursor } => {
                 let query = query.trim();
                 let mut params = json!({"limit": OUTSIDE_PAGE});

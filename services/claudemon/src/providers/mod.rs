@@ -33,11 +33,13 @@ pub(crate) mod elicitation;
 mod models;
 pub mod opencode;
 pub mod pi;
+pub(crate) mod port;
 mod spawn;
 #[cfg(test)]
 mod tests;
 mod updates;
 mod usage_acc;
+mod yielding;
 
 /// Workspacer MCP facade wiring for a managed supervisor: the facade MCP server
 /// URL to register with the provider, and the launch's role instructions (a
@@ -163,7 +165,10 @@ pub fn reattach_session(
 /// Whether picking up such an agent takes an answer of its own, not only what
 /// its shim kept.
 pub fn must_answer(provider: &str, transport: &str) -> bool {
-    matches!((provider, transport), ("opencode", "serve"))
+    matches!(
+        (provider, transport),
+        ("opencode", "serve") | ("codex", "appserver")
+    )
 }
 
 /// Whether the state of such an agent's shim holds something the chat still

@@ -13,7 +13,7 @@
 //! with one is parsed whatever it holds. A query with no such run (accents
 //! only, Chinese, punctuation) has no prefilter.
 
-use std::io::{BufRead, Seek, SeekFrom};
+use std::io::BufRead;
 use std::path::Path;
 
 use memchr::memmem::Finder;
@@ -22,8 +22,9 @@ use workspacer_kernel::search_text::Words;
 
 use super::searchable;
 use crate::session::conversation::{
-    items_from_row, ApiErrorMarking, ConversationItem, REPLAY_TAIL_BYTES,
+    codex_row_items, items_from_row, ApiErrorMarking, ConversationItem,
 };
+use crate::session::Provider;
 
 /// Row bytes parsed without a match before the file is handed to the ordinary
 /// path, which parses it once and keeps its text: a word every row holds
@@ -38,14 +39,19 @@ pub(super) enum Rows {
 }
 
 impl Rows {
+    pub(super) fn of(provider: &Provider) -> Self {
+        match provider {
+            Provider::Codex => Self::CodexRollout,
+            _ => Self::Claude,
+        }
+    }
+
     fn items(self, row: &str) -> Vec<ConversationItem> {
         match self {
             Self::Claude => serde_json::from_str::<Value>(row)
                 .map(|value| items_from_row(&value, ApiErrorMarking::Tailer))
                 .unwrap_or_default(),
-            Self::CodexRollout => {
-                crate::providers::codex_rollout::replay_rows(std::iter::once(row))
-            }
+            Self::CodexRollout => codex_row_items(row),
         }
     }
 }
@@ -108,12 +114,7 @@ impl Prefilter {
     }
 
     fn scan(&self, path: &Path, rows: Rows) -> std::io::Result<bool> {
-        let mut file = std::fs::File::open(path)?;
-        if rows == Rows::Claude {
-            // As much of it as a replay reads.
-            let len = file.metadata()?.len();
-            file.seek(SeekFrom::Start(len.saturating_sub(REPLAY_TAIL_BYTES)))?;
-        }
+        let file = std::fs::File::open(path)?;
         let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
         let (mut row, mut lower) = (Vec::new(), Vec::new());
         let mut parsed = 0;
@@ -121,6 +122,10 @@ impl Prefilter {
             row.clear();
             if reader.read_until(b'\n', &mut row)? == 0 {
                 return Ok(false);
+            }
+            // It builds on another file.
+            if rows == Rows::CodexRollout && holds(&row, b"\"history_base\":{") {
+                return Ok(true);
             }
             lower.clear();
             lower.extend_from_slice(&row);
@@ -185,8 +190,10 @@ impl Prefilter {
         match rows {
             Rows::Claude => self.number && !every_value(row, b"\"input\"", |v| starts(v, b"{\"")),
             Rows::CodexRollout => {
-                // A message's parts are joined with nothing between them.
+                // A message's parts are joined with nothing between them, and
+                // a plan gets a heading.
                 memchr::memmem::find_iter(row, b"\"text\"").nth(1).is_some()
+                    || holds(row, b"\"plan\"")
                     || self.number
                         && !(every_value(row, b"\"output\"", |v| starts(v, b"\""))
                             && every_value(row, b"\"arguments\"", |v| {

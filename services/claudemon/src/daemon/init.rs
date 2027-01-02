@@ -493,7 +493,25 @@ pub fn strip_legacy_for(env: &HashMap<String, String>) {
 /// launch's own `--settings` (a profile's, if any) with our hooks for every
 /// registered event and the statusLine forwarder layered on. The forwarder
 /// wraps the profile's statusLine, else the user's, so their line still renders.
-fn launch_doc(base: Value, user: Option<&Value>, hook_port: u16, http: bool) -> Value {
+/// Both say in their address that they are of `session_id`, whatever
+/// conversation the agent goes on in (`SessionStore::session_in`).
+fn launch_doc(
+    base: Value,
+    user: Option<&Value>,
+    hook_port: u16,
+    session_id: &str,
+    http: bool,
+) -> Value {
+    let url = |path: &str| format!("http://127.0.0.1:{hook_port}/{path}");
+    // An id that a shell would not take as it is stays out.
+    let named = super::api::valid_session_id(session_id);
+    let own = |path: &str| match named {
+        true => format!("{}?terminal={session_id}", url(path)),
+        false => url(path),
+    };
+    let in_shell = |command: &str, path: &str| {
+        Value::String(command.replacen(&url(path), &format!("\"{}\"", own(path)), 1))
+    };
     let (mut doc, _) = strip_our_entries(base);
     if !doc.is_object() {
         doc = json!({});
@@ -518,6 +536,11 @@ fn launch_doc(base: Value, user: Option<&Value>, hook_port: u16, http: bool) -> 
         }
         let http = http && *event != HookEventKind::SessionStart.as_str();
         let mut entry = hook_entry(hook_port, http);
+        if http {
+            entry["url"] = json!(own("hook"));
+        } else {
+            entry["command"] = in_shell(&hook_command(hook_port), "hook");
+        }
         if *event == HookEventKind::Elicitation.as_str() {
             // The router holds this hook open until the user answers the
             // card (`daemon::hook::ELICITATION_HOLD`); say how long the CLI
@@ -529,7 +552,10 @@ fn launch_doc(base: Value, user: Option<&Value>, hook_port: u16, http: bool) -> 
             .expect("checked above")
             .push(json!({ "hooks": [entry] }));
     }
-    merge_status_line(&mut doc, hook_port);
+    if merge_status_line(&mut doc, hook_port) {
+        let line = &mut doc["statusLine"]["command"];
+        *line = in_shell(line.as_str().unwrap_or_default(), "statusline");
+    }
     doc
 }
 
@@ -663,6 +689,7 @@ pub fn launch_settings(
     env: &HashMap<String, String>,
     dir: &Path,
     hook_port: u16,
+    session_id: &str,
     http: bool,
 ) -> Result<PathBuf> {
     anyhow::ensure!(!argv.is_empty(), "argv must not be empty");
@@ -672,7 +699,7 @@ pub fn launch_settings(
     let user = user_settings_path(env)
         .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let doc = launch_doc(base, user.as_ref(), hook_port, http);
+    let doc = launch_doc(base, user.as_ref(), hook_port, session_id, http);
     let path = write_launch_settings(dir, &doc)?;
     rest.splice(
         1..1,
@@ -1413,16 +1440,20 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The hook command of a launch for the session `s-1`.
+    const OWN_HOOK: &str = "curl -s -X POST \"http://127.0.0.1:4321/hook?terminal=s-1\" -H \"content-type: application/json\" -d @- # claudemon-hook";
+
     #[test]
     fn launch_doc_uses_http_hooks_and_wraps_the_users_status_line() {
         let user =
             json!({"statusLine": {"type": "command", "command": "printf mine", "padding": 2}});
-        let doc = launch_doc(json!({}), Some(&user), 4321, true);
+        let doc = launch_doc(json!({}), Some(&user), 4321, "s-1", true);
         for event in HOOK_EVENTS {
-            let mut entry = json!({ "type": "http", "url": "http://127.0.0.1:4321/hook" });
+            let mut entry =
+                json!({ "type": "http", "url": "http://127.0.0.1:4321/hook?terminal=s-1" });
             if *event == "SessionStart" {
                 // The CLI runs no HTTP hook there.
-                entry = json!({ "type": "command", "command": hook_command(4321) });
+                entry = json!({ "type": "command", "command": OWN_HOOK });
             }
             if *event == "Elicitation" {
                 // Held open until the user answers the card in the app; the
@@ -1445,7 +1476,7 @@ mod tests {
         assert!(line["command"]
             .as_str()
             .unwrap()
-            .contains("127.0.0.1:4321/statusline"));
+            .contains(r#""http://127.0.0.1:4321/statusline?terminal=s-1""#));
     }
 
     #[test]
@@ -1456,11 +1487,11 @@ mod tests {
             "statusLine": {"type": "command", "command": "printf profile"},
         });
         let user = json!({"statusLine": {"type": "command", "command": "printf user"}});
-        let doc = launch_doc(profile, Some(&user), 4321, false);
+        let doc = launch_doc(profile, Some(&user), 4321, "s-1", false);
         assert_eq!(doc["model"], "opus");
         let stop = doc["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop[0]["hooks"][0]["command"], "echo profile");
-        assert_eq!(stop[1]["hooks"][0]["command"], hook_command(4321));
+        assert_eq!(stop[1]["hooks"][0]["command"], OWN_HOOK);
         assert_eq!(doc["statusLine"][STATUS_STASH_KEY], "printf profile");
     }
 
@@ -1488,6 +1519,7 @@ mod tests {
             &env,
             &out,
             4321,
+            "s1",
             true,
         )
         .unwrap();
@@ -1512,6 +1544,7 @@ mod tests {
             &env,
             &out,
             4321,
+            "s1",
             true,
         )
         .unwrap();
@@ -1592,6 +1625,7 @@ mod tests {
             &HashMap::new(),
             dir.as_path(),
             4321,
+            "s-1",
             true
         )
         .is_err());
@@ -1750,7 +1784,13 @@ mod tests {
             );
             assert_eq!(left.len(), 2, "{left:?}");
             // Nor does a launch replace it with one that forgets it.
-            let doc = launch_doc(json!({}), Some(&json!({"statusLine": unclear})), 1, true);
+            let doc = launch_doc(
+                json!({}),
+                Some(&json!({"statusLine": unclear})),
+                1,
+                "s",
+                true,
+            );
             assert_eq!(doc["statusLine"], unclear);
         }
     }
@@ -1955,7 +1995,7 @@ mod tests {
                 "CLAUDE_CONFIG_DIR".to_string(),
                 dir.as_path().join("none").to_string_lossy().into_owned(),
             )]);
-            launch_settings(&mut argv, "/", &env, &files, 4321, true).unwrap()
+            launch_settings(&mut argv, "/", &env, &files, 4321, "s1", true).unwrap()
         };
         let path = launch();
         let file = fs::File::options().append(true).open(&path).unwrap();

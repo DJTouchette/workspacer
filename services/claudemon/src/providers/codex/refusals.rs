@@ -30,7 +30,7 @@ use serde_json::Value;
 use workspacer_kernel::sidebar::status::asks_tool;
 use workspacer_kernel::CodexAccess;
 
-use super::translate::command_text;
+use super::translate::{command_as_written, command_text};
 use crate::providers::{codex_rollout, AgentUpdate};
 use crate::session::conversation::Decision;
 
@@ -285,16 +285,6 @@ fn probably(call: &str, command: &str, own: bool, access: CodexAccess) -> AgentU
     }
 }
 
-/// The command without the shell Codex runs it in (`/bin/bash -lc '…'`).
-fn as_written(command: &str) -> &str {
-    command
-        .split_once(" -lc '")
-        .filter(|(shell, _)| shell.starts_with('/') && !shell.contains(' '))
-        .and_then(|(_, rest)| rest.strip_suffix('\''))
-        .filter(|inner| !inner.contains('\''))
-        .unwrap_or(command)
-}
-
 /// Why the sandbox refuses, in the words of the level's own description.
 fn sandboxed(access: CodexAccess) -> &'static str {
     match access {
@@ -324,8 +314,7 @@ fn refused(kind: &str, item: &Value, access: CodexAccess) -> Option<Refusal> {
     match kind {
         "commandExecution" => {
             let output = text("aggregatedOutput");
-            let command = command_text(item).unwrap_or_default();
-            let command = as_written(&command).to_owned();
+            let command = command_as_written(&item["command"]).unwrap_or_default();
             if output.trim() == DENIED {
                 return Some(Refusal::Guessed(command));
             }

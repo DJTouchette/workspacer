@@ -1,20 +1,24 @@
 //! The background transcript tailer: incremental reads of each live session's
 //! JSONL transcript into the conversation log.
 
-use std::io::SeekFrom;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use crate::session::background_tasks;
 use crate::session::state::{Plan, SessionState, Transport};
 use crate::session::transcript::path_is_allowed;
 use crate::session::{SessionMode, SessionStore};
 
-use super::rows::{plan_from_row, ApiErrorMarking, RowReader};
+use super::claude_file::{ClaudeFile, StillThere};
+use super::file::{for_each_line, record_id, Gain, Joining};
+use super::follow::ReadsAlong;
+use super::import::History;
+use super::rows::{plan_from_row, ApiErrorMarking};
 use super::tasks::TaskFold;
-use super::{ConversationDelta, ConversationStore};
+use super::ConversationStore;
 
 const TAIL_INTERVAL: Duration = Duration::from_millis(400);
 pub(super) const MAX_TAIL_READ_BYTES: u64 = 256 * 1024;
@@ -77,6 +81,13 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
                     targets.iter().map(|t| t.session_id.as_str()).collect();
                 conv.searches.retain(|id, _| ids.contains(id.as_str()));
             }
+            if !conv.tails.is_empty() || !conv.children_scanned.is_empty() {
+                let ids: std::collections::HashSet<&str> =
+                    targets.iter().map(|t| t.session_id.as_str()).collect();
+                conv.tails.retain(|id, _| ids.contains(id.as_str()));
+                conv.children_scanned
+                    .retain(|id, _| ids.contains(id.as_str()));
+            }
             tail_pass(
                 &sessions,
                 &conv,
@@ -130,8 +141,8 @@ pub(super) fn order_for_pass(
     targets: &mut [SessionState],
     rotation: usize,
 ) {
-    let behind = |state: &SessionState| match conv.logs.get(&state.session_id) {
-        Some(log) => log.main_backlog,
+    let behind = |state: &SessionState| match conv.tails.get(&state.session_id) {
+        Some(tail) => tail.behind,
         // A stream session's log is its driver's; this tailer never reads
         // its main transcript.
         None => state.transport != Transport::Stream,
@@ -229,17 +240,15 @@ async fn tail_session(
     if state.mode == SessionMode::Stopped {
         let age = time::OffsetDateTime::now_utc() - state.updated_at;
         if age.whole_seconds() > STOPPED_DRAIN_SECS {
-            // Past the drain window the session is done. Drop its
-            // in-memory transcript log (the biggest per-session
-            // allocation) so it doesn't live for the daemon's life —
-            // it's re-derivable from the on-disk JSONL, and the delta
-            // stream is finished. Idempotent.
+            // Past the drain window the session is done, and its log goes:
+            // its chat is saved, and the delta stream is finished.
+            // Idempotent.
             // Bounded reads may still be draining a resumed large
             // transcript; don't discard its unread final chunks.
             let backlog = conv
-                .logs
+                .tails
                 .get(&state.session_id)
-                .is_some_and(|log| log.main_backlog);
+                .is_some_and(|tail| tail.behind);
             if stopped_drain_finished(age.whole_seconds(), backlog) {
                 conv.forget(&state.session_id);
                 return;
@@ -248,7 +257,9 @@ async fn tail_session(
     }
     // Stream driver owns the parent conversation. Artifact discovery
     // must not replay it over the live driver log.
-    if state.transport != Transport::Stream {
+    if state.transport == Transport::Stream {
+        conv.tails.remove(&state.session_id);
+    } else {
         if let Err(err) = tail_catching_up(sessions, conv, &state.session_id, &path, deadline).await
         {
             tracing::debug!(?err, session = %state.session_id, "transcript tail failed");
@@ -256,10 +267,10 @@ async fn tail_session(
     }
     // A child's own transcript is read for its card here and for the session's
     // spend in `session::usage`; nothing of it enters the parent's log.
-    let scan_children = conv.logs.get(&state.session_id).is_none_or(|log| {
-        log.children_scanned_at
-            .is_none_or(|at| at.elapsed() >= CHILD_SCAN_INTERVAL)
-    });
+    let scan_children = conv
+        .children_scanned
+        .get(&state.session_id)
+        .is_none_or(|at| at.elapsed() >= CHILD_SCAN_INTERVAL);
     if !scan_children {
         return;
     }
@@ -268,18 +279,11 @@ async fn tail_session(
         // transcript path, and the enrich reads only its id, epoch
         // and children — so no second clone of the whole session.
         state.transcript_path = Some(path.clone());
-        let children = crate::session::claude_subagents::artifacts(&state)
-            .await
-            .unwrap_or_default();
+        let children = crate::session::claude_subagents::artifacts(&state).await;
         sessions.enrich_claude_artifacts(&state, &path, children);
     }
-    // A path outside every known root never gets a log, not even an empty one.
-    if path_is_allowed(std::path::Path::new(&path)) {
-        conv.logs
-            .entry(state.session_id)
-            .or_default()
-            .children_scanned_at = Some(std::time::Instant::now());
-    }
+    conv.children_scanned
+        .insert(state.session_id, std::time::Instant::now());
 }
 
 /// One tail pass for a session, continued while it is behind.
@@ -301,13 +305,14 @@ pub(super) async fn tail_catching_up(
     path: &str,
     deadline: std::time::Instant,
 ) -> std::io::Result<()> {
+    let behind = || conv.tails.get(session_id).is_some_and(|tail| tail.behind);
     loop {
-        tail_one(store, conv, session_id, path).await?;
-        let behind = conv
-            .logs
-            .get(session_id)
-            .is_some_and(|log| log.main_backlog);
-        if !behind || std::time::Instant::now() >= deadline {
+        // The disk does not keep up: the file waits, its rows would be lost.
+        if behind() && !conv.has_room(session_id) {
+            return Ok(());
+        }
+        let more = tail_one(store, conv, session_id, path).await?;
+        if !more || std::time::Instant::now() >= deadline {
             return Ok(());
         }
         // Let the other sessions' passes and the runtime's other work in.
@@ -315,191 +320,355 @@ pub(super) async fn tail_catching_up(
     }
 }
 
-/// Read new bytes for one session and broadcast a delta if anything parsed.
+/// Where the tailer is in a session's transcript. That is read from its first
+/// line, whatever the chat holds of it: tasks, plan and background shells are
+/// built from every row.
+pub(super) struct Tail {
+    path: PathBuf,
+    /// The session's other transcripts that it is past, and how long each was
+    /// then.
+    past: Vec<(PathBuf, u64)>,
+    /// Everything before this byte was read, up to the end of a line.
+    pub(super) offset: u64,
+    /// How long the file was then.
+    seen: u64,
+    /// There is more to read.
+    pub(super) behind: bool,
+    /// The chat began with this transcript.
+    fresh: bool,
+    marking: ApiErrorMarking,
+    joining: Joining,
+    reading: ReadsAlong,
+    /// Read anew once it was up to its end.
+    there: StillThere,
+    /// Folded TaskCreate/TaskUpdate state — the task-tool counterpart of the
+    /// TodoWrite plan, carried across batches because task edits are
+    /// incremental (unlike TodoWrite's full rewrites).
+    tasks: TaskFold,
+}
+
+/// A background shell's events, as [`background_tasks`] takes them.
+type TaskRow = (i64, String, Vec<background_tasks::TaskEvent>);
+
+/// What one read of a transcript brought.
+#[derive(Default)]
+struct Batch {
+    gains: Vec<Gain>,
+    /// The latest plan in it (last-write-wins across the batch), and whether
+    /// the chat has it already.
+    plan: Option<(Plan, bool)>,
+    /// PTY sessions have no `task_*` frames: their background shells come
+    /// from the transcript's launch results and task notifications.
+    task_rows: Vec<TaskRow>,
+}
+
+impl Tail {
+    /// Read on for at most [`MAX_TAIL_READ_BYTES`] and the line there.
+    fn read(&mut self) -> std::io::Result<Batch> {
+        let len = std::fs::metadata(&self.path)?.len();
+        let until = self.offset + MAX_TAIL_READ_BYTES;
+        let mut batch = Batch::default();
+        let (joining, tasks) = (&mut self.joining, &mut self.tasks);
+        self.offset = for_each_line(&self.path, self.offset, len, |line, end| {
+            let held = joining.held_line(end);
+            let gain = joining.read(line, end);
+            if !gain.is_nothing() {
+                batch.gains.push(gain);
+            }
+            batch.fold(line, tasks, held);
+            end < until
+        })?;
+        self.seen = len;
+        self.behind = self.offset < len && self.offset >= until;
+        Ok(batch)
+    }
+}
+
+impl Batch {
+    fn fold(&mut self, line: &[u8], tasks: &mut TaskFold, held: bool) {
+        // Most rows are none of these, and can be megabytes.
+        let line = std::str::from_utf8(line).unwrap_or_default();
+        if !["ask", "TodoWrite", "ackground"]
+            .iter()
+            .any(|word| line.contains(word))
+        {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let events = background_tasks::parse_transcript_row(&value);
+        if !events.is_empty() {
+            let at = background_tasks::row_time_ms(&value).unwrap_or_else(background_tasks::now_ms);
+            let session = value.get("sessionId").and_then(Value::as_str);
+            self.task_rows
+                .push((at, session.unwrap_or("").to_string(), events));
+        }
+        // Task tools and TodoWrite feed the same last-write-wins plan, in row
+        // order — whichever the agent used most recently wins.
+        if tasks.fold_row(&value) {
+            let ts = value.get("timestamp").and_then(Value::as_str);
+            self.plan = Some((tasks.to_plan(ts.map(str::to_owned)), held));
+        }
+        if let Some(plan) = plan_from_row(&value) {
+            self.plan = Some((plan, held));
+        }
+    }
+}
+
+/// Read new bytes for one session, add what the chat lacks to it, and
+/// broadcast that. The first look at a transcript also opens the session's
+/// saved chat.
 ///
-/// DashMap guards are never held across an await: we copy the cursor out,
-/// do the file I/O, then re-acquire to commit. Only the tailer task mutates
-/// logs, so the copy can't go stale.
+/// Only the tailer calls this, one call at a time for each session. `true`:
+/// there may be more to read.
 pub(super) async fn tail_one(
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
     path: &str,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     // `transcript_path` is whatever the unauthenticated hook ingress last said
     // it was, and this loop re-reads it every tick and broadcasts the parsed
     // lines to `/conversation` — a continuous read of a caller-named file, so a
     // wider primitive than the one-shot `/transcript` endpoint, not a narrower
     // one. Same predicate bounds both. The error is what surfaces the refusal in
     // the caller's log; returning Ok would hide it.
-    if !path_is_allowed(std::path::Path::new(path)) {
+    let file = Path::new(path);
+    if !path_is_allowed(file) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("transcript path is outside every known transcript root: {path}"),
         ));
     }
+    let state = store.get(session_id);
+    let anothers = state.as_ref().filter(|state| !state.may_be_anothers);
+    let anothers = anothers.and_then(|state| state.anothers_transcript.clone());
+    let anothers = anothers.map(PathBuf::from);
+    // Claude writes it with the first thing that is said there.
+    let len = tokio::fs::metadata(path).await.map(|file| file.len());
+    // Those it is past: read to their end, or not to be read.
+    let mut past = Vec::new();
+    let mut at_end = None;
+    let before = conv.tails.remove(session_id);
+    if let Some((_, mut tail)) = before.filter(|(_, tail)| Some(&tail.path) != anothers.as_ref()) {
+        if !tail.reading.is_of(file) {
+            tail.reading = conv.reads_along(session_id, file);
+        }
+        let at = match tail.path == file {
+            true => len.as_ref().ok().copied(),
+            false => tokio::fs::metadata(&tail.path).await.ok().map(|f| f.len()),
+        };
+        let goes_on = at.is_some_and(|len| tail.offset <= len);
+        if goes_on && (tail.behind || at != Some(tail.seen)) {
+            return read_on(store, conv, session_id, tail, file).await;
+        }
+        past = std::mem::take(&mut tail.past);
+        if goes_on && (tail.path == file || len.is_err()) {
+            at_end = Some(tail);
+        } else {
+            past.push((tail.path, tail.seen));
+            past.retain(|(path, _)| path != file);
+        }
+    }
 
+    // A new session, one that claude gave another transcript (`/clear`, a
+    // resume), or a transcript written anew. What the chat lacks of the others
+    // comes first. Any of them may grow after it was left, and a first one that
+    // nothing was said in was never written.
+    let mut others = Vec::new();
+    let now = at_end.as_ref().map_or(file, |tail| &tail.path).to_owned();
+    for other in store.earlier_transcripts(session_id) {
+        let other = PathBuf::from(other);
+        if other == file || other == now || !path_is_allowed(&other) {
+            continue;
+        }
+        if let Ok(meta) = tokio::fs::metadata(&other).await {
+            let other = (other, meta.len());
+            if !past.contains(&other) {
+                past.retain(|(path, _)| *path != other.0);
+                others.push(other);
+            }
+        }
+    }
+    if others.is_empty() {
+        if let Some(mut tail) = at_end {
+            tail.past = past;
+            conv.tails.insert(session_id.to_owned(), tail);
+            return Ok(false);
+        }
+    }
     // Who owns the agent-error marker for this session (see [`ApiErrorMarking`]).
     // A session the store has never heard of defaults to marking: the row's own
     // `isApiErrorMessage` says the turn genuinely failed, so a marker we did not
     // strictly need is far cheaper than a failure nobody reports.
-    let marking = match store.get(session_id) {
+    let marking = match &state {
         Some(state) if state.transport == Transport::Stream => ApiErrorMarking::Driver,
         _ => ApiErrorMarking::Tailer,
     };
-
-    let (mut offset, mut partial, mut reset, mut task_fold, mut rows) =
-        match conv.logs.get(session_id) {
-            Some(l) if l.path == path => (
-                l.offset,
-                l.partial.clone(),
-                false,
-                l.tasks.clone(),
-                l.rows.clone(),
-            ),
-            // New session, or claude switched transcript files (e.g. resume).
-            _ => (
-                0,
-                Vec::new(),
-                true,
-                TaskFold::default(),
-                RowReader::default(),
-            ),
-        };
-
-    let len = tokio::fs::metadata(path).await?.len();
-    if len < offset {
-        // Truncated/replaced in place — rebuild from the top.
-        offset = 0;
-        partial.clear();
-        reset = true;
-        task_fold = TaskFold::default();
-        rows = RowReader::default();
-    }
-    if len == offset && !reset {
-        return Ok(());
-    }
-
-    let mut buf = partial;
-    if len > offset {
-        let mut file = tokio::fs::File::open(path).await?;
-        file.seek(SeekFrom::Start(offset)).await?;
-        // Bound the read to the length we statted so `offset` stays consistent
-        // even if the file grows while we read.
-        let read_len = (len - offset).min(MAX_TAIL_READ_BYTES);
-        let mut chunk = Vec::with_capacity(read_len as usize);
-        (&mut file).take(read_len).read_to_end(&mut chunk).await?;
-        offset += chunk.len() as u64;
-        buf.extend_from_slice(&chunk);
-    }
-
-    // Split off the trailing partial line (bytes after the last newline).
-    let new_partial = match buf.iter().rposition(|&b| b == b'\n') {
-        Some(idx) => buf.split_off(idx + 1),
-        None => std::mem::take(&mut buf),
-    };
-
-    let complete = String::from_utf8_lossy(&buf);
-    let mut items = Vec::new();
-    // The latest plan seen in this batch (last-write-wins across the batch, and
-    // across the whole file on a reset/rebuild — so a resync replays the current
-    // plan, not every historical revision).
-    let mut latest_plan: Option<Plan> = None;
-    // PTY sessions have no `task_*` frames: their background shells come
-    // from the transcript's launch results and task notifications.
-    let mut task_rows: Vec<(
-        i64,
-        String,
-        Vec<crate::session::background_tasks::TaskEvent>,
-    )> = Vec::new();
-    let ingest_tasks = marking == ApiErrorMarking::Tailer
-        && store
-            .get(session_id)
-            .is_some_and(|s| s.provider.is_claude());
-    for line in complete.lines() {
-        if line.trim().is_empty() {
-            continue;
+    let its = state.iter().flat_map(|state| state.transcripts());
+    let its: Vec<_> = its.map(PathBuf::from).collect();
+    let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
+    let (owner, id, file) = (conv.clone(), session_id.to_owned(), file.to_owned());
+    let current = file.clone();
+    let reading = conv.reads_along(session_id, &file);
+    let tail = tokio::task::spawn_blocking(move || {
+        if let Some((provider, cwd)) = opened.filter(|_| !owner.is_driven(&id)) {
+            let chat = owner.load_chat(&id);
+            owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }
-        if let Ok(value) = serde_json::from_str::<Value>(line) {
-            if ingest_tasks {
-                let events = crate::session::background_tasks::parse_transcript_row(&value);
-                if !events.is_empty() {
-                    let at = crate::session::background_tasks::row_time_ms(&value)
-                        .unwrap_or_else(crate::session::background_tasks::now_ms);
-                    let session = value
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    task_rows.push((at, session, events));
+        if let Some(path) = anothers {
+            if let Err(err) = owner.leave(&id, &path, &its) {
+                tracing::warn!(session = %id, ?err, "a chat keeps what it has of another session");
+            }
+        }
+        let begin = |path: &Path| {
+            let place = owner.saved_place(&id).unwrap_or_default();
+            let reader = Box::new(ClaudeFile::new(false, marking));
+            Joining::begin(path, reader, &place, owner.held(&id))
+        };
+        let mut first = None;
+        for (path, len) in others {
+            if owner.is_up_to(&id, &path).is_ok_and(|all| !all) {
+                if let Ok(joining) = begin(&path) {
+                    first = Some((path, joining));
+                    break;
                 }
             }
-            items.extend(rows.items(&value, marking));
-            // Task tools and TodoWrite feed the same last-write-wins plan, in
-            // row order — whichever the agent used most recently wins.
-            if task_fold.fold_row(&value) {
-                let ts = value
-                    .get("timestamp")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                latest_plan = Some(task_fold.to_plan(ts));
-            }
-            if let Some(plan) = plan_from_row(&value) {
-                latest_plan = Some(plan);
-            }
+            past.push((path, len));
         }
-    }
+        let (path, joining) = match (first, at_end) {
+            (Some(first), _) => first,
+            (None, Some(tail)) => return Ok(Tail { past, ..tail }),
+            (None, None) => {
+                // While it is not there, the last of the others will do.
+                let written = |file: &(PathBuf, u64)| file.0.exists();
+                let path = match (len, past.iter().rposition(written)) {
+                    (Err(_), Some(last)) => past.remove(last).0,
+                    (len, _) => len.map(|_| file)?,
+                };
+                let joining = begin(&path)?;
+                (path, joining)
+            }
+        };
+        std::io::Result::Ok(Tail {
+            path,
+            past,
+            offset: 0,
+            seen: 0,
+            behind: true,
+            fresh: owner.seq(&id) == 0,
+            marking,
+            joining,
+            reading,
+            there: StillThere::default(),
+            tasks: TaskFold::default(),
+        })
+    });
+    read_on(
+        store,
+        conv,
+        session_id,
+        tail.await.map_err(std::io::Error::other)??,
+        &current,
+    )
+    .await
+}
 
-    if ingest_tasks && (!task_rows.is_empty() || reset) {
-        let stopped = store
-            .get(session_id)
-            .is_some_and(|s| s.mode == SessionMode::Stopped);
+impl ConversationStore {
+    /// The last message of the transcript at `path` that is in the chat, if the
+    /// chat ends in that file (blocking).
+    pub(crate) fn last_message_in(&self, session_id: &str, path: &Path) -> Option<String> {
+        let tip = self.saved_place(session_id)?.tip?;
+        let (mut message, mut reached) = (None, false);
+        let len = std::fs::metadata(path).ok()?.len();
+        let read = for_each_line(path, 0, len, |line, _| {
+            let row: Value = serde_json::from_slice(line).unwrap_or_default();
+            let Some(uuid) = row["uuid"].as_str() else {
+                return true;
+            };
+            let says = row["type"] == "user" || row["type"] == "assistant";
+            if says && row["isMeta"] != true && row["isSidechain"] != true {
+                message = Some(uuid.to_owned());
+            }
+            reached = record_id(uuid) == tip;
+            !reached
+        });
+        message.filter(|_| read.is_ok() && reached)
+    }
+}
+
+async fn read_on(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    mut tail: Tail,
+    current: &Path,
+) -> std::io::Result<bool> {
+    let first = tail.offset == 0;
+    let was_behind = tail.behind;
+    let (mut tail, batch) = tokio::task::spawn_blocking(move || {
+        let batch = tail.read();
+        (tail, batch)
+    })
+    .await
+    .map_err(std::io::Error::other)?;
+    let batch = batch?;
+
+    let state = store.get(session_id);
+    let files = state.iter().flat_map(|state| state.transcripts());
+    let files: Vec<_> = files.map(PathBuf::from).collect();
+    if !was_behind || !tail.there.is_of(&files) {
+        tail.there = StillThere::of(files);
+    }
+    // Resumed without its terminal meanwhile: the driver read the transcript.
+    if tail.marking == ApiErrorMarking::Tailer
+        && (state.as_ref()).is_some_and(|state| state.transport == Transport::Stream)
+    {
+        return Ok(false);
+    }
+    if tail.marking == ApiErrorMarking::Tailer
+        && state.as_ref().is_some_and(|s| s.provider.is_claude())
+        && (first || !batch.task_rows.is_empty())
+    {
+        let stopped = state.is_some_and(|s| s.mode == SessionMode::Stopped);
         store.update_background_task_list(session_id, |tasks| {
-            crate::session::background_tasks::apply_transcript(tasks, task_rows, stopped)
+            background_tasks::apply_transcript(tasks, batch.task_rows, stopped)
         });
     }
 
-    conv.strip_launch_preambles(session_id, &mut items);
-    conv.restore_decisions(session_id, &mut items, reset);
-    super::reactions::name_replayed(&mut items);
-    let delta = {
-        let mut entry = conv.logs.entry(session_id.to_string()).or_default();
-        if reset {
-            entry.reset_log();
-        }
-        entry.path = path.to_string();
-        entry.offset = offset;
-        entry.main_backlog = offset < len;
-        entry.partial = new_partial;
-        entry.tasks = task_fold;
-        entry.rows = rows;
-        if items.is_empty() && !reset {
-            // No conversation items, but a plan change must still surface
-            // (e.g. a row that only confirmed a TaskCreate).
-            if let Some(plan) = latest_plan {
-                drop(entry);
-                store.set_plan(conv, session_id, plan);
-            }
-            return Ok(());
-        }
-        let first_of = entry.seq + 1;
-        entry.seq += items.len() as u64;
-        entry.extend_bounded(items.iter().cloned(), first_of);
-        ConversationDelta {
-            session_id: session_id.to_string(),
-            seq: entry.seq,
-            epoch: entry.epoch.0,
-            reset,
-            items,
-            reactions: None,
-        }
+    let history = History {
+        preambles: conv.launch_preambles(session_id).unwrap_or_default(),
+        decisions: conv.known_decisions(session_id),
+        there: tail.there.clone(),
+        ..History::default()
     };
-    let _ = conv.tx.send(delta);
+    let seen = if tail.behind { 0 } else { tail.seen };
+    let place = tail.joining.place(&tail.path, seen)?;
+    // Not one from before the one that is waited for.
+    let all = !tail.behind && tail.reading.is_of(&tail.path);
+    let place = Some((place, all));
+    conv.take_in(session_id, batch.gains, place, &history, tail.fresh);
+    if all {
+        tail.joining.all_found(conv.seq(session_id));
+        tail.reading.has_read(&tail.path, tail.seen);
+    }
+    let more = tail.behind || tail.path != current;
+    conv.tails.insert(session_id.to_owned(), tail);
     // Surface the plan after the batch's items so it lands just past the
     // TodoWrite tool_use that carried it. `set_plan` both records it on the
     // session state and pushes a `plan` conversation item (its own delta).
-    if let Some(plan) = latest_plan {
-        store.set_plan(conv, session_id, plan);
+    if let Some((plan, held)) = batch.plan {
+        if held {
+            store.set_plan(&conv.silent(session_id), session_id, plan);
+        } else {
+            store.set_plan(conv, session_id, plan);
+        }
     }
-    Ok(())
+    Ok(more)
 }
+
+#[cfg(test)]
+mod terminal_tests;
+#[cfg(test)]
+mod walk_tests;

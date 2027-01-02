@@ -125,7 +125,7 @@ pub struct App {
     /// Last-read runs per session. Read off disk on a refresh tick while the
     /// overlay is open (see [`crate::runs`]) — nothing is read for a session
     /// nobody is looking at.
-    pub runs: std::collections::HashMap<SessionId, crate::runs::SessionRuns>,
+    pub runs: std::collections::HashMap<SessionId, Vec<crate::runs::WorkflowRun>>,
     /// The note going with a refusal, while it is typed.
     pub deny_note: Option<DenyForm>,
     /// The rename overlay, when open.
@@ -790,7 +790,7 @@ impl App {
             }
             AppMsg::ConvDelta(delta) => self.apply_conv_delta(*delta),
             AppMsg::Runs { session_id, runs } => {
-                self.runs.insert(session_id, *runs);
+                self.runs.insert(session_id, runs);
             }
             AppMsg::Toast(t) => self.set_toast(t),
             AppMsg::SendFailed {

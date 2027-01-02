@@ -221,6 +221,7 @@ async fn experimental_codex_runs_plan_mode_review_and_goals_through_the_driver()
                     {"method":"turn/started","params":{"threadId":"fixture-thread","turn":{"id":"review-1"}}},
                     {"method":"item/started","params":{"threadId":"fixture-thread","item":{"type":"enteredReviewMode","id":"review-1","review":"current changes"}}},
                     {"method":"item/completed","params":{"threadId":"fixture-thread","item":{"type":"exitedReviewMode","id":"review-1","review":"No issues found."}}},
+                    {"method":"item/completed","params":{"threadId":"fixture-thread","turnId":"review-1","item":{"type":"agentMessage","id":"review_rollout_assistant","text":"No issues found."}}},
                     {"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":"review-1","status":"completed"}}}
                 ],
                 "thread/goal/clear": [

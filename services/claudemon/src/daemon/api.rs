@@ -333,6 +333,8 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id/forget", post(forget_session))
         .route("/history", get(get_history))
         .route("/history/known", post(crate::daemon::outside::post_known))
+        .route("/chats/import", get(super::chat_import::get_status))
+        .route("/chats/import", post(super::chat_import::post_start))
         .route("/search", get(get_search))
         .route("/sessions/:id/input", post(post_input))
         .route("/sessions/:id/message", post(post_message))
@@ -431,6 +433,8 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .with_state(state)
 }
 
+#[cfg(test)]
+mod chat_import_tests;
 #[cfg(test)]
 mod prewarm_tests;
 #[cfg(test)]
@@ -1033,7 +1037,10 @@ done
 
     #[tokio::test]
     async fn health_says_when_chats_cannot_be_saved() {
-        let state = test_state();
+        let state = ApiState {
+            conv: ConversationStore::new(),
+            ..test_state()
+        };
         let path = crate::testtmp::db_path("health-chats");
         std::fs::write(&path, b"not a database, but somebody's file").unwrap();
         state.conv.save_chats_in(&path, &state.db);

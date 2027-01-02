@@ -4326,3 +4326,31 @@ fn past_sessions_are_read_from_recent_rows() {
     let shell = serde_json::json!({"sessionId": "sh", "mode": "unknown", "transport": "pty"});
     assert!(crate::federation::past_agent(&shell).is_none());
 }
+
+/// Whoever the agent is, and with no look at its provider's files.
+#[tokio::test]
+async fn the_runs_overlay_shows_the_subagents_the_engine_knows() {
+    let mut app = test_app();
+    let row = serde_json::json!({"session_id": "s", "mode": "responding", "provider": "codex",
+    "subagents": [
+        {"id": "a", "type": "Explore", "status": "complete", "startedAt": 1},
+        {"id": "b", "type": "worker", "status": "running", "startedAt": 2,
+         "description": "Trace the boot flow", "lastToolName": "Read"},
+    ]});
+    app.all_agents = vec![serde_json::from_value(row).unwrap()];
+    app.runs_open = Some("s".into());
+    let (_, runs, subagents) = app.open_runs_view().unwrap();
+    assert!(runs.is_empty());
+    let shown: Vec<_> = subagents
+        .iter()
+        .map(|(state, sub)| (*state, sub.agent_type.as_str(), sub.last_tool_name.as_str()))
+        .collect();
+    use crate::runs::RunState;
+    assert_eq!(
+        shown,
+        [
+            (RunState::Running, "worker", "Read"),
+            (RunState::Done, "Explore", "")
+        ]
+    );
+}

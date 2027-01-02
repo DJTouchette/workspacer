@@ -96,7 +96,7 @@ async fn a_saved_chat_is_read_in_every_way_with_no_agent_and_no_log() {
     assert_eq!(texts(&all).len(), 20);
     assert_eq!((&all["seq"], &all["first_seq"]), (&json!(20), &json!(1)));
     assert!(all["epoch"].is_null(), "there is no live log");
-    let name = state.conv.idle_epoch(&state.store, "s").unwrap();
+    let name = state.conv.idle_epoch("s").unwrap();
     assert_eq!(all["idle_epoch"], json!(name));
 
     let end = read(&state, "/sessions/s/conversation?limit=2").await;

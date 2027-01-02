@@ -17,6 +17,7 @@ let tab = 'all';
 let query = '';
 let found = null;   // what the search in messages came to: {query, hits, more} or {query, error}
 const SEARCH_DEBOUNCE_MS = 300;
+const IMPORT_LOOK_MS = 3000;
 
 export function mount(root, ctx, params) {
   // The list's search goes on here, once: Back to here finds what the box had.
@@ -31,17 +32,18 @@ export function mount(root, ctx, params) {
       <div class="ptitle"><h1>Session history</h1><p>Every session this hub has seen, hidden ones included.</p></div>
       <label class="search inpage">${ic('search', 's18')}<input type="search" placeholder="Search sessions and messages…" aria-label="Search sessions and messages"></label>
       <div class="seg self-start" role="tablist"><button role="tab" data-tab="all">All sessions</button><button role="tab" data-tab="hidden">Hidden</button></div>
+      <div data-import></div>
       <div data-list></div>
       <div data-found></div>
       <div data-more></div>
-      <p class="muted small">Archiving a session ends its agent and takes it off every sidebar on this hub; it stays here, and sending it a message brings it back. Delete removes a stopped session from history for good.</p>
+      <p class="muted small">Archiving a session ends its agent and takes it off every sidebar on this hub; it stays here, and sending it a message brings it back. Delete removes a stopped session from history for good; the agent's own copy, Claude's or Codex's for example, stays where that program keeps it.</p>
     </div>
   </div>`;
   const $ = (s) => root.querySelector(s);
   let searchTimer = 0;
   let loadingMore = false;
   $('[data-back]').onclick = () => ctx.back();
-  $('[data-refresh]').onclick = () => { loadRecents(); seed(); if (query) search(); };
+  $('[data-refresh]').onclick = () => { loadRecents(); seed(); readImport(); if (query) search(); };
   const input = $('input');
   input.value = query;
   input.oninput = () => {
@@ -87,6 +89,33 @@ export function mount(root, ctx, params) {
     const b = e.target.closest('[data-hit]'), h = b && found && found.hits && found.hits[Number(b.dataset.hit)];
     if (h) ctx.go(matchHash(h, query));
   };
+  // How far the hub is with saving the chats of earlier sessions from their
+  // transcripts: {summary, running, waiting, gone, failed, problem}.
+  let saving = null, importTimer = 0;
+  const goesOn = () => !!saving && !saving.problem && (saving.running || saving.waiting > 0);
+  async function readImport(again) {
+    clearTimeout(importTimer); importTimer = 0;
+    const method = again ? 'sessions.importChats' : 'sessions.chatImport';
+    if (!bus.connected || !can(method)) return;
+    try { saving = await call(method, {}); } catch (e) {
+      if (again) { notice('Could not save the chats: ' + errText(e), 'error'); return; }
+      saving = null;   // an older hub
+    }
+    if (!root.isConnected) return;
+    update();
+    if (goesOn()) importTimer = setTimeout(readImport, IMPORT_LOOK_MS);
+  }
+  function importHtml() {
+    if (!saving || !saving.summary) return '';
+    const failed = Array.isArray(saving.failed) ? saving.failed : [];
+    const again = !goesOn() && can('sessions.importChats')
+      ? `<button class="btn sm" data-import-again>${failed.length || saving.gone ? 'Try again' : 'Check again'}</button>` : '';
+    return `<div class="hnote">${goesOn() ? spinner() : ''}<span>${esc(saving.summary)}${failed.slice(0, 5).map((f) => `<br>${esc(f.title || '')}: ${esc(f.why || '')}`).join('')}${failed.length > 5 ? `<br>and ${failed.length - 5} more` : ''}</span>${again}</div>`;
+  }
+  $('[data-import]').onclick = (e) => {
+    const b = e.target.closest('[data-import-again]');
+    if (b) { b.disabled = true; readImport(true); }
+  };
   root.querySelector('.seg').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { tab = b.dataset.tab; update(); } };
   $('[data-more]').onclick = async (e) => {
     if (!e.target.closest('[data-load-more]') || loadingMore) return;
@@ -104,7 +133,7 @@ export function mount(root, ctx, params) {
       notice(err ? 'Unhide failed: ' + err : 'Back on the sidebar', err ? 'error' : 'success');
     } else if (b.dataset.forget) {
       const id = b.dataset.forget;
-      if (!confirm('Delete this session from history for good? Its saved transcript copy is removed too. This cannot be undone.')) return;
+      if (!confirm("Delete this session from history for good? Its chat here is removed too. The agent's own copy, Claude's or Codex's for example, stays where that program keeps it. This cannot be undone.")) return;
       b.disabled = true;
       const err = await forgetSession(id);
       // One that is deleted all the same says so itself.
@@ -179,6 +208,7 @@ export function mount(root, ctx, params) {
     $('[data-list]').innerHTML = html || (searchable(query) && tab !== 'hidden' ? '<div class="hnote">No session is called that.</div>' : `<div class="empty">${ic('history', 's20 muted')}<b>${tab === 'hidden' ? 'Nothing hidden' : query ? 'No matches' : 'No history yet'}</b></div>`);
     // Not asked yet, or the connection was lost while it was.
     if (bus.connected && !searchTimer && !searched && searchable(query) && !(found && found.query === query)) search();
+    setHtml($('[data-import]'), importHtml());
     setHtml($('[data-found]'), foundHtml());
     $('[data-more]').innerHTML = !query && historyAvailable && historyNext
       ? `<button class="btn sm self-start" data-load-more${loadingMore ? ' disabled' : ''}>${loadingMore ? 'Loading older sessions…' : 'Load older sessions'}</button>`
@@ -187,7 +217,8 @@ export function mount(root, ctx, params) {
   // History is on screen: a reconnect reads it again while this is open.
   const release = holdRecents();
   loadRecents();
+  readImport();
   update();
   if (query) search();
-  return { update, destroy() { clearTimeout(searchTimer); release(); } };
+  return { update, destroy() { clearTimeout(searchTimer); clearTimeout(importTimer); release(); } };
 }

@@ -125,6 +125,9 @@ impl SessionStore {
                 st.user_prompts = s.user_prompt_count;
                 st.conversation_on_record = s.conversation_on_record;
                 st.last_turn = s.last_turn.clone();
+                st.subagents = s.subagents.clone();
+                // Of one whose agent still works its driver says so again.
+                st.close_subagents(s.last_event_at.saturating_mul(1000));
                 // The context-window signals. `hydrate` used to drop BOTH of these on
                 // the floor — `RestoredSession` carried neither, and the
                 // `sessions.model` column it could have read was ignored — so a
@@ -182,6 +185,8 @@ impl SessionStore {
                 // account attribution (`claude_config_root`), which likewise
                 // went blank across a restart.
                 st.transcript_path = s.transcript_path.clone();
+                st.earlier_transcripts = s.earlier_transcripts.clone();
+                st.may_be_anothers = s.may_be_anothers;
                 // The ACCOUNT this session billed against, as recorded at
                 // spawn. Restored rather than re-derived: re-deriving it from
                 // the transcript path is exactly the thing that merges two
@@ -306,6 +311,17 @@ impl SessionStore {
         self.states.get(session_id).map(|e| e.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn edit_state(&self, session_id: &str, edit: impl FnOnce(&mut SessionState)) {
+        edit(&mut self.states.get_mut(session_id).unwrap());
+    }
+
+    /// Without a copy of the whole state, for who asks again and again.
+    pub(crate) fn earlier_transcripts(&self, session_id: &str) -> Vec<String> {
+        let state = self.states.get(session_id);
+        state.map_or_else(Vec::new, |state| state.earlier_transcripts.clone())
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
         self.update_tx.subscribe()
     }
@@ -320,9 +336,8 @@ impl SessionStore {
 
     /// Register an in-daemon spawn before claude's SessionStart hook fires.
     /// The session is created upfront with our chosen session_id so clients
-    /// can immediately subscribe to bytes, send input, etc. We also remember
-    /// the cwd so that when claude's SessionStart arrives later we can alias
-    /// claude's session_id to ours (see `ingest`).
+    /// can immediately subscribe to bytes, send input, etc. Claude's hooks
+    /// name it ([`Self::session_in`]).
     pub fn register_spawn(
         &self,
         session_id: &str,
@@ -361,8 +376,6 @@ impl SessionStore {
         };
         self.pty.wrappers.insert(session_id.to_string(), handle);
         self.pty.ensure_output(session_id);
-        self.pending_spawns_by_cwd
-            .insert(cwd.to_string(), session_id.to_string());
         // Fresh child — drop any paste-mode reading from a previous life of
         // this session id (resume reuses it).
         self.pty.paste_modes.remove(session_id);
@@ -376,8 +389,10 @@ impl SessionStore {
 
     /// Rebuild a reattached terminal agent's live state (mode, open picker,
     /// background subagents) from the hooks it fired under a previous engine,
-    /// oldest first. Its counters already came back with the row, so they are
-    /// kept as they are. The agent is running, so it never reads as stopped.
+    /// oldest first. Its counters and its transcripts already came back with
+    /// the row, so they are kept as they are: an earlier engine recorded hooks
+    /// of another Claude in the folder as its. The agent is running, so it
+    /// never reads as stopped.
     pub fn restore_hook_state(&self, session_id: &str, events: &[HookEvent]) {
         if events.is_empty() {
             return;
@@ -387,8 +402,18 @@ impl SessionStore {
                 return;
             };
             let (tool_calls, user_prompts) = (entry.tool_calls, entry.user_prompts);
+            let now = entry.transcript_path.clone();
+            let earlier = entry.earlier_transcripts.clone();
+            let may_be_anothers = entry.may_be_anothers;
+            let anothers = entry.anothers_transcript.clone();
             for event in events {
                 entry.apply(event);
+            }
+            if now.is_some() {
+                entry.transcript_path = now;
+                entry.earlier_transcripts = earlier;
+                entry.may_be_anothers = may_be_anothers;
+                entry.anothers_transcript = anothers;
             }
             entry.tool_calls = tool_calls;
             entry.user_prompts = user_prompts;
@@ -486,6 +511,16 @@ impl SessionStore {
         }
     }
 
+    /// Whether the end of a turn at `at` is on record, or a later one.
+    pub(crate) fn knows_end(&self, session_id: &str, at: i64) -> bool {
+        self.states.get(session_id).is_some_and(|entry| {
+            let known = entry.last_turn.as_ref();
+            known.is_some_and(|turn| {
+                turn.outcome != TurnOutcome::Interrupted && at <= turn.at + READ_BACK_SLACK_MS
+            })
+        })
+    }
+
     /// Mark which transport drives this session. Set at spawn time (before the
     /// driver task starts) so `ingest`'s hooks guard and every snapshot see it
     /// from the session's first instant. No-op for unknown ids.
@@ -514,12 +549,83 @@ impl SessionStore {
         }
     }
 
+    /// Claude goes on with the session in the conversation `to`: after a
+    /// `/clear` in one with another id, whose transcript is beside the last.
+    pub fn goes_on_as(&self, session_id: &str, to: &str) {
+        use crate::session::state::transcript_id;
+        let changed = {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return;
+            };
+            let now = entry.transcript_path.as_deref().and_then(transcript_id);
+            if now.unwrap_or(session_id) == to || !crate::daemon::api::valid_session_id(to) {
+                return;
+            }
+            let folder = match entry.transcript_path.as_deref() {
+                Some(path) => std::path::Path::new(path).parent().map(Into::into),
+                // Not written yet, or not looked for.
+                None => entry.cwd.as_deref().and_then(|cwd| {
+                    let name = crate::session::transcript::claude_project_dir_name(cwd)?;
+                    let root = entry.config_root.as_deref().unwrap_or_default();
+                    Some(crate::session::account_usage::root_projects_dir(root).join(name))
+                }),
+            };
+            let Some(folder) = folder.filter(|folder: &std::path::PathBuf| folder.is_dir()) else {
+                return;
+            };
+            let file = |id: &str| {
+                folder
+                    .join(format!("{id}.jsonl"))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            entry
+                .transcript_path
+                .get_or_insert_with(|| file(session_id));
+            entry.goes_on_in(&file(to));
+            entry.clone()
+        };
+        tracing::info!(session = %session_id, conversation = %to, "claude goes on in a new conversation");
+        self.publish_settled(changed);
+    }
+
+    /// A stopped session is about to go on in its transcript at `path`.
+    pub fn resumes_in(&self, session_id: &str, path: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            if entry.mode == SessionMode::Stopped {
+                entry.goes_on_in(path);
+            }
+        }
+    }
+
+    /// The transcript the session may be in is its own.
+    pub fn is_in_its_own(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.may_be_anothers = false;
+        }
+    }
+
+    /// Something says that the transcript the session may be in is another's.
+    pub fn is_in_anothers(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.anothers_transcript = entry.transcript_path.clone();
+        }
+    }
+
+    /// An earlier engine had begun to take the words of the transcript at
+    /// `path`, which is another's, out of the chat.
+    pub fn leaves_anothers(&self, session_id: &str, path: String) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.anothers_transcript = Some(path);
+        }
+    }
+
     /// The session goes on on the account of config root key `root`, from the
     /// copy of its transcript at `path`.
     pub fn set_account(&self, session_id: &str, root: &str, path: &str) {
         if let Some(mut entry) = self.states.get_mut(session_id) {
             entry.config_root = Some(root.to_owned());
-            entry.transcript_path = Some(path.to_owned());
+            entry.goes_on_in(path);
         }
     }
 
@@ -647,7 +753,7 @@ impl SessionStore {
     /// Drop a previously-registered spawn that has not yet bound to a claude
     /// hook session. Used when /sessions/spawn fails after partial setup or
     /// the child exits before SessionStart fires.
-    pub fn drop_pending_spawn(&self, session_id: &str, cwd: &str, generation: u64) {
+    pub fn drop_pending_spawn(&self, session_id: &str, generation: u64) {
         if !self.owns_generation(session_id, generation) {
             tracing::debug!(
                 session = %session_id,
@@ -659,7 +765,7 @@ impl SessionStore {
         // A closed byte stream makes viewers inspect canonical state. Publish
         // that state first; otherwise EOF can race a still-live row forever.
         let removed = self.states.remove(session_id);
-        self.release_spawn_plumbing(session_id, cwd);
+        self.release_spawn_plumbing(session_id);
         if let Some((_, mut state)) = removed {
             // A plain shell never sends SessionEnd hooks. Publish authoritative
             // removal after deleting the row so observers re-fetch/reseed rather
@@ -723,7 +829,7 @@ impl SessionStore {
     /// Leaves the row marked [`SessionMode::Stopped`], since by definition
     /// nothing is driving it any more — `SessionEnd` usually got there first,
     /// but the two are racing and this must hold either way.
-    pub fn release_spawn(&self, session_id: &str, cwd: &str, generation: u64) {
+    pub fn release_spawn(&self, session_id: &str, generation: u64) {
         if !self.owns_generation(session_id, generation) {
             tracing::debug!(
                 session = %session_id,
@@ -746,7 +852,7 @@ impl SessionStore {
         });
         // Closing bytes is the viewer's EOF notification; it must never race
         // an authoritative live state left behind by this same teardown.
-        self.release_spawn_plumbing(session_id, cwd);
+        self.release_spawn_plumbing(session_id);
         // No SessionEnd hook said so (it did not arrive, or there are no
         // hooks): the row's end is published, and recorded, from here.
         if let Some(state) = ended {
@@ -760,17 +866,7 @@ impl SessionStore {
 
     /// The live-process plumbing shared by both teardown paths. Deliberately
     /// does not touch `states`/`aliases` — that's what distinguishes them.
-    pub(super) fn release_spawn_plumbing(&self, session_id: &str, cwd: &str) {
-        // Only clear the cwd's pending slot if it still points at THIS session:
-        // a fresh spawn in the same directory may already have claimed it while
-        // the old child was still winding down.
-        if self
-            .pending_spawns_by_cwd
-            .get(cwd)
-            .is_some_and(|canonical| canonical.value() == session_id)
-        {
-            self.pending_spawns_by_cwd.remove(cwd);
-        }
+    pub(super) fn release_spawn_plumbing(&self, session_id: &str) {
         self.pty.release_io(session_id);
         self.pending_messages.remove(session_id);
         self.first_messages.remove(session_id);
@@ -995,6 +1091,10 @@ impl SessionStore {
         }
     }
 
+    pub(crate) fn turn_fault(&self, session_id: &str) -> Option<String> {
+        self.states.get(session_id)?.turn.fault.clone()
+    }
+
     /// The tool call the running turn was refused and has not got past, or
     /// `None` once it has.
     pub(crate) fn note_turn_blocked(&self, session_id: &str, blocked: Option<String>) {
@@ -1049,6 +1149,13 @@ impl SessionStore {
         if row.first_prompt.is_some() || row.copy.is_some() {
             self.note_conversation_on_record(session_id);
         }
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            if entry.transcript_path.is_none() && !row.earlier_transcripts.is_empty() {
+                entry.transcript_path = row.transcript_path;
+                entry.earlier_transcripts = row.earlier_transcripts;
+                entry.may_be_anothers = row.may_be_anothers;
+            }
+        }
         self.raise_use(
             session_id,
             &crate::session::evidence::SessionUse {
@@ -1084,9 +1191,13 @@ pub(crate) struct ReadBack {
 impl ReadBack {
     /// The entry read next, by its own `timestamp`.
     pub(crate) fn entry(&self, value: &Value) {
-        let at = crate::session::prompt_cache::row_timestamp_ms(value);
+        self.happened_at(crate::session::prompt_cache::row_timestamp_ms(value).unwrap_or(0));
+    }
+
+    /// What is read next happened `at` (epoch ms).
+    pub(crate) fn happened_at(&self, at: i64) {
         if let Some(mut entry) = self.store.states.get_mut(&self.session_id) {
-            entry.reading_back = Some(at.unwrap_or(0).max(0));
+            entry.reading_back = Some(at.max(0));
         }
     }
 }

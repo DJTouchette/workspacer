@@ -35,7 +35,7 @@ pub(super) async fn post_react(
         return refuse(StatusCode::BAD_REQUEST, "invalid session id");
     }
     let source = retained_conversation(&store, &conv, &db, &id).await;
-    settle_reactions(&conv, &db, &id, &source).await;
+    settle_reactions(&conv, &db, &id).await;
     let named = |items: &[ConversationItem]| {
         items
             .iter()
@@ -132,6 +132,7 @@ mod tests {
     fn state(db: &std::path::Path) -> ApiState {
         let db = Db::open(db).unwrap();
         let conv = ConversationStore::new();
+        conv.save_chats_in(&crate::testtmp::db_path("reactions-chats"), &db);
         conv.restore_reactions(db.reactions());
         ApiState {
             store: SessionStore::new(),
@@ -170,11 +171,14 @@ mod tests {
             requested_model: None,
             requested_selection: None,
             transcript_path: Some(transcript.into()),
+            earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
             conversation_on_record: false,
             surfaced_at: None,
+            subagents: Vec::new(),
             last_turn: None,
         }]);
         assert_eq!(state.store.get("s1").unwrap().mode, SessionMode::Stopped);

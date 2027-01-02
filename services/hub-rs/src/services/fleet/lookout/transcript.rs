@@ -177,7 +177,7 @@ pub(super) async fn record(source: &dyn SummarySource, id: &str) -> Result<Recor
         let first = page["first_seq"].as_u64().unwrap_or(0);
         let oldest = page["window_first_seq"].as_u64().unwrap_or(first);
         if items.is_empty() || oldest <= first {
-            // The end of a long Codex rollout is all the engine serves.
+            // An older engine serves only the end of a long Codex rollout.
             break page["older_omitted"] == true;
         }
         if pages.len() >= MAX_PAGES {

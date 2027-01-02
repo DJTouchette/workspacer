@@ -90,5 +90,4 @@ change-detected; regressions here slow the whole machine, not just the app):
 - claudemon: Codex rollout discovery lists only the plausible UTC day dirs,
   reads one bounded line per candidate, off the async workers, backing off
   250 ms to 2 s (full walk every 30 s); subagent summaries fold incrementally;
-  stopped-session replays are cached by (path, len, mtime); `claudemon wrap`
-  polls child exit every 100 ms.
+  `claudemon wrap` polls child exit every 100 ms.

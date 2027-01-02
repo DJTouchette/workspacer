@@ -1,0 +1,11 @@
+{"timestamp":"2026-12-31T14:55:04.457Z","type":"session_meta","payload":{"id":"01a2cc98-eef7-7242-8e84-101c7ca6dec6","timestamp":"2026-12-31T14:55:04.440Z","cwd":"/work","cli_version":"0.132.0","source":"vscode"}}
+{"timestamp":"2026-12-31T14:55:04.457Z","type":"event_msg","payload":{"type":"task_started","turn_id":"01a2cc98-ef06-7eb2-9636-d5ce7319a932","model_context_window":258400,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-31T14:55:04.463Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/work</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-31</current_date>\n  <timezone>Etc/UTC</timezone>\n</environment_context>"}]}}
+{"timestamp":"2026-12-31T14:55:04.469Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"one useagent"}]}}
+{"timestamp":"2026-12-31T14:55:04.469Z","type":"event_msg","payload":{"type":"user_message","message":"one useagent","images":[],"local_images":[]}}
+{"timestamp":"2026-12-31T14:55:04.495Z","type":"response_item","payload":{"type":"function_call","name":"spawn_agent","arguments":"{\"message\": \"child work 5 usetool\"}","call_id":"call_46a319ef21914b3eb9e2"}}
+{"timestamp":"2026-12-31T14:55:04.525Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_46a319ef21914b3eb9e2","output":"{\"agent_id\":\"01a2cc98-ef33-7283-ad95-9dc8019d6687\",\"nickname\":\"Poincare\"}"}}
+{"timestamp":"2026-12-31T14:55:04.553Z","type":"event_msg","payload":{"type":"agent_message","message":"After the tool 6.","phase":null,"memory_citation":null}}
+{"timestamp":"2026-12-31T14:55:04.553Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"After the tool 6."}]}}
+{"timestamp":"2026-12-31T14:55:04.557Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"01a2cc98-ef06-7eb2-9636-d5ce7319a932","last_agent_message":"After the tool 6."}}
+{"timestamp":"2026-12-31T14:55:04.645Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>\n{\"agent_path\":\"01a2cc98-ef33-7283-ad95-9dc8019d6687\",\"status\":{\"completed\":\"After the tool 8.\"}}\n</subagent_notification>"}]}}

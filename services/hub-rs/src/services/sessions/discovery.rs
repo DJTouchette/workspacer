@@ -94,21 +94,28 @@ fn claude_files(home: &Path, cwd: &str) -> Vec<Value> {
     }).collect()
 }
 /// `history`'s sessions (rows of the engine's `/history`) that `rows` has not,
-/// put among them by age.
+/// put among them by age. The others go by the name they have there.
 fn with_history(mut rows: Vec<Value>, history: &Value) -> Vec<Value> {
     let text = |row: &Value, key: &str| row[key].as_str().unwrap_or("").to_owned();
     for past in history["sessions"].as_array().into_iter().flatten() {
         let id = text(past, "session_id");
-        if id.is_empty() || rows.iter().any(|row| row["sessionId"] == id.as_str()) {
+        if id.is_empty() {
             continue;
         }
-        let at = chrono::DateTime::parse_from_rfc3339(&text(past, "updated_at"));
-        let Ok(at) = at else { continue };
         let summary = ["title", "first_prompt"]
             .map(|key| text(past, key).replace('\n', " "))
             .into_iter()
             .find(|words| !words.trim().is_empty())
-            .map_or(id.clone(), |words| words.chars().take(100).collect());
+            .map(|words| words.chars().take(100).collect::<String>());
+        if let Some(row) = rows.iter_mut().find(|row| row["sessionId"] == id.as_str()) {
+            if let Some(summary) = summary {
+                row["summary"] = json!(summary);
+            }
+            continue;
+        }
+        let at = chrono::DateTime::parse_from_rfc3339(&text(past, "updated_at"));
+        let Ok(at) = at else { continue };
+        let summary = summary.unwrap_or_else(|| id.clone());
         rows.push(json!({"sessionId": id, "provider": past["provider"],
             "timestamp": time_of(at.into()), "summary": summary}));
     }
@@ -370,6 +377,9 @@ mod tests {
             .map(|r| r["sessionId"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["cloud", "both", "wrapped", "old"]);
+        // A file's own words are for a conversation Workspacer does not know.
+        assert_eq!(rows[1]["summary"], "fix it");
+        assert_eq!(rows[3]["summary"], "old");
         assert_eq!(
             rows[2],
             json!({"sessionId": "wrapped", "provider": "acp",

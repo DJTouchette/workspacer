@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::session::conversation::{Decision, Step};
 
-const LONG: Duration = Duration::from_secs(20);
+pub(in crate::session::conversation) const LONG: Duration = Duration::from_secs(20);
 
 pub(in crate::session::conversation) fn file() -> PathBuf {
     crate::testtmp::db_path("chats")
@@ -105,7 +105,7 @@ fn all(conv: &ConversationStore, id: &str) -> Vec<String> {
 }
 
 /// The writer fails while this is set, as on a full disk.
-fn refuse_writes(conv: &ConversationStore, refuse: bool) {
+pub(in crate::session::conversation) fn refuse_writes(conv: &ConversationStore, refuse: bool) {
     let writer = conv.hold_writer();
     let on = if refuse { "ON" } else { "OFF" };
     writer
@@ -233,14 +233,13 @@ fn a_session_with_nothing_said_has_no_chat() {
 #[test]
 fn an_idle_chat_is_named_the_same_until_it_changes() {
     let path = file();
-    let store = crate::session::SessionStore::new();
     let conv = engine(&path);
     open(&conv, "s");
     conv.push("s", vec![user("one")]);
-    assert_eq!(conv.idle_epoch(&store, "s"), None, "it has a live log");
+    assert_eq!(conv.idle_epoch("s"), None, "it has a live log");
     conv.close_chats(false, LONG);
     let conv = engine(&path);
-    let named = conv.idle_epoch(&store, "s");
+    let named = conv.idle_epoch("s");
     assert!(named.is_some());
     let read = conv.snapshot_window("s", None, None, Some(1)).unwrap();
     assert_eq!(read.idle_epoch, named);
@@ -248,10 +247,10 @@ fn an_idle_chat_is_named_the_same_until_it_changes() {
     conv.push("s", vec![says("two")]);
     conv.forget("s");
     eventually("the log goes", || !conv.has_conversation("s"));
-    let after = conv.idle_epoch(&store, "s");
+    let after = conv.idle_epoch("s");
     assert!(after.is_some());
     assert_ne!(after, named);
-    assert_eq!(engine(&path).idle_epoch(&store, "s"), after);
+    assert_eq!(engine(&path).idle_epoch("s"), after);
 }
 
 /// Every page back through a chat, newest first, as a client asks for them.
@@ -404,13 +403,13 @@ fn a_chat_that_cannot_be_saved_is_held_only_so_far_and_says_what_is_gone() {
         let items = (0..count).map(|n| tool(&n.to_string()));
         conv.push("s", items.collect());
     };
-    push(MAX_UNSAVED_ITEMS);
+    push(4 * MAX_CONVERSATION_ITEMS);
     assert!(!conv.history_truncated("s"));
     push(10);
     assert!(conv.history_truncated("s"));
     let chat = chat(&conv, "s").unwrap();
     assert!(chat.truncated);
-    assert_eq!(chat.items.len(), MAX_UNSAVED_ITEMS);
+    assert_eq!(chat.items.len(), 4 * MAX_CONVERSATION_ITEMS);
     let window = conv.snapshot_window("s", None, None, None).unwrap();
     assert_eq!(window.first_seq, 11);
 }
@@ -583,6 +582,29 @@ fn a_message_taken_back_is_taken_back_from_the_store_and_numbers_go_on() {
     assert!(conv.flush_chats(LONG));
     let next = engine(&path);
     assert_eq!(all(&next, "s"), ["user: one", "agent: a", "user: instead"]);
+}
+
+#[test]
+fn what_was_taken_back_does_not_come_again_with_the_session_before_it_is_written() {
+    let conv = engine(&file());
+    open(&conv, "s");
+    let mut first = user("one");
+    if let ConversationItem::UserMessage { uuid, .. } = &mut first {
+        *uuid = Some("u1".into());
+    }
+    conv.push("s", vec![first, says("a")]);
+    assert!(conv.flush_chats(LONG));
+    refuse_writes(&conv, true);
+    assert!(conv.truncate_before_user("s", "u1"));
+    conv.forget("s");
+    open(&conv, "s");
+    conv.push("s", vec![user("instead")]);
+    assert_eq!(all(&conv, "s"), ["user: instead"]);
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!(window.first_seq, 3, "there is nothing before it");
+    refuse_writes(&conv, false);
+    assert!(conv.flush_chats(LONG));
+    assert_eq!(all(&conv, "s"), ["user: instead"]);
 }
 
 #[test]
@@ -923,40 +945,39 @@ fn in_the_store(path: &Path, id: &str) -> Vec<String> {
 #[test]
 fn a_chat_of_a_provider_a_later_version_saves_is_left_as_it_is() {
     let path = file();
-    at_rest(&path, &["claude", "copilot"], 2);
+    at_rest(&path, &["another agent", "copilot"], 2);
     drop(meanwhile(&path, "UPDATE chats SET provider = session_id"));
-    let before = in_the_store(&path, "claude");
+    let before = in_the_store(&path, "another agent");
     assert!(!before.is_empty());
 
     let conv = engine(&path);
-    // It is read from its transcript, which is taken in from the start.
-    assert!(!conv.has_saved("claude"));
-    assert!(conv.load_chat("claude").is_none());
-    assert!(chat(&conv, "claude").is_none());
-    assert!(state(&path).history_row("claude").unwrap().is_none());
-    conv.push("claude", vec![user("from its transcript")]);
+    assert!(!conv.has_saved("another agent"));
+    assert!(conv.load_chat("another agent").is_none());
+    assert!(chat(&conv, "another agent").is_none());
+    assert!(state(&path).history_row("another agent").unwrap().is_none());
+    conv.push("another agent", vec![user("heard here")]);
     conv.push("copilot", vec![user("goes on")]);
-    assert!(!conv.is_saved("claude"));
-    assert_eq!(all(&conv, "claude"), ["user: from its transcript"]);
+    assert!(!conv.is_saved("another agent"));
+    assert_eq!(all(&conv, "another agent"), ["user: heard here"]);
     assert!(conv.flush_chats(LONG));
-    conv.forget("claude");
-    assert!(chat(&conv, "claude").is_none());
-    assert_eq!(in_the_store(&path, "claude"), before);
+    conv.forget("another agent");
+    assert!(chat(&conv, "another agent").is_none());
+    assert_eq!(in_the_store(&path, "another agent"), before);
     assert_eq!(all(&conv, "copilot").last().unwrap(), "user: goes on");
 
     // A delete the disk refuses takes nothing, and one it does not all of it.
     refuse_writes(&conv, true);
-    assert!(delete(&conv, "claude").is_err());
-    drop(conv.delete_chat("claude"));
+    assert!(delete(&conv, "another agent").is_err());
+    drop(conv.delete_chat("another agent"));
     refuse_writes(&conv, false);
     conv.close_chats(false, LONG);
-    assert_eq!(in_the_store(&path, "claude"), before);
+    assert_eq!(in_the_store(&path, "another agent"), before);
     let conv = engine(&path);
-    assert_eq!(delete(&conv, "claude").unwrap(), Deleted::Gone);
-    assert!(in_the_store(&path, "claude").is_empty());
+    assert_eq!(delete(&conv, "another agent").unwrap(), Deleted::Gone);
+    assert!(in_the_store(&path, "another agent").is_empty());
     // The id is free: what is started under it is shown.
-    conv.push("claude", vec![user("anew")]);
-    assert_eq!(all(&conv, "claude"), ["user: anew"]);
+    conv.push("another agent", vec![user("anew")]);
+    assert_eq!(all(&conv, "another agent"), ["user: anew"]);
 }
 
 #[test]
@@ -992,4 +1013,27 @@ fn a_chat_another_engine_writes_is_not_written_over() {
     let next = engine(&path);
     assert_eq!(all(&next, "s").last().unwrap(), "user: resumed");
     assert_eq!(all(&next, "own"), ["user: not in question"]);
+}
+
+/// An engine that was killed right after it had said why an agent is gone.
+#[test]
+fn a_notice_the_chat_ends_in_is_not_said_again() {
+    let path = file();
+    let say = |conv: &ConversationStore, notice: &str| {
+        crate::providers::say(conv, "s", notice.to_owned());
+    };
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("go")]);
+    say(&conv, "cut off");
+    say(&conv, "not sent");
+    conv.close_chats(true, LONG);
+    let conv = engine(&path);
+    open(&conv, "s");
+    say(&conv, "cut off");
+    say(&conv, "not sent");
+    assert_eq!(all(&conv, "s").len(), 3);
+    conv.push("s", vec![user("on")]);
+    say(&conv, "cut off");
+    assert_eq!(all(&conv, "s").len(), 5);
 }

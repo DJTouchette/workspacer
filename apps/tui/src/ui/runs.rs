@@ -6,7 +6,7 @@ use super::*;
 /// The work an agent spawned: workflow runs (grouped by phase, when known) and
 /// plain Agent-tool subagents.
 ///
-/// Read from Claude Code's on-disk artifacts (see [`crate::runs`]) on a tick, so
+/// The runs are read from Claude Code's on-disk artifacts (see [`crate::runs`]) on a tick, so
 /// a live run advances while you watch it. Live work sorts first, because the
 /// question this answers is "what is happening right now" — a finished run is
 /// history and can wait at the bottom.
@@ -21,7 +21,7 @@ pub(super) fn render_runs(f: &mut Frame, area: Rect, app: &App) {
         )))
         .border_style(Style::default().fg(t.accent));
 
-    let Some((sid, runs)) = app.open_runs_view() else {
+    let Some((sid, runs, subagents)) = app.open_runs_view() else {
         // The overlay opens before the first read lands, so this is the normal
         // first frame, not an error.
         let msg = if app.runs_open.is_some() {
@@ -39,7 +39,7 @@ pub(super) fn render_runs(f: &mut Frame, area: Rect, app: &App) {
     let w = area.width.saturating_sub(2);
     let mut lines: Vec<Line> = Vec::new();
 
-    if runs.is_empty() {
+    if runs.is_empty() && subagents.is_empty() {
         lines.push(Line::from(Span::styled(
             "no subagents or workflow runs for this session",
             Style::default().fg(t.dim),
@@ -51,26 +51,21 @@ pub(super) fn render_runs(f: &mut Frame, area: Rect, app: &App) {
         )));
     }
 
-    for run in &runs.workflows {
+    for run in &runs {
         lines.extend(workflow_lines(t, run, w));
         lines.push(Line::raw(""));
     }
 
-    if !runs.subagents.is_empty() {
-        let live = runs
-            .subagents
-            .iter()
-            .filter(|s| s.state == crate::runs::RunState::Running)
-            .count();
+    if !subagents.is_empty() {
+        let running = crate::runs::RunState::Running;
+        let live = subagents.iter().filter(|(state, _)| *state == running);
+        let live = live.count();
         lines.push(Line::from(vec![
             Span::styled(
                 "subagents ",
                 Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("{}  ", runs.subagents.len()),
-                Style::default().fg(t.dim),
-            ),
+            Span::styled(format!("{}  ", subagents.len()), Style::default().fg(t.dim)),
             Span::styled(
                 if live > 0 {
                     format!("{live} running")
@@ -80,13 +75,14 @@ pub(super) fn render_runs(f: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(if live > 0 { t.accent } else { t.dim }),
             ),
         ]));
-        for sub in &runs.subagents {
+        let named = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+        for (state, sub) in &subagents {
             lines.push(agent_row(
                 t,
-                sub.state,
-                sub.agent_type.as_deref().unwrap_or("agent"),
-                sub.description.as_deref(),
-                sub.last_tool.as_deref(),
+                *state,
+                named(&sub.agent_type).as_deref().unwrap_or("agent"),
+                named(&sub.description).as_deref(),
+                named(&sub.last_tool_name).as_deref(),
                 w,
             ));
         }

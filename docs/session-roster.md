@@ -224,13 +224,14 @@ seen, including hidden (archived) ones, which are labelled as such.
   and at least every few minutes while it is live (only if the file changed;
   a transcript that only grew has the new part appended to its copy), and
   records the original path. Before a resume, if the provider's original
-  file is missing, claudemon restores the copy to the original path. History
-  conversation reads fall back to the copy. Copies are deleted only by an
-  explicit delete from History. This is for Claude and Codex, whose chats are
-  read from their files.
-- **Saved chats.** The chats of every other provider are saved as they happen in
+  file is missing, claudemon restores the copy to the original path. A chat
+  that was never saved is read from the copy. Copies are deleted only by an
+  explicit delete from History. This is for Claude and Codex, which resume from
+  their own files.
+- **Saved chats.** Every chat is saved as it happens in
   `chats.db`, beside claudemon's `state.db`, and read from there once the session
-  has stopped. They too go only with a delete from History. When that file cannot
+  has stopped. What a session said before that, or outside Workspacer, is read from its
+  transcript once. Saved chats too go only with a delete from History. When that file cannot
   be opened, the session goes, the delete says that the text of its chat is left,
   and claudemon removes that at the first start that can.
 - **Delete from History**: `sessions.forget {sessionId}` first counts once more
@@ -238,7 +239,9 @@ seen, including hidden (archived) ones, which are labelled as such.
   fails, nothing is deleted), notes the delete in `session-deletes.json`, and
   asks claudemon: `POST /sessions/{id}/forget`, 409 for a live session, and
   then nothing is touched. claudemon removes the row, events, transcript copy,
-  saved chat and its handoff briefs. Then the hub clears what it keeps: the sidebar,
+  saved chat and its handoff briefs. The agent's own file (Claude's transcript,
+  Codex's rollout) stays where that program keeps it, and the apps say so where the
+  delete is confirmed. Then the hub clears what it keeps: the sidebar,
   archive, triage and reading marks, queued and sent messages, attached tickets
   and links, the handoff briefs written here (one an agent wrote for an older
   version does not say whose it is, and stays), and the records of finished

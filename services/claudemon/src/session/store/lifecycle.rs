@@ -112,8 +112,7 @@ impl SessionStore {
         const LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
         let saves = |id: &&String| {
             let provider = self.get(id).map(|state| state.provider);
-            { provider.and_then(|id| crate::providers::adapter::managed_adapter(&id)) }
-                .is_some_and(|adapter| adapter.saves_chats())
+            { provider.and_then(|id| crate::providers::adapter::managed_adapter(&id)) }.is_some()
         };
         let mut waiting: Vec<&String> = sessions.iter().filter(saves).collect();
         let until = tokio::time::Instant::now() + LIMIT;
@@ -524,12 +523,7 @@ impl SessionStore {
                 &mut entry.background_task_list,
                 completed_at,
             );
-            for sub in &mut entry.subagents {
-                if sub.status == SubagentStatus::Running {
-                    sub.status = SubagentStatus::Complete;
-                    sub.completed_at.get_or_insert(completed_at);
-                }
-            }
+            entry.close_subagents(completed_at);
             entry.updated_at = OffsetDateTime::now_utc();
             let state = entry.clone();
             drop(entry);

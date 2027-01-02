@@ -42,10 +42,10 @@ Workspacer does two things with an agent, and they couple very differently:
    named `claude:*` (they serve every provider), joined by
    `provider:listModels` / `provider:checkAll`.
 
-**Where a chat is kept.** Claude and Codex write files claudemon reads again.
-Every other provider's chat is saved by claudemon in `chats.db`, so it can be
-read, searched and handed over after the agent stopped, whatever the agent
-itself keeps. A new adapter turns it on with `ProviderAdapter::saves_chats`
+**Where a chat is kept.** claudemon saves every provider's chat in `chats.db`,
+so it can be read, searched and handed over after the agent stopped, whatever
+the agent itself keeps. What Claude and Codex wrote before that, or outside
+Workspacer, is read from their files once
 (`.rivet/context/modules/claudemon-chat-store.md`).
 
 ## The opportunity: drive the agents' own protocols

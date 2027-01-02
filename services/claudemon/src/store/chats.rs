@@ -57,10 +57,41 @@ CREATE TABLE IF NOT EXISTS items (
     kind   TEXT NOT NULL,
     at     TEXT,
     body   TEXT NOT NULL,
-    -- The provider's own id for it, for a driver that finds items by one.
+    -- The provider's own id for it (`conversation::stored::source_of`), which
+    -- tells an item read from the provider's file from one that is here.
     source TEXT,
     UNIQUE (chat, id)
 );";
+
+/// Added to version 1 later, so made in a file that lacks it. An engine from
+/// before leaves it alone.
+const ADDED: &str = "
+CREATE INDEX IF NOT EXISTS items_by_source ON items (chat, source) WHERE source IS NOT NULL;
+-- Sessions whose chat could not be imported, and why.
+CREATE TABLE IF NOT EXISTS imports (
+    session_id TEXT PRIMARY KEY,
+    -- 'gone': there is no file to import. 'empty': nothing is said in it.
+    -- 'failed': `why`, to be tried again.
+    state      TEXT NOT NULL,
+    why        TEXT,
+    at         INTEGER NOT NULL
+);
+-- Imports that an engine did not come back from: how often in a row, without
+-- getting further than `far`.
+CREATE TABLE IF NOT EXISTS reading (
+    chat  TEXT PRIMARY KEY,
+    times INTEGER NOT NULL,
+    far   INTEGER NOT NULL
+);";
+
+/// An item stored without an id of the provider's.
+pub struct Unnamed {
+    pub id: u64,
+    pub kind: String,
+    pub body: String,
+    /// The last one before it that has an id, or 0 if that was not looked at.
+    pub after: u64,
+}
 
 /// One item as it is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,17 +101,22 @@ pub struct Row {
     pub kind: String,
     pub at: Option<String>,
     pub body: String,
+    pub source: Option<String>,
 }
 
 /// What one chat gained since it was last written.
 #[derive(Debug, Default)]
 pub struct Batch {
     pub session_id: String,
+    /// `""` for the session's own chat, else one of its subagents'.
+    pub agent_id: String,
     pub provider: Option<String>,
     pub cwd: Option<String>,
     /// It begins a new chat: one of the same id that was deleted and is still
     /// in the file goes first.
     pub anew: bool,
+    /// When the last of `rows` was said (Unix ms), if that was not just now.
+    pub said_at: Option<i64>,
     /// The chat's highest sequence.
     pub seq: u64,
     /// Everything from this id on was taken back.
@@ -88,6 +124,40 @@ pub struct Batch {
     pub cursor: Option<String>,
     pub rows: Vec<Row>,
 }
+
+/// The key of a chat: its session's id, or for the chat of one of its
+/// subagents both ids.
+pub fn child_chat(session_id: &str, agent_id: &str) -> String {
+    format!("{session_id}\0{agent_id}")
+}
+
+/// The session and the agent of a chat's key.
+pub fn owner(key: &str) -> (&str, &str) {
+    key.split_once('\0').unwrap_or((key, ""))
+}
+
+impl Batch {
+    fn key(&self) -> String {
+        match self.agent_id.as_str() {
+            "" => self.session_id.clone(),
+            agent_id => child_chat(&self.session_id, agent_id),
+        }
+    }
+}
+
+/// What came of a session's import, where it left no chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportNote {
+    /// There is no file to import from.
+    Gone,
+    /// There is one, in which nobody says anything.
+    Empty,
+    Failed(String),
+}
+
+/// A file that was the end of this many engines in a row is not read again by
+/// itself.
+pub const LEFT_OUT_AFTER: u32 = 2;
 
 /// What is known of a saved chat without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,13 +194,17 @@ pub struct About {
     pub first_prompt: Option<String>,
 }
 
+/// One of [`ChatDb::turns`]: a message's id, or a body.
+type Turn = (Option<String>, Option<String>);
+
 /// What [`Writer::save`] did beside writing.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Written {
-    /// Not written: these chats are not as this engine left them, so another
-    /// one writes them.
+    /// Not written: these chats (by their keys) are not as this engine left
+    /// them, so another one writes them.
     pub refused: Vec<String>,
-    /// These took the place of a deleted chat, which is gone.
+    /// The chat of these sessions took the place of a deleted one, which is
+    /// gone.
     pub replaced: Vec<String>,
 }
 
@@ -138,6 +212,8 @@ pub struct ChatDb {
     /// Writes and reads have a connection each, so neither waits for the other.
     write: Mutex<Connection>,
     read: Mutex<Connection>,
+    /// By key. Of the subagents' chats, only those that were written or
+    /// [refreshed](Writer::refresh).
     heads: DashMap<String, Head>,
     /// Chats this version does not save ([`Self::leave_alone`]): no reader
     /// finds them, and nothing but a delete touches them.
@@ -206,6 +282,7 @@ impl ChatDb {
                 "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"
             ))?;
         }
+        write.execute_batch(ADDED)?;
         let heads = heads(&write)?;
         Ok(Self {
             read: Mutex::new(connect(path)?),
@@ -251,7 +328,8 @@ impl ChatDb {
 
     /// Every session with a saved chat.
     pub fn sessions(&self) -> Vec<String> {
-        self.heads.iter().map(|head| head.key().clone()).collect()
+        let heads = self.heads.iter().map(|head| head.key().clone());
+        heads.filter(|key| owner(key).1.is_empty()).collect()
     }
 
     /// The chat of `session_id` is deleted as far as readers can see. `due`:
@@ -275,16 +353,39 @@ impl ChatDb {
         due.map(|hidden| hidden.key().clone()).collect()
     }
 
+    /// Whether `session_id` has a chat here, or only a subagent of it (blocking).
+    pub fn has_any(&self, session_id: &str) -> Result<bool> {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
+            return Ok(false);
+        }
+        Ok(lock(&self.read)
+            .prepare_cached("SELECT 1 FROM chats WHERE session_id = ?1")?
+            .exists([session_id])?)
+    }
+
+    /// How the chat of `session_id`'s subagent `agent_id` stands.
+    pub fn child_head(&self, session_id: &str, agent_id: &str) -> Result<Option<Head>> {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
+            return Ok(None);
+        }
+        Ok(head_of(&lock(&self.read), session_id, agent_id)?)
+    }
+
     /// The chat as it stands and the selected items, oldest first; `None`
     /// when there is no such chat.
-    pub fn read(&self, session_id: &str, select: Select) -> Result<Option<(Head, Vec<Row>)>> {
+    pub fn read(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        select: Select,
+    ) -> Result<Option<(Head, Vec<Row>)>> {
         if self.is_hidden(session_id) || self.is_left_alone(session_id) {
             return Ok(None);
         }
         let mut conn = lock(&self.read);
         // One transaction: the head describes exactly what is served.
         let tx = conn.transaction()?;
-        let Some(head) = head_of(&tx, session_id)? else {
+        let Some(head) = head_of(&tx, session_id, agent_id)? else {
             return Ok(None);
         };
         let since = select.since.map_or(0, number);
@@ -292,7 +393,7 @@ impl ChatDb {
             let mut found = tx.prepare_cached(
                 // The item holding `since` may have grown past it: it is the
                 // last one that began by then.
-                "SELECT id, seq, kind, at, body FROM items
+                "SELECT id, seq, kind, at, body, source FROM items
                   WHERE chat = ?1
                     AND id >= COALESCE((SELECT MAX(id) FROM items WHERE chat = ?1 AND id <= ?2), 0)
                     AND id < ?3 AND seq > ?2 AND seq < ?4
@@ -310,6 +411,7 @@ impl ChatDb {
                         kind: r.get(2)?,
                         at: r.get(3)?,
                         body: r.get(4)?,
+                        source: r.get(5)?,
                     })
                 },
             )?;
@@ -320,12 +422,137 @@ impl ChatDb {
     }
 
     /// The cursor saved with the chat.
-    pub fn cursor(&self, session_id: &str) -> Result<Option<String>> {
+    pub fn cursor(&self, session_id: &str, agent_id: &str) -> Result<Option<String>> {
         let found = lock(&self.read)
-            .prepare_cached("SELECT cursor FROM chats WHERE session_id = ?1 AND agent_id = ''")?
-            .query_row([session_id], |r| r.get(0))
+            .prepare_cached("SELECT cursor FROM chats WHERE session_id = ?1 AND agent_id = ?2")?
+            .query_row([session_id, agent_id], |r| r.get(0))
             .optional()?;
         Ok(found.flatten())
+    }
+
+    /// The provider's ids of everything in the chat.
+    pub fn sources(&self, session_id: &str, agent_id: &str) -> Result<Vec<String>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.source FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.source IS NOT NULL",
+        )?;
+        let sources = found.query_map([session_id, agent_id], |r| r.get(0))?;
+        Ok(sources.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the chat has the item `id`.
+    pub fn has_item(&self, session_id: &str, agent_id: &str, id: u64) -> Result<bool> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT 1 FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id = ?3",
+        )?;
+        Ok(found.exists(params![session_id, agent_id, number(id)])?)
+    }
+
+    /// The chat's messages, by their ids, and the bodies of what is said there
+    /// without one, in order.
+    pub fn turns(&self, session_id: &str, agent_id: &str) -> Result<Vec<Turn>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.source, CASE WHEN i.kind = 'assistant_text' THEN i.body END
+               FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2
+                AND (i.kind = 'user_message' OR i.kind = 'assistant_text' AND i.source IS NULL)
+              ORDER BY i.id",
+        )?;
+        let turns = found.query_map([session_id, agent_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(turns.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The bodies of the user's messages that have no id of the provider's own,
+    /// only the one they were sent under, and came after the item `after`.
+    pub fn sent_messages(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        after: u64,
+    ) -> Result<Vec<String>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.body FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.kind = 'user_message'
+                AND i.id > ?3 AND instr(i.body, '\"receipt_uuid\"') > 0 ORDER BY i.id",
+        )?;
+        let bodies = found.query_map((session_id, agent_id, number(after)), |r| r.get(0))?;
+        Ok(bodies.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The items stored without an id of the provider's, or those of them among
+    /// the `last` ones, oldest first.
+    pub fn unnamed(&self, session_id: &str, agent_id: &str, last: usize) -> Result<Vec<Unnamed>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.id, i.kind, CASE WHEN i.source IS NULL THEN i.body END
+               FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 ORDER BY i.id DESC LIMIT ?3",
+        )?;
+        let last = i64::try_from(last).unwrap_or(i64::MAX);
+        let rows = found.query_map(params![session_id, agent_id, last], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
+        })?;
+        let rows: Vec<(u64, String, Option<String>)> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut after = 0;
+        let unnamed = rows.into_iter().rev().filter_map(|(id, kind, body)| {
+            let Some(body) = body else {
+                after = id;
+                return None;
+            };
+            Some(Unnamed {
+                id,
+                kind,
+                body,
+                after,
+            })
+        });
+        Ok(unnamed.collect())
+    }
+
+    /// The first item with the provider's id `source`, or else, of `kind`,
+    /// from the time `at`.
+    pub fn find(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        source: &str,
+        (kind, at): (&str, Option<&str>),
+    ) -> Result<Option<u64>> {
+        let conn = lock(&self.read);
+        let by = |rest: &str, a: &str, b: &str| -> Result<Option<i64>> {
+            Ok(conn
+                .prepare_cached(&format!(
+                    "SELECT MIN(i.id) FROM items i JOIN chats c ON c.rowid = i.chat
+                      WHERE c.session_id = ?1 AND c.agent_id = ?2 AND {rest}"
+                ))?
+                .query_row([session_id, agent_id, a, b], |r| r.get(0))?)
+        };
+        let mut found = by("i.source = ?3 AND ?4 = ''", source, "")?;
+        if let (None, Some(at)) = (found, at) {
+            found = by("i.kind = ?3 AND i.at = ?4", kind, at)?;
+        }
+        Ok(found.map(|id| id as u64))
+    }
+
+    /// The sessions whose import left no chat.
+    pub fn import_notes(&self) -> Result<std::collections::HashMap<String, ImportNote>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached("SELECT session_id, state, why FROM imports")?;
+        let notes = found.query_map([], |r| {
+            let why = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+            let note = match r.get::<_, String>(1)?.as_str() {
+                "gone" => ImportNote::Gone,
+                "empty" => ImportNote::Empty,
+                _ => ImportNote::Failed(why),
+            };
+            Ok((r.get(0)?, note))
+        })?;
+        Ok(notes.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Whether anything was said, by the user or the agent, up to the item
@@ -398,32 +625,33 @@ impl Writer<'_> {
         let mut written = Written::default();
         let mut heads = Vec::with_capacity(batches.len());
         for batch in batches {
-            let session = &batch.session_id;
+            let (key, session) = (batch.key(), &batch.session_id);
             let hidden = self.db.is_hidden(session);
             if hidden && !batch.anew {
                 // Said before it was deleted.
                 continue;
             }
-            if hidden {
+            if hidden && !written.replaced.contains(session) {
                 delete_rows(&tx, session)?;
                 written.replaced.push(session.clone());
             }
-            let there = head_of(&tx, session)?;
-            if there.map(|head| head.state()) != self.db.head(session).map(|head| head.state()) {
-                written.refused.push(session.clone());
-                heads.push((session, there));
+            let there = head_of(&tx, session, &batch.agent_id)?;
+            let known = self.db.heads.get(&key).filter(|_| !hidden);
+            if there.map(|head| head.state()) != known.map(|head| head.state()) {
+                written.refused.push(key.clone());
+                heads.push((key, there));
                 continue;
             }
             let changed = !batch.rows.is_empty() || batch.cut.is_some();
             let chat: i64 = tx
                 .prepare_cached(
-                    "INSERT INTO chats (session_id, provider, cwd, seq, revision, cursor, created_at, updated_at)
-                     VALUES (?1, ?2, ?7, ?3, 1, ?4, ?5, ?5)
+                    "INSERT INTO chats (session_id, provider, seq, revision, cursor, created_at, updated_at, agent_id, cwd)
+                     VALUES (?1, ?2, ?3, 1, ?4, ?5, COALESCE(?8, ?5), ?7, ?9)
                      ON CONFLICT (session_id, agent_id) DO UPDATE SET
-                        provider = COALESCE(?2, provider), cwd = COALESCE(?7, cwd),
+                        provider = COALESCE(?2, provider), cwd = COALESCE(?9, cwd),
                         seq = ?3, revision = revision + ?6,
                         cursor = COALESCE(?4, cursor),
-                        updated_at = CASE WHEN ?6 THEN ?5 ELSE updated_at END
+                        updated_at = CASE WHEN ?6 THEN MAX(updated_at, COALESCE(?8, ?5)) ELSE updated_at END
                      RETURNING rowid",
                 )?
                 .query_row(
@@ -434,6 +662,8 @@ impl Writer<'_> {
                         batch.cursor,
                         now,
                         i64::from(changed),
+                        batch.agent_id,
+                        batch.said_at,
                         batch.cwd,
                     ],
                     |r| r.get(0),
@@ -443,9 +673,11 @@ impl Writer<'_> {
                     .execute(params![chat, number(cut)])?;
             }
             let mut put = tx.prepare_cached(
-                "INSERT INTO items (chat, id, seq, kind, at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO items (chat, id, seq, kind, at, body, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (chat, id) DO UPDATE SET
-                    seq = excluded.seq, kind = excluded.kind, at = excluded.at, body = excluded.body",
+                    seq = excluded.seq, kind = excluded.kind, at = excluded.at,
+                    body = excluded.body, source = excluded.source",
             )?;
             for row in &batch.rows {
                 put.execute(params![
@@ -454,14 +686,15 @@ impl Writer<'_> {
                     number(row.seq),
                     row.kind,
                     row.at,
-                    row.body
+                    row.body,
+                    row.source
                 ])?;
             }
-            heads.push((session, head_of(&tx, session)?));
+            heads.push((key, head_of(&tx, session, &batch.agent_id)?));
         }
         tx.commit()?;
-        for (session, head) in heads {
-            self.know(session, head);
+        for (key, head) in heads {
+            self.know(&key, head);
         }
         for session in &written.replaced {
             self.db.left_alone.remove(session);
@@ -471,19 +704,128 @@ impl Writer<'_> {
         Ok(written)
     }
 
-    fn know(&self, session: &str, head: Option<Head>) {
+    fn know(&self, key: &str, head: Option<Head>) {
         match head {
-            Some(head) => self.db.heads.insert(session.to_owned(), head),
-            None => self.db.heads.remove(session).map(|(_, head)| head),
+            Some(head) => self.db.heads.insert(key.to_owned(), head),
+            None => self.db.heads.remove(key).map(|(_, head)| head),
         };
     }
 
-    /// Look at the chat of `session` as it is in the file now, whoever wrote
-    /// it last: this engine is about to go on with it.
-    pub fn refresh(&mut self, session: &str) -> Result<()> {
+    /// Look at the chat `key` as it is in the file now, whoever wrote it last:
+    /// this engine is about to go on with it.
+    pub fn refresh(&mut self, key: &str) -> Result<()> {
+        let (session, agent) = owner(key);
         if !self.db.is_left_alone(session) {
-            self.know(session, head_of(&self.conn, session)?);
+            self.know(key, head_of(&self.conn, session, agent)?);
         }
+        Ok(())
+    }
+
+    /// Take the items `out` out of the chat `key`, and give others the ids of
+    /// their provider's.
+    pub fn name(&mut self, key: &str, out: &[u64], ids: &[(u64, String)]) -> Result<()> {
+        let (session, agent) = owner(key);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(head) = head_of(&tx, session, agent)? else {
+            return Ok(());
+        };
+        for id in out {
+            tx.prepare_cached("DELETE FROM items WHERE chat = ?1 AND id = ?2")?
+                .execute([head.chat, number(*id)])?;
+        }
+        for (id, source) in ids {
+            tx.prepare_cached("UPDATE items SET source = ?3 WHERE chat = ?1 AND id = ?2")?
+                .execute(params![head.chat, number(*id), source])?;
+        }
+        tx.execute(
+            "UPDATE chats SET revision = revision + 1 WHERE rowid = ?1",
+            [head.chat],
+        )?;
+        let head = head_of(&tx, session, agent)?;
+        tx.commit()?;
+        self.know(key, head);
+        Ok(())
+    }
+
+    /// Start the chat of `to` as a copy of `from`'s, up to the item `below`.
+    /// `to` must have none.
+    pub fn copy(
+        &mut self,
+        from: &str,
+        to: &str,
+        below: Option<u64>,
+        cursor: Option<&str>,
+    ) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(source) = head_of(&tx, from, "")? else {
+            return Ok(());
+        };
+        let below = below.map_or(i64::MAX, number);
+        let last: Option<i64> = tx.query_row(
+            "SELECT MAX(seq) FROM items WHERE chat = ?1 AND id < ?2",
+            params![source.chat, below],
+            |r| r.get(0),
+        )?;
+        let Some(last) = last else { return Ok(()) };
+        let chat: i64 = tx.query_row(
+            "INSERT INTO chats (session_id, provider, cwd, seq, revision, cursor, created_at, updated_at)
+             SELECT ?2, provider, cwd, ?3, 1, ?4, ?5, ?5 FROM chats WHERE rowid = ?1 RETURNING rowid",
+            params![source.chat, to, last, cursor, now_ms()],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO items (chat, id, seq, kind, at, body, source)
+             SELECT ?2, id, seq, kind, at, body, source FROM items
+              WHERE chat = ?1 AND id < ?3 ORDER BY id",
+            params![source.chat, chat, below],
+        )?;
+        let head = head_of(&tx, to, "")?;
+        tx.commit()?;
+        self.know(to, head);
+        Ok(())
+    }
+
+    /// Keep what came of `session_id`'s import; `None` once it has a chat.
+    pub fn note_import(&mut self, session_id: &str, note: Option<&ImportNote>) -> Result<()> {
+        note_import(&self.conn, session_id, note)?;
+        Ok(())
+    }
+
+    /// The import of the chat `key` begins, which got as `far` as this before.
+    /// `false`: it was the end of `most` engines, not counting any that got
+    /// further, or that ended in order ([`Self::end_reading`]). One that was
+    /// left out stays so, as its chat also gets longer by being used.
+    pub fn begin_reading(&mut self, key: &str, far: u64, most: u32) -> Result<bool> {
+        let (before, got) = self
+            .conn
+            .prepare_cached("SELECT times, far FROM reading WHERE chat = ?1 AND far >= ?2")?
+            .query_row(params![key, number(far)], |r| {
+                Ok((r.get::<_, u32>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?
+            .unwrap_or((0, number(far)));
+        let is_left_out = before >= most;
+        let (times, far) = match is_left_out {
+            true => (before, i64::MAX),
+            false => (before + 1, got),
+        };
+        self.conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO reading (chat, times, far) VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![key, times, far])?;
+        Ok(!is_left_out)
+    }
+
+    /// That import is over, or its engine stops in order; `None` for all.
+    pub fn end_reading(&mut self, key: Option<&str>) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM reading WHERE ?1 IS NULL OR chat = ?1")?
+            .execute([key])?;
         Ok(())
     }
 
@@ -494,11 +836,21 @@ impl Writer<'_> {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let gone = delete_rows(&tx, session)?;
+        note_import(&tx, session, None)?;
+        // Those of its subagents are found by how they begin.
+        tx.execute(
+            "DELETE FROM reading WHERE chat = ?1 OR (chat > ?2 AND chat < ?3)",
+            [
+                session,
+                &child_chat(session, ""),
+                &format!("{session}\u{1}"),
+            ],
+        )?;
         tx.commit()?;
         if gone {
             self.db.log_holds_deleted.store(true, Ordering::Relaxed);
         }
-        self.db.heads.remove(session);
+        self.db.heads.retain(|key, _| owner(key).0 != session);
         self.db.left_alone.remove(session);
         self.db.hidden.remove(session);
         // It frees a page a step.
@@ -541,6 +893,28 @@ impl Writer<'_> {
     }
 }
 
+fn note_import(
+    conn: &Connection,
+    session_id: &str,
+    note: Option<&ImportNote>,
+) -> rusqlite::Result<()> {
+    let (state, why) = match note {
+        None => {
+            conn.prepare_cached("DELETE FROM imports WHERE session_id = ?1")?
+                .execute([session_id])?;
+            return Ok(());
+        }
+        Some(ImportNote::Gone) => ("gone", None),
+        Some(ImportNote::Empty) => ("empty", None),
+        Some(ImportNote::Failed(why)) => ("failed", Some(why)),
+    };
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO imports (session_id, state, why, at) VALUES (?1, ?2, ?3, ?4)",
+    )?
+    .execute(params![session_id, state, why, now_ms()])?;
+    Ok(())
+}
+
 /// Whether there was anything.
 fn delete_rows(conn: &Connection, session: &str) -> rusqlite::Result<bool> {
     let items = conn
@@ -576,7 +950,7 @@ impl Head {
 
 const HEAD: &str = "SELECT c.rowid, c.created_at, c.revision, c.seq,
         (SELECT i.seq FROM items i WHERE i.chat = c.rowid ORDER BY i.id LIMIT 1)
-   FROM chats c WHERE c.agent_id = '' AND c.session_id = ?1";
+   FROM chats c WHERE c.session_id = ?1 AND c.agent_id = ?2";
 
 fn head_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
     Ok(Head {
@@ -588,9 +962,9 @@ fn head_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Head> {
     })
 }
 
-fn head_of(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<Head>> {
+fn head_of(conn: &Connection, session_id: &str, agent_id: &str) -> rusqlite::Result<Option<Head>> {
     conn.prepare_cached(HEAD)?
-        .query_row([session_id], head_row)
+        .query_row([session_id, agent_id], head_row)
         .optional()
 }
 
@@ -602,7 +976,7 @@ fn heads(conn: &Connection) -> Result<DashMap<String, Head>> {
     let mut chats = chats.query([])?;
     while let Some(row) = chats.next()? {
         let session: String = row.get(0)?;
-        let head = match head_of(conn, &session).map_err(anyhow::Error::from) {
+        let head = match head_of(conn, &session, "").map_err(anyhow::Error::from) {
             Ok(Some(head)) => head,
             Ok(None) => continue,
             // The others can be read. This one is there, and a read says what
@@ -698,6 +1072,7 @@ mod tests {
                     kind: "assistant_text".into(),
                     at: None,
                     body: format!("{{\"text\":\"{text} {id}\"}}"),
+                    source: None,
                 })
                 .collect(),
             ..Batch::default()
@@ -728,7 +1103,7 @@ mod tests {
         assert!(db.writer().save(&both).is_err());
         assert_eq!(db.head("a"), Some(before));
         assert_eq!(db.head("b"), None);
-        assert_eq!(db.read("a", ALL).unwrap().unwrap().1.len(), 2);
+        assert_eq!(db.read("a", "", ALL).unwrap().unwrap().1.len(), 2);
     }
 
     #[test]
@@ -756,11 +1131,11 @@ mod tests {
         db.writer().save(&[place]).unwrap();
         assert_eq!(db.head("a"), before);
         assert_eq!(last_said(None), 1, "an agent picked up again said nothing");
-        assert_eq!(db.cursor("a").unwrap().as_deref(), Some("{}"));
+        assert_eq!(db.cursor("a", "").unwrap().as_deref(), Some("{}"));
         db.writer().save(&[batch("a", 3..=3, "a")]).unwrap();
         assert_ne!(db.head("a"), before);
         assert!(last_said(None) > 1);
-        assert_eq!(db.cursor("a").unwrap().as_deref(), Some("{}"), "kept");
+        assert_eq!(db.cursor("a", "").unwrap().as_deref(), Some("{}"), "kept");
     }
 
     #[test]

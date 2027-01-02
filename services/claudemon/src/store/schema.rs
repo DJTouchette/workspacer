@@ -231,6 +231,10 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     ("last_turn", "TEXT"),
     // When something somebody follows last happened (epoch ms).
     ("surfaced_at", "INTEGER"),
+    // Its subagents (`SubagentInfo` JSON, an array).
+    ("subagents", "TEXT"),
+    // `HistoryFacts::transcripts`, a JSON array.
+    ("earlier_transcripts", "TEXT"),
 ];
 
 fn history_columns_present(conn: &Connection) -> rusqlite::Result<bool> {

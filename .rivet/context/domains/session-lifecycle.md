@@ -84,9 +84,18 @@ teardown from the old process must not remove its successor:
 
 `release_spawn` removes live plumbing but retains a stopped state row for
 history. `drop_pending_spawn` removes the failed setup’s row and aliases pointing
-at it. Shared cleanup removes a cwd’s pending slot only if it still names that
-session. Aliases are therefore not uniformly permanent; preserve the difference
+at it. Aliases are therefore not uniformly permanent; preserve the difference
 between failure cleanup and retaining a previously used session.
+
+Claude in a terminal has a new session id after a `/clear` or `/resume`. Whose a hook
+is, its address says: `?terminal=<session id>`, in the settings of that launch alone
+(`init::launch_settings`, `SessionStore::session_in`). Never guess it by folder: two
+terminals, or a Claude started by hand, share one. A teammate that Claude starts with its
+own settings is a session of its own (`SessionStart` with source `startup`, another id).
+The hooks of a terminal that an earlier release launched lack the address: they are of the
+terminal whose transcript they name, and a `/clear` there is followed only while exactly one
+terminal in the folder has just ended its conversation (`terminal_of`); otherwise it gets a
+row of its own.
 
 `claudemonSessionClient.verifyAttachTarget` reports a stopped target as exited
 but keeps the viewer stream, allowing a later life of the same ID to reappear.
@@ -390,7 +399,7 @@ parent row as a dead parent.
 **History is permanent and separate from the sidebar.** claudemon never deletes
 session rows. It only trims bulky old events. It persists every provider's
 sessions through the update recorder. Claude's and Codex's transcripts are copied,
-and restored before a resume if the provider deleted the original; every other
+and restored before a resume if the provider deleted the original; every
 provider's chat is saved in `chats.db`
 ([saved chats](../modules/claudemon-chat-store.md)). `GET /history` pages
 SQLite, and `sessions.history` exposes it with `hidden`/`onSidebar`

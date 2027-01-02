@@ -66,27 +66,26 @@ pub(super) fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
             let what = text("review").unwrap_or("the current changes");
             out.push(AgentUpdate::Notice(format!("Codex review started: {what}")));
         }
-        // `exitedReviewMode` arrives as started+completed; the completed one
-        // carries the final review — Codex's overall explanation plus one
-        // bullet per finding, already rendered as plain text.
+        // What the review says comes after it, as an `agentMessage`.
         ("item/completed", "exitedReviewMode") => {
             out.push(AgentUpdate::Notice("Codex review finished".into()));
-            if let Some(review) = text("review") {
-                out.push(AgentUpdate::AssistantText(review.to_string()));
-            }
         }
         // The completed plan item is authoritative (its deltas may not
         // concatenate to it), so only it is rendered.
         ("item/completed", "plan") => {
             if let Some(plan) = text("text") {
-                out.push(AgentUpdate::AssistantText(format!(
-                    "\n\n**Proposed plan**\n\n{plan}"
-                )));
+                out.extend(text("id").map(|id| AgentUpdate::Message(id.to_owned())));
+                out.push(AgentUpdate::AssistantText(proposed_plan(plan)));
             }
         }
         _ => {}
     }
     out
+}
+
+/// A proposed plan as the chat has it.
+pub(crate) fn proposed_plan(plan: &str) -> String {
+    format!("**Proposed plan**\n\n{}", plan.trim())
 }
 
 /// Stamp `collaborationMode` on a `turn/start` when plan mode is (or was)
