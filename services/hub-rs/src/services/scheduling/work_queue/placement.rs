@@ -220,9 +220,6 @@ fn resolution(request: &Request, c: &Candidate) -> Option<Resolution> {
 
 fn ineligibility(request: &Request, c: &Candidate, resolved: Option<&Resolution>) -> Vec<String> {
     let mut why = Vec::new();
-    if let Some(unsupported) = crate::services::launch::spawn_plan::unsupported(&request.provider) {
-        why.push(unsupported.to_owned());
-    }
     if !c.connected {
         why.push("not connected".to_owned());
     }
@@ -457,9 +454,8 @@ mod tests {
             ("codex", true, None, false),
             ("codex", true, Some(true), true),
             ("claude", true, None, false),
-            // The hub starts none, wherever its CLI is.
-            ("pi", true, None, false),
-            ("opencode", true, None, false),
+            ("pi", true, None, true),
+            ("opencode", true, None, true),
             // Whichever provider: one has to be sure to work.
             ("", true, None, false),
         ] {

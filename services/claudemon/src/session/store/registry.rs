@@ -1145,6 +1145,14 @@ impl SessionStore {
         }
     }
 
+    /// The provider does not have the conversation that this life was to go
+    /// on with.
+    pub(crate) fn note_resume_refused(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.provider_status.resume_refused = true;
+        }
+    }
+
     /// How the provider of this life ended, when Workspacer did not stop it.
     /// Said with the row's stop, which the caller publishes next.
     pub(crate) fn note_exit(&self, session_id: &str, generation: u64, how: String) {

@@ -240,10 +240,8 @@ pub fn skill_instruction(plugin_dir: &Path, plugin: &str, native: bool) -> Strin
 }
 
 /// Prepare one launch's skills: its role's plugin and the user's own.
-/// Pi gets no role plugin (no MCP bridge, so the tool-driven skills would be
-/// decorative), only the user's skills. A materialization failure omits the
-/// skills rather than blocking the launch, and a malformed user skill is
-/// skipped (see [`super::user_skills::prepare`]).
+/// A materialization failure omits the skills rather than blocking the launch,
+/// and a malformed user skill is skipped (see [`super::user_skills::prepare`]).
 pub fn prepare_skills(
     provider: &str,
     cwd: &Path,
@@ -252,15 +250,11 @@ pub fn prepare_skills(
 ) -> SkillLaunch {
     remove_legacy_skills(cwd, home);
     let loading = loading(provider);
-    let mut launch = if provider == "pi" {
-        SkillLaunch::default()
-    } else {
-        match materialize(home) {
-            Ok(root) => role_skills(&root, role.into().plugin(), loading),
-            Err(error) => {
-                eprintln!("could not prepare Workspacer agent skills: {error}");
-                return SkillLaunch::default();
-            }
+    let mut launch = match materialize(home) {
+        Ok(root) => role_skills(&root, role.into().plugin(), loading),
+        Err(error) => {
+            eprintln!("could not prepare Workspacer agent skills: {error}");
+            return SkillLaunch::default();
         }
     };
     if let Some(user) = super::user_skills::prepare(home) {

@@ -63,7 +63,7 @@ on a renderer remembering to supply every setting.
 
 Supported launches use the ordinary ambient facade tool surface; manager metadata
 controls role/wake behavior, not a wider per-session tool grant. Native permission
-modes are provider configuration. Pi is rejected by normal Workspacer spawning.
+modes are provider configuration.
 The Windows Codex PTY hybrid has its own facade-ready/token-injection path and
 must not be described as an intentionally tool-less manager.
 

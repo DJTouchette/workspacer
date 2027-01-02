@@ -1060,7 +1060,11 @@ fn sessions_follow_what_the_agent_can_read(cx: &mut TestAppContext) {
         ("hub:studio/s2", "Login there", "input"),
         ("hub:away/s3", "Login away", "input"),
     ];
-    show(&workspace, &mut visual, fleet(Provider::Pi, &others));
+    show(
+        &workspace,
+        &mut visual,
+        fleet(Provider::Unknown("gemini".into()), &others),
+    );
     visual.simulate_input("@log");
     assert!(sessions_shown(&workspace, &visual).is_empty());
 

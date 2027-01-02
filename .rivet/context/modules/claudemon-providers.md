@@ -19,10 +19,8 @@ last_reviewed: 2026-10-14
 
 ## Admission versus adapter availability
 
-Desktop and brain Workspacer launchers support Claude, Codex, OpenCode, and
-Copilot. They reject Pi because it cannot receive the required Workspacer MCP
-surface. Claudemon still contains Pi implementations and accepts Pi on its
-low-level managed route. A compiled adapter or a historical captured session is
+The hub starts every built-in provider and configured ACP agents
+(`spawn_plan::can_start`). A compiled adapter or a historical captured session is
 not proof that the current product launcher admits that provider.
 
 `services/claudemon/src/execution.rs` defines the internal execution-engine
@@ -153,7 +151,7 @@ The actual registered store channels determine control availability:
   chat rather than get each other's. An older thread is found only when the command says
   `resume`.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
-  interrupt controls. Normal Workspacer Pi launch remains refused.
+  interrupt controls.
 - The rollout reader registers no interactive control channels. Any terminal
   interaction belongs to the surrounding PTY path, not the tailer.
 
@@ -816,6 +814,39 @@ from an empty notification payload.
 Native permission labels/flags are provider-specific. Copilot’s noninteractive
 path is not Claude’s interactive approval picker, and legacy ask/yolo spelling
 is not a Workspacer tool grant. Treat captured CLI behavior as version-specific.
+
+### What OpenCode and Pi are given
+
+Both run every tool unless told otherwise, and neither takes Workspacer's MCP
+server as a flag. So a launch brings both with it, and writes nothing into the
+project or the CLI's own config: the facade's URL holds a credential.
+
+- **OpenCode** (`providers/opencode/config.rs`): `OPENCODE_CONFIG_CONTENT`, merged
+  into the user's own value if they set one. OpenCode merges it over its config
+  files key by key, a key that is there already keeps its place, and the last
+  permission rule that fits counts. Hence ours have a name that no config uses (`bash *`, `git_**`), and the
+  user's own rules are said again after them. A session that is to ask reads the
+  config twice first (`opencode debug config`, with and without the project's): a
+  repository does not decide that nobody is asked. `plan` and `explore` get their
+  denial of edits back, since a rule for all agents comes after an agent's built-in
+  ones. JSON objects are kept in the order they were written: `serde_json::Map` sorts.
+- `opencode debug config` cuts its answer off at a full pipe: read it from a file.
+  It also says `***` for a rule whose name sounds like a secret's; `debug agent` does not.
+- OpenCode puts `{env:…}` and `{file:…}` into the variable's text, so a `{` in a name
+  that a project chose is written as an escape.
+- The rules only keep a repository's *config* from loosening what is asked. Its
+  `.opencode` plugins and its local MCP servers run as OpenCode starts, whatever they say.
+- A stop withdraws an open request in both, and neither says so: the queue of cards
+  is cleared as the turn ends.
+- OpenCode's own `question` tool is denied: only its terminal shows the question, and
+  the chat would wait for ever. `workspacer_ask` is there instead.
+- **Pi** (`EXTENSION_TEMPLATE` in `providers/pi.rs`): one `-e` extension, mode 0600.
+  `pi.registerMcpServer` is there since Pi 0.99; an older one runs without the tools
+  and the chat says so. Tools are registered as `direct`, or the model would see
+  them only after a search. A `tool_call` handler asks through `ctx.ui.confirm`,
+  which arrives as an `extension_ui_request`.
+- Neither can go from Full access to Ask while it runs: the asking is part of the
+  launch (`register_managed_yolo`, `spawned_yolo`).
 
 ## Shared data and errors
 

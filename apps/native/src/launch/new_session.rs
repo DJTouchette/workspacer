@@ -58,7 +58,10 @@ impl NewSession {
     pub fn params(&self) -> Result<Value> {
         let acp = self.provider == Provider::Acp;
         anyhow::ensure!(
-            self.provider.launchable() || acp,
+            // The agent was chosen when the session was started.
+            self.provider.launchable()
+                || acp
+                || (self.resume_session_id.is_some() && self.provider.resumable()),
             "Choose Claude, Codex, Antigravity, or a configured ACP agent"
         );
         // A new ACP launch names its agent; a resume may leave it to the

@@ -72,8 +72,7 @@ policy, `--safe-mode`, an older CLI, a failed `extraRoots/set`). Nothing is
 written into the project or a harness discovery root, so managers never
 discover ordinary skills (or the reverse). Strict mode (used by the dropped
 manager replacement) fails rather than come up without /checkpoint and /handoff. Pi
-gets nothing. Twins: `agentSkillPlugins.ts` and `launch_instructions.rs`
-(the latter reached through `session_facade::prepare`, after facade readiness).
+gets the line that names them, as OpenCode does. See `launch_instructions.rs` (reached through `session_facade::prepare`, after facade readiness).
 
 Migration cleanup removes byte-identical copies older builds wrote into the
 project (`.claude/skills`, `.agents/skills`, `.workspacer/skills/<hash>/`) and,
@@ -369,7 +368,9 @@ the owner's alone: `config::redact_host_secrets` (in the `config.get`,
 returns for the same agent id. No other config section holds env values
 (profiles name a token's variable only). The native app defaults ACP launches
 to Ask (`Settings::default_access`).
-Pi stays refused: it has no MCP bridge and its ACP wrapper lacks `mcpServers`.
+Every built-in provider starts (`spawn_plan::can_start`). OpenCode and Pi run
+everything unless told otherwise, so a launch that is to ask brings the asking
+with it: see `modules/claudemon-providers.md`, "What OpenCode and Pi are given".
 
 ## Claude launch profiles (native)
 

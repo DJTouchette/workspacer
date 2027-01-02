@@ -1028,8 +1028,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   below do not reach one.
 - **Provider memory off.** Claude is launched with
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, Codex with
-  `-c features.memories=false`. Pi cannot be the Lookout (no MCP), but can
-  be the summary provider.
+  `-c features.memories=false`.
 - **Config.** `agents.lookout.{provider, model, summaryProvider,
   summaryModel}`, all null by default. Null means: the manager provider and
   model for the Lookout, and the auto-title target for summaries. Whether
@@ -1091,8 +1090,9 @@ cover that; none needs a model unless asked.
     engine launch): the engine refuses a Codex, Antigravity or ACP resume
     with no recorded conversation, and an ACP agent that cannot load it
     ends with an error instead of starting fresh. Claude's CLI refuses an
-    unknown session itself. Copilot, OpenCode and Pi cannot resume and are
-    refused (use `spawn_agent` or `respawn_with`).
+    unknown session itself. Copilot and Pi are refused without a recorded
+    conversation, and OpenCode ends with an error when its server no longer
+    has it.
   - A resume never runs with more access than its launch: the Fleet
     Manager lineage grant (`agents.fleetFullAccess`), like
     `agents.childFullAccess`, applies to new launches only.

@@ -2613,7 +2613,7 @@ fn unsupported_provider_is_never_silently_resumed_as_claude(cx: &mut TestAppCont
             this.demo = false;
             let old = Session {
                 id: "other".into(),
-                provider: "pi".into(),
+                provider: "gemini".into(),
                 mode: Some("stopped".into()),
                 ..Default::default()
             };

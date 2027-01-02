@@ -1223,6 +1223,8 @@ def codex_terminal():
 
 if args[:1] == ['serve']:
     opencode()
+elif args == ['debug', 'config']:
+    print('{}')
 elif args[:1] == ['app-server']:
     if os.path.exists(HOME + '/no-server'):
         sys.exit('no such command')

@@ -355,7 +355,7 @@ fn a_session_named_in_a_draft_comes_back_after_a_restart(cx: &mut TestAppContext
 /// without the hub's tools.
 #[gpui::test]
 fn picks_follow_the_draft_to_another_provider(cx: &mut TestAppContext) {
-    for (provider, kept) in [(Provider::Codex, 1), (Provider::Pi, 0)] {
+    for (provider, kept) in [(Provider::Codex, 1), (Provider::from("gemini"), 0)] {
         let (workspace, mut visual, _commands, _updates) = fixture(cx);
         let mut view = state("a");
         Arc::make_mut(&mut view.sessions.roster)[1].provider = provider;

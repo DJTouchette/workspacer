@@ -1577,6 +1577,9 @@ fn write_opencode_stub(dir: &Path) -> PathBuf {
         &path,
         r#"#!/usr/bin/env python3
 import http.server, json, queue, sys, threading
+if sys.argv[1:] == ['debug', 'config']:
+    print('{}')
+    sys.exit(0)
 if sys.argv[1] == 'attach':
     print('ATTACHED ' + sys.argv[sys.argv.index('--session') + 1], flush=True)
     for line in sys.stdin: print('tui:' + line.strip(), flush=True)
@@ -1668,6 +1671,7 @@ fn an_opencode_server_and_its_attach_tui_are_reattached() {
             stub.to_string_lossy().into(),
             false,
             Facade::default(),
+            false,
         );
         assert!(
             settles(|| agent_shim::discover(&settings).len() == 2).await,

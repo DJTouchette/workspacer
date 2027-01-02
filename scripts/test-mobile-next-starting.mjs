@@ -114,7 +114,7 @@ check('an older hub, or one that has not answered, only Ask and Full access', of
 check('a running one all four, and no other agent the two', ids(A.modesFor('codex')) === 'read-only,workspace,ask,yolo' && ids(A.modesFor('pi')) === 'ask,yolo' && !A.modesFor('claude').some((m) => A.sandboxed(m.id)));
 
 const resumable = ['auto', 'edits', 'acp', 'pi', 'live'].filter((id) => S.canResume(S.sessions.get(id)));
-check('every provider the hub resumes can be resumed', resumable.join() === 'auto,edits,acp', resumable.join());
+check('every provider the hub resumes can be resumed', resumable.join() === 'auto,edits,acp,pi', resumable.join());
 check('a worktree session shows its project', S.projectOf(S.sessions.get('tree')) === 'app', S.projectOf(S.sessions.get('tree')));
 
 calls.length = 0;
@@ -146,10 +146,10 @@ const had = [{ provider: 'claude', found: true }, { provider: 'codex', found: tr
 const gem = { sessionId: 'g', cwd: '/w/app', provider: 'acp', mode: 'stopped', settings: { acpAgent: 'gem', acpAgentName: 'Gemini' } };
 check('every kind of session is offered a handoff', ['auto', 'edits', 'acp', 'pi', 'kept', 'live'].every((id) => A.canHandOff(S.sessions.get(id))));
 check('but not one without a folder, or a manager', !A.canHandOff({ sessionId: 'x', provider: 'pi' }) && !A.canHandOff({ ...gem, isWakeTarget: true }));
-check('to what its machine can start', names(A.otherAgents(S.sessions.get('pi'), had)) === 'Codex,Claude,Antigravity,Gemini', names(A.otherAgents(S.sessions.get('pi'), had)));
-check('its own agent is the fresh start', names(A.otherAgents(gem, had)) === 'Codex,Claude,Antigravity' && A.sameAgent(gem).name === 'Gemini'
-  && names(A.otherAgents(S.sessions.get('kept'), had)) === 'Claude,Antigravity,Gemini');
-check('which one that cannot be started again has not', A.sameAgent(S.sessions.get('pi')) === null && A.sameAgent(S.sessions.get('acp')) === null);
+check('to what its machine can start', names(A.otherAgents(S.sessions.get('pi'), had)) === 'Codex,Claude,OpenCode,Antigravity,Gemini', names(A.otherAgents(S.sessions.get('pi'), had)));
+check('its own agent is the fresh start', names(A.otherAgents(gem, had)) === 'Codex,Claude,OpenCode,Pi,Antigravity' && A.sameAgent(gem).name === 'Gemini'
+  && names(A.otherAgents(S.sessions.get('kept'), had)) === 'Claude,OpenCode,Pi,Antigravity,Gemini');
+check('which one that cannot be started again has not', A.sameAgent({ sessionId: 'u', cwd: '/w', provider: 'unknown' }) === null && A.sameAgent(S.sessions.get('pi')).name === 'Pi' && A.sameAgent(S.sessions.get('acp')) === null);
 check('until the hub has said, Claude and Codex', names(A.otherAgents(S.sessions.get('pi'))) === 'Codex,Claude');
 replies.set('launch.handoffSummaryBrief', () => ({ ok: true, path: '/tmp/brief.md' }));
 const took = await A.handoff('pi', { ...A.otherAgents(S.sessions.get('pi'), had).at(-1), brief: 'summary', mode: 'default' });
@@ -170,8 +170,8 @@ await A.resumeWith('old', 'go on');
 check('resumed, it keeps the access the hub knows', last('launch.spawn').resumeSessionId === 'old' && last('launch.spawn').provider === 'acp' && !('permissionMode' in last('launch.spawn')), JSON.stringify(last('launch.spawn')));
 S.watchConversation('');
 check('and is in no list after', !S.sessions.has('old'));
-check('a stopped Copilot chat goes on with a message too, a Pi one cannot', S.canResume({ sessionId: 'c', cwd: '/w', provider: 'copilot', mode: 'stopped' })
-  && !S.canResume({ sessionId: 'p', cwd: '/w', provider: 'pi', mode: 'stopped' }));
+check('a stopped Copilot chat goes on with a message too, and a Pi one', S.canResume({ sessionId: 'c', cwd: '/w', provider: 'copilot', mode: 'stopped' })
+  && S.canResume({ sessionId: 'p', cwd: '/w', provider: 'pi', mode: 'stopped' }));
 
 // Deleted, though something of it is still to be said.
 S.recents.push(past('left'), past('stays'));

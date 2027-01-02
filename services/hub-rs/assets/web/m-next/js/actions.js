@@ -449,7 +449,7 @@ export const BRIEF_METHOD = { agent: 'launch.handoffAgentBrief', summary: 'launc
 
 /** Whether another agent may take `s` over, running or stopped. */
 export const canHandOff = (s) => !readOnlyLookout(s) && !s.isWakeTarget && can('launch.spawn', s) && !!s.cwd;
-const STARTS = ['claude', 'codex', 'antigravity', 'copilot'];
+const STARTS = ['claude', 'codex', 'antigravity', 'copilot', 'opencode', 'pi'];
 const acpAgentOf = (s) => (s.settings && s.settings.acpAgent) || '';
 /** The agent `s` itself runs, as one to start again; null where the hub
  *  cannot, or does not know which custom agent it was. */

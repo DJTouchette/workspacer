@@ -2495,8 +2495,8 @@ mod tests {
                 claudemon::session::SessionState::new(id.into(), Some("/work/project".into()));
             state.mode = claudemon::session::SessionMode::Stopped;
             state.stop_reason = reason.map(str::to_owned);
-            if id == "opencode" {
-                state.provider = workspacer_kernel::Provider::OpenCode;
+            if id == "unknown" {
+                state.provider = workspacer_kernel::Provider::from("gemini");
             }
             let days = if id == "last-run" { 9 } else { 8 };
             state.updated_at -= std::time::Duration::from_secs(days * 24 * 60 * 60);
@@ -2571,7 +2571,7 @@ mod tests {
             ("lookout-1", Some("idle")),
             ("manager", Some("idle")),
             ("worker", Some("idle")),
-            ("opencode", Some("idle")),
+            ("unknown", Some("idle")),
             ("closed", Some("idle")),
             ("former", Some("idle")),
             ("ended", None),
@@ -2619,11 +2619,11 @@ mod tests {
             assert!(launch["message"].as_str().unwrap().ends_with("carry on"));
         }
         // One the hub cannot start was refused, not perhaps sent.
-        let refused = send("opencode", None, true).await;
+        let refused = send("unknown", None, true).await;
         let MessageOutcome::Rejected(why) = refused else {
             panic!("{refused:?}");
         };
-        assert!(why.to_string().contains("OpenCode is not supported"));
+        assert!(why.to_string().contains("unknown provider"), "{why}");
         assert!(launched.try_recv().is_err());
         // Once its resume is answered the session reads as running, without
         // waiting for the engine's update: nothing here listens for it.

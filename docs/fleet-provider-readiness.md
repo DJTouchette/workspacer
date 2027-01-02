@@ -23,9 +23,9 @@ a launch gate. CLI discovery and runtime/facade health retain their contracts.
 | Codex 0.153.4, native executable or exact verified npm wrapper with one matching installed native package, desktop-owned default OpenAI account route | Supported |
 | Claude PTY | Unavailable: its legacy launcher resolver differs from stream |
 | Any other Codex version or launcher | Sign-in only: `codex login status` says whether an account is signed in; no request is made, so a signed-in one reads "Signed in", never "Ready" |
-| OpenCode | Unsupported: OpenCode is not an admitted Workspacer spawn, because its adapter does not work with current versions |
+| OpenCode | Unsupported: there is no request that is known to run without its plugins |
 | Copilot | Unsupported: tool filters do not establish isolation from all plugins/hooks, and CLI session state persists |
-| Pi | Unsupported: Pi is not an admitted Workspacer spawn because its CLI has no MCP bridge |
+| Pi | Unsupported: there is no request that is known to run without its extensions |
 | Configured ACP agents (`acp.agents`) | Not pinged: `launch.providers` reports one row per agent (`provider: "acp"`, `acpAgent`, `name`), found when its command is an existing absolute or `~/` path or is on `PATH`. See [acp-agents.md](acp-agents.md) |
 | Windows/script launchers except the exact verified Codex wrapper | Unsupported (Codex: sign-in only, see above) |
 | Adopted daemons, remote/web, missing owner/capabilities, selected profiles/integrations | Unsupported/unchecked; never borrow another account's result |

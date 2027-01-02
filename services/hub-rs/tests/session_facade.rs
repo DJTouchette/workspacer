@@ -412,17 +412,6 @@ async fn deliberately_disabled_facade_keeps_selected_servers_and_contracts_witho
             .is_err()
     );
     assert!(!facade.tokens.exists());
-    assert!(
-        spawn_plan::resolve(
-            &json!({"cwd":project,"provider":"pi"}),
-            &json!({}),
-            None,
-            root.path(),
-            "pi-disabled",
-            false
-        )
-        .is_err()
-    );
 }
 /// A Claude stream launch gets the facade's instructions exactly once: as
 /// its system prompt. The `instructions` field (which the engine used to

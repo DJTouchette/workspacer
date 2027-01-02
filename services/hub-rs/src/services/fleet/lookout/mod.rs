@@ -2706,16 +2706,6 @@ impl Lookout {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| "claude".into());
-        if provider == "pi" {
-            bail!(
-                "lookout.open: Pi cannot be the assistant (it has no MCP bridge for the assistant's tools)"
-            );
-        }
-        if provider == "opencode" {
-            bail!(
-                "lookout.open: OpenCode cannot be the assistant (its adapter does not work with current OpenCode versions)"
-            );
-        }
         let model = wanted_model.or_else(|| configured("model")).or_else(|| {
             crate::model_selection::manager_preferences(agents, false)
                 .ok()
@@ -2861,6 +2851,10 @@ impl Lookout {
         }
         if !launcher.has_record(&record.session_id) {
             bail!("this hub has no launch record for it");
+        }
+        // Some agents find out only as they start.
+        if row.is_some_and(|row| row["resumeRefused"] == true) {
+            bail!("its agent no longer has the conversation");
         }
         launcher
             .spawn(json!({"resumeSessionId": record.session_id, "label": name}))

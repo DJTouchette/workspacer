@@ -188,16 +188,27 @@ fn explicit_permission_false_wins_and_unsupported_provider_or_conflicting_exact_
     )
     .unwrap();
     assert!(!plan.full_access);
-    // Refused with the reason, asked for or left as the configured Manager.
+    // Every built-in provider starts, asked for or as the configured Manager.
     config["agents"]["managerProvider"] = json!("opencode");
-    for (params, name) in [
-        (json!({"provider":"pi"}), "Pi is not supported"),
-        (json!({"provider":"opencode"}), "OpenCode is not supported"),
-        (json!({"manager":true}), "OpenCode is not supported"),
+    for (params, provider) in [
+        (json!({"provider":"pi"}), "pi"),
+        (json!({"provider":"opencode"}), "opencode"),
+        (json!({"manager":true}), "opencode"),
     ] {
-        let error = resolve(&params, &config, None, dir.path(), "session", false).unwrap_err();
-        assert!(error.to_string().starts_with(name), "{error}");
+        let plan = resolve(&params, &config, None, dir.path(), "session", false).unwrap();
+        assert_eq!(plan.provider, provider);
+        assert_eq!(plan.endpoint, "/sessions/spawn-managed");
     }
+    let error = resolve(
+        &json!({"provider":"gemini"}),
+        &config,
+        None,
+        dir.path(),
+        "session",
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "unknown provider");
 }
 
 #[test]

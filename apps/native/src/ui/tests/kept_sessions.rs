@@ -1264,7 +1264,7 @@ fn an_empty_chat_from_before_chats_were_saved_says_so(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     for (provider, state) in [
         (Provider::Copilot, "state-session-paused"),
-        (Provider::Pi, "state-session-ended"),
+        (Provider::Pi, "state-session-paused"),
         (Provider::Antigravity, "state-session-paused"),
         (Provider::Claude, "state-session-paused"),
     ] {

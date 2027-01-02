@@ -195,26 +195,10 @@ impl From<bool> for Lineage {
         }
     }
 }
-/// Why no agent of `provider` is started, on this machine or another.
-pub(crate) fn unsupported(provider: &str) -> Option<&'static str> {
-    match provider {
-        "pi" => Some(
-            "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools",
-        ),
-        "opencode" => Some(
-            "OpenCode is not supported for Workspacer agent spawning: the adapter does not work with current OpenCode versions. Choose another provider",
-        ),
-        _ => None,
-    }
-}
-
-/// Why the hub starts no agent of `provider`, not even to resume one that the
-/// engine started without it.
+/// The hub starts no agent of a provider it does not know, not even to resume
+/// one that the engine started without it.
 pub(crate) fn can_start(provider: &str) -> Result<()> {
-    if let Some(why) = unsupported(provider) {
-        bail!(why);
-    }
-    if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider) {
+    if provider != "acp" && !crate::model_selection::PROVIDERS.contains(&provider) {
         bail!("unknown provider");
     }
     Ok(())

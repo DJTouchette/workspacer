@@ -427,9 +427,6 @@ impl Origin {
             .filter(|p| !p.is_empty())
             .unwrap_or("claude")
             .to_owned();
-        if let Some(why) = crate::services::launch::spawn_plan::unsupported(&provider) {
-            bail!(why)
-        }
         if provider == "acp" {
             bail!(
                 "a custom (ACP) agent starts only on the hub whose config lists it, not on a linked machine"

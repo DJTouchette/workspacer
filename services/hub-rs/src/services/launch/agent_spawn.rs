@@ -1534,7 +1534,10 @@ impl SpawnCoordinator {
             }
             // A managed resume must rejoin its conversation or fail; a Claude
             // PTY resume (`--resume`) already refuses an unknown session.
-            if rejoin && plan.endpoint != "/sessions/spawn" {
+            // The assistant too: a new one starts with what the hub kept.
+            let strict = rejoin
+                || (role == Role::Lookout && !text(&params, "resumeSessionId").is_empty());
+            if strict && plan.endpoint != "/sessions/spawn" {
                 plan.request["require_resume"] = json!(true);
             }
             // A fork resumes the SOURCE into this new session (claudemon's

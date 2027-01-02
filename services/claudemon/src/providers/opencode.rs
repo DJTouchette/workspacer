@@ -39,6 +39,7 @@ use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 use crate::wrapper::pty;
 
 mod children;
+mod config;
 mod outbox;
 mod taken;
 use children::Children;
@@ -556,6 +557,7 @@ impl super::adapter::ProviderAdapter for OpenCodeAdapter {
             launch.bin,
             launch.payload.yolo,
             launch.facade,
+            launch.payload.require_resume,
         )
     }
 
@@ -588,6 +590,7 @@ pub fn spawn_session(
     bin: String,
     yolo: bool,
     facade: Facade,
+    require_resume: bool,
 ) {
     // Claimed before the task starts: on a restart this driver's tail can
     // outlive its own lifetime, and must not tear down a successor.
@@ -602,6 +605,7 @@ pub fn spawn_session(
             &bin,
             yolo,
             &facade,
+            require_resume,
             None,
         )
         .await
@@ -617,31 +621,6 @@ pub fn spawn_session(
             conv.forget(&session_id);
         }
     });
-}
-
-/// Merge workspacer's remote MCP servers into the cwd's `opencode.json` so
-/// `opencode serve` loads them. Preserves any existing config; only sets the
-/// named `mcp.<name>` entries. One read-merge-write for all entries — OpenCode
-/// only reads the file at boot, and a single write keeps a crash between two
-/// writes from leaving a half-registered pair.
-fn write_opencode_mcp(cwd: &str, servers: &[(&str, Value)]) {
-    let path = std::path::Path::new(cwd).join("opencode.json");
-    let mut root = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    for (name, entry) in servers {
-        root["mcp"][*name] = entry.clone();
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&root) {
-        if let Err(err) = std::fs::write(&path, text) {
-            tracing::warn!(
-                ?err,
-                "writing opencode.json for workspacer MCP servers failed"
-            );
-        }
-    }
 }
 
 /// The `mcp.workspacer_ask` entry: the daemon's per-session AskUserQuestion
@@ -883,6 +862,23 @@ fn settle_permission(
     }
 }
 
+/// Drop what the OpenCode session `asker` still asked as its turn ended.
+fn withdraw_permissions(
+    store: &SessionStore,
+    session_id: &str,
+    cur_mode: &mut SessionMode,
+    pending: &mut std::collections::VecDeque<ParkedPermission>,
+    asker: &str,
+) {
+    while let Some(id) = pending
+        .iter()
+        .find(|p| p.session == asker)
+        .map(|p| p.id.clone())
+    {
+        settle_permission(store, session_id, cur_mode, pending, &id);
+    }
+}
+
 /// What the chat says when OpenCode no longer has the conversation it is of.
 const LOST_MEMORY: &str =
     "This is a new OpenCode conversation. The agent does not remember what was said before.";
@@ -900,9 +896,17 @@ fn oc_of(life: &str) -> Option<&str> {
 }
 
 /// `oc_id` when the server knows that session.
-async fn still_there(client: &reqwest::Client, base: &str, oc_id: &str) -> Option<String> {
-    let session = get(client, format!("{base}/session/{oc_id}")).await?;
-    (session["id"] == oc_id).then(|| oc_id.to_owned())
+async fn still_there(
+    client: &reqwest::Client,
+    base: &str,
+    oc_id: &str,
+) -> anyhow::Result<Option<String>> {
+    let answer = client.get(format!("{base}/session/{oc_id}")).send().await?;
+    if answer.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let session: Value = answer.error_for_status()?.json().await?;
+    Ok((session["id"] == oc_id).then(|| oc_id.to_owned()))
 }
 
 async fn get(client: &reqwest::Client, url: String) -> Option<Value> {
@@ -1003,6 +1007,11 @@ struct Joined {
     events: reqwest::Response,
 }
 
+/// OpenCode no longer has the conversation to rejoin.
+#[derive(Debug, thiserror::Error)]
+#[error("it no longer has this conversation, so it cannot be resumed; no new one was started")]
+struct Gone;
+
 /// Wait for the server, and find the session `earlier`, which OpenCode keeps
 /// on disk, or make one. `running`: this server has that session.
 async fn join(
@@ -1010,14 +1019,22 @@ async fn join(
     base: &str,
     earlier: Option<&str>,
     running: bool,
+    require_resume: bool,
 ) -> anyhow::Result<Joined> {
     wait_healthy(client, base).await?;
     let earlier = match earlier {
         Some(oc_id) if running => Some(oc_id.to_owned()),
-        Some(oc_id) => still_there(client, base, oc_id).await,
+        Some(oc_id) => match still_there(client, base, oc_id).await {
+            // That it did not say is no reason to take it for gone.
+            Err(error) if require_resume => {
+                return Err(error.context("it did not say whether it has this conversation"))
+            }
+            answer => answer.ok().flatten(),
+        },
         None => None,
     };
     let is_new = earlier.is_none();
+    anyhow::ensure!(!(is_new && require_resume), Gone);
     let oc_id = match earlier {
         Some(oc_id) => oc_id,
         None => {
@@ -1105,6 +1122,8 @@ async fn run_session(
     bin: &str,
     yolo: bool,
     facade: &Facade,
+    // Rejoin the conversation the chat is of, or end: never start another.
+    require_resume: bool,
     // A server (and attach TUI) an earlier engine left under shims.
     mut reattached: Option<Reattached>,
 ) -> anyhow::Result<()> {
@@ -1237,7 +1256,14 @@ async fn run_session(
     let joined = {
         let running = record.oc_id.clone();
         let joining = async {
-            let joined = join(&client, &base, earlier.as_deref(), running.is_some()).await?;
+            let joined = join(
+                &client,
+                &base,
+                earlier.as_deref(),
+                running.is_some(),
+                require_resume,
+            )
+            .await?;
             // What the chat missed, asked for now that the stream tells the
             // rest.
             let now = match joined.is_new {
@@ -1304,6 +1330,9 @@ async fn run_session(
             held.show(conv, session_id);
             if let Err(error) = &ended {
                 super::unless_leaving().await;
+                if error.is::<Gone>() {
+                    store.note_resume_refused(session_id);
+                }
                 let why = AgentUpdate::Error(format!("OpenCode did not start: {error:#}"));
                 apply_updates(store, conv, session_id, vec![why], &mut cur_mode, &mut acc);
             }
@@ -1342,10 +1371,10 @@ async fn run_session(
     // Approval policy, live-switchable via `/permission-mode`: the adapter
     // mediates every permission event on the `/event` stream, so flipping this
     // flag changes whether the next request auto-approves without touching the
-    // session. `opencode serve` always emits the events (we never spawn it in a
-    // bypass mode), so yolo→ask works too — spawned_yolo is always false.
+    // session. Only a session started to ask has the rules that do
+    // ([`config`]), so yolo→ask needs a restart.
     let yolo_live = Arc::new(AtomicBool::new(yolo));
-    store.register_managed_yolo(session_id, yolo_live.clone(), false);
+    store.register_managed_yolo(session_id, yolo_live.clone(), yolo);
 
     // Hybrid Term view: run the native OpenCode TUI attached to this same serve
     // + session in a PTY, so the renderer's terminal surface mirrors the GUI
@@ -1547,6 +1576,13 @@ async fn run_session(
                         let late = ahead.take_if(|_| !taken.awaits_an_end());
                         if let Some(answered) = answered_permission(&value) {
                             settle_permission(store, session_id, &mut cur_mode, &mut pending_perms, answered);
+                        }
+                        // A stop withdraws what was asked, and OpenCode does not
+                        // say so. Left here, it would keep the next from being
+                        // shown.
+                        if value["type"] == "session.idle" {
+                            let asker = value["properties"]["sessionID"].as_str().unwrap_or("");
+                            withdraw_permissions(store, session_id, &mut cur_mode, &mut pending_perms, asker);
                         }
                         if updates.is_empty() { continue; }
                         // A permission request never reaches apply_updates, which
@@ -1863,13 +1899,8 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
         record.facade.clone(),
     );
     let (cwd, bin, facade) = (cwd.as_str(), bin.as_str(), &facade);
-    // Register workspacer's remote MCP servers before `opencode serve` boots
-    // (it only reads opencode.json at startup): the supervisor facade when this
-    // session has one, and the AskUserQuestion endpoint for every session —
-    // structured questions are baseline parity, not a supervisor feature. Note
-    // the seam persists a per-session URL into the project's opencode.json;
-    // the next session in this cwd overwrites it, but a stale entry outlives
-    // the session (harmless: the daemon 404s an unknown session id).
+    // Workspacer's MCP servers: the facade when this session has one, and the
+    // AskUserQuestion endpoint for every session.
     let mut mcp_servers: Vec<(&str, Value)> = Vec::new();
     if let Some(mcp_url) = &facade.mcp_url {
         mcp_servers.push((
@@ -1885,9 +1916,7 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
     if let Some(entry) = ask_mcp_entry(session_id) {
         mcp_servers.push(("workspacer_ask", entry));
     }
-    if !mcp_servers.is_empty() {
-        write_opencode_mcp(cwd, &mcp_servers);
-    }
+    let config = config::for_launch(bin, cwd, mcp_servers, !record.yolo).await?;
 
     // Each managed session gets its own `opencode serve`.
     let port = Port::pick().context("reserving a port for opencode serve")?;
@@ -1899,6 +1928,7 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
         .arg("127.0.0.1")
         .arg("--port")
         .arg(port.number.to_string())
+        .env(config::ENV, config)
         .current_dir(cwd)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2011,6 +2041,7 @@ pub fn reattach_session(
                     &record.bin,
                     record.yolo,
                     &record.facade,
+                    false,
                     Some(reattached),
                 )
                 .await
@@ -2152,6 +2183,14 @@ mod tests {
         );
         assert_eq!(cur_mode, SessionMode::Approval);
         assert_eq!(pending[0].session, "ses_child");
+
+        // Another session's turn ends, then its own, as after a stop: OpenCode
+        // says nothing of the request, and the next one has to be shown.
+        withdraw_permissions(&store, sid, &mut cur_mode, &mut pending, "ses_1");
+        assert_eq!(pending.len(), 1);
+        withdraw_permissions(&store, sid, &mut cur_mode, &mut pending, "ses_child");
+        assert!(pending.is_empty());
+        assert!(store.get(sid).unwrap().pending().is_none());
     }
 
     #[test]
@@ -2431,61 +2470,6 @@ mod tests {
             vec![AgentUpdate::Busy]
         );
         assert!(translate(&Value::Null).is_empty());
-    }
-
-    #[test]
-    fn write_opencode_mcp_creates_and_merges_entries() {
-        let dir = std::env::temp_dir().join(format!("wks-oc-mcp-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd = dir.to_str().unwrap();
-
-        // Fresh file: both servers land under `mcp`.
-        write_opencode_mcp(
-            cwd,
-            &[
-                (
-                    "workspacer",
-                    json!({ "type": "remote", "url": "http://sup", "enabled": true }),
-                ),
-                (
-                    "workspacer_ask",
-                    json!({ "type": "remote", "url": "http://ask", "enabled": true, "timeout": 21_600_000u64 }),
-                ),
-            ],
-        );
-        let root: Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("opencode.json")).unwrap())
-                .unwrap();
-        assert_eq!(root["mcp"]["workspacer"]["url"], "http://sup");
-        assert_eq!(root["mcp"]["workspacer_ask"]["url"], "http://ask");
-        assert_eq!(root["mcp"]["workspacer_ask"]["timeout"], 21_600_000u64);
-
-        // Rewrite for a new session: existing config keys and unrelated MCP
-        // servers survive; only the named entries move.
-        std::fs::write(
-            dir.join("opencode.json"),
-            serde_json::to_string_pretty(&json!({
-                "theme": "dark",
-                "mcp": { "other": { "type": "remote", "url": "http://keep" } }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        write_opencode_mcp(
-            cwd,
-            &[(
-                "workspacer_ask",
-                json!({ "type": "remote", "url": "http://ask2", "enabled": true }),
-            )],
-        );
-        let root: Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("opencode.json")).unwrap())
-                .unwrap();
-        assert_eq!(root["theme"], "dark");
-        assert_eq!(root["mcp"]["other"]["url"], "http://keep");
-        assert_eq!(root["mcp"]["workspacer_ask"]["url"], "http://ask2");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

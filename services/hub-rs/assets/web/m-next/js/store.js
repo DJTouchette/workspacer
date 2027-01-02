@@ -525,7 +525,7 @@ export const isDeleted = (s) => !isLive(s) && !!conv.get(s.sessionId)?.deleted;
 export const isPaused = (s) =>
   !!s && !isLive(s) && !isDeleted(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
 /** The providers whose conversation the hub can resume (native's `resumable`). */
-const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
+const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'opencode', 'pi', 'acp']);
 /** A stopped session of one of them can be resumed by sending. Copilot too,
  *  though it is never paused: a stopped one is started again only on request. */
 export const canResume = (s) => !!s && !isLive(s) && !isDeleted(s) && (RESUMABLE.has(s.provider || 'claude') || s.provider === 'copilot') && !!s.cwd;

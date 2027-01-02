@@ -210,7 +210,7 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
 
     <section id="providers" class="doc">
 <h2>How agents are driven</h2>
-<p>The hub starts five kinds of agent. A launch that names none gets Claude Code.</p>
+<p>The hub starts seven kinds of agent. A launch that names none gets Claude Code.</p>
 <div class="tbl stack">
 <table>
 <thead><tr><th><code>provider</code></th><th>Agent</th><th>How the engine talks to it</th></tr></thead>
@@ -220,10 +220,12 @@ workspacer wait flaky; echo $?      # 0 done, 4 needs you</code></pre>
 <tr><td><code class="n">antigravity</code></td><td>Antigravity</td><td><code>agy acp</code>, the Agent Client Protocol over standard input and output</td></tr>
 <tr><td><code>acp</code></td><td>Any other ACP agent you add</td><td>The same ACP client</td></tr>
 <tr><td><code>copilot</code></td><td>GitHub Copilot</td><td>One <code>copilot -p</code> process for each turn, read as JSON lines</td></tr>
+<tr><td><code>opencode</code></td><td>OpenCode</td><td><code>opencode serve</code>, HTTP with an event stream</td></tr>
+<tr><td><code>pi</code></td><td>Pi</td><td><code>pi --mode rpc</code>, JSON lines in both directions</td></tr>
 </tbody>
 </table>
 </div>
-<p>New Agent in the app offers the first four. Copilot can be started by another agent, over the bus, or with <code>workspacer run --provider copilot</code>. OpenCode and Pi are refused: OpenCode's current versions do not work with the adapter, and Pi cannot take the Workspacer tools. The rules are in <code>services/hub-rs/src/services/launch/spawn_plan.rs</code>.</p>
+<p>New Agent in the app offers the first four. Copilot, OpenCode and Pi can be started by another agent, over the bus, or with <code>workspacer run --provider &lt;name&gt;</code>. The rules are in <code>services/hub-rs/src/services/launch/spawn_plan.rs</code>.</p>
 <h3>Stream or terminal</h3>
 <p>Every agent is driven through its machine interface by default, so they all show the same things: conversation, state, usage, approvals and questions. Claude Code and Codex can also run as their own terminal program, with <code>claude.transport: pty</code> or <code>codex.transport: pty</code> in <code>config.yaml</code>. New Agent in the app always uses the stream.</p>
 <ul>
