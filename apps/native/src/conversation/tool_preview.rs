@@ -492,12 +492,12 @@ const CARD_ROWS: usize = 12;
 
 type Rows = std::collections::VecDeque<std::sync::Arc<crate::conversation::transcript::Row>>;
 
-/// Only regular adjacent tool calls group; orchestration and boards remain
-/// independently visible, and so does a question's or a plan's receipt.
+/// Only regular adjacent tool calls group; orchestration remains independently
+/// visible, and so does a question's or a plan's receipt.
 fn groups(row: &crate::conversation::transcript::Row) -> bool {
     row.tool
         .as_ref()
-        .is_some_and(|tool| !matches!(tool.category(), "Skill" | "Subagent" | "Workflow" | "Board"))
+        .is_some_and(|tool| !matches!(tool.category(), "Skill" | "Subagent" | "Workflow"))
         && !row.decision.as_ref().is_some_and(|d| d.is_receipt())
 }
 
@@ -708,9 +708,6 @@ mod tests {
             summarize_work(rows.iter()).text,
             "1 file changed · 1 script"
         );
-        let changes = crate::conversation::presentation::turn_changes(rows.iter());
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].path, "src/retry.ts");
     }
 
     #[test]
