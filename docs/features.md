@@ -60,7 +60,7 @@ had is listed under [What is not here](#what-is-not-here).
 | Next session waiting | `Ctrl/Cmd+J` opens the next request, failure or unread finish. `y` allows once and `x` denies | Working |
 | Projects | A named group of folders, kept by the hub. The phone page and the terminal client still list folders. See [projects.md](features/projects.md) | Working |
 | History | Every session of this and the linked machines, grouped by project, with resume | Working |
-| How long chats are kept | Chats stay forever, or for a number of days you choose, and can be backed up before they expire. Tool output stays for 90 days unless you choose otherwise. Back up now and Import a backup, in Settings → Background | Working |
+| How long chats are kept | Chats stay forever, or for a number of days you choose, and can be backed up before they expire. Tool output stays for 90 days unless you choose otherwise. Back up now and Import a backup, in Settings → Background, cover the saved notes and the memory of your assistant too | Working |
 
 ## The browser
 

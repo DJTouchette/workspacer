@@ -108,6 +108,24 @@ async fn a_saved_chat_is_read_in_every_way_with_no_agent_and_no_log() {
     let news = read(&state, "/sessions/s/conversation?since=19").await;
     assert_eq!(texts(&news), ["answer 10 of s"]);
 
+    assert!(all["kinds"].is_null());
+    let asked = "/sessions/s/conversation?kinds=user_message,hologram&limit=2";
+    let asked = read(&state, asked).await;
+    assert_eq!(texts(&asked), ["question 9 of s", "question 10 of s"]);
+    assert_eq!(asked["kinds"], json!(["user_message", "hologram"]));
+    assert_eq!(asked["window_first_seq"], 17);
+    assert_eq!(
+        (&asked["seq"], &asked["first_seq"]),
+        (&json!(20), &json!(1))
+    );
+    let none = read(&state, "/sessions/s/conversation?kinds=board").await;
+    assert_eq!((texts(&none).len(), &none["seq"]), (0, &json!(20)));
+    assert!(none["window_first_seq"].is_null());
+    let every = read(&state, "/sessions/s/conversation?kinds=").await;
+    assert_eq!((texts(&every).len(), &every["kinds"]), (20, &Value::Null));
+    let unknown = read(&state, "/sessions/nobody/conversation?kinds=board").await;
+    assert_eq!(unknown["kinds"], json!(["board"]), "of no chat as well");
+
     let source = read(&state, "/sessions/s/conversation?summary_source=1").await;
     assert_eq!(source["throughSeq"], 20, "{source}");
     assert!(source.to_string().contains("answer 10 of s"), "{source}");

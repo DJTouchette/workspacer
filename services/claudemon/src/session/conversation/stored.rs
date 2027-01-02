@@ -135,23 +135,44 @@ pub(super) fn row(id: u64, seq: u64, item: &ConversationItem) -> Result<Row> {
     })
 }
 
+/// The kind `item` is stored under. Fails to compile for one this does not
+/// know: then `written` in the tests needs a line for it, this its name there,
+/// and the schema and its cases in `contracts/schemas/chat-item*.json` all there
+/// is to say about it.
+pub(super) fn stored_name(item: &ConversationItem) -> &'static str {
+    match item {
+        ConversationItem::UserMessage { .. } => "user_message",
+        ConversationItem::AssistantText { .. } => "assistant_text",
+        ConversationItem::AssistantQuestions { .. } => "assistant_questions",
+        ConversationItem::AssistantNotice { .. } => "assistant_notice",
+        ConversationItem::ToolUse { .. } => "tool_use",
+        ConversationItem::ToolResult { .. } => "tool_result",
+        ConversationItem::Plan { .. } => "plan",
+        ConversationItem::SlashCommand { .. } => "slash_command",
+        ConversationItem::Reasoning { .. } => "reasoning",
+        ConversationItem::ModelSwitch { .. } => "model_switch",
+        ConversationItem::Decision(_) => "decision",
+        ConversationItem::Compaction { .. } => "compaction",
+        ConversationItem::CommandOutput { .. } => "command_output",
+        ConversationItem::Board { .. } => "board",
+        ConversationItem::PullRequest { .. } => "pull_request",
+        ConversationItem::Ticket { .. } => "ticket",
+        ConversationItem::File { .. } => "file",
+        ConversationItem::Agent { .. } => "agent",
+    }
+}
+
 /// The item's stored kind, its time and its body.
 pub(super) fn encode(item: &ConversationItem) -> Result<(String, Option<String>, String)> {
     let mut value = serde_json::to_value(item)?;
-    let kind = value
-        .as_object_mut()
-        .and_then(|fields| fields.remove("kind"));
-    let kind = match (item, kind) {
-        (ConversationItem::AssistantQuestions { .. }, _) => "assistant_questions".to_owned(),
-        (ConversationItem::AssistantNotice { .. }, _) => "assistant_notice".to_owned(),
-        (_, Some(Value::String(kind))) => kind,
-        (_, other) => anyhow::bail!("an item without a kind: {other:?}"),
-    };
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("kind");
+    }
     let at = ["timestamp", "updatedAt"]
         .iter()
         .find_map(|key| value.get(key)?.as_str())
         .map(str::to_owned);
-    Ok((kind, at, value.to_string()))
+    Ok((stored_name(item).to_owned(), at, value.to_string()))
 }
 
 /// The item a row holds. An error is a row of a later version (a kind or a
@@ -302,32 +323,6 @@ mod tests {
                 }),
             ),
         ]
-    }
-
-    /// Fails to compile for a kind this does not know: then [`written`] needs a
-    /// line for it, this its name there, and the schema and its cases in
-    /// `contracts/schemas/chat-item*.json` all there is to say about it.
-    fn stored_name(item: &ConversationItem) -> &'static str {
-        match item {
-            ConversationItem::UserMessage { .. } => "user_message",
-            ConversationItem::AssistantText { .. } => "assistant_text",
-            ConversationItem::AssistantQuestions { .. } => "assistant_questions",
-            ConversationItem::AssistantNotice { .. } => "assistant_notice",
-            ConversationItem::ToolUse { .. } => "tool_use",
-            ConversationItem::ToolResult { .. } => "tool_result",
-            ConversationItem::Plan { .. } => "plan",
-            ConversationItem::SlashCommand { .. } => "slash_command",
-            ConversationItem::Reasoning { .. } => "reasoning",
-            ConversationItem::ModelSwitch { .. } => "model_switch",
-            ConversationItem::Decision(_) => "decision",
-            ConversationItem::Compaction { .. } => "compaction",
-            ConversationItem::CommandOutput { .. } => "command_output",
-            ConversationItem::Board { .. } => "board",
-            ConversationItem::PullRequest { .. } => "pull_request",
-            ConversationItem::Ticket { .. } => "ticket",
-            ConversationItem::File { .. } => "file",
-            ConversationItem::Agent { .. } => "agent",
-        }
     }
 
     #[test]

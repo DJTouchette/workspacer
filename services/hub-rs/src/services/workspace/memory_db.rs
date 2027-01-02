@@ -23,10 +23,11 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
+pub mod backup;
 pub mod files;
 
 pub const FILE: &str = "memory.db";
@@ -226,6 +227,8 @@ pub struct MemoryDb {
     /// `None`: in memory, for tests.
     dir: Option<PathBuf>,
     held: Mutex<Held>,
+    /// See [`Self::restored`].
+    restored: AtomicU64,
 }
 
 /// Why the file could not be opened, and whether that can pass by itself.
@@ -307,6 +310,7 @@ impl MemoryDb {
         Arc::new(Self {
             dir: Some(dir.to_owned()),
             held: Mutex::new(Held::new(state)),
+            restored: AtomicU64::new(0),
         })
     }
 
@@ -324,6 +328,7 @@ impl MemoryDb {
         Arc::new(Self {
             dir: None,
             held: Mutex::new(Held::new(state)),
+            restored: AtomicU64::new(0),
         })
     }
 

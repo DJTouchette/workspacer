@@ -180,12 +180,35 @@ pub struct Head {
 
 /// Which items to read: updated after `since`, ending short of the sequence
 /// `before` and of the id `below`, the newest `limit` of them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Select {
     pub since: Option<u64>,
     pub before: Option<u64>,
     pub below: Option<u64>,
     pub limit: usize,
+    /// Only these, and `limit` of them.
+    pub kinds: Option<Kinds>,
+}
+
+/// Kinds of item by the names they are stored under. One that nothing is
+/// stored under is of no item.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Kinds(Vec<String>);
+
+impl Kinds {
+    /// The names in a list with commas; `None` when there are none in it.
+    pub fn parse(list: &str) -> Option<Self> {
+        let names = list.split(',').map(str::trim);
+        let names: Vec<String> = names
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (!names.is_empty()).then_some(Self(names))
+    }
+
+    pub fn has(&self, kind: &str) -> bool {
+        self.0.iter().any(|name| name == kind)
+    }
 }
 
 /// What the chat itself says of a session.
@@ -439,13 +462,23 @@ impl ChatDb {
                   WHERE chat = ?1
                     AND id >= COALESCE((SELECT MAX(id) FROM items WHERE chat = ?1 AND id <= ?2), 0)
                     AND id < ?3 AND seq > ?2 AND seq < ?4
+                    AND (?6 IS NULL OR kind IN (SELECT value FROM json_each(?6)))
                   ORDER BY id DESC LIMIT ?5",
             )?;
             let before = select.before.map_or(i64::MAX, number);
             // An item began no later than its last update.
             let below = select.below.map_or(i64::MAX, number).min(before);
+            let kinds = select.kinds.as_ref().map(serde_json::to_string);
+            let kinds = kinds.transpose()?;
             let rows = found.query_map(
-                params![head.chat, since, below, before, number(select.limit as u64)],
+                params![
+                    head.chat,
+                    since,
+                    below,
+                    before,
+                    number(select.limit as u64),
+                    kinds
+                ],
                 |r| {
                     Ok(Row {
                         id: r.get::<_, i64>(0)? as u64,
@@ -579,6 +612,33 @@ impl ChatDb {
             found = by("i.kind = ?3 AND i.at = ?4", kind, at)?;
         }
         Ok(found.map(|id| id as u64))
+    }
+
+    /// The kind and the body of the items of these `kinds` with their ids in
+    /// `ids`, in order.
+    pub fn of_kinds(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        kinds: &[&str],
+        ids: std::ops::Range<u64>,
+    ) -> Result<Vec<(String, String)>> {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
+            return Ok(Vec::new());
+        }
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.kind, i.body FROM chats c JOIN items i ON i.chat = c.rowid
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id >= ?3 AND i.id < ?4
+                AND instr(?5, ',' || i.kind || ',') > 0
+              ORDER BY i.id",
+        )?;
+        let kinds = format!(",{},", kinds.join(","));
+        let (from, below) = (number(ids.start), number(ids.end));
+        let rows = found.query_map(params![session_id, agent_id, from, below, kinds], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The sessions whose import left no chat.
@@ -1231,6 +1291,7 @@ mod tests {
         before: None,
         below: None,
         limit: usize::MAX,
+        kinds: None,
     };
 
     #[test]

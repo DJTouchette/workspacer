@@ -1969,14 +1969,14 @@ impl Workspace {
                 Row::Backup,
                 "back-up-chats",
                 "Back up now",
-                "Writes the chats of every provider into one file, in a folder on the hub's computer.",
-                "backup back up export save chats copy file folder",
+                "Writes the chats of every provider into one file, in a folder on the hub's computer. Saved notes and your assistant's memory go into a second file there.",
+                "backup back up export save chats copy file folder notes memory assistant",
             ),
             (
                 Row::Import,
                 "import-chats",
                 "Import a backup",
-                "Adds the chats of a backup that are not here yet. The file must be on the hub's computer.",
+                "Adds the chats of a backup that are not here yet, or its notes if you choose the file with the notes. The file must be on the hub's computer.",
                 "import restore backup chats merge file",
             ),
         ];

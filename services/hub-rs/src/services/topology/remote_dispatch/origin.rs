@@ -6,8 +6,13 @@ use crate::{
     Caller, Handle,
     protocol::Event,
     services::{
-        fleet::child_finishes::STOPPED_BY_USER, launch::agent_lifecycle::Operation,
-        sessions::row::SessionRow,
+        fleet::child_finishes::STOPPED_BY_USER,
+        launch::{agent_lifecycle::Operation, receipt::SpawnReceipt},
+        sessions::{
+            chat_items::{self, ChatItems},
+            linked_key,
+            row::SessionRow,
+        },
     },
 };
 use anyhow::{Result, anyhow, bail};
@@ -110,6 +115,8 @@ pub struct Origin {
     /// Dispatches whose launch has not answered yet: the peer may not know
     /// them for as long as that takes.
     launching: Mutex<BTreeSet<String>>,
+    /// Where the owner's chat says which agents it started.
+    chat_items: std::sync::OnceLock<Arc<ChatItems>>,
 }
 /// A dispatch in [`Origin::launching`].
 struct Launching<'a>(&'a Origin, &'a str);
@@ -210,7 +217,11 @@ impl Origin {
             unknown: Default::default(),
             stopped: Default::default(),
             launching: Default::default(),
+            chat_items: Default::default(),
         }))
+    }
+    pub(crate) fn set_chat_items(&self, chat_items: Arc<ChatItems>) {
+        let _ = self.chat_items.set(chat_items);
     }
     pub(crate) fn migrate_paired_peer(&self, peer: &str) -> Result<()> {
         let hash = peer
@@ -270,7 +281,46 @@ impl Origin {
     ) -> Result<Value> {
         self.forward_booked(caller, peer, params, None).await
     }
+    /// An agent here starts one on `peer`, and its chat says so. Only an agent
+    /// has an owner named for it (`admission::sanitize`).
     pub(crate) async fn forward_booked(
+        &self,
+        caller: &Caller,
+        peer: &str,
+        params: Value,
+        booking: Option<Arc<dyn Booking>>,
+    ) -> Result<Value> {
+        let said = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+        let [owner, label, task, provider, resumed] = [
+            "dispatchOwnerSessionId",
+            "label",
+            "message",
+            "provider",
+            "resumeSessionId",
+        ]
+        .map(said);
+        let paired = booking.is_some();
+        let receipt = self.forward_owned(caller, peer, params, booking).await?;
+        // As this hub's clients list it. A paired worker has an id of its own here.
+        let read = SpawnReceipt::read(&receipt);
+        let there = read.session().or(receipt.as_str());
+        if let (Some(there), Some(chat)) = (there, self.chat_items.get())
+            && resumed.is_empty()
+        {
+            let id = match paired {
+                true => there.to_owned(),
+                false => linked_key(peer, there),
+            };
+            let provider = match provider.trim() {
+                "" => "claude",
+                named => named,
+            };
+            let item = chat_items::agent(&id, &label, &task, provider, chat_items::by(true));
+            chat.put(&owner, item);
+        }
+        Ok(receipt)
+    }
+    async fn forward_owned(
         &self,
         caller: &Caller,
         peer: &str,
