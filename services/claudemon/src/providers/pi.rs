@@ -264,6 +264,8 @@ struct Turn {
     settles: bool,
     /// Pi took a message in.
     has_begun: bool,
+    /// It failed while a dialog was on screen, whose answer ends it.
+    ends_with_dialog: bool,
 }
 
 impl Turn {
@@ -277,6 +279,7 @@ impl Turn {
         let rests = match event["type"].as_str() {
             Some("agent_start") => {
                 self.is_on = true;
+                self.ends_with_dialog = false;
                 false
             }
             Some("compaction_start") => false,
@@ -345,43 +348,57 @@ impl Turn {
             return;
         }
         let is_told = self.is_told(conv, session_id);
-        match self.given_up() {
-            Some(AgentUpdate::Error(why) | AgentUpdate::CutShort(why)) if is_told => {
-                store.note_turn_fault(session_id, Some(&why));
-                let end = vec![AgentUpdate::Idle];
-                apply_updates(store, conv, session_id, end, cur_mode, acc);
-                show_dialog(store, conv, session_id, cur_mode, acc, dialogs);
-            }
-            Some(why) => fails(store, conv, session_id, why, cur_mode, acc, dialogs),
-            None => {}
+        if let Some(why) = self.given_up() {
+            self.fails(
+                store, conv, session_id, why, is_told, cur_mode, acc, dialogs,
+            );
         }
     }
-}
 
-/// [`gave_up`], and a dialog that Pi still waits on stays on screen.
-fn fails(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    session_id: &str,
-    why: AgentUpdate,
-    cur_mode: &mut SessionMode,
-    acc: &mut UsageAcc,
-    dialogs: &std::collections::VecDeque<Value>,
-) {
-    gave_up(store, conv, session_id, why, cur_mode, acc);
-    show_dialog(store, conv, session_id, cur_mode, acc, dialogs);
-}
+    /// The turn ends as failed, which the chat may have. A dialog on screen
+    /// stays there: Pi still waits for its answer.
+    #[allow(clippy::too_many_arguments)]
+    fn fails(
+        &mut self,
+        store: &SessionStore,
+        conv: &ConversationStore,
+        session_id: &str,
+        why: AgentUpdate,
+        is_told: bool,
+        cur_mode: &mut SessionMode,
+        acc: &mut UsageAcc,
+        dialogs: &std::collections::VecDeque<Value>,
+    ) {
+        self.ends_with_dialog = *cur_mode == SessionMode::Approval && !dialogs.is_empty();
+        let mut updates = match why {
+            AgentUpdate::Error(why) | AgentUpdate::CutShort(why) if is_told => {
+                store.note_turn_fault(session_id, Some(&why));
+                vec![]
+            }
+            why if self.ends_with_dialog => vec![why],
+            why => return gave_up(store, conv, session_id, why, cur_mode, acc),
+        };
+        if !self.ends_with_dialog {
+            updates.push(AgentUpdate::Idle);
+        }
+        apply_updates(store, conv, session_id, updates, cur_mode, acc);
+    }
 
-fn show_dialog(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    session_id: &str,
-    cur_mode: &mut SessionMode,
-    acc: &mut UsageAcc,
-    dialogs: &std::collections::VecDeque<Value>,
-) {
-    if let Some(head) = dialogs.front() {
-        surface_dialog(store, conv, session_id, cur_mode, acc, head);
+    /// A dialog was answered: that may have been all that was left of a turn
+    /// that failed.
+    fn is_answered(
+        &mut self,
+        store: &SessionStore,
+        conv: &ConversationStore,
+        session_id: &str,
+        cur_mode: &mut SessionMode,
+        acc: &mut UsageAcc,
+        dialogs: &std::collections::VecDeque<Value>,
+    ) {
+        if dialogs.is_empty() && std::mem::take(&mut self.ends_with_dialog) {
+            let end = vec![AgentUpdate::Idle];
+            apply_updates(store, conv, session_id, end, cur_mode, acc);
+        }
     }
 }
 
@@ -1906,6 +1923,10 @@ async fn drive(
                         request_id.as_deref(),
                     ) {
                         let _ = respond_ui(&mut stdin, &req, approve).await;
+                        turn.is_answered(
+                            store, conv, session_id, &mut cur_mode, &mut acc,
+                            &pending_approvals,
+                        );
                     }
                 }
                 None => break,
@@ -1945,7 +1966,7 @@ async fn drive(
                 }
                 None => break,
             },
-            () = until(turn.waits_until()), if pending_approvals.is_empty() => {
+            () = until(turn.waits_until()), if cur_mode != SessionMode::Approval => {
                 turn.give_up(store, conv, session_id, &mut cur_mode, &mut acc, &pending_approvals);
             }
             _ = agent.exited() => {
@@ -1976,6 +1997,7 @@ async fn drive(
     if has_exited || agent.is_gone() {
         // It will not say so any more.
         turn.settles = false;
+        pending_approvals.clear();
         turn.give_up(
             store,
             conv,
@@ -2147,6 +2169,7 @@ async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
                         ),
                     }
                 }
+                turn.is_answered(store, conv, session_id, cur_mode, acc, pending_approvals);
             }
             Some("set_model") => {
                 let provider = value.get("provider").and_then(Value::as_str);
@@ -2217,15 +2240,8 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
             }
             Some(why) => {
                 let why = AgentUpdate::Error(why);
-                fails(
-                    store,
-                    conv,
-                    session_id,
-                    why,
-                    cur_mode,
-                    acc,
-                    pending_approvals,
-                );
+                let dialogs = &*pending_approvals;
+                turn.fails(store, conv, session_id, why, false, cur_mode, acc, dialogs);
             }
             None => {}
         }
@@ -2273,15 +2289,10 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
                 let end = vec![AgentUpdate::Idle];
                 apply_updates(store, conv, session_id, end, cur_mode, acc);
             }
-            Some(why) => fails(
-                store,
-                conv,
-                session_id,
-                why,
-                cur_mode,
-                acc,
-                pending_approvals,
-            ),
+            Some(why) => {
+                let dialogs = &*pending_approvals;
+                turn.fails(store, conv, session_id, why, false, cur_mode, acc, dialogs);
+            }
             None => {}
         }
     }
@@ -3336,6 +3347,33 @@ mod tests {
         assert!(state.pending().is_some());
         let chat = json!(conv.snapshot("s").unwrap().1).to_string();
         assert!(chat.contains("No API key found"), "{chat}");
+        // Its answer ends the turn, as the failure it was.
+        resolve_dialog(&store, &conv, "s", &mut mode, &mut acc, &mut pending, None).unwrap();
+        turn.is_answered(&store, &conv, "s", &mut mode, &mut acc, &pending);
+        let state = store.get("s").unwrap();
+        assert_eq!(state.mode, SessionMode::Input);
+        assert!(state
+            .last_turn
+            .unwrap()
+            .reason
+            .unwrap()
+            .contains("No API key found"));
+    }
+
+    /// Pi drops a dialog by its own timeout and says nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dialog_of_an_earlier_turn_does_not_hide_a_failure() {
+        let mut first = vec![dialog(1, "first")];
+        first.push(json!({ "type": "agent_end", "willRetry": false }));
+        first.push(json!({ "type": "extension_error", "error": "all is read" }));
+        let prompts = [("", "one"), ("all is read", "two")];
+        let (store, chat) = headless(&[&first, &wrong_key()], &prompts, |store, chat| {
+            chat.contains("401 bad key") && failed(store).is_some()
+        })
+        .await;
+        assert!(failed(&store).unwrap().contains("401 bad key"), "{chat}");
+        assert_eq!(store.get("s").unwrap().mode, SessionMode::Input);
     }
 
     /// What an engine that starts has after it read the journal `lines`.
