@@ -50,8 +50,8 @@ def decide(body, path):
 
 
 def kind(value):
-    """Of a key only this: none, the made-up one, or another. Its value is never kept."""
-    return 'none' if value is None else 'made-up' if value.split()[-1:] == ['sk-ant-fake'] else 'OTHER'
+    """Of a key only this: none, a made-up one (Claude's, or the "x" of OpenCode), or another. Its value is never kept."""
+    return 'none' if value is None else 'made-up' if value.split()[-1:] in (['sk-ant-fake'], ['x']) else 'OTHER'
 post = Model.do_POST
 def do_POST(self):
     with lock, open(log + '.keys', 'a') as f: f.write('x-api-key %s, authorization %s\n' % (kind(self.headers.get('x-api-key')), kind(self.headers.get('authorization'))))

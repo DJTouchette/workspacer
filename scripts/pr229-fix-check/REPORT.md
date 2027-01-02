@@ -274,3 +274,6 @@ Known, main the same or worse: of several waiting messages the later ones are lo
 The update to this version still loses, once, what waits in a busy terminal: the old engine has it only in memory.
 
 Not tested: other Claude versions (the status file needs 2.1.172), Pi, macOS and Windows, release builds, real accounts.
+
+Measured later: with nothing killed, Claude takes waiting messages as more than one prompt as often on main (23 of 140) as on `2257dab48` (19 of 140). So writing them down in one step would not help; the row of the first prompt must not count as proof for the second (`in_chat()` in `session/unsent.rs`). To check such a fix: `early/splitdies.py 2 10 slow` and `3 10 slow`.
+The full list of wrong ends ran on `41c0a12f4`; on `2257dab48` only six of them.
