@@ -512,6 +512,12 @@ impl SessionStore {
         self.pty.bytes_tx.get(session_id).map(|e| e.subscribe())
     }
 
+    /// How many read along what the session's terminal says.
+    pub fn byte_readers(&self, session_id: &str) -> usize {
+        let tx = self.pty.bytes_tx.get(session_id);
+        tx.map_or(0, |tx| tx.receiver_count())
+    }
+
     /// Atomically take a snapshot of the ring buffer and subscribe to live
     /// bytes. The buffer mutex is held across both operations, and
     /// `record_output` holds the same mutex across its push+broadcast, so the
