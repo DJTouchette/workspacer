@@ -232,3 +232,13 @@ The fixes for K1 and K2 came after that verdict. **Verdict for `e014ec0d0`: merg
 - The new rule takes words out of a chat at a start. In 24 flows from main with `/clear`, `/branch`, `/resume` back and forth, a late subagent and kills, one run each, every own word is in some listed session (`hidden/own_stays.txt`).
 - The update list: 21 comparable runs, no session shows less than main did just before. Six new walks held.
 - Not finished when this was written: the same flows from `d86be390` and on the new build alone, and the stored states.
+
+### Other providers: last numbers (bfb0f6215 and e014ec0d0)
+
+- Nothing lost, doubled or misplaced that 27cf9aa59 does not show too.
+- Pi without a terminal that exits right behind its last line: whole in 28 of 28 chats on e014ec0d0. Before, most such chats lacked the end, on 27cf9aa59 too.
+- 15 agents writing fast at once: `GET /sessions` takes 0.03 to 0.07 s (half of the requests) on bfb0f6215, 0.11 to 0.81 s on 27cf9aa59.
+- The price, while somebody reads the live stream: more CPU in the engine (Codex 113 s against 54 s, Claude 86 against 58, Pi 49 against 36). The reader also gets 5 to 50 times as much of it as on the build before. Not measured without a reader.
+- One of 3 runs of 15 OpenCode stand-ins hung on bfb0f6215; cause not seen. e014ec0d0: 0 of 3; 27cf9aa59: 3 of 5 had an agent stuck or without its whole answer.
+- Codex with an answer of 250,000 pieces stops in the middle, on 27cf9aa59 too.
+- Not tested: an approval answered in the middle of a fast stream, real Copilot and real Pi, release builds.
