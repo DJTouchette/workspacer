@@ -166,6 +166,10 @@ check('the answer, as the chat would say it', same(older.get(5).files.map((f) =>
 replies.set('sessions.changedFiles', () => ({ files: [{ path: '/r/late', change: 'added', via: 'folder', turn: 1 }, { path: '/r/own', change: 'modified', via: 'tool', turn: 6 }, { path: '/r/any', change: 'modified', via: 'tool', turn: null }] }));
 older.want(s, 1, [{ since: 6 }]); await settle();
 check('a file of the turn before is not of this one', same(older.get(6).files.map((f) => f.path), ['/r/own', '/r/any']), JSON.stringify(older.get(6)));
+// A slash command begins a turn here, not for the engine.
+replies.set('sessions.changedFiles', () => ({ files: [{ path: '/r/tool', change: 'modified', via: 'tool', turn: 1 }, { path: '/r/made', change: 'added', via: 'folder', turn: 1 }] }));
+older.want(s, 1, [{ since: 8, command: true }]); await settle();
+check('the turn of a slash command keeps its files', same(older.get(8).files.map((f) => f.path), ['/r/tool', '/r/made']), JSON.stringify(older.get(8)));
 // Every answer is kept, however many turns are in view.
 replies.set('sessions.changedFiles', () => ({ files: [] }));
 const many = Array.from({ length: 260 }, (_, i) => ({ since: 10 + i })), unknown = () => many.filter((t) => older.get(t.since) === undefined);

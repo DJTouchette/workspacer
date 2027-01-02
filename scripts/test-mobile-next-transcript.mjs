@@ -260,6 +260,9 @@ assert.ok(line[1].startsWith('<button class="files"'));
   assert.equal(draw([you('Two', 10), file('gen.rs', 'added', 3), reply('Yes.', 12)], { partial: true }).cards.length, 0);
   assert.equal(draw([you('One', 1), file('gen.rs', 'added', 3), file('gen.rs', 'added', 3)]).held[0].files.length, 1);
 
+  // A message that only files came of has them, with the chat's start loaded or not.
+  for (const partial of [true, false]) assert.equal(draw([you('One', 1), reply('Done.', 4), you('Also', 6), file('gen.rs', 'added', 7), you('Next', 10)], { partial }).cards.length, 1, String(partial));
+
   // What became of a file that changed more than once (native changed.rs).
   const became = (...files) => draw([you('Go', 1), ...files.map(([path, change, old], i) => file(path, change, 2 + i, old && { old_path: `/p/${old}` }))]).held[0].files.map((f) => `${f.change} ${f.oldPath.slice(3)}>${f.path.slice(3)}`);
   for (const [files, want] of [
@@ -299,6 +302,11 @@ assert.ok(line[1].startsWith('<button class="files"'));
   const older = [you('One', 1), used('a', 'Edit', { file_path: '/p/a.rs', old_string: 'a', new_string: 'b' }, 2), you('Two', 5), used('b', 'Edit', { file_path: '/p/b.rs', old_string: 'a', new_string: 'b' }, 6), you('Three', 9), edit('c', 'c.rs', 10), you('Four', 12), used('d', 'Bash', { command: 'ls' }, 13)];
   const answers = new Map(), ask = (more) => { const unknown = []; const r = draw(older, { older: answers, unknown, ...more }); return { ...r, unknown: unknown.map((u) => [u.since, u.before]) }; };
   assert.deepEqual([ask().unknown, ask().cards.map((c) => words(c).split('|').pop())], [[[1, 5], [5, 9]], ['a.rs', 'b.rs', 'c.rs']]);
+  {
+    const unknown = [], first = you('/fix', 1);
+    draw([{ ...first, kind: 'slash_command', name: 'fix', text: undefined }, ...older.slice(1)], { older: answers, unknown });
+    assert.deepEqual(unknown.map((u) => u.command), [true, false], 'which of them a slash command began');
+  }
   answers.set(1, { more: 0, files: [{ path: '/p/a.rs', oldPath: '', change: 'modified' }, { path: '/p/x.rs', oldPath: '', change: 'modified' }] });
   answers.set(5, { more: 0, files: [] });
   assert.deepEqual([ask().unknown, ask().cards.map(words)], [[], ['2 files changed|Changes|a.rs · x.rs', '1 file changed|Changes|c.rs']]);

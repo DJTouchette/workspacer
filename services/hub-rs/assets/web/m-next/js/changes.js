@@ -150,15 +150,15 @@ export function toldFiles(transcript) {
   return turns;
 }
 
-/** A `sessions.changedFiles` reply about the turn that began at `since`, or
- *  null. What a command of the turn before did may have landed in this one: the
- *  engine says which turn it is of. */
+/** A `sessions.changedFiles` reply, or null. What a command of the turn before
+ *  did may have landed in the one that began at `since`: the engine says which
+ *  message it is of. */
 export function parseFiles(reply, since = 0) {
   if (!reply || !Array.isArray(reply.files)) return null;
   const text = (v) => (typeof v === 'string' ? v : '');
   return {
     more: Number.isSafeInteger(reply.more) && reply.more > 0 ? reply.more : 0,
-    files: reply.files.filter((f) => f && text(f.path) && !(typeof f.turn === 'number' && f.turn < since)).map((f) => {
+    files: reply.files.filter((f) => f && text(f.path) && !(f.via === 'folder' && typeof f.turn === 'number' && f.turn < since)).map((f) => {
       // A tool of the agent's may have changed it before.
       const during = f.via === 'folder' && f.edited !== true;
       return { path: f.path, oldPath: text(f.old_path), change: text(f.change), during, shared: during && f.shared === true };
@@ -175,15 +175,17 @@ export function askFiles(sessionId, redraw) {
   return {
     /** Undefined while nobody has asked, null where there was no answer. */
     get: (since) => told.get(since),
-    /** `turns`: [{ since, before }], those in view that nothing is known of.
+    /** `turns`: [{ since, before, command }], those in view that nothing is
+     *  known of. `command`: a slash command began it, which the engine counts
+     *  to the message before.
      *  `at`: the sequence space their numbers count in. */
     async want(s, at, turns) {
-      if (at !== null && at !== space) { told.clear(); space = at; }
+      if (at !== space) { told.clear(); space = at; }
       const next = turns.at(-1), on = s && linked(hubOf(s));
       if (!next || busy || refused === on || !online(s) || !linkFor(s).scope.methods.length || !can('sessions.changedFiles', s)) return;
       busy = true;
       let got;
-      try { got = parseFiles(await call(qualify(sessionId, 'sessions.changedFiles'), { sessionId, sinceSeq: next.since, ...(next.before && { beforeSeq: next.before }) }), next.since); } catch { refused = on; }
+      try { got = parseFiles(await call(qualify(sessionId, 'sessions.changedFiles'), { sessionId, sinceSeq: next.since, ...(next.before && { beforeSeq: next.before }) }), next.command ? 0 : next.since); } catch { refused = on; }
       busy = false;
       if (over) return;
       if (got !== undefined && at === space) told.set(next.since, got);

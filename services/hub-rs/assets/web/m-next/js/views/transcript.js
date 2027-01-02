@@ -559,7 +559,7 @@ export function transcriptHtml(turns, ctx) {
  *  to the agent's, and `picking` the message whose picker is open. `recorded`
  *  is what the engine recorded of each turn's changes (changes.js), or null;
  *  `older` what it answered of turns the chat does not say (`askFiles`), and
- *  `unknown` is filled with those to ask about: { since, before, block }.
+ *  `unknown` is filled with those to ask about: { since, before, command, block }.
  *  `switched`: the session carries on another in a new provider. `lines` are
  *  the lines over the turns (lines.js `chatLines` of `chatRows`), `today` the
  *  day they are named from. */
@@ -638,7 +638,7 @@ export function transcriptBlocks(turns, ctx) {
   const putFiles = (end, last) => {
     const span = turns.slice(first, end);
     // Of a turn that none of is held, or only its files.
-    if (!end || (ctx.partial && span.every((t) => t.holder))) return;
+    if (!end || (ctx.partial && span.length && span.every((t) => t.holder))) return;
     const { told, tells } = byTurn[group], all = [...carried, ...told], records = recorded.get(end) || [];
     const over = span.reduce((at, t) => Math.max(at, t.timestamp || 0), 0);
     const next = records.length ? null : [...recorded].filter(([at]) => at > end).sort((a, b) => a[0] - b[0])[0];
@@ -660,7 +660,7 @@ export function transcriptBlocks(turns, ctx) {
       const since = (turns[first - 1] || {}).seq, before = (turns[end] || {}).seq;
       if (ctx.older && since && (last ? !ctx.working && !ctx.waiting : before)) {
         known = ctx.older.get(since);
-        if (known === undefined && ctx.unknown) ctx.unknown.push({ since, before, block: out.length });
+        if (known === undefined && ctx.unknown) ctx.unknown.push({ since, before, command: !!turns[first - 1].command, block: out.length });
       }
       // Where the engine tells or records, nothing said is nothing changed.
       if (!known && !tells && !(ctx.recorded && ctx.recorded.whole)) edited = editedFiles(groupCalls);
