@@ -198,6 +198,11 @@ async fn every_earlier_session_gets_its_chat_or_is_told_to_have_none() {
     assert_eq!(start["items"][0]["text"], "asked: the child");
     assert_eq!(start["items"].as_array().unwrap().len(), 1);
     assert_eq!(start["before"], end["first_seq"]);
+    let asked = home.ask(page("&kinds=user_message")).await;
+    assert_eq!(asked["items"][0]["text"], "asked: the child");
+    assert_eq!(asked["kinds"], json!(["user_message"]));
+    let none = home.ask(page("&kinds=board")).await;
+    assert_eq!((&none["items"], &none["seq"]), (&json!([]), &asked["seq"]));
     let found = home.ask(get("/search?q=answered")).await.to_string();
     for id in ["here", "copied", "moved"] {
         assert!(found.contains(&format!("\"{id}\"")), "{id}: {found}");

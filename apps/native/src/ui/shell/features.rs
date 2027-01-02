@@ -325,6 +325,8 @@ pub(in crate::ui) struct Extras {
     /// hub's value last copied into it.
     pub assistant_folder: Entity<InputState>,
     pub assistant_folder_applied: Option<String>,
+    /// Settings' "Saved chats": how long chats are kept, and backups.
+    pub saved_chats: crate::ui::shell::saved_chats::SavedChats,
     /// The hub's `agents.autoTitle` as last read or saved (see
     /// `features::title_settings`); `None` until read.
     pub titles: Option<std::sync::Arc<wks_native::sessions::titles::TitleSettings>>,
@@ -642,6 +644,7 @@ impl Extras {
                     .placeholder(wks_native::shell::hub_settings::DEFAULT_LOOKOUT_FOLDER)
             }),
             assistant_folder_applied: None,
+            saved_chats: crate::ui::shell::saved_chats::SavedChats::new(window, cx),
             titles: None,
             titles_receipt: 0,
             terminal_shell: None,
@@ -1155,6 +1158,7 @@ impl Workspace {
                 }
             }
         }
+        self.sync_saved_chats(next, window, cx);
         let profiles = &next.shell.claude_profiles;
         if let Some(state) = profiles.status()
             && !state.loading

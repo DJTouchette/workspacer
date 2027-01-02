@@ -36,6 +36,8 @@ mod boards;
 mod briefs;
 mod browser;
 mod bus_remaining;
+mod chat_items;
+mod chat_retention;
 mod cli;
 mod codex_extras;
 mod compatibility;

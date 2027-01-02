@@ -604,9 +604,14 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
         result_schema: None,
         settled: false,
     };
+    // Its machine is gone for good: that keeps nobody here.
+    let mut silent = record.clone();
+    silent.dispatch_id = "ponmlkjihgfedcba".into();
+    silent.owner_session_id = "long-ago".into();
+    silent.opened_at -= 15 * 24 * 60 * 60 * 1000;
     std::fs::write(
         root.path().join("remote-dispatch-origin.json"),
-        serde_json::to_vec(&vec![record]).unwrap(),
+        serde_json::to_vec(&vec![record, silent]).unwrap(),
     )
     .unwrap();
     let origin = Origin::open(
@@ -616,6 +621,7 @@ async fn unknown_wake_delivery_is_retained_across_restart_without_resend() {
         sink.clone(),
     )
     .unwrap();
+    assert_eq!(origin.waiting(), ["local-owner".to_owned()].into());
     let update = Update {
         protocol: PROTOCOL,
         dispatch_id: "abcdefghijklmnop".into(),

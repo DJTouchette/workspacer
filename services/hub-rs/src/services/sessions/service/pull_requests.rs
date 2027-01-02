@@ -5,6 +5,7 @@ use super::Sessions;
 use super::handlers::{Target, session};
 use crate::runtime::params::lenient;
 use crate::services::platform::paths;
+use crate::services::sessions::chat_items;
 use crate::services::sessions::roster;
 use crate::services::sessions::row::SessionRow;
 use crate::services::sessions::session_references::Kind as ReferenceKind;
@@ -13,7 +14,7 @@ use crate::services::workspace::pull_requests::{
     create::Ticket,
     links::{Link, Source},
     model::PullRequest,
-    remote::Kind,
+    remote::{Kind, PrRef, parse_pull_request},
 };
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
@@ -33,6 +34,20 @@ pub(super) struct LinkPullRequest {
     source: Option<String>,
     #[serde(deserialize_with = "lenient")]
     provider: Option<String>,
+}
+
+/// A link that was made.
+pub(super) struct Linked {
+    session: String,
+    pr: PrRef,
+    /// As its provider has it, if that answered now or earlier.
+    pub(super) title: Option<String>,
+    source: Source,
+}
+
+/// The title in a link as clients read it.
+fn title_in(wire: &Option<Value>) -> Option<String> {
+    wire.as_ref()?["title"].as_str().map(str::to_owned)
 }
 
 impl LinkPullRequest {
@@ -177,6 +192,24 @@ impl Sessions {
         self: Arc<Self>,
         params: LinkPullRequest,
     ) -> Result<Value> {
+        let (reply, linked) = self.link_named(&params).await?;
+        if let Some(linked) = linked {
+            let by = chat_items::by(linked.source == Source::Agent);
+            let title = linked.title.as_deref();
+            self.chat_items.put(
+                &linked.session,
+                chat_items::pull_request(&linked.pr, title, "attached", by),
+            );
+        }
+        Ok(reply)
+    }
+
+    /// The link `params` ask for, without a word in the chat. `None` with the
+    /// answer: it was refused.
+    pub(super) async fn link_named(
+        &self,
+        params: &LinkPullRequest,
+    ) -> Result<(Value, Option<Linked>)> {
         let source = match params.source.as_deref() {
             None => Source::User,
             Some(wire) => match Source::from_wire(wire) {
@@ -204,7 +237,7 @@ impl Sessions {
             .await?
         {
             Ok(admitted) => admitted,
-            Err(refusal) => return Ok(refusal),
+            Err(refusal) => return Ok((refusal, None)),
         };
         // Linking works offline; details fill in once the provider answers.
         let (details, warning) = match service.pull_request(&pr).await {
@@ -217,21 +250,46 @@ impl Sessions {
             link.expect_news(created.as_deref(), self.began(&id));
         }
         let wire = self.store_link(&service, &id, link, existing).await?;
-        Ok(json!({"ok": true, "pullRequest": wire, "warning": warning}))
+        let linked = Linked {
+            session: id,
+            pr,
+            title: title_in(&wire),
+            source,
+        };
+        let reply = json!({"ok": true, "pullRequest": wire, "warning": warning});
+        Ok((reply, Some(linked)))
     }
 
     /// Link `session` to the pull request `pr.create` just opened (or found
     /// open for the branch), with `sessions.linkPullRequest`'s checks: an
     /// unknown or remote session is refused, and an agent's link never
-    /// replaces one the user chose. The details are already known.
+    /// replaces one the user chose. The details are already known. The chat
+    /// says that it was made (`opened`) even when its link is refused, and that
+    /// one is attached only when it is.
     pub(crate) async fn link_opened_pull_request(
         &self,
         session: String,
         pull_request: PullRequest,
         source: Source,
+        opened: bool,
     ) -> Result<Value> {
         let id = Some(SessionId::new(session.as_str()));
-        let (service, id, existing) = match self.admit_link(&id, source, &pull_request.url).await? {
+        // An error: a session that is not known here.
+        let admitted = self.admit_link(&id, source, &pull_request.url).await?;
+        let pr = parse_pull_request(&pull_request.url, Some(pull_request.provider));
+        let item = pr.map(|pr| {
+            let action = if opened { "created" } else { "attached" };
+            let by = chat_items::by(source == Source::Agent);
+            chat_items::pull_request(&pr, Some(&pull_request.title), action, by)
+        });
+        let say = |item: Option<Value>| {
+            if let Some(item) = item {
+                self.chat_items.put(&session, item);
+            }
+        };
+        let (made, attached) = if opened { (item, None) } else { (None, item) };
+        say(made);
+        let (service, id, existing) = match admitted {
             Ok(admitted) => admitted,
             Err(refusal) => return Ok(refusal),
         };
@@ -240,6 +298,7 @@ impl Sessions {
         // Opened from here, whoever pressed the button.
         link.expect_news(created.as_deref(), self.began(&id));
         let wire = self.store_link(&service, &id, link, existing).await?;
+        say(attached);
         Ok(json!({"ok": true, "pullRequest": wire}))
     }
 
