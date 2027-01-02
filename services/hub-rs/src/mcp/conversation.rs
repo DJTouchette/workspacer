@@ -135,15 +135,40 @@ pub(super) fn changed_files(params: &mut Value) -> Result<bool, String> {
         .get("agentId")
         .is_some_and(|id| id.as_str().is_some_and(|id| !id.is_empty()))
     {
-        return Err("changedFiles is of a whole session: ask without agentId. What its subagents changed is in there, as via \"folder\"".into());
+        return Err("changedFiles is of a whole session. For what one subagent edited, give agentId with kinds:[\"file\"]".into());
     }
     params.remove("agentId");
     Ok(true)
 }
 
+/// Say in `value`, a list of no files that `method` gave of an empty chat, when
+/// there is no such chat. Fails as a read of the chat does, if it is there but
+/// cannot be read.
+pub(super) async fn no_files(
+    client: &Client,
+    method: &str,
+    session: &Value,
+    value: &mut Value,
+) -> anyhow::Result<()> {
+    let hub = method.strip_suffix(methods::SESSIONS_CHANGED_FILES);
+    let read = format!("{}{}", hub.unwrap_or(""), methods::SESSIONS_CONVERSATION);
+    let chat = client
+        .call(&read, json!({ "sessionId": session, "limit": 1 }))
+        .await?;
+    for why_empty in ["deleted", "never_written"] {
+        if chat[why_empty] == true {
+            value[why_empty] = true.into();
+        }
+    }
+    Ok(())
+}
+
 /// Why `method` could not say which files a session changed.
 pub(super) fn files_error(method: &str, error: anyhow::Error) -> anyhow::Error {
-    if method.starts_with("hub:") && error.to_string().contains("no provider for") {
+    let why = error.to_string();
+    // Every link may use it where it is known, a view one too.
+    let unknown = why.contains("no provider for") || why.contains("outside this token's");
+    if method.starts_with("hub:") && unknown {
         return anyhow::anyhow!(
             "this session's machine runs an older Workspacer, which cannot list the files an agent changed: read its chat instead"
         );
@@ -294,6 +319,9 @@ mod tests {
     fn only_a_linked_machine_is_called_older() {
         let error = || anyhow::anyhow!("no provider for sessions.changedFiles");
         let of = |method| files_error(method, error()).to_string();
+        let scope = "not authorized: method \"sessions.changedFiles\" is outside this token's \"view\" scope";
+        let scope = files_error("hub:a/sessions.changedFiles", anyhow::anyhow!(scope));
+        assert!(scope.to_string().contains("older Workspacer"));
         assert!(of("hub:a/sessions.changedFiles").contains("older Workspacer"));
         assert_eq!(of("sessions.changedFiles"), error().to_string());
         let gone = files_error("hub:a/sessions.changedFiles", anyhow::anyhow!("offline"));

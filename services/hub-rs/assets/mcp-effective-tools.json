@@ -831,7 +831,7 @@
             "type": "integer"
           },
           "changedFiles": {
-            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": by a command or a subagent, or by someone else when shared). The newest 100, or limit; composes with sinceSeq and beforeSeq",
+            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": changed during its turn, not by its edit tools; shared: maybe by another session). The newest 100, or limit; composes with sinceSeq and beforeSeq",
             "type": "boolean"
           },
           "hub": {
@@ -3658,7 +3658,7 @@
             "type": "integer"
           },
           "changedFiles": {
-            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": by a command or a subagent, or by someone else when shared). The newest 100, or limit; composes with sinceSeq and beforeSeq",
+            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": changed during its turn, not by its edit tools; shared: maybe by another session). The newest 100, or limit; composes with sinceSeq and beforeSeq",
             "type": "boolean"
           },
           "hub": {
@@ -4065,7 +4065,7 @@
             "type": "integer"
           },
           "changedFiles": {
-            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": by a command or a subagent, or by someone else when shared). The newest 100, or limit; composes with sinceSeq and beforeSeq",
+            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": changed during its turn, not by its edit tools; shared: maybe by another session). The newest 100, or limit; composes with sinceSeq and beforeSeq",
             "type": "boolean"
           },
           "hub": {

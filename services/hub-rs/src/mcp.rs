@@ -892,10 +892,16 @@ impl ServerHandler for Adapter {
                 }
                 value
             };
+            let empty = files && value["seq"] == 0;
+            let mut value = value;
+            if empty {
+                conversation::no_files(&client, &method, &session, &mut value).await?;
+            }
             // A place kept from before its engine counted the conversation as
             // it does now: what came since cannot be told from it.
             let since = params["sinceSeq"].as_u64();
             let lost = conversation
+                && !empty
                 && since.is_some_and(|since| value["seq"].as_u64().is_some_and(|seq| seq < since));
             let value = if lost {
                 if let Some(params) = params.as_object_mut() {
