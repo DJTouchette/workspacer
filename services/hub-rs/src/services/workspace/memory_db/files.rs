@@ -402,8 +402,11 @@ pub(super) fn blank_leftovers(dir: &Path, name: &str, key: &str, text: &str) -> 
             Err(_) => continue,
         };
         if temporary {
-            // This hub has no file that begins so.
-            if bytes.starts_with(b"{\"notes\":[") && blank(&mut bytes, key, text) {
+            // This hub has no file that begins so. The desktop app's hub wrote
+            // `version` first, the one on its own `notes`.
+            let head = &bytes[..bytes.len().min(40)];
+            let is_notes = head.windows(9).any(|part| part == b"\"notes\":[");
+            if head.starts_with(b"{") && is_notes && blank(&mut bytes, key, text) {
                 std::fs::remove_file(&path).with_context(|| path.display().to_string())?;
             }
             continue;
@@ -449,8 +452,7 @@ fn blank(bytes: &mut [u8], key: &str, text: &str) -> bool {
     let mut blanked = false;
     let mut topic = None;
     let mut at = 0;
-    // A hub writes a note's fields in the order of their names, its topic
-    // before its text.
+    // Every hub writes a note's topic before its text.
     while at < bytes.len() {
         if bytes[at..].starts_with(KEY) {
             at += KEY.len();

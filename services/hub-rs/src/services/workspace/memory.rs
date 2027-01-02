@@ -265,8 +265,8 @@ fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<files::
             merged.unread += 1;
             continue;
         };
-        let again = !there.insert(note.id.clone());
-        if seen.ever.contains(&note.id) && !again {
+        there.insert(note.id.clone());
+        if seen.ever.contains(&note.id) {
             continue;
         }
         if note.id.is_empty() {
@@ -279,7 +279,7 @@ fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<files::
             let same = select(conn, "id = ?1", [&note.id])?
                 .into_iter()
                 .any(|known| known == note);
-            if same || seen.ever.contains(&note.id) {
+            if same {
                 continue;
             }
             note.id = new_id(conn)?;

@@ -260,13 +260,15 @@ async fn what_many_agents_were_told_is_saved_survives_a_kill() {
         let hub = world.start();
         let owner = world.client(OWNER).await;
         let told = Arc::new(AtomicUsize::new(0));
-        let writers: Vec<_> = agents
-            .iter()
-            .map(|(id, token)| {
-                let (id, token, told) = (id.clone(), token.clone(), told.clone());
-                let bus = format!("ws://127.0.0.1:{}/bus", world.port);
+        let mut clients = Vec::new();
+        for (id, token) in &agents {
+            clients.push((id.clone(), world.client(token).await));
+        }
+        let writers: Vec<_> = clients
+            .into_iter()
+            .map(|(id, client)| {
+                let told = told.clone();
                 tokio::spawn(async move {
-                    let client = Client::connect_remote(&bus, &token).await.unwrap();
                     // What it was told is saved, and what is gone.
                     let (mut saved, mut gone) = (Vec::<(String, String)>::new(), Vec::new());
                     for n in 0..40 {

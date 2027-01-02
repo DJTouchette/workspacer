@@ -433,6 +433,21 @@ fn a_file_begun_anew_forgets_nothing_and_one_gone_on_with_does() {
 }
 
 #[test]
+fn a_forgotten_note_that_was_in_the_file_twice_stays_gone() {
+    let f = Fixture::new();
+    let note = json_note("1", "Port 80.", None);
+    let twice = json!({"version": 2, "notes": [note, note]}).to_string();
+    std::fs::write(f.json(), &twice).unwrap();
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    memory.forget(None, "1").unwrap();
+    drop(memory);
+    std::fs::write(f.json(), &twice).unwrap();
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert_eq!(memory.list(None).unwrap()["user"], json!([]));
+    assert!(!f.files().contains("port 80"));
+}
+
+#[test]
 fn a_note_edited_in_the_backup_by_hand_stays_there_until_it_is_forgotten() {
     let f = Fixture::new();
     earlier_file(&f, json_note("1", "Port 80.", None));
@@ -493,11 +508,17 @@ fn a_note_that_goes_is_gone_from_what_earlier_hubs_left() {
         [
             format!("project-memory.json.unreadable-{n}"),
             format!(".tmpAbC{n}"),
+            // As the desktop app's hub wrote it.
+            format!(".tmpDef{n}"),
         ]
         .map(|name| {
             let path = f.dir.path().join(name);
             let zeros = "\0".repeat(n % 2 * 9);
-            std::fs::write(&path, format!("{}{zeros}", &text[..*end])).unwrap();
+            let mut left = text[..*end].to_owned();
+            if path.to_string_lossy().contains(".tmpDef") {
+                left.insert_str(1, "\"version\":2,");
+            }
+            std::fs::write(&path, left + &zeros).unwrap();
             path
         })
     })
