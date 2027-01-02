@@ -210,6 +210,9 @@ fn now_ms() -> i64 {
 pub struct Record {
     pub session_id: String,
     pub provider: String,
+    /// With the provider `acp`: which configured agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub opened_at: i64,
@@ -633,6 +636,9 @@ impl State {
         if let Some(record) = &self.record {
             status["sessionId"] = json!(record.session_id);
             status["provider"] = json!(record.provider);
+            if let Some(agent) = &record.acp_agent {
+                status["acpAgent"] = json!(agent);
+            }
             if let Some(model) = &record.model {
                 status["model"] = json!(model);
             }
@@ -852,6 +858,8 @@ pub fn digest_with(
 #[serde(default, rename_all = "camelCase")]
 pub struct Open {
     pub provider: Option<String>,
+    /// With `provider: "acp"`: the configured agent.
+    pub acp_agent: Option<String>,
     pub model: Option<String>,
     pub fresh: bool,
 }
@@ -2652,6 +2660,8 @@ impl Lookout {
                 .filter(|v| !v.is_empty() && v.len() <= 200)
         };
         let (wanted_provider, wanted_model) = (blank(params.provider), blank(params.model));
+        let wanted_agent =
+            blank(params.acp_agent).filter(|_| wanted_provider.as_deref() == Some("acp"));
         // The session's label is the assistant's name; a rename since the
         // last open reaches it here.
         let name = self.name();
@@ -2667,6 +2677,9 @@ impl Lookout {
             let switching = wanted_provider
                 .as_ref()
                 .is_some_and(|p| *p != record.provider)
+                || wanted_agent
+                    .as_ref()
+                    .is_some_and(|agent| Some(agent) != record.acp_agent.as_ref())
                 || wanted_model
                     .as_ref()
                     .is_some_and(|m| Some(m) != record.model.as_ref());
@@ -2696,17 +2709,20 @@ impl Lookout {
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
         };
-        let provider = wanted_provider
-            .or_else(|| configured("provider"))
-            .or_else(|| {
-                agents["managerProvider"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| "claude".into());
-        let model = wanted_model.or_else(|| configured("model")).or_else(|| {
+        use crate::services::launch::models;
+        let provider = wanted_provider.or_else(|| configured("provider"));
+        let chosen = provider.is_some();
+        if !chosen {
+            models::look_for_claude(&config).await;
+        }
+        let provider = provider.unwrap_or_else(|| models::manager_provider(&config));
+        let acp_agent = wanted_agent
+            .or_else(|| configured("acpAgent"))
+            .filter(|_| provider == "acp");
+        let model = wanted_model.or_else(|| configured("model"));
+        // One set for Claude is not for the provider that stands in for it.
+        let model = model.filter(|m| chosen || provider == "claude" || !models::is_claudes(m));
+        let model = model.or_else(|| {
             crate::model_selection::manager_preferences(agents, false)
                 .ok()
                 .and_then(|prefs| {
@@ -2724,6 +2740,9 @@ impl Lookout {
             "trackTask": false,
             "label": name,
         });
+        if let Some(agent) = &acp_agent {
+            spawn["acpAgent"] = json!(agent);
+        }
         if let Some(model) = &model {
             spawn["model"] = json!(model);
         }
@@ -2753,6 +2772,7 @@ impl Lookout {
         let recorded = self.record(Record {
             session_id: session.clone(),
             provider,
+            acp_agent,
             model,
             opened_at: now_ms(),
             // A successor carries on from where the last one was; a first

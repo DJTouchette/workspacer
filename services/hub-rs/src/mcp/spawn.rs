@@ -130,6 +130,36 @@ fn fill_permission_default(params: &mut Value, config: &Value) {
         );
     }
 }
+/// The one that the hub's `launch.providers` marks, unless it is Claude, which
+/// is the default here too.
+fn default_provider(rows: &Value) -> Option<&str> {
+    let marked = rows.as_array()?.iter().find(|row| row["default"] == true)?;
+    marked["provider"].as_str().filter(|p| *p != "claude")
+}
+/// The provider for `params` that name none, where the hub's own choice would
+/// come too late for the other defaults.
+pub(crate) async fn provider_for(client: &Client, method: &str, params: &Value) -> Option<String> {
+    let text = |key: &str| params[key].as_str().unwrap_or("").trim();
+    let claudes = ["model", "modelIdentity"]
+        .iter()
+        .any(|key| crate::services::launch::models::is_claudes(text(key)));
+    if !text("provider").is_empty() || claudes {
+        return None;
+    }
+    if method.starts_with("hub:") {
+        // It would choose by what is installed there, and these defaults are
+        // Claude's.
+        return Some("claude".into());
+    }
+    if text("executionTarget") == "paired" {
+        return None;
+    }
+    let rows = client
+        .call(methods::LAUNCH_PROVIDERS, json!({}))
+        .await
+        .ok()?;
+    default_provider(&rows).map(str::to_owned)
+}
 pub(crate) async fn call(client: &Client, method: &str, mut params: Value) -> Result<Value> {
     let config = if needs_config(&params) {
         client
@@ -139,6 +169,10 @@ pub(crate) async fn call(client: &Client, method: &str, mut params: Value) -> Re
     } else {
         Value::Null
     };
+    // Where Claude is not installed, what names no provider runs on another.
+    if let Some(provider) = provider_for(client, method, &params).await {
+        params["provider"] = json!(provider);
+    }
     resolve_defaults(&mut params, &config)?;
     if params["exactModel"] == true && method.starts_with("hub:") {
         let peer = method.split_once('/').unwrap().0;
@@ -220,6 +254,17 @@ pub(crate) async fn call(client: &Client, method: &str, mut params: Value) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_names_no_provider_runs_on_the_one_the_hub_marks() {
+        let rows = |marked: &str| {
+            json!([{"provider": "claude", "default": marked == "claude"},
+                   {"provider": "pi", "default": marked == "pi"}])
+        };
+        assert_eq!(default_provider(&rows("pi")), Some("pi"));
+        assert_eq!(default_provider(&rows("claude")), None);
+        // An older hub marks none.
+        assert_eq!(default_provider(&json!([{"provider": "claude"}])), None);
+    }
     #[test]
     fn defaults_are_explicit_before_forwarding_and_provider_specific() {
         let config = json!({"claude":{"defaultModel":"opus[1m]","skipPermissionsDefault":true}});

@@ -84,30 +84,22 @@ pub(crate) fn args_skip_permissions(args: &[String]) -> bool {
             .windows(2)
             .any(|pair| (pair[0].contains("approval") || pair[0] == "-a") && pair[1].eq_ignore_ascii_case("never"))
 }
-/// The provider a spawn that names none launches on (the manager aside, which
-/// reads `agents.managerProvider`).
-pub const DEFAULT_PROVIDER: &str = "claude";
 /// The provider this launch runs on: the one it names, else a manager's
-/// configured one, else [`DEFAULT_PROVIDER`].
+/// configured one, else Claude for a model of its, else
+/// [`super::models::provider_here`].
 pub fn launch_provider(params: &Value, config: &Value) -> String {
     if let Some(named) = params["provider"].as_str().filter(|p| !p.is_empty()) {
         return named.to_owned();
     }
-    let configured = text(&config["agents"], "managerProvider").trim();
-    if params["manager"] == true
-        && [
-            "claude",
-            "codex",
-            "antigravity",
-            "copilot",
-            "opencode",
-            "pi",
-        ]
-        .contains(&configured)
+    if params["manager"] == true {
+        super::models::manager_provider(config)
+    } else if ["model", "modelIdentity"]
+        .iter()
+        .any(|key| super::models::is_claudes(text(params, key)))
     {
-        configured.into()
+        "claude".into()
     } else {
-        DEFAULT_PROVIDER.into()
+        super::models::provider_here(config)
     }
 }
 /// A profile the launch did not name brings its account, not its choices:
@@ -1203,6 +1195,17 @@ mod codex_experimental_tests {
         assert!(!pty.full_access);
     }
 
+    #[test]
+    fn a_model_of_claudes_is_not_sent_to_another_provider() {
+        let config = json!({"agents": {"binaries": {}}});
+        for model in ["sonnet", "opus[1m]", "claude-opus-5-6"] {
+            assert_eq!(launch_provider(&json!({"model": model}), &config), "claude");
+            let named = json!({"provider": "pi", "model": model});
+            assert_eq!(launch_provider(&named, &config), "pi");
+        }
+        assert!(!crate::services::launch::models::is_claudes("gpt-6-sol"));
+        assert!(!crate::services::launch::models::is_claudes(""));
+    }
     #[test]
     fn the_lookout_role_turns_provider_memory_off_and_refuses_a_terminal() {
         use crate::services::launch::spawn_plan::lookout_role;

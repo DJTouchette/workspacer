@@ -51,9 +51,10 @@ pub struct RunArgs {
     /// default branch when the directory is on it)
     #[arg(long, value_name = "BRANCH", requires = "worktree")]
     pub base: Option<String>,
-    /// claude, codex, antigravity, copilot, or acp:ID
-    #[arg(long, default_value = "claude")]
-    pub provider: String,
+    /// claude, codex, antigravity, copilot, opencode, pi, or acp:ID (default:
+    /// claude, or an installed one where it is not)
+    #[arg(long)]
+    pub provider: Option<String>,
     /// The model (default: the hub's configured one)
     #[arg(long, short)]
     pub model: Option<String>,
@@ -671,21 +672,23 @@ pub(super) async fn launch<W: Write + ?Sized>(
     err: &mut W,
 ) -> Result<Asked> {
     let message_uuid = uuid::Uuid::new_v4().to_string();
-    let (provider, acp) = match run.provider.split_once(':') {
-        Some(("acp", id)) if !id.is_empty() => ("acp", Some(id)),
-        _ => (run.provider.as_str(), None),
+    let given = run.provider.as_deref();
+    let (given, acp) = match given.and_then(|given| given.split_once(':')) {
+        Some(("acp", id)) if !id.is_empty() => (Some("acp"), Some(id)),
+        _ => (given, None),
     };
     // Proposed here, so a launch whose answer is lost can still be named.
     let id = uuid::Uuid::new_v4().to_string();
     let mut params = json!({
-        "provider":provider,"transport":"stream","message":message,"sessionId":id,
+        "provider":given,"transport":"stream","message":message,"sessionId":id,
         "messageUuid":message_uuid,
     });
     if let Some(acp) = acp {
         params["acpAgent"] = acp.into();
     }
-    if let Some(mode) = run.permission_mode {
-        mode.apply(provider, &mut params)?;
+    // Before a hub is started for nothing.
+    if let (Some(mode), Some(given)) = (run.permission_mode, given) {
+        mode.apply(given, &mut params)?;
     }
     for (key, value) in [("model", &run.model), ("effort", &run.effort)] {
         if let Some(value) = value {
@@ -734,6 +737,16 @@ pub(super) async fn launch<W: Write + ?Sized>(
     let client = target.connect().await?;
     if let Some(profile) = &run.profile {
         params["profileId"] = find_profile(&client, profile).await?.into();
+    }
+    let provider = match given {
+        Some(given) => given.to_owned(),
+        None => crate::mcp::spawn::provider_for(&client, methods::LAUNCH_SPAWN, &params)
+            .await
+            .unwrap_or_else(|| "claude".into()),
+    };
+    params["provider"] = json!(provider);
+    if let Some(mode) = run.permission_mode.filter(|_| given.is_none()) {
+        mode.apply(&provider, &mut params)?;
     }
     let receipt = match crate::mcp::spawn::call(&client, methods::LAUNCH_SPAWN, params).await {
         Ok(receipt) => receipt,

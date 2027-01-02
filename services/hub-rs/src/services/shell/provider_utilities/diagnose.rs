@@ -31,15 +31,10 @@ pub fn target(config: &Value, hint: Option<&str>) -> TitleTarget {
     let hint = hint
         .map(str::trim)
         .filter(|p| text::TITLE_PROVIDERS.contains(p));
-    let manager = config["agents"]["managerProvider"]
-        .as_str()
-        .map(str::trim)
-        .filter(|p| text::TITLE_PROVIDERS.contains(p));
     let provider = configured
         .or(hint)
-        .or(manager)
-        .unwrap_or("claude")
-        .to_owned();
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::services::launch::models::manager_provider(config));
     match settings["models"][provider.as_str()]
         .as_str()
         .map(str::trim)

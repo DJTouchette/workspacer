@@ -49,8 +49,9 @@ The native/bus launch bodies also resolve this role so entry points do not rely
 on a renderer remembering to supply every setting.
 
 - Provider resolution prefers an explicit supported provider, then
-  `agents.managerProvider`, then the configured fallback logic in
-  `main/lib/roleProviders.ts` (Claude when no recognized setting exists).
+  `agents.managerProvider`, then the fallback in
+  `services/launch/models.rs` (`manager_provider`: Claude, or an installed
+  provider where Claude Code is not).
 - `main/lib/roleModels.ts` resolves per-provider `agents.managerModels`,
   `managerEfforts`, and `managerContextWindows`. Preserve null-versus-absent
   context preferences and resume behavior; do not apply a different harness’s

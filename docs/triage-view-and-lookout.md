@@ -1029,9 +1029,14 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 - **Provider memory off.** Claude is launched with
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, Codex with
   `-c features.memories=false`.
-- **Config.** `agents.lookout.{provider, model, summaryProvider,
+- **Config.** `agents.lookout.{provider, acpAgent, model, summaryProvider,
   summaryModel}`, all null by default. Null means: the manager provider and
-  model for the Lookout, and the auto-title target for summaries. Whether
+  model for the Lookout, and the auto-title target for summaries. Every
+  provider can run it; `provider: acp` with `acpAgent` is a custom agent,
+  which writes no summaries. `managerProvider` reads `claude` unless someone
+  changed it, so where Claude Code is not installed an installed provider
+  takes its place (`launch::models::manager_provider`); one that was chosen is
+  never replaced. Whether
   the Lookout is on is "a Lookout is recorded", not a config key;
   `agents.lookout.summaries` (default true; null resets it, anything but a
   boolean is refused on save and read as true on load) turns the summary

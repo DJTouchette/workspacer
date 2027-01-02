@@ -238,7 +238,7 @@ took effect is printed by `run` and shown in `ps`, because hub settings such as
 | Option | Default |
 |---|---|
 | `--cwd DIR` | The current directory. Required for a hub on another machine |
-| `--provider` | `claude` |
+| `--provider` | `claude`, or an installed one where Claude Code is not |
 | `--model`, `--effort` | The hub's configured model, the provider's effort |
 | `--profile` | Name or id of an account profile. Default: the hub's choice |
 | `--worktree` | Off: works in the directory itself |

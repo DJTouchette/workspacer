@@ -614,7 +614,7 @@ fn normalize_lookout_fresh_after_idle(
     Ok(())
 }
 
-/// `agents.lookout.{provider, model, summaryProvider, summaryModel}`: each a
+/// `agents.lookout.{provider, acpAgent, model, summaryProvider, summaryModel}`: each a
 /// non-empty string of at most 200 characters, or null (the default). An
 /// explicit null in a patch clears the key. A Provider outside its list is
 /// refused on save and dropped (null) on load. `name` is
@@ -642,6 +642,7 @@ fn normalize_lookout(
     normalize_lookout_fresh_after_idle(section, source, strict)?;
     for (key, allowed) in [
         ("provider", Some(LOOKOUT_PROVIDERS)),
+        ("acpAgent", None),
         ("model", None),
         ("summaryProvider", Some(LOOKOUT_PROVIDERS)),
         ("summaryModel", None),
@@ -656,7 +657,9 @@ fn normalize_lookout(
                 if text.is_empty() {
                     Value::Null
                 } else if text.chars().count() > 200
-                    || allowed.is_some_and(|allowed: &[&str]| !allowed.contains(&text))
+                    || (allowed.is_some_and(|allowed: &[&str]| !allowed.contains(&text))
+                        // A custom agent, which `acpAgent` names.
+                        && !(key == "provider" && text == "acp"))
                 {
                     if strict {
                         bail!("agents.lookout.{key}: unsupported value {text:?}");

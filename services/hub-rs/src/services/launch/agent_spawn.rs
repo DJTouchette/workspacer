@@ -1172,6 +1172,9 @@ impl SpawnCoordinator {
         {
             params["transport"] = json!("pty");
         }
+        if text(&params, "provider").is_empty() {
+            super::models::look_for_claude(&self.config.get()).await;
+        }
         // Before the Lookout is dropped as a parent below: what it starts
         // still runs on its account.
         let mut implied_profile = match &fork {

@@ -40,7 +40,7 @@
       "tool": "spawn_agent",
       "pointer": "/inputSchema/properties/provider/description",
       "before": "claude (default), codex, copilot, or opencode. Pi is rejected because its CLI has no MCP bridge for the required Workspacer tools",
-      "after": "claude (default), codex, antigravity, copilot, opencode, pi, or acp (an agent configured under acp.agents, named by acpAgent)"
+      "after": "claude (default; where Claude Code is not installed, an agent that is), codex, antigravity, copilot, opencode, pi, or acp (an agent configured under acp.agents, named by acpAgent)"
     },
     {
       "tool": "spawn_agent",

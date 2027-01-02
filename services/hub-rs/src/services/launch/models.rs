@@ -351,14 +351,34 @@ pub async fn look_again_for(provider: &str, config: &Value) {
         let _ = tokio::task::spawn_blocking(claudemon::search_path::refresh).await;
     }
 }
+/// Before a choice that another provider than Claude would win for its want: it
+/// may be on the login shell's PATH only, or was installed just now. At most
+/// once a minute, as that shell takes its time.
+pub async fn look_for_claude(config: &Value) {
+    static LOOKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if cfg!(test) || installed("claude", config) || provider_here(config) == "claude" {
+        return;
+    }
+    {
+        let mut looked = LOOKED.lock().unwrap_or_else(|p| p.into_inner());
+        if looked.is_some_and(|at| at.elapsed().as_secs() < 60) {
+            return;
+        }
+        *looked = Some(std::time::Instant::now());
+    }
+    look_again_for("claude", config).await;
+}
 /// One row per provider: the launcher a spawn would run (the same
 /// [`resolve_spawn_binary`] rule), whether that file exists here, and which
 /// tier chose it (`source`: override, environment, path or missing).
 /// `resolvedPath` is null when nothing runnable was found. `install` is how
 /// to get it ([`install_command`]).
+///
+/// `default` marks the one that runs what names none ([`provider_here`]).
 pub fn check_all(config: &Value) -> Value {
     use claudemon::harness_bin;
     let search_path = claudemon::search_path::current();
+    let default = provider_here(config);
     Value::Array(["claude","codex","antigravity","copilot","opencode","pi"].iter().map(|provider|{
         let custom=config["agents"]["binaries"][provider].as_str().unwrap_or("").trim();
         let chosen=harness_bin::resolution(provider, harness_bin::configured(config, provider).as_deref());
@@ -370,6 +390,9 @@ pub fn check_all(config: &Value) -> Value {
         if let Some(install)=install_command(provider,cfg!(windows)){
             row["install"]=json!({"command":install.command,"url":install.url});
         }
+        if *provider == default {
+            row["default"] = json!(true);
+        }
         // What a client may offer: an older hub lists none.
         if *provider=="codex"{
             row[super::codex_access::CAPABILITY]=json!(super::codex_access::levels());
@@ -377,6 +400,68 @@ pub fn check_all(config: &Value) -> Value {
         row
     }).collect())
 }
+/// The CLI a launch of `provider` would run is on this machine.
+fn installed(provider: &str, config: &Value) -> bool {
+    use claudemon::harness_bin;
+    let custom = harness_bin::configured(config, provider);
+    // Tests are the same on a machine with other agents.
+    if cfg!(test) && custom.is_none() {
+        return provider == "claude" && config["agents"]["binaries"].is_null();
+    }
+    let chosen = harness_bin::resolution(provider, custom.as_deref());
+    !matches!(chosen.tier, harness_bin::Tier::Bare)
+        && harness_bin::locate(
+            &chosen.bin,
+            &claudemon::search_path::current(),
+            cfg!(windows),
+        )
+        .is_some()
+}
+
+/// The provider for what names none: Claude where it is installed, else the
+/// Fleet Manager's, the Lookout's or the phone pages' (`agents.defaultProvider`),
+/// else the first that is. Claude again when
+/// none is, so that the error says what is missing.
+pub fn provider_here(config: &Value) -> String {
+    let agents = &config["agents"];
+    let set = |value: &Value| value.as_str().unwrap_or("").trim().to_owned();
+    let providers = crate::model_selection::PROVIDERS;
+    [
+        "claude".into(),
+        set(&agents["managerProvider"]),
+        set(&agents["lookout"]["provider"]),
+        set(&agents["defaultProvider"]),
+    ]
+    .into_iter()
+    .filter(|provider| providers.contains(&provider.as_str()))
+    .chain(providers.iter().map(|p| (*p).to_owned()))
+    .find(|provider| installed(provider, config))
+    .unwrap_or_else(|| "claude".into())
+}
+
+/// The Fleet Manager's provider (`agents.managerProvider`), and that of all
+/// that follows it. `claude` is there unless someone changed it, so without
+/// Claude Code it is no choice and [`provider_here`] decides.
+pub fn manager_provider(config: &Value) -> String {
+    let set = config["agents"]["managerProvider"]
+        .as_str()
+        .unwrap_or("")
+        .trim();
+    if set != "claude" && crate::model_selection::PROVIDERS.contains(&set) {
+        return set.to_owned();
+    }
+    provider_here(config)
+}
+
+/// A model of Claude's by its name. Named without a provider it means Claude,
+/// installed or not: another would be sent a model that it does not have.
+pub fn is_claudes(model: &str) -> bool {
+    let model = model.trim().to_lowercase();
+    ["claude-", "opus", "sonnet", "haiku", "fable"]
+        .iter()
+        .any(|name| model.starts_with(name))
+}
+
 type Engine = Option<claudemon::daemon::embedded::EmbeddedClient>;
 
 /// `launch.models` for Claude: the alias catalog from config, plus the
@@ -504,6 +589,7 @@ pub(crate) fn install(
     registrar.handler(methods::LAUNCH_PROVIDERS, move |_, params| {
         let cfg = config.clone();
         async move {
+            look_for_claude(&cfg.get()).await;
             tokio::task::spawn_blocking(move || {
                 if params["refresh"] == true {
                     claudemon::search_path::refresh();
@@ -526,6 +612,44 @@ pub(crate) fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn without_claude_an_installed_provider_runs_what_names_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = |providers: &[&str], more: Value| {
+            let mut config = json!({"agents": {"binaries": {}, "managerProvider": "claude"}});
+            for provider in providers {
+                let bin = dir.path().join(provider);
+                std::fs::write(&bin, "").unwrap();
+                #[cfg(unix)]
+                std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                    .unwrap();
+                config["agents"]["binaries"][provider] = json!(bin);
+            }
+            config = crate::services::shell::config::deep_merge(&config, &json!({"agents": more}));
+            (provider_here(&config), manager_provider(&config))
+        };
+        let both = |provider: &str| (provider.to_owned(), provider.to_owned());
+        assert_eq!(here(&["pi", "claude", "codex"], json!({})), both("claude"));
+        assert_eq!(here(&["pi", "opencode"], json!({})), both("opencode"));
+        assert_eq!(
+            here(&["pi", "opencode"], json!({"lookout": {"provider": "pi"}})),
+            both("pi")
+        );
+        assert_eq!(
+            here(&["pi", "opencode"], json!({"defaultProvider": "pi"})),
+            both("pi")
+        );
+        // Chosen: kept, installed or not.
+        assert_eq!(
+            here(&["claude"], json!({"managerProvider": "codex"})),
+            ("claude".into(), "codex".into())
+        );
+        assert_eq!(
+            here(&["pi"], json!({"managerProvider": "codex"})),
+            ("pi".into(), "codex".into())
+        );
+        assert_eq!(here(&[], json!({})), both("claude"));
+    }
     #[test]
     fn every_provider_the_app_starts_says_how_to_install_it() {
         let rows = check_all(&json!({}));

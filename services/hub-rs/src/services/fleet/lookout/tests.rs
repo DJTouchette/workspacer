@@ -4320,6 +4320,42 @@ async fn a_failed_launch_leaves_the_old_conversation_as_it_was() {
     }
 }
 
+#[tokio::test]
+async fn a_custom_agent_can_be_the_assistant() {
+    let j = juno(json!({"agents": {"lookout": {"provider": "acp", "acpAgent": "gem"}}}));
+    j.open(false).await;
+    let launched = || j.launcher.spawns.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&launched()["provider"], &launched()["acpAgent"]),
+        (&json!("acp"), &json!("gem"))
+    );
+    let status = j.lookout.status();
+    assert_eq!(status["acpAgent"], "gem");
+    // Kept as it is, and another agent is another conversation.
+    let first = j.current();
+    let ask = |agent: &str| Open {
+        provider: Some("acp".into()),
+        acp_agent: Some(agent.into()),
+        ..Open::default()
+    };
+    j.lookout.open_session(None, ask("gem")).await.unwrap();
+    assert_eq!(j.current(), first);
+    j.lookout.open_session(None, ask("qwen")).await.unwrap();
+    assert_ne!(j.current(), first);
+    assert_eq!(launched()["acpAgent"], "qwen");
+    // Another provider takes no agent's name along.
+    let codex = Open {
+        provider: Some("codex".into()),
+        ..Open::default()
+    };
+    j.lookout.open_session(None, codex).await.unwrap();
+    assert!(launched()["acpAgent"].is_null());
+    assert_eq!(j.lookout.recorded().unwrap().acp_agent, None);
+    // It can be the assistant, not write her summaries.
+    let summaries = json!({"agents": {"lookout": {"summaryProvider": "acp"}}});
+    assert!(j.config.save(summaries, false).is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_capture_and_a_fresh_conversations_opening_never_wait_on_each_other() {
     let j = juno(json!({}));

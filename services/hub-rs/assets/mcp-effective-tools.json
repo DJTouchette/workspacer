@@ -2919,7 +2919,7 @@
             "type": "string"
           },
           "provider": {
-            "description": "supported coding-agent backend: claude (default), codex, antigravity, copilot, opencode, pi, or acp (an agent configured under acp.agents, named by acpAgent)",
+            "description": "supported coding-agent backend: claude (default; where Claude Code is not installed, an agent that is), codex, antigravity, copilot, opencode, pi, or acp (an agent configured under acp.agents, named by acpAgent)",
             "type": "string"
           },
           "remoteCwd": {

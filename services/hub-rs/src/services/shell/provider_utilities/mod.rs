@@ -6,6 +6,7 @@ mod reader;
 mod text;
 pub(crate) mod tools;
 use crate::runtime::params::lenient;
+use crate::services::launch::models::manager_provider;
 use crate::{
     Registrar,
     services::{launch::agent_lifecycle::Operation, shell::config::Config},
@@ -261,12 +262,8 @@ impl Service {
     fn context(&self, provider: Option<&str>) -> Context {
         let config = self.config.get();
         let provider = provider
-            .unwrap_or_else(|| {
-                config["agents"]["managerProvider"]
-                    .as_str()
-                    .unwrap_or("claude")
-            })
-            .to_owned();
+            .map(str::to_owned)
+            .unwrap_or_else(|| manager_provider(&config));
         let local =
             self.owned && (provider != "claude" || config["claude"]["transport"] == "stream");
         let binary = local
@@ -541,7 +538,8 @@ impl Service {
         let writes = |provider: &&str| text::TITLE_PROVIDERS.contains(provider);
         let lookout = config["agents"]["lookout"]["provider"].as_str();
         let own = Some(agent_provider).filter(writes);
-        let own = own.or(lookout.filter(writes)).unwrap_or("claude");
+        let here = manager_provider(&config);
+        let own = own.or(lookout.filter(writes)).unwrap_or(&here);
         let mut target = match provider.filter(writes) {
             Some(provider) => text::TitleTarget {
                 provider: provider.to_owned(),
@@ -623,12 +621,7 @@ impl Service {
     /// Manager's, with that provider's title model. Shares the briefs'
     /// tool-less limits and slots; the caller owns the deadline.
     pub async fn write_pull_request(&self, prompt: &str) -> BriefOutcome {
-        let manager = self.config.get()["agents"]["managerProvider"]
-            .as_str()
-            .map(str::trim)
-            .filter(|provider| text::TITLE_PROVIDERS.contains(provider))
-            .unwrap_or("claude")
-            .to_owned();
+        let manager = manager_provider(&self.config.get());
         self.summarize_handoff(&manager, prompt).await
     }
     /// Explain an error the user is looking at (see [`diagnose`]). Shares

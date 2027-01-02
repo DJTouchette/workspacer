@@ -109,7 +109,7 @@ fn tools() -> Vec<Tool> {
              pass wait: false to each, then wait for them.",
             json!({
                 "prompt": text("The task. The agent sees nothing of this conversation"),
-                "agent": text("claude (default), codex, antigravity, copilot, or acp:ID"),
+                "agent": text("claude (default, where installed), codex, antigravity, copilot, opencode, pi, or acp:ID"),
                 "model": text("Default: the user's setting"),
                 "effort": text("Effort level, in the agent's own words"),
                 "cwd": text("Directory to work in. Default: this one"),
@@ -202,7 +202,7 @@ impl Agents {
             cwd: start.cwd.filter(|cwd| !cwd.as_os_str().is_empty()),
             worktree: start.worktree,
             base: None,
-            provider: some(start.agent).unwrap_or_else(|| "claude".into()),
+            provider: some(start.agent),
             model: some(start.model),
             effort: some(start.effort),
             profile: None,

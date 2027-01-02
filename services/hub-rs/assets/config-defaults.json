@@ -228,6 +228,7 @@
       "cwd": "",
       "freshAfterIdleHours": 8,
       "provider": null,
+      "acpAgent": null,
       "model": null,
       "summaryProvider": null,
       "summaryModel": null
