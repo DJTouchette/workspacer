@@ -106,10 +106,8 @@ fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationI
 /// The marker is a per-turn failure signal and must have exactly ONE producer.
 /// A managed/stream session's driver already emits one (providers/mod.rs folds
 /// `AgentUpdate::Error` into a marked assistant turn from the CLI's `result`
-/// frame), so a second one from the transcript row is not extra safety: the
-/// desktop coalesces a stream session's assistant text into a single bubble, so
-/// the two land as `⚠️ Error: <driver text>⚠️ Error: <row text>` whenever the
-/// two sources word the failure differently.
+/// frame), so a second one from the transcript row is not extra safety: the chat
+/// tells of one failure twice whenever the two sources word it differently.
 ///
 /// A PTY session has no driver: a real terminal produces no AgentUpdate at all,
 /// so there the transcript row is the ONLY signal and the tailer must mark it.

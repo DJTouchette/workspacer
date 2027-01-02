@@ -4,7 +4,7 @@ use super::models::{
     cached_or_fetch, model_cache_get, model_cache_put, ModelCacheEntry, MODEL_CACHE,
     MODEL_CACHE_TTL,
 };
-use crate::session::conversation::ConversationItem;
+use crate::session::conversation::{ConversationItem, ErrorScope};
 use crate::session::state::{
     Capabilities, Pending, PendingOwner, PendingWrite, Plan, PlanStatus, PlanStep, SessionMode,
     StatusLine,
@@ -654,6 +654,16 @@ fn error_update_surfaces_conversation_item() {
         }
         other => panic!("expected AssistantText, got {other:?}"),
     }
+}
+
+#[test]
+fn an_error_beside_the_turn_is_not_the_one_it_ends_in() {
+    let conv = ConversationStore::new();
+    let error = |scope| ConversationItem::agent_error("e".into(), scope, "lost", None);
+    conv.push("s", vec![error(ErrorScope::Session)]);
+    assert!(!conv.ends_in_error("s", "lost"));
+    conv.push("s", vec![error(ErrorScope::Turn)]);
+    assert!(conv.ends_in_error("s", "lost"));
 }
 
 /// Every provider's errors take this way into the chat.

@@ -141,7 +141,8 @@ pub(super) fn known_error<'de, D: Deserializer<'de>>(
 impl ConversationItem {
     /// An error of this chat's agent, whoever words it: as text for what knows
     /// no other form (`contracts/agent-error-marker-cases.json`), and as data.
-    /// `id` is of this one alone, and the same whenever it is read again.
+    /// `id` is of this one alone. Read from a transcript, it is made from the row,
+    /// so that it is the same each time.
     pub(crate) fn agent_error(
         id: String,
         scope: ErrorScope,

@@ -227,7 +227,7 @@ pub fn translate(event: &Value) -> Vec<AgentUpdate> {
 
     match ty {
         // The org-policy refusal the scout hit: the CLI reports it as a
-        // *warning* on an otherwise clean stream. Surfacing it as an Error is
+        // *warning* on an otherwise clean stream. Putting it in the chat is
         // the "announce, never silently degrade" rule — a facade-less session
         // must not look like a working one.
         "session.warning" => {
