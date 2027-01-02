@@ -2497,6 +2497,23 @@ mod tests {
         std::fs::remove_file(&tmp).ok();
     }
 
+    /// One recorded by an engine that did not know of the mark, and cut.
+    #[test]
+    fn a_long_first_prompt_is_in_history_without_claudes_mark() {
+        let tmp = tempfile_path();
+        let db = Db::open(&tmp).unwrap();
+        let said = "fix it\n".repeat(200);
+        let marked =
+            format!("\n\n<pasted_content id=\"da83\">\n{said}\n</pasted_content id=\"da83\">\n");
+        let mut e = ev("UserPromptSubmit", "s");
+        e.payload.insert("prompt".into(), json!(marked));
+        db.record_event(&e).unwrap();
+        let row = db.history_row("s").unwrap().unwrap();
+        let first = row.first_prompt.unwrap();
+        assert!(first.len() > 400 && said.starts_with(&first), "{first}");
+        std::fs::remove_file(&tmp).ok();
+    }
+
     #[test]
     fn decisions_are_kept_in_order_and_forgotten_with_their_session() {
         use crate::session::conversation::{Decision, Outcome, Subject};

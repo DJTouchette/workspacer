@@ -2,6 +2,7 @@
 //! hook ingest, and the statusLine / API-request telemetry they carry.
 
 use super::*;
+use crate::session::pasted::without_mark;
 
 impl SessionStore {
     pub fn set_gate(&self, session_id: &str, on: bool) {
@@ -175,6 +176,12 @@ impl SessionStore {
         }
 
         self.note_sign(&event.session_id);
+
+        if event.event == "UserPromptSubmit" {
+            if let Some(Value::String(prompt)) = event.payload.get_mut("prompt") {
+                *prompt = without_mark(prompt).to_owned();
+            }
+        }
 
         // Broadcast the *post-aliasing* event so subscribers see the canonical
         // session_id Workspacer (and other clients) already know about, with

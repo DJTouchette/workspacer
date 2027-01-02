@@ -382,7 +382,7 @@ fn shown(item: &ConversationItem) -> Option<Shown> {
 }
 
 /// `text` without what an agent's terminal changes: tabs and line ends.
-pub(super) fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let kept = |c: &char| !c.is_whitespace() && !c.is_control();
     text.chars().filter(kept).collect()
 }

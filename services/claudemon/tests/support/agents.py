@@ -249,6 +249,7 @@ def pi_terminal():
 class Claude:
     """A conversation of Claude's: its transcript, and what is written there."""
     composer = ''  # What stands there.
+    paste = None  # The id of what was pasted into it last.
 
     def __init__(self, session, resumed):
         self.folder = '%s/.claude/projects/%s' % (HOME, re.sub('[^a-zA-Z0-9]', '-', os.getcwd()))
@@ -319,9 +320,16 @@ class Claude:
             for call in cut_off:
                 self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': '[Tool call interrupted]', 'is_error': True}])
             self.said.append((self.tip, content))
+            content = self.marked(content)
         message = {'role': 'user', 'content': content}
         id = self.row('user', id, message=message, **more)
         return {'type': 'user', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
+
+    def marked(self, text):
+        """As it sends a prompt pasted into its terminal."""
+        if self.paste is None or len(text) < 1000 and text.count('\n') < 7:
+            return text
+        return '\n\n<pasted_content id="%s">\n%s\n</pasted_content id="%s">\n' % (self.paste, text, self.paste)
 
     def block(self, of, block, stop=None):
         message = {'id': of, 'type': 'message', 'role': 'assistant', 'model': 'claude-opus-5-6', 'content': [block], 'stop_reason': stop,
@@ -509,6 +517,8 @@ def claude_terminal():
         hooks = json.load(file)['hooks']
 
     def hook(event, **more):
+        if 'prompt' in more:
+            more['prompt'] = chat.marked(more['prompt'])
         body = json.dumps({'hook_event_name': event, 'session_id': chat.session, 'transcript_path': chat.path,
                            'cwd': os.getcwd(), **more}).encode()
         for hook in (hook for group in hooks.get(event, []) for hook in group['hooks']):
@@ -527,6 +537,7 @@ def claude_terminal():
         while True:
             chat.says('idle')
             prompt = inbox.get()
+            chat.paste = uuid.uuid4().hex[:4]
             chat.says('busy')
             if prompt == '/clear':
                 # What was typed behind it is gone.

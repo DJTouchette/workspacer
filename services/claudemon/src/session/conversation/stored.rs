@@ -11,6 +11,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use super::ConversationItem;
+use crate::session::pasted::without_mark;
 use crate::store::chats::Row;
 
 /// A tool's result, a command's output and each string of a tool's input are
@@ -152,11 +153,16 @@ pub(super) fn encode(item: &ConversationItem) -> Result<(String, Option<String>,
 
 /// The item a row holds. An error is a row of a later version (a kind or a
 /// value this one does not know): it stays in the file and is not shown. A
-/// field this version does not know is ignored.
+/// field this version does not know is ignored. Earlier versions stored a long
+/// message with Claude's mark of a paste around it.
 pub(super) fn decode(kind: &str, body: &str) -> Result<ConversationItem> {
     let mut fields: serde_json::Map<String, Value> = serde_json::from_str(body)?;
     fields.insert("kind".into(), Value::String(kind.into()));
-    Ok(serde_json::from_value(Value::Object(fields))?)
+    let mut item = serde_json::from_value(Value::Object(fields))?;
+    if let ConversationItem::UserMessage { text, .. } = &mut item {
+        *text = without_mark(text).to_owned();
+    }
+    Ok(item)
 }
 
 #[cfg(test)]

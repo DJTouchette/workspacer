@@ -803,6 +803,30 @@ async fn sent_after_an_interrupt() -> (SessionStore, mpsc::UnboundedReceiver<Wra
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_long_message_that_claude_put_back_is_known_by_its_words() {
+    let store = SessionStore::new();
+    let (h, mut rx) = handle_with_rx();
+    store.register_wrapper("s1", "/w", h.clone());
+    store.composer_begins("s1");
+    store.write_message("s1", &h, "one\n\ttwo", b"pasted");
+    next_input(&mut rx);
+    let mut hooks = store.subscribe_hooks();
+    let prompt = "\n\n<pasted_content id=\"da83\">\none\n    two\n</pasted_content id=\"da83\">\n";
+    let began = serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/w",
+                        "prompt": prompt });
+    store.ingest(serde_json::from_value(began).unwrap());
+    let heard = hooks.try_recv().unwrap();
+    assert_eq!(heard.payload["prompt"], "one\n    two");
+    store.composer_put_back("s1");
+    let over = serde_json::json!({ "hook_event_name": "Stop", "session_id": "s1", "cwd": "/w" });
+    store.ingest(serde_json::from_value(over).unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(FLUSH_DELAY_MS * 10)).await;
+    store.submit_message("s1", "hi".into());
+    tokio::task::yield_now().await;
+    assert_eq!(next_input(&mut rx), [0x15; 20]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_claude_put_back_is_taken_out_before_a_message_is_typed() {
     // Claude draws, or never does.
     for draws in [true, false] {

@@ -154,6 +154,14 @@ What a person typed is never rubbed out, also not to correct it. An engine that
 did not type the prompt itself, and one that does not see all keys (a wrapper's
 own terminal), leave it there, and the next message goes behind it.
 
+Claude's terminal gives the model a message of eight lines or about a thousand
+characters between `<pasted_content id="da83">` marks, and so it is in the hook's
+`prompt` and in the transcript. `session/pasted.rs` takes the marks off where they
+hold all of the text. That is done where text comes in (the hook in `ingest`, the
+transcript in `conversation/rows.rs`) and where what older engines saved is read
+(`conversation/stored.rs`, `first_prompt` in `store/history.rs`), so nothing else
+has to know of them, and what is saved is not written again.
+
 ## Pending decisions: feed ownership and request ownership
 
 The desktop’s `sessionStore/pendingSlot.ts` selects one feed for a row:

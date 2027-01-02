@@ -763,6 +763,88 @@ fn a_message_sent_into_a_turn_is_there_once_whatever_the_cli_named_it() {
     assert_eq!(said(&conv, "s")[6..], ["> and be quick", "quick"]);
 }
 
+/// What Claude's terminal makes of a long message.
+fn marked(text: &str) -> String {
+    format!("\n\n<pasted_content id=\"da83\">\n{text}\n</pasted_content id=\"da83\">\n")
+}
+
+#[test]
+fn a_long_message_is_there_once_and_without_claudes_mark() {
+    let conv = chat();
+    open(&conv, "s");
+    hears_conversation(&conv);
+    // A terminal changes tabs.
+    let sent = |text: &str, id: &str| ConversationItem::UserMessage {
+        text: text.into(),
+        uuid: None,
+        receipt_uuid: Some(id.into()),
+        message_id: None,
+        timestamp: None,
+    };
+    conv.push("s", vec![sent("one\n\ttwo", "ours")]);
+    conv.end_saved("s");
+    let mut transcript = Transcript::conversation();
+    transcript.says("theirs", &marked("one\n    two"));
+    transcript.replies("a3", "third");
+    transcript.says("u4", &marked("from elsewhere"));
+    transcript.queued("u5", &marked("and this"));
+    transcript.says("u6", &format!("see {}", marked("it")));
+    transcript.import(&conv, "s");
+    let typed = format!("> see {}", marked("it"));
+    let want = [
+        "> one\n\ttwo",
+        "third",
+        "> from elsewhere",
+        "> and this",
+        &typed,
+    ];
+    assert_eq!(said(&conv, "s")[6..], want);
+}
+
+/// A chat that an engine saved which did not know of the mark.
+#[test]
+fn a_chat_saved_with_claudes_mark_is_shown_without_it_and_not_written_again() {
+    let path = file();
+    let conv = engine(&path);
+    let mut transcript = Transcript::conversation();
+    transcript.says("u3", &marked("three"));
+    transcript.replies("a3", "third");
+    transcript.import(&conv, "s");
+    let body = json!({ "text": marked("three"), "uuid": "u3" }).to_string();
+    let was = "UPDATE items SET body = ?1 WHERE source = 'u:u3'";
+    conv.hold_writer()
+        .connection()
+        .execute(was, [body])
+        .unwrap();
+    drop(conv);
+
+    let rows = |conv: &ConversationStore| -> Vec<(i64, String)> {
+        let writer = conv.hold_writer();
+        let all = "SELECT id, body FROM items ORDER BY id";
+        let mut all = writer.connection().prepare(all).unwrap();
+        let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let conv = engine(&path);
+    let before = rows(&conv);
+    assert!(before.iter().any(|row| row.1.contains("pasted_content")));
+    assert_eq!(said(&conv, "s")[6..], ["> three", "third"]);
+    transcript.import(&conv, "s");
+    assert_eq!(rows(&conv), before);
+    // All of the file, as when nothing is known of how far it was read.
+    let forget = "UPDATE chats SET cursor = NULL";
+    conv.hold_writer().connection().execute(forget, []).unwrap();
+    drop(conv);
+    let conv = engine(&path);
+    transcript.import(&conv, "s");
+    assert_eq!(rows(&conv), before);
+    // It goes on behind it.
+    transcript.says("u4", "four");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[6..], ["> three", "third", "> four"]);
+    assert_eq!(rows(&conv)[..before.len()], before);
+}
+
 #[test]
 fn a_subagents_chat_is_read_beside_its_parents_and_deleted_with_it() {
     let conv = chat();

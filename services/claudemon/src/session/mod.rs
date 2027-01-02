@@ -13,6 +13,7 @@ pub mod images;
 pub(crate) mod inventory;
 pub mod launch_preamble;
 pub(crate) mod missed_ends;
+pub mod pasted;
 pub mod permission_mode;
 pub mod pricing;
 pub mod prompt_cache;

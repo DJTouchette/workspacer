@@ -630,6 +630,8 @@ const CODEX_TERMINAL: Agent = ("codex in a terminal", None);
 const CODEX_ALONE: Agent = ("codex alone in a terminal", None);
 /// Words in each of the two texts of a turn (`WORDS` there).
 const HALF: usize = 40;
+/// With these a message is so long that Claude's terminal marks it as a paste.
+const LINES: &str = "one\ntwo\n\n\tthree\nfour\nfive\nsix\nseven\n";
 
 /// What turn `n` of `agent` leaves in the chat.
 fn turn_of(agent: Agent, n: usize) -> Vec<(String, String)> {
@@ -2771,10 +2773,12 @@ async fn a_codex_with_a_terminal_gets_what_was_sent_before_a_kill_once() {
 /// No hook tells of an interrupt.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_terminal_that_was_interrupted_takes_the_next_message() {
+    let long = format!("{LINES}nothing");
     for (how, last) in [
         ("text", "so far"),
         ("call", "call_1 Bash"),
         ("nothing", "wait for nothing"),
+        (&long, "nothing"),
     ] {
         let Some((shim, tmp)) = agents() else { return };
         let home = tmp.path();
@@ -2797,8 +2801,39 @@ async fn a_claude_terminal_that_was_interrupted_takes_the_next_message() {
         std::fs::remove_file(home.join("hangs")).unwrap();
         shows(&engine, "said 2 after").await;
         engine.at_its_prompt().await;
+        let mut asked = asked(&engine).await;
+        asked.retain(|text| !text.starts_with("[Request interrupted"));
+        assert_eq!(asked, [&first, "ask 2"]);
         engine.kill();
     }
+}
+
+/// Claude marks it as a paste, in its hook and its transcript, where the next
+/// engine finds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_message_is_in_a_claude_terminals_chat_once_and_as_it_was_sent() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    let long = |n: u32| format!("please {n}: {LINES}that is all");
+    engine.launch(TERMINAL, home, false, &long(1)).await;
+    shows(&engine, &format!("t1-b{HALF}")).await;
+    engine.at_its_prompt().await;
+    assert_eq!(asked(&engine).await, [long(1)]);
+    sends(&engine, &long(2)).await;
+    engine
+        .until("Claude has it", async |_| turns_run(home) == 2)
+        .await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, &format!("t2-b{HALF}")).await;
+    engine.at_its_prompt().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let chat = engine.chat().await;
+    assert_eq!(sorted_out(&chat).1, [long(1), long(2)]);
+    let told = chat.iter().any(|item| item.1.contains("the last message"));
+    assert!(!told, "{:?}", brief(&chat));
+    engine.kill();
 }
 
 /// Its subagents are at work when its answer is over, and say so to the engine
@@ -3231,7 +3266,8 @@ async fn what_a_claude_terminal_did_not_come_to_is_told() {
     let engine = Engine::start(home, &shim).await;
     engine.launch(TERMINAL, home, false, "please 1").await;
     shows(&engine, "t1-a1 ").await;
-    sends(&engine, "please 2").await;
+    let second = format!("please 2: {LINES}");
+    sends(&engine, second.trim_end()).await;
     sends(&engine, "please 3").await;
     std::fs::remove_file(&hold).unwrap();
     shows(&engine, "t1-b1 ").await;
@@ -3239,7 +3275,8 @@ async fn what_a_claude_terminal_did_not_come_to_is_told() {
     shows(&engine, "t2-a1 ").await;
     engine.stop().await;
     shows(&engine, "Claude may not have got the last message").await;
-    assert_eq!(asked(&engine).await, ["please 1", "please 2", "please 3"]);
+    let all = ["please 1", second.trim_end(), "please 3"];
+    assert_eq!(asked(&engine).await, all);
     assert_eq!(turns_run(home), 2);
     engine.kill();
 }
