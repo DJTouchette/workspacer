@@ -9,8 +9,8 @@ use crate::requests::Reply;
 use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
 use crate::workspace::git::{
     AgainstDefault, BaseChoice, BranchBase, BranchChanges, BranchFile, CardDiff, Commit, Conflict,
-    DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus, Numstat, StartsFrom, StatusFile,
-    TurnChanges, Worktree, WorktreeBases, Worktrees,
+    DefaultUpdated, DiffText, Fetched, GitDone, GitLog, GitStatus, StartsFrom, StatusFile,
+    Worktree, WorktreeBases, Worktrees,
 };
 use crate::workspace::project_commands;
 use crate::workspace::project_groups::{self, Groups};
@@ -356,30 +356,6 @@ impl Reply for GitLog {
                 })
                 .collect(),
         ))
-    }
-}
-
-/// `{status, staged, unstaged}` (see `WorkspaceRequest::TurnChanges`).
-impl Reply for TurnChanges {
-    fn parse(reply: &Value) -> Option<Self> {
-        let column = |mode: &str| {
-            reply[mode]["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| {
-                    Some(Numstat {
-                        path: text(&entry["path"])?,
-                        added: entry["added"].as_u64(),
-                        deleted: entry["deleted"].as_u64(),
-                    })
-                })
-                .collect()
-        };
-        Some(TurnChanges {
-            staged: column("staged"),
-            unstaged: column("unstaged"),
-        })
     }
 }
 

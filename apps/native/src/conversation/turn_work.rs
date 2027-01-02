@@ -4,7 +4,7 @@
 //! (`services/hub-rs/assets/web/m-next/js/views/transcript.js`); change both
 //! together.
 use crate::conversation::{
-    boards, presentation,
+    presentation,
     reactions::hub_tool,
     transcript::{Row, Transcript},
 };
@@ -128,8 +128,6 @@ fn only_reacted(rows: &Rows, span: Range<usize>) -> bool {
 fn is_work(row: &Row) -> bool {
     match &row.tool {
         Some(_) if is_reaction(row) => false,
-        // A page made for you. (The phone cannot open one, and folds its call.)
-        Some(tool) if boards::published(tool).is_some() => false,
         // A question's or a plan's receipt says what you decided.
         Some(_) => !row.decision.as_ref().is_some_and(|d| d.is_receipt()),
         None => matches!(row.role.as_str(), "Thinking" | "Plan"),
@@ -177,7 +175,10 @@ fn fold_turn(
         first: folded
             .first()
             .copied()
-            .or_else(|| span.clone().find(|ix| !is_reaction(&rows[*ix])))
+            .or_else(|| {
+                let own = |ix: &usize| !is_reaction(&rows[*ix]) && rows[*ix].made.is_none();
+                span.clone().find(own)
+            })
             .unwrap_or(span.start),
         opens,
         live,
@@ -200,6 +201,9 @@ impl TurnWork {
         let Some(mut at) = self.began else { return };
         // The first answer may be slow to come: that wait is work too.
         self.running = true;
+        // A card says what there is now, and may come long after the turn: a
+        // ticket you attached.
+        let rows = rows.filter(|row| row.made.is_none());
         for (n, row) in rows.enumerate() {
             // You changed the model; the agent did nothing.
             if let Some(time) = row.timestamp_ms
@@ -325,22 +329,40 @@ mod tests {
 
     #[test]
     fn a_page_made_for_you_stays_in_view() {
-        let mut page = tool("mcp__workspacer__publish_board");
-        page.tool.as_mut().unwrap().output =
-            "published\nid: 0123456789abcdef0123456789abcdef\ntitle: Shots".into();
+        let card = || {
+            let item = serde_json::json!({"kind": "board", "id": "b", "title": "Shots",
+                "link": {"open": "board", "target": "b"}});
+            let item = serde_json::from_value(item).unwrap();
+            Row {
+                made: crate::conversation::made::Made::from_item(&item).map(Box::new),
+                ..text("Board", "Shots")
+            }
+        };
         let rows = chat(vec![
             text("You", "Show me"),
             tool("Read"),
-            page.clone(),
+            tool("mcp__workspacer__publish_board"),
+            card(),
             tool("Read"),
             text("Assistant", "Here."),
         ]);
         let folds = fold_turns(&rows, false);
-        assert_eq!(shown(&folds, 5), [0, 2, 4]);
-        // One that failed is work like any other.
-        page.tool.as_mut().unwrap().is_error = true;
-        let rows = chat(vec![text("You", "Show me"), page, text("Assistant", "No.")]);
-        assert_eq!(shown(&fold_turns(&rows, false), 3), [0, 2]);
+        assert_eq!(shown(&folds, 6), [0, 3, 5]);
+        // The line stands over the reply, not over what you attached, and a
+        // card that came later is no work.
+        let rows = chat(vec![
+            at(text("You", "Hi"), 0),
+            at(card(), 0),
+            at(text("Assistant", "Hello."), 1),
+            at(card(), 5),
+        ]);
+        let folds = fold_turns(&rows, false);
+        assert_eq!(folds.turns[0].first, 2);
+        assert_eq!(folds.turns[0].worked_ms(None, None, []), Some(60_000));
+        // Nor is a card all a turn did: it shows, without a line.
+        let rows = chat(vec![text("You", "Hi"), card()]);
+        let folds = fold_turns(&rows, false);
+        assert!(folds.turns.is_empty() && !folds.hides(1));
     }
 
     #[test]
