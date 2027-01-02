@@ -4056,14 +4056,41 @@ async fn messages_that_a_claude_terminal_died_with_are_each_told() {
     messages_taken_as_one(Then::ClaudeDies).await;
 }
 
-/// What stood in its composer goes out with the message: a person's draft, or a
-/// prompt from before the engine that runs, which Claude put back. Killed right
+/// A person's draft is put aside, and there again after every message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_in_a_claude_terminal_does_not_go_out_with_a_message() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "ask 1").await;
+    shows(&engine, "said 1 after").await;
+    engine.at_its_prompt().await;
+    let types = async |text: &str| {
+        let input = json!({ "text": text, "newline": false });
+        engine.session("/input", input).await;
+    };
+    types("my draft").await;
+    sends(&engine, "ask 2").await;
+    sends(&engine, "ask 3").await;
+    shows(&engine, "said 3 after").await;
+    engine.at_its_prompt().await;
+    types(" goes on").await;
+    sends(&engine, "ask 4").await;
+    shows(&engine, "said 4 after").await;
+    assert_eq!(asked(&engine).await, ["ask 1", "ask 2", "ask 3", "ask 4"]);
+    engine.kill();
+}
+
+/// In an older Claude what stood in its composer goes out with the message: a
+/// person's draft, or a prompt from before the engine that runs, which Claude put
+/// back. Killed right
 /// after that, the next engine knows the message in it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_that_went_out_behind_something_else_is_in_the_chat_once() {
     for is_draft in [true, false] {
         let Some((shim, tmp)) = agents() else { return };
         let home = tmp.path();
+        std::fs::write(home.join("has-no-stash"), "").unwrap();
         let mut engine = Engine::start(home, &shim).await;
         engine.launch(TERMINAL, home, false, "ask 1").await;
         shows(&engine, "said 1 after").await;
@@ -4112,6 +4139,7 @@ async fn two_messages_behind_a_draft_are_in_the_chat_once_whenever_the_engine_is
         for (at_work, rests) in [(true, 0), (false, 0), (false, 12)] {
             let Some((shim, tmp)) = agents() else { return };
             let home = tmp.path();
+            std::fs::write(home.join("has-no-stash"), "").unwrap();
             if apart {
                 std::fs::write(home.join("apart"), "").unwrap();
             }
@@ -4184,6 +4212,7 @@ async fn a_message_that_a_claude_terminal_changed_is_in_the_chat_once() {
     for (then, types) in [(Then::Kill, false), (Then::End, false), (Then::Kill, true)] {
         let Some((shim, tmp)) = agents() else { return };
         let home = tmp.path();
+        std::fs::write(home.join("has-no-stash"), "").unwrap();
         let mut engine = Engine::start(home, &shim).await;
         engine.launch(TERMINAL, home, false, "please 1").await;
         shows(&engine, &format!("t1-b{HALF}")).await;
@@ -4310,6 +4339,7 @@ async fn a_claude_terminal_is_at_work_for_as_long_as_its_subagents_are() {
 async fn what_a_person_typed_into_a_claude_terminal_after_an_interrupt_is_not_lost() {
     let Some((shim, tmp)) = agents() else { return };
     let home = tmp.path();
+    std::fs::write(home.join("has-no-stash"), "").unwrap();
     let engine = Engine::start(home, &shim).await;
     engine
         .launch(TERMINAL, home, false, "wait for nothing")

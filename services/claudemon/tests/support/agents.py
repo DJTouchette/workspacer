@@ -232,18 +232,25 @@ def typed(inbox, interrupt=None, chat=None, early=b''):
             typed = typed.replace(b'\x03', b'')
             interrupt.set()
         while True:
-            key = re.search(rb'\x15|\x1b\[200~(.*?)\x1b\[201~[\r\n]|(/compact)\r', typed, re.S)
+            key = re.search(rb'\x15|\x13|\x1b\[200~(.*?)\x1b\[201~[\r\n]|(/compact)\r', typed, re.S)
             if not key:
                 break
             line = chat.composer + typed[:key.start()].decode().strip('\r') if chat else ''
             typed = typed[key.end():]
+            if key.group() == b'\x13':
+                # Ctrl-S puts what stands there aside, or brings it back. An older one does nothing.
+                if chat and not os.path.exists(HOME + '/has-no-stash'):
+                    chat.composer, chat.stash = ('', line) if line else (chat.stash, '')
+                elif chat:
+                    chat.composer = line
+                continue
             if key.group() == b'\x15':
                 # A line up to the cursor, or the break before it.
                 before, end, rest = line.rpartition('\n')
                 chat.composer = before + end if rest else before
                 continue
             if chat:
-                chat.composer = ''
+                chat.composer, chat.stash = chat.stash, ''
             line, early = early.decode() + line, b''
             inbox.put(line + (key.group(1) or key.group(2) or b'').decode())
 
@@ -288,6 +295,7 @@ def pi_terminal():
 class Claude:
     """A conversation of Claude's: its transcript, and what is written there."""
     composer = ''  # What stands there.
+    stash = ''  # What was put aside. It comes back with the next message.
     began = None, None  # The prompt it began with last, and what the model is given.
 
     def __init__(self, session, resumed):
