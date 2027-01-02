@@ -267,7 +267,7 @@ It mends: a terminal that stays at "responding" after a canceled or failed `/com
 
 Found on the way and fixed: a wrong end while two subagents work; the next message glued to the prompt that Claude puts back; messages that stood twice after a kill (long ones, several taken as one prompt, 13 kinds of text that Claude changes, behind a draft); the second of two equal messages gone; a chat saved without its provider, hidden at the next start.
 
-Numbers, each on the commit named: wrong ends 102 runs, drafts 58, kills at the records 109 (`41c0a12f4`); behind other text 54 tries (`4b8f5af55`); smoke 17, files and errors at a turn's end 23, saved chats 17 (`2257dab48`); the 94 stored states (`41c0a12f4`). None failed.
+Numbers, each on the commit named: wrong ends 102 runs, drafts 58, kills at the records 109 (`41c0a12f4`); behind other text 54 tries (`4b8f5af55`); smoke 17, files and errors at a turn's end 23, saved chats 17 (`2257dab48`); the 94 stored states (`41c0a12f4` and `2257dab48`). None failed. Retention and backup on `2257dab48`: 15 of 16, the 16th as on main; one `kill -9` in the middle per case.
 
 Known, main the same or worse: of several waiting messages the later ones are lost if Claude itself dies within some tenths of a second after it took the first (here 10 of 10 where Claude had split them, main 12 of 12); "ok" typed behind a person's "is that ok" when Claude then dies; a message that the user's own hook refuses; the row stuck when a subagent's end was missed.
 
