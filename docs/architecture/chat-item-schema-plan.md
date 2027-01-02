@@ -140,13 +140,31 @@ move_path?}, diff}], diff}`. A rename has `Moved to: …` at the end of its diff
 file without those records gives the model's own call, with the patch as text. So both forms are
 needed.
 
+**Built (pull request 2).** For 5, 6 and 7:
+
+- `sessions.changedFiles {sessionId, sinceSeq?, beforeSeq?, limit?}` gives `{seq, first_seq, epoch?,
+  files, more, older_omitted?, commands: {checked, reason}}`. Each file is there once, in the order
+  of its last change, with `path, old_path?, change, via, shared?, edited?, item, turn?,
+  tool_use_id?, timestamp?`. `edited`: the folder shows the last change, and a tool of the agent's
+  made one before it. `turn` is the item id of the user's message that the turn began with, not a
+  checkpoint's number. `commands.checked` is `null` where nobody knows, as in an old chat.
+- A `via: "folder"` item comes when the turn is over, and may land behind the next message. Go by
+  its `timestamp`, which is of the turn it belongs to.
+- What a subagent edited is in its own chat as `tool`, and in its parent's as `folder`.
+- `unknown` is an honest answer: Pi and OpenCode do not say whether a write made the file.
+- A patch that failed half way counts as failed. The folder shows the files it did change.
+- Real samples of every provider's calls are in `session/conversation/testdata/file-edits.json`, but
+  for Antigravity, which has no public package.
+
 Limits: checkpoints need a git folder, skip ignored files, and can be off or over budget; the reply
-says when shell edits could not be checked. At most 100 items per call or turn, the last one
+says when shell edits could not be checked. Even where it says they were, it cannot see files outside
+the folder's repository or in one inside it, nor what a command in the background wrote between two
+turns. At most 100 items per call or turn, the last one
 carrying `more`.
 
 Tests: one case per provider for create, edit, delete, rename, failed and multi-file. Then
 `juno_files.py`, `handoff_brief.py`, `apps_tui_act.py` and `web_act.py` from the coverage branch.
-No Pi or real Antigravity edit samples were found in the repository: capture those first.
+The coverage branch's scripts are not on main.
 
 ## 5. Old chats and old versions
 

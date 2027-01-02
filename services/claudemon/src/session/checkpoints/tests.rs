@@ -144,7 +144,7 @@ fn roomy() -> Budget {
     }
 }
 
-fn fast() -> Timing {
+pub(super) fn fast() -> Timing {
     Timing {
         settle: Duration::from_millis(150),
         settle_max: Duration::from_secs(2),

@@ -42,7 +42,7 @@ use workspacer_kernel::methods;
 /// Session methods a Peer may still call on a Lookout conversation: they
 /// only read it (the `sessions.*` feed already reaches a Peer). Any other
 /// `sessions.*` method, including one added later, is refused there.
-pub(crate) const PEER_READS: [&str; 20] = [
+pub(crate) const PEER_READS: [&str; 21] = [
     methods::SESSIONS_SNAPSHOTS,
     methods::SESSIONS_SNAPSHOT,
     methods::SESSIONS_TRANSCRIPT,
@@ -58,6 +58,7 @@ pub(crate) const PEER_READS: [&str; 20] = [
     methods::SESSIONS_HISTORY,
     methods::SESSIONS_SEARCH,
     methods::SESSIONS_FIND,
+    methods::SESSIONS_CHANGED_FILES,
     methods::SESSIONS_KEPT,
     methods::SESSIONS_ORPHANS,
     methods::SESSIONS_FOR_DIRECTORY,
