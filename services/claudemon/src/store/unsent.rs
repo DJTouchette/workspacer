@@ -36,37 +36,40 @@ impl Db {
         Ok(all)
     }
 
-    /// Keep `message`, or what became of it since.
-    pub(crate) fn keep_unsent(&self, session_id: &str, message: &Message) {
-        let Message {
-            id,
-            at,
-            text,
-            step,
-            stint,
-            earlier: _,
-        } = message;
-        self.write_unsent(
-            session_id,
-            "INSERT INTO unsent (session_id, id, sent_at, text, step, stint)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (session_id, id) DO UPDATE SET sent_at = ?3, step = ?5, stint = ?6",
-            params![session_id, id, at, text, *step as i64, stint],
-        );
-    }
-
-    pub(crate) fn drop_unsent(&self, session_id: &str, id: &str) {
-        self.write_unsent(
-            session_id,
-            "DELETE FROM unsent WHERE session_id = ?1 AND id = ?2",
-            params![session_id, id],
-        );
-    }
-
-    fn write_unsent(&self, session_id: &str, sql: &str, params: impl rusqlite::Params) {
+    /// Keep each of `messages`, or what became of it since, and drop those that
+    /// are `done`: all of it or, if the engine is killed, nothing. What an agent
+    /// took as one is known only as long as all of it is there.
+    pub(crate) fn keep_unsent(&self, session_id: &str, messages: &[&Message], done: &[&str]) {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        if let Err(err) = guard.execute_cached(sql, params) {
-            tracing::warn!(session = %session_id, ?err, "noting a message on its way failed");
+        let write = || {
+            let tx = guard.unchecked_transaction()?;
+            for message in messages {
+                let Message {
+                    id,
+                    at,
+                    text,
+                    step,
+                    stint,
+                    earlier: _,
+                } = message;
+                tx.execute_cached(
+                    "INSERT INTO unsent (session_id, id, sent_at, text, step, stint)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT (session_id, id)
+                     DO UPDATE SET sent_at = ?3, step = ?5, stint = ?6",
+                    params![session_id, id, at, text, *step as i64, stint],
+                )?;
+            }
+            for id in done {
+                tx.execute_cached(
+                    "DELETE FROM unsent WHERE session_id = ?1 AND id = ?2",
+                    params![session_id, id],
+                )?;
+            }
+            tx.commit()
+        };
+        if let Err(err) = write() {
+            tracing::warn!(session = %session_id, ?err, "noting messages on their way failed");
         }
     }
 }

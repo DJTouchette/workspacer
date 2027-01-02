@@ -101,6 +101,11 @@ impl Since {
 }
 
 impl Kept {
+    fn drop_all(&mut self, ids: &[&str]) {
+        self.since.retain(|id, _| !ids.contains(&id.as_str()));
+        self.messages.retain(|m| !ids.contains(&m.id.as_str()));
+    }
+
     /// Left by an engine before the last one: another may have run the agent in
     /// between, which knew nothing of it.
     fn is_stale(&self, message: &Message) -> bool {
@@ -179,8 +184,12 @@ impl OnTheWay {
     }
 
     fn write(&self, message: &Message) {
+        self.write_all(&[message], &[]);
+    }
+
+    fn write_all(&self, messages: &[&Message], done: &[&str]) {
         if let Some(db) = self.all.0.db.get() {
-            db.keep_unsent(&self.session_id, message);
+            db.keep_unsent(&self.session_id, messages, done);
         }
     }
 
@@ -359,7 +368,6 @@ impl OnTheWay {
                     message.at = message.at.max(from.unwrap_or_default());
                     let since = Since::now(prompt.nth.saturating_sub(1));
                     kept.since.insert(message.id.clone(), since);
-                    self.write(message);
                 } else if message.step == Step::Typed {
                     // Each of them waits for a prompt of its own, behind this one.
                     if let Some(since) = kept.since.get_mut(&message.id) {
@@ -368,6 +376,8 @@ impl OnTheWay {
                     }
                 }
             }
+            let begun = kept.messages.iter().filter(|m| ids.contains(&m.id));
+            self.write_all(&begun.collect::<Vec<_>>(), &[]);
             text
         })
         .flatten()
@@ -386,14 +396,17 @@ impl OnTheWay {
 
     /// The agent has it, or the user knows that it does not.
     pub(crate) fn got(&self, id: &str) {
+        self.got_all(&[id]);
+    }
+
+    fn got_all(&self, ids: &[&str]) {
         let removed = self.kept(|kept| {
-            kept.since.remove(id);
             let before = kept.messages.len();
-            kept.messages.retain(|message| message.id != id);
+            kept.drop_all(ids);
             kept.messages.len() < before
         });
-        if let (Some(true), Some(db)) = (removed, self.all.0.db.get()) {
-            db.drop_unsent(&self.session_id, id);
+        if removed == Some(true) {
+            self.write_all(&[], ids);
         }
     }
 
@@ -411,17 +424,24 @@ impl OnTheWay {
         found.filter_map(|(m, at)| Some((m.id, at?))).collect()
     }
 
-    /// The chat has it since `at`: that item is no other message's. One that came
-    /// behind it, perhaps with the same words, can only stand further down.
-    fn shows(&self, id: &str, at: i64) {
+    /// The chat has each of `ids` since the time that [`Self::shown`] gave: that
+    /// item is no other message's. One that came behind it, perhaps with the same
+    /// words, can only stand further down.
+    fn shows(&self, ids: &[&str], shown: &HashMap<String, i64>) {
         self.kept(|kept| {
-            let behind = kept.messages.iter_mut().skip_while(|m| m.id != id).skip(1);
-            for message in behind.filter(|m| m.step != Step::Begun && m.at <= at) {
-                message.at = at + 1;
-                self.write(message);
+            let (mut from, mut moved) = (i64::MIN, HashSet::new());
+            for message in &mut kept.messages {
+                if let Some(at) = shown.get(&message.id) {
+                    from = from.max(at + 1);
+                } else if message.step != Step::Begun && message.at < from {
+                    message.at = from;
+                    moved.insert(message.id.clone());
+                }
             }
+            kept.drop_all(ids);
+            let moved = kept.messages.iter().filter(|m| moved.contains(&m.id));
+            self.write_all(&moved.collect::<Vec<_>>(), ids);
         });
-        self.got(id);
     }
 
     pub(crate) fn is_waiting(&self, id: &str) -> bool {
@@ -638,6 +658,10 @@ fn tell(
     say(conv, id, notice);
 }
 
+fn ids(messages: &[Message]) -> Vec<&str> {
+    messages.iter().map(|message| message.id.as_str()).collect()
+}
+
 /// Tell about `messages` for an agent that runs on, which may have them.
 pub(crate) async fn doubt(
     conv: &ConversationStore,
@@ -647,7 +671,7 @@ pub(crate) async fn doubt(
 ) {
     tell(conv, way, messages, |n| may_not_have_got(label, n));
     save_chat(conv, &way.session_id).await;
-    messages.iter().for_each(|message| way.got(&message.id));
+    way.got_all(&ids(messages));
 }
 
 fn label(state: Option<&SessionState>) -> &'static str {
@@ -765,7 +789,7 @@ pub(crate) async fn settle(store: &SessionStore, conv: &ConversationStore, sessi
         tell(conv, &way, &doubted, |n| may_not_have_got(label, n));
     });
     save_chat(conv, session_id).await;
-    messages.iter().for_each(|message| way.got(&message.id));
+    way.got_all(&ids(&messages));
     if opened {
         store.with_generation(session_id, generation, || conv.forget(session_id));
     }
@@ -844,7 +868,7 @@ async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &Session
     if !stale.is_empty() {
         tell(conv, &way, &stale, |n| never_got(label, n));
         save_chat(conv, id).await;
-        stale.iter().for_each(|message| way.got(&message.id));
+        way.got_all(&ids(&stale));
     }
     // What did not show of it by now does not before the agent goes on.
     let is_silent = at_prompt.is_some_and(|since| since.elapsed() >= TAKES * 2);
@@ -857,12 +881,14 @@ async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &Session
         false => way.shown(conv),
     };
     let at_prompt = at_prompt.is_some_and(|since| since.elapsed() >= TAKES);
+    let (done, open): (Vec<&Message>, Vec<&Message>) =
+        typed.iter().partition(|m| shown.contains_key(&m.id));
+    if !done.is_empty() {
+        let done: Vec<&str> = done.iter().map(|m| m.id.as_str()).collect();
+        way.shows(&done, &shown);
+    }
     let mut doubted = Vec::new();
-    for message in &typed {
-        if let Some(at) = shown.get(&message.id) {
-            way.shows(&message.id, *at);
-            continue;
-        }
+    for message in open {
         let since = since.get(&message.id);
         let long = since.is_some_and(|since| since.at.elapsed() >= TAKES) && at_prompt;
         // With a prompt that is not known for what it is, typed on by somebody.
@@ -1018,13 +1044,45 @@ mod tests {
         let way = Unsent::default().of("s");
         way.begins(true);
         way.kept(|kept| kept.messages = all.to_vec());
-        way.shows("1", 1_500);
+        way.shows(&["1"], &HashMap::from([("1".into(), 1_500)]));
         assert!(way.shown(&conv).is_empty());
         tell(&conv, &way, &way.left(), |_| Some("lost".into()));
         let texts: Vec<_> = (conv.snapshot("s").unwrap().1.iter())
             .filter_map(|item| Some(shown(item)?.text))
             .collect();
         assert_eq!(texts, ["go on", "go on"]);
+    }
+
+    #[test]
+    fn messages_that_were_taken_as_one_are_done_together_or_not_at_all() {
+        let path = crate::testtmp::db_path("unsent");
+        let db = Db::open(&path).unwrap();
+        let conv = ConversationStore::new();
+        conv.push("s", vec![heard("onetwo", 1_500)]);
+        let all = [sent("1", "one"), sent("2", "two"), sent("3", "onetwo")];
+        db.keep_unsent("s", &all.iter().collect::<Vec<_>>(), &[]);
+        let left = || {
+            let unsent = Unsent::default();
+            unsent.keep_in(&db);
+            unsent.of("s")
+        };
+        let settle = |way: OnTheWay| {
+            let shown = way.shown(&conv);
+            way.shows(&["1", "2"], &shown);
+        };
+        // The engine ends right before the second one is dropped.
+        let ends = rusqlite::Connection::open(&path).unwrap();
+        ends.execute_batch(
+            "CREATE TRIGGER ends BEFORE DELETE ON unsent WHEN OLD.id = '2'
+             BEGIN SELECT RAISE(ABORT, 'killed'); END",
+        )
+        .unwrap();
+        settle(left());
+        assert_eq!(found(&conv, &left().left()), [true, true, false]);
+        ends.execute_batch("DROP TRIGGER ends").unwrap();
+        settle(left());
+        assert_eq!(ids(&left().left()), ["3"]);
+        assert_eq!(found(&conv, &left().left()), [false]);
     }
 
     #[test]
