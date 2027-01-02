@@ -278,7 +278,7 @@ fn paths_are_whole_and_written_in_one_way() {
 fn folded(files: impl IntoIterator<Item = Changed>) -> Vec<Changed> {
     let mut all = Files::default();
     files.into_iter().for_each(|file| all.add(file, ()));
-    all.entries.into_iter().map(|(file, ())| file).collect()
+    all.into_entries().map(|(file, ())| file).collect()
 }
 
 #[test]
@@ -575,6 +575,39 @@ fn a_tool_says_more_than_the_folder() {
     // The tool after the folder.
     let is = (F::Modified, Via::Tool, false, 5, one());
     assert_eq!(only(&[changed, named[0].clone(), named[1].clone()]), is);
+    // In another turn it was not the tool, and may have been somebody else.
+    let files = [
+        vec![user(None)],
+        named.to_vec(),
+        vec![user(None), of_folder("/w/a", F::Modified, true, at)],
+    ];
+    let files = gather(&files.concat(), None, None).files;
+    let entry = &files[0];
+    assert_eq!(
+        (files.len(), entry.via, entry.shared),
+        (1, Via::Folder, true)
+    );
+    assert_eq!((entry.turn, entry.tool_use_id.clone()), (Some(4), None));
+}
+
+#[test]
+fn a_tool_of_a_code_host_changes_no_file_here() {
+    for (name, input) in [
+        (
+            "delete_file",
+            json!({"owner": "o", "repo": "r", "path": "src/a.rs", "message": "m"}),
+        ),
+        (
+            "create_file",
+            json!({"project_id": "1", "path": "src/a.rs"}),
+        ),
+        (
+            "edit_file",
+            json!({"owner": "o", "repo": "r", "path": "src/a.rs"}),
+        ),
+    ] {
+        assert_eq!(changed_files(name, &input, ("done", false), Some("/w")), []);
+    }
 }
 
 #[test]

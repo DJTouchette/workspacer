@@ -52,6 +52,11 @@ fn called(conv: &ConversationStore, tool: &str, input: Value, is_error: bool) {
     conv.push(ID, vec![item(call), item(result)]);
 }
 
+fn removes(conv: &ConversationStore, path: &Path) {
+    let changes = json!([{"path": path, "kind": {"type": "delete"}, "diff": ""}]);
+    called(conv, "apply_patch", json!({ "changes": changes }), false);
+}
+
 /// Wait until the last turn is over and the chat was told of it.
 async fn until_told(store: &SessionStore) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -240,11 +245,11 @@ async fn what_git_takes_for_a_rename_is_split_where_a_tool_named_a_half() {
         turn_of(&store, || {
             remove(&fx, "long.txt");
             fx.write("new.txt", &long);
-            let tool = match by_tool {
-                "new.txt" => "Write",
-                _ => "delete_file",
-            };
-            calls(&conv, tool, fx.top.join(by_tool).to_str().unwrap());
+            let path = fx.top.join(by_tool);
+            match by_tool {
+                "new.txt" => calls(&conv, "Write", path.to_str().unwrap()),
+                _ => removes(&conv, &path),
+            }
         })
         .await;
         assert_eq!(told(&conv, &fx.top), [left], "{by_tool} by a tool");
@@ -262,7 +267,7 @@ async fn a_command_after_a_tool_has_the_last_word_on_what_is_gone() {
         remove(&fx, "a.txt");
         fx.write("b.txt", "edited\n");
         // Deleted by a tool, and made again by a command.
-        calls(&conv, "delete_file", fx.top.join("d.txt").to_str().unwrap());
+        removes(&conv, &fx.top.join("d.txt"));
         fx.write("d.txt", "back\n");
     })
     .await;
@@ -390,6 +395,7 @@ async fn files_told_in_the_next_turn_are_of_the_one_before_it() {
         }
     }
     assert_eq!(told(&conv, &fx.top), [""; 0], "a message is being written");
+    assert!(conv.has_files_waiting(ID));
     conv.push(ID, vec![says("here.")]);
     fx.write("second.txt", "second\n");
     fx.write("a.txt", "second\n");
@@ -400,6 +406,7 @@ async fn files_told_in_the_next_turn_are_of_the_one_before_it() {
     }
     until_told(&store).await;
     conv.message_over(ID);
+    assert!(!conv.has_files_waiting(ID));
 
     let window = conv.snapshot_window(ID, None, None, None).unwrap();
     let written = window.items.iter().filter_map(|item| match item {
@@ -571,6 +578,50 @@ async fn what_was_told_is_saved_and_read_back_once() {
     assert_eq!(store.checkpoints().files_checked(ID, begun).0, None);
     let now = Some(now_ms());
     assert_eq!(store.checkpoints().files_checked(ID, now).0, Some(true));
+}
+
+/// Its chat is only in the store by then.
+#[tokio::test]
+async fn the_last_turn_of_a_session_that_is_closed_is_told_too() {
+    let fx = Fixture::new();
+    let chats = crate::testtmp::db_path("turn-files-closed");
+    let (store, conv) = session(&fx.top, ID);
+    let db = crate::store::Db::open(chats.with_extension("state")).unwrap();
+    conv.save_chats_in(&chats, &db);
+    let cwd = fx.top.to_str();
+    conv.open_chat(ID, "codex", cwd, conv.load_chat(ID));
+    conv.push(ID, vec![user("go on")]);
+    mode(&store, ID, SessionMode::Responding);
+    until_working(&store, ID).await;
+    fx.write("a.txt", "a tool's\n");
+    calls(&conv, "Edit", fx.top.join("a.txt").to_str().unwrap());
+    fx.write("b.txt", "a command's\n");
+    mode(&store, ID, SessionMode::Input);
+    conv.forget(ID);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while conv.position(ID).is_some() {
+        assert!(std::time::Instant::now() < deadline, "still in memory");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    while store.checkpoints().slot(ID).phase() == Phase::Active {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    until_told(&store).await;
+    assert_eq!(told(&conv, &fx.top), ["modified b.txt"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_a_tool_wrote_through_a_link_is_not_told_again() {
+    let fx = Fixture::new();
+    std::os::unix::fs::symlink("a.txt", fx.top.join("link.txt")).unwrap();
+    let (store, conv) = agent(&fx.top);
+    turn_of(&store, || {
+        fx.write("a.txt", "a tool's\n");
+        calls(&conv, "Edit", fx.top.join("link.txt").to_str().unwrap());
+    })
+    .await;
+    assert_eq!(told(&conv, &fx.top), [""; 0]);
 }
 
 #[tokio::test]

@@ -68,11 +68,7 @@ pub(super) async fn get_changed_files(
         });
         gather = match looked.await {
             Ok(looked) => looked,
-            Err(err) => {
-                tracing::warn!(?err, "looking for changed files panicked");
-                let why = "the chat could not be looked through";
-                return (StatusCode::INTERNAL_SERVER_ERROR, why).into_response();
-            }
+            Err(err) => return not_looked_through(&err),
         };
         if first.is_none_or(|first| first <= oldest) {
             older_omitted |= first.is_none() && before.is_some() && before > Some(oldest);
@@ -98,9 +94,16 @@ pub(super) async fn get_changed_files(
         let at = time::OffsetDateTime::parse(at, &Rfc3339).ok()?;
         Some((at.unix_timestamp_nanos() / 1_000_000) as i64)
     });
-    let (checked, why) = store.checkpoints().files_checked(&id, from);
+    let (mut checked, mut why) = store.checkpoints().files_checked(&id, from);
+    if checked == Some(true) && conv.has_files_waiting(&id) {
+        let waits = "the files of the last turn wait for the message being written";
+        (checked, why) = (Some(false), Some(waits.into()));
+    }
     let limit = p.limit.unwrap_or(DEFAULT_FILES).clamp(1, MAX_FILES);
-    let found = gather.files(limit);
+    let found = match tokio::task::spawn_blocking(move || gather.files(limit)).await {
+        Ok(found) => found,
+        Err(err) => return not_looked_through(&err),
+    };
     let mut reply = json!({
         "session_id": id,
         "seq": seq,
@@ -117,6 +120,12 @@ pub(super) async fn get_changed_files(
         reply["older_omitted"] = json!(true);
     }
     Json(reply).into_response()
+}
+
+fn not_looked_through(err: &tokio::task::JoinError) -> axum::response::Response {
+    tracing::warn!(?err, "looking for changed files panicked");
+    let why = "the chat could not be looked through";
+    (StatusCode::INTERNAL_SERVER_ERROR, why).into_response()
 }
 
 #[cfg(test)]

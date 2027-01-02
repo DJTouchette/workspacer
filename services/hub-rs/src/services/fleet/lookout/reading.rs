@@ -1,10 +1,10 @@
 //! What a lineage summary reads from one member's conversation, with no
 //! model: the user's own requests, the latest exchanges, and the files the
-//! member edited. Built from `sessions.conversation` items ([`reading`]), and
+//! member changed. Built from `sessions.conversation` items ([`reading`]), and
 //! the files from `sessions.changedFiles`; [`read`] is the bus part. Nothing it
 //! returns has been redacted: [`Reading::redacted`] masks credentials before
 //! any of it is rendered for a model or shown.
-use super::{SUMMARY_MESSAGE, clip};
+use super::{SUMMARY_MESSAGE, clip, touched::Touched};
 use crate::{client::Client, services::sessions::live_controls::summary::redact};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -52,13 +52,10 @@ pub struct Reading {
     /// The latest exchanges, oldest first (the last is the newest), each
     /// reply clipped to [`SUMMARY_MESSAGE`].
     pub exchanges: Vec<Exchange>,
-    /// The files edited in what was read, each once, the latest
-    /// [`SUMMARY_FILES`]. One that no tool call names says so (see
-    /// [`file_line`]).
-    pub files: Vec<String>,
-    /// Further files edited, not listed.
-    pub files_more: usize,
-    /// Nothing was said or edited after the cursor: the exchanges are the
+    /// The files that changed in what was read, each once, the latest
+    /// [`SUMMARY_FILES`].
+    pub files: Touched,
+    /// Nothing was said or changed after the cursor: the exchanges are the
     /// latest from before it, read only to say where the member stands.
     pub unchanged: bool,
     /// Conversation entries (sequence numbers) the read could not reach:
@@ -78,9 +75,7 @@ impl Reading {
             exchange.request = redact(&exchange.request);
             exchange.reply = redact(&exchange.reply);
         }
-        for file in &mut self.files {
-            *file = redact(file);
-        }
+        self.files = self.files.map(redact);
         self
     }
 }
@@ -106,20 +101,6 @@ pub fn cap_path(path: &str) -> String {
     }
     let tail: String = path.chars().skip(count - (SUMMARY_PATH - 1)).collect();
     format!("…{tail}")
-}
-
-/// One file of `sessions.changedFiles` as a summary lists it. The turn
-/// checkpoints find a file that no tool call names (`via: "folder"`): a
-/// command of the agent's changed it, or somebody else did meanwhile.
-fn file_line(file: &Value) -> Option<String> {
-    let path = cap_path(file["path"].as_str().filter(|path| !path.is_empty())?);
-    Some(if file["via"] != "folder" {
-        path
-    } else if file["shared"] == true {
-        format!("{path} (changed during its turns, perhaps by another agent)")
-    } else {
-        format!("{path} (changed during its turns)")
-    })
 }
 
 /// A reading of conversation `items` (oldest first) whose newest sequence
@@ -244,7 +225,7 @@ pub(crate) async fn read(client: &Client, session: &str, read: Read) -> Option<R
 }
 
 /// [`read`] over `fetch`, one `sessions.conversation` call each, and `files`,
-/// the one `sessions.changedFiles` call.
+/// the `sessions.changedFiles` call, made only when a file can have changed.
 async fn read_pages<F, Fut, G, Files>(
     fetch: F,
     files: G,
@@ -257,33 +238,37 @@ where
     G: Fn(Value) -> Files,
     Files: Future<Output = Option<Value>>,
 {
-    let gathered = gather(&fetch, session, read.since, read.whole).await?;
-    let (items, seq, unread, since) = (
-        gathered.items,
-        gathered.seq,
-        gathered.unread,
-        gathered.since,
-    );
+    let Gathered {
+        items,
+        seq,
+        unread,
+        since,
+        files_since,
+    } = gather(&fetch, session, read.since, read.whole).await?;
     let mut out = reading(&items, seq, read.exchanges.max(1));
     out.unread = unread;
-    // The same span: what came after `seq` is for the next read.
-    let mut params = json!({
-        "sessionId": session,
-        "beforeSeq": seq + 1,
-        "limit": SUMMARY_FILES,
-    });
-    if let Some(after) = gathered.files_since {
-        params["sinceSeq"] = json!(after);
-    }
-    let changed = files(params).await;
-    if let Some(changed) = &changed {
-        let files = changed["files"].as_array().into_iter().flatten();
-        out.files = files.filter_map(file_line).collect();
-        out.files_more = changed["more"].as_u64().unwrap_or(0) as usize;
+    // Without a tool call or a file in the span no file changed in it.
+    let may_have_files = unread > 0
+        || items.iter().any(|item| {
+            matches!(
+                item["kind"].as_str(),
+                Some("tool_use" | "tool_result" | "file")
+            )
+        });
+    if may_have_files {
+        // The same span: what came after `seq` is for the next read.
+        let mut params = json!({
+            "sessionId": session,
+            "beforeSeq": seq + 1,
+            "limit": SUMMARY_FILES,
+        });
+        if let Some(after) = files_since {
+            params["sinceSeq"] = json!(after);
+        }
+        out.files = Touched::of(files(params).await.as_ref());
     }
     // Files that could not be read may have changed.
     out.unchanged = since.is_some()
-        && changed.is_some()
         && unread == 0
         && out.requests.is_empty()
         && out.exchanges.is_empty()
@@ -320,8 +305,8 @@ pub(crate) struct Gathered {
     pub unread: u64,
     pub since: Option<u64>,
     /// The files that changed after this entry belong to the same read: the
-    /// cursor, or with none the entry before the page read. `None`: all of
-    /// them.
+    /// cursor, or with none the entry before the oldest page read. `None`: all
+    /// of them.
     files_since: Option<u64>,
 }
 
@@ -353,10 +338,6 @@ where
         seq = window["seq"].as_u64()?;
     }
     let mut items = slim(&window);
-    let files_since = match since {
-        None if !whole => { window["window_first_seq"].as_u64() }.map(|first| first.max(1) - 1),
-        since => since,
-    };
     // Where paging back stops: just past the cursor, or the first retained
     // item. A newest-page read with no cursor does not page back.
     let floor = match since {
@@ -365,8 +346,8 @@ where
         None => None,
     };
     let mut unread = 0;
+    let mut oldest = window["window_first_seq"].as_u64();
     if let Some(floor) = floor {
-        let mut oldest = window["window_first_seq"].as_u64();
         let mut more = full(&window) && oldest.is_some_and(|at| at > floor);
         let mut pages = 1;
         while more && pages < READ_PAGES {
@@ -397,6 +378,10 @@ where
             unread = oldest.map_or(0, |at| at.saturating_sub(floor));
         }
     }
+    let files_since = match since {
+        None if !whole || unread > 0 => oldest.map(|at| at.saturating_sub(1)),
+        since => since,
+    };
     Some(Gathered {
         items,
         seq,
@@ -534,46 +519,34 @@ mod tests {
         assert_eq!(tail.exchanges[0].reply, "late reply");
     }
 
-    /// The engine's answer about changed files, and what it was asked.
-    fn read_files(read: Read, reply: Option<Value>) -> (Reading, Value) {
+    /// The engine's answer about changed files, and what it was asked, if it was.
+    fn read_files(count: u64, read: Read, reply: Option<Value>) -> (Reading, Option<Value>) {
         let asked = std::cell::RefCell::new(Vec::new());
         let files = |params: Value| {
             asked.borrow_mut().push(params);
             std::future::ready(reply.clone())
         };
-        let out =
-            futures_util::FutureExt::now_or_never(read_pages(engine(600, true), files, "s", read));
+        // Every tenth entry is a tool's.
+        let fetch = |params: Value| {
+            let mut page = engine(count, true)(params).into_inner().unwrap();
+            let first = page["window_first_seq"].as_u64().unwrap_or(0);
+            let items = page["items"].as_array_mut().unwrap();
+            for (item, seq) in items.iter_mut().zip(first..) {
+                if seq % 10 == 0 {
+                    *item = json!({"kind": "tool_result", "content": "x"});
+                }
+            }
+            std::future::ready(Some(page))
+        };
+        let out = futures_util::FutureExt::now_or_never(read_pages(fetch, files, "s", read));
         let mut asked = asked.into_inner();
-        assert_eq!(asked.len(), 1);
-        (out.flatten().unwrap(), asked.remove(0))
+        assert!(asked.len() < 2);
+        (out.flatten().unwrap(), asked.pop())
     }
 
     #[test]
-    fn files_come_from_the_engine_and_say_when_no_tool_named_them() {
-        let long = format!("/w/{}/main.rs", "deep/".repeat(60));
-        let reply = json!({"files": [
-            {"path": "/w/app/src/a.rs", "change": "modified", "via": "tool"},
-            {"path": "/w/app/b.rs", "change": "added", "via": "folder"},
-            {"path": "/w/app/c.rs", "change": "deleted", "via": "folder", "shared": true},
-            {"path": long, "change": "modified", "via": "tool"},
-        ], "more": 7});
-        let (read, _) = read_files(Read::default(), Some(reply));
-        assert_eq!(
-            read.files[..3],
-            [
-                "/w/app/src/a.rs",
-                "/w/app/b.rs (changed during its turns)",
-                "/w/app/c.rs (changed during its turns, perhaps by another agent)",
-            ]
-        );
-        // A long path keeps its end.
-        assert_eq!(read.files[3].chars().count(), SUMMARY_PATH);
-        assert!(read.files[3].starts_with('…') && read.files[3].ends_with("/main.rs"));
-        assert_eq!(read.files_more, 7);
-        assert_eq!(
-            relative(&read.files[1], Some("/w/app/")),
-            "b.rs (changed during its turns)"
-        );
+    fn paths_are_relative_to_the_project_they_are_in() {
+        assert_eq!(relative("/w/app/src/a.rs", Some("/w/app/")), "src/a.rs");
         assert_eq!(
             relative("/elsewhere/a.rs", Some("/w/app")),
             "/elsewhere/a.rs"
@@ -583,44 +556,68 @@ mod tests {
 
     #[test]
     fn files_are_asked_for_the_span_that_was_read() {
-        let none = || Some(json!({"files": [], "more": 0}));
-        let asked = |since, whole| {
+        let asked = |count: u64, since, whole| {
             let read = Read {
                 since,
                 exchanges: 1,
                 whole,
             };
-            let (read, asked) = read_files(read, none());
+            let none = json!({"files": [], "more": 0});
+            let (read, asked) = read_files(count, read, Some(none));
             assert!(read.files.is_empty());
+            let asked = asked.unwrap();
             assert_eq!(asked["sessionId"], "s");
-            assert_eq!(asked["beforeSeq"], 601);
+            assert_eq!(asked["beforeSeq"], count + 1);
             assert_eq!(asked["limit"], SUMMARY_FILES);
             asked["sinceSeq"].as_u64()
         };
-        assert_eq!(asked(Some(100), false), Some(100));
+        assert_eq!(asked(600, Some(100), false), Some(100));
         // The newest page is the entries 401 to 600.
-        assert_eq!(asked(None, false), Some(400));
-        assert_eq!(asked(None, true), None);
+        assert_eq!(asked(600, None, false), Some(400));
+        assert_eq!(asked(600, None, true), None);
         // A cursor past the chat is not used.
-        assert_eq!(asked(Some(9_000), false), Some(400));
+        assert_eq!(asked(600, Some(9_000), false), Some(400));
+        // A rebuild of a long chat stops after its pages, and so do the files;
+        // past a cursor they are asked for all the same.
+        let reached = READ_ITEMS * READ_PAGES as u64;
+        assert_eq!(asked(3_000, None, true), Some(3_000 - reached));
+        assert_eq!(asked(3_000, Some(100), false), Some(100));
+    }
+
+    #[test]
+    fn files_are_not_asked_for_when_nothing_new_can_have_changed_one() {
+        let past = |since| Read {
+            since: Some(since),
+            exchanges: 1,
+            whole: false,
+        };
+        // Nothing new at all: a call that would fail leaves it unchanged.
+        let (read, asked) = read_files(600, past(600), None);
+        assert!(asked.is_none() && read.unchanged && !read.files.not_read);
+        // Only words.
+        let (read, asked) = read_files(605, past(600), None);
+        assert!(asked.is_none() && !read.unchanged && !read.files.not_read);
+        assert_eq!(read.exchanges[0].reply, "reply 604");
     }
 
     #[test]
     fn files_that_cannot_be_read_neither_fail_a_reading_nor_leave_it_unchanged() {
-        let at_end = Read {
-            since: Some(600),
+        // Only the tool's entry is new.
+        let read = Read {
+            since: Some(599),
             exchanges: 1,
             whole: false,
         };
-        let (read, _) = read_files(at_end, None);
-        assert!(read.files.is_empty() && !read.unchanged);
-        assert_eq!(read.exchanges[0].reply, "reply 600");
-        let (read, _) = read_files(at_end, Some(json!({"files": [], "more": 0})));
-        assert!(read.unchanged);
+        let (failed, asked) = read_files(600, read, None);
+        assert!(asked.is_some() && failed.files.not_read && !failed.unchanged);
+        assert_eq!(failed.exchanges[0].reply, "reply 598");
+        let (none, _) = read_files(600, read, Some(json!({"files": [], "more": 0})));
+        assert!(none.unchanged && !none.files.not_read);
         // A file the folder showed after the last words is something new.
         let late = json!({"files": [{"path": "/w/a", "via": "folder"}], "more": 0});
-        let (read, _) = read_files(at_end, Some(late));
-        assert!(!read.unchanged);
+        let (late, _) = read_files(600, read, Some(late));
+        assert!(!late.unchanged);
+        assert_eq!(late.files.in_turns, ["/w/a"]);
     }
 
     #[test]
@@ -657,7 +654,12 @@ mod tests {
             said(&format!("Set {secret} in the env.")),
         ];
         let mut read = reading(&items, 3, 1);
-        read.files = vec![format!("/w/{secret}.env")];
+        read.files = Touched {
+            edited: vec![format!("/w/{secret}.env")],
+            in_turns: vec![format!("/w/{secret}.log")],
+            deleted: vec![format!("/w/{secret}.log")],
+            ..Touched::default()
+        };
         let read = read.redacted();
         let all = format!("{read:?}");
         assert!(!all.contains(secret), "{all}");

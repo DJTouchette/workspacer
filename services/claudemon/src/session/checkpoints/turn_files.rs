@@ -24,18 +24,21 @@ pub(super) async fn tell(conv: &ConversationStore, id: &str, ended: &Ended) -> R
     let (before, after) = (&ended.before, &ended.after);
     let changes = turn.repo.changes(before, after, true, deadline).await?;
     conv.until_read(id, UNTIL_READ).await;
-    if conv.position(id).is_none() {
+    // A session can be over by now, and its chat only in the store.
+    let has_chat = |conv: &ConversationStore| conv.position(id).is_some() || conv.has_saved(id);
+    if !has_chat(conv) {
         return Err(no_chat());
     }
-    let mut named = conv.named_since(id, turn.started_at);
-    // The next turn may be at work already.
-    let later = conv.named_since(id, ended.taken_at).len();
-    named.truncate(named.len().saturating_sub(later));
     let (top, cwd) = (turn.repo.top.clone(), PathBuf::from(&turn.cwd));
-    let files = tokio::task::spawn_blocking(move || unnamed(changes, &named, &top, &cwd));
+    // The next turn may be at work already.
+    let during_it = turn.started_at..ended.taken_at;
+    let (chat, of) = (conv.clone(), id.to_owned());
+    let files = tokio::task::spawn_blocking(move || {
+        unnamed(changes, &chat.named(&of, during_it), &top, &cwd)
+    });
     let files = files.await.map_err(|err| Skip::new(err.to_string()))?;
     // It would begin one.
-    if conv.position(id).is_none() {
+    if !has_chat(conv) {
         return Err(no_chat());
     }
     conv.put_beside(id, folder_items(files, ended.shared, Some(during(turn))));
@@ -70,6 +73,11 @@ fn unnamed(
             left.insert(real(Path::new(old)), FileChange::Deleted);
         }
         left.insert(real(Path::new(&file.path)), file.change);
+        // Written through a link, or with other capitals than it has on the
+        // disk: git names the file itself.
+        if let Ok(itself) = std::fs::canonicalize(&file.path) {
+            left.entry(itself).or_insert(file.change);
+        }
     }
     // The real path of the repository is not what the session calls it where a
     // link leads there.

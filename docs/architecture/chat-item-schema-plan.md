@@ -153,7 +153,9 @@ needed.
   for Antigravity, which has no public package.
 
 Limits: checkpoints need a git folder, skip ignored files, and can be off or over budget; the reply
-says when shell edits could not be checked. At most 100 items per call or turn, the last one
+says when shell edits could not be checked. Even where it says they were, it cannot see files outside
+the folder's repository or in one inside it, nor what a command in the background wrote between two
+turns. At most 100 items per call or turn, the last one
 carrying `more`.
 
 Tests: one case per provider for create, edit, delete, rename, failed and multi-file. Then

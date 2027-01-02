@@ -363,6 +363,15 @@ struct Ended {
     shared: bool,
 }
 
+/// A turn whose files are being told, until that is done or has failed.
+struct Telling<'a>(&'a Slot);
+
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().telling -= 1;
+    }
+}
+
 /// One session at work (in a turn, or paused inside it) in a folder. Kept
 /// apart from the turns: a session whose captures are skipped changes files
 /// all the same.
@@ -775,12 +784,14 @@ impl Checkpoints {
     }
 
     /// Gives what the chat is to be told of the turn ([`Self::tell_soon`]).
+    /// `at`: when the turn ended.
     async fn end_turn(
         &self,
         store: &SessionStore,
         conv: &ConversationStore,
         id: &str,
         slot: &Slot,
+        at: Option<i64>,
     ) -> Option<Ended> {
         let (active, no_start) = {
             let mut state = slot.state.lock().unwrap();
@@ -788,7 +799,7 @@ impl Checkpoints {
         };
         let Some(active) = active else {
             if let Some(why) = no_start {
-                slot.files_unknown(None, why);
+                slot.files_unknown(at, why);
             }
             return None;
         };
@@ -812,6 +823,7 @@ impl Checkpoints {
     ) -> JoinHandle<()> {
         let (conv, id, slot) = (conv.clone(), id.to_owned(), slot.clone());
         tokio::spawn(async move {
+            let _telling = Telling(&slot);
             if let Some(before) = before {
                 let _ = before.await;
             }
@@ -819,7 +831,6 @@ impl Checkpoints {
                 tracing::debug!(reason = %skip, "the files of a turn are not in its chat");
                 slot.files_unknown(ended.turn.ended_at, skip.0);
             }
-            slot.state.lock().unwrap().telling -= 1;
         })
     }
 
@@ -971,7 +982,10 @@ impl Checkpoints {
     }
 
     /// Whether the chat of `id` has the files that commands changed from `from`
-    /// on, and why not; `None` when that is not known. Runs no git.
+    /// on, and why not; `None` when that is not known. Runs no git. "Has" means
+    /// what a turn's checkpoint sees: not what git ignores, nor what is outside
+    /// the folder's repository or in one inside it, nor what a command that
+    /// went on in the background wrote between two turns.
     pub fn files_checked(&self, id: &str, from: Option<i64>) -> (Option<bool>, Option<String>) {
         /// A turn is seen a moment after the message it begins with.
         const MOMENT: i64 = 5_000;
@@ -2326,13 +2340,14 @@ async fn worker(
     let mut quiet = Instant::now();
     let mut hard = Instant::now();
     let mut told = None;
+    let mut ended_at = None;
     loop {
         let phase = slot.phase();
         let next = if phase == Phase::Settling {
             tokio::select! {
                 obs = rx.recv() => obs,
                 _ = tokio::time::sleep_until(quiet.min(hard)) => {
-                    if let Some(ended) = checkpoints.end_turn(&store, &conv, &id, &slot).await {
+                    if let Some(ended) = checkpoints.end_turn(&store, &conv, &id, &slot, ended_at).await {
                         told = Some(Checkpoints::tell_soon(&conv, &id, &slot, ended, told.take()));
                     }
                     slot.set_phase(Phase::Idle);
@@ -2361,7 +2376,9 @@ async fn worker(
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
                 }
                 Phase::Settling if message => {
-                    let ended = checkpoints.end_turn(&store, &conv, &id, &slot).await;
+                    let ended = checkpoints
+                        .end_turn(&store, &conv, &id, &slot, ended_at)
+                        .await;
                     slot.set_phase(Phase::Active);
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
                     // It can take a while, and the agent works already.
@@ -2387,6 +2404,7 @@ async fn worker(
                 active: false, at, ..
             } => {
                 if phase == Phase::Active {
+                    ended_at = Some(at);
                     if let Some(turn) = slot.state.lock().unwrap().active.as_mut() {
                         turn.ended_at = Some(at);
                     }

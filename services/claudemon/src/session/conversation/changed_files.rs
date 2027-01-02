@@ -12,11 +12,12 @@
 //! folder shows those.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{decisions, By, ConversationItem, FileChange, Link, Linked, Opens, Via, Who};
+use super::{decisions, By, ConversationItem, FileChange, Link, Linked, Opens, TailLog, Via, Who};
 
 /// `file` items that one call or turn gives at most; the last one says how
 /// many more there were.
@@ -92,7 +93,7 @@ pub fn changed_files(
     }
     let mut all = Files::default();
     files.into_iter().for_each(|file| all.add(file, ()));
-    all.entries.into_iter().map(|(file, ())| file).collect()
+    all.into_entries().map(|(file, ())| file).collect()
 }
 
 fn said(value: &Value) -> Option<&str> {
@@ -247,8 +248,7 @@ fn named(name: &str, input: &Value, result: &str) -> Option<Changed> {
         | "str_replace"
         | "notebookedit" => FileChange::Modified,
         "write" | "write_file" | "write_to_file" => FileChange::Unknown,
-        "create" | "create_file" => FileChange::Added,
-        "delete_file" => FileChange::Deleted,
+        "create" => FileChange::Added,
         "str_replace_editor" => match input["command"].as_str()? {
             "view" => return None,
             "create" => FileChange::Unknown,
@@ -257,6 +257,14 @@ fn named(name: &str, input: &Value, result: &str) -> Option<Changed> {
         _ => return None,
     };
     if result.starts_with("No changes made") {
+        return None;
+    }
+    // Codex's chats have a tool of an MCP server by its bare name. One of a
+    // code host's is for a file there.
+    if ["owner", "repo", "repository", "project_id"]
+        .iter()
+        .any(|key| !input[*key].is_null())
+    {
         return None;
     }
     let keys = [
@@ -351,24 +359,32 @@ pub(crate) fn absolute(path: &str, cwd: Option<&str>) -> String {
 /// Files in the order they were last changed, each once.
 #[derive(Debug)]
 struct Files<T> {
-    entries: Vec<(Changed, T)>,
+    /// `None` where one was that changed again.
+    entries: Vec<Option<(Changed, T)>>,
+    /// Where the file with a path is.
+    at: HashMap<String, usize>,
 }
 
 impl<T> Default for Files<T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            at: HashMap::new(),
         }
     }
 }
 
 impl<T> Files<T> {
+    fn get(&self, path: &str) -> Option<&(Changed, T)> {
+        self.entries[*self.at.get(path)?].as_ref()
+    }
+
     fn take(&mut self, path: &str) -> Option<(Changed, T)> {
-        let at = self
-            .entries
-            .iter()
-            .position(|(file, _)| file.path == path)?;
-        Some(self.entries.remove(at))
+        self.entries[self.at.remove(path)?].take()
+    }
+
+    fn into_entries(self) -> impl Iterator<Item = (Changed, T)> {
+        self.entries.into_iter().flatten()
     }
 
     /// `file` changed after all that are here.
@@ -405,7 +421,8 @@ impl<T> Files<T> {
                 _ => {}
             }
         }
-        self.entries.push((file, of));
+        self.at.insert(file.path.clone(), self.entries.len());
+        self.entries.push(Some((file, of)));
     }
 }
 
@@ -483,31 +500,48 @@ pub fn folder_items(
 }
 
 impl super::ConversationStore {
-    /// The files that tools named in the chat of `session_id` from `at` on,
-    /// oldest first.
-    pub(crate) fn named_since(&self, session_id: &str, at: i64) -> Vec<Changed> {
-        let at = i128::from(at) * 1_000_000;
-        let log = self.logs.get(session_id);
-        let items = log.iter().flat_map(|log| &log.items);
-        let files = items.filter_map(|item| match item {
-            ConversationItem::File {
-                path,
-                old_path,
-                change,
-                linked,
-                ..
-            } if linked.via == Via::Tool => {
-                let when = decisions::at(linked.timestamp.as_ref())?;
-                (when.unix_timestamp_nanos() >= at).then(|| Changed {
-                    path: path.clone(),
-                    old_path: old_path.clone(),
-                    change: *change,
-                })
-            }
-            _ => None,
-        });
-        files.collect()
+    /// The files that tools named in the chat of `session_id` `during` that
+    /// time, oldest first. Blocks when the session is over: then the chat is
+    /// read from the store.
+    pub(crate) fn named(&self, session_id: &str, during: Range<i64>) -> Vec<Changed> {
+        let is_over = |log: &TailLog| log.saved.as_ref().is_some_and(|saved| saved.ended);
+        if let Some(log) = self.logs.get(session_id).filter(|log| !is_over(log)) {
+            return named_in(&log.items, during);
+        }
+        let read = self.snapshot_window(session_id, None, None, None);
+        read.map_or_else(Vec::new, |read| named_in(&read.items, during))
     }
+
+    /// Whether the chat of `session_id` is to get files of its folder when the
+    /// message that is being written is over.
+    pub(crate) fn has_files_waiting(&self, session_id: &str) -> bool {
+        let is_file = |item: &ConversationItem| matches!(item, ConversationItem::File { .. });
+        let log = self.logs.get(session_id);
+        log.is_some_and(|log| log.beside.waiting.iter().any(is_file))
+    }
+}
+
+fn named_in(items: &[ConversationItem], during: Range<i64>) -> Vec<Changed> {
+    let files = items.iter().filter_map(|item| match item {
+        ConversationItem::File {
+            path,
+            old_path,
+            change,
+            linked,
+            ..
+        } if linked.via == Via::Tool => {
+            let when = decisions::at(linked.timestamp.as_ref())?.unix_timestamp_nanos();
+            // Whole milliseconds, as the engine's own times.
+            let when = when.div_euclid(1_000_000) as i64;
+            during.contains(&when).then(|| Changed {
+                path: path.clone(),
+                old_path: old_path.clone(),
+                change: *change,
+            })
+        }
+        _ => None,
+    });
+    files.collect()
 }
 
 /// What [`changed_files`] says of two items.
@@ -714,13 +748,12 @@ impl Gather {
         self.found.sort_by_key(|entry| entry.item);
         let mut files = Files::<Entry>::default();
         for entry in self.found {
-            // A tool that named it says more than the folder.
-            let before = files
-                .entries
-                .iter()
-                .find(|(file, _)| file.path == entry.file.path);
+            // A tool that named it in the same turn says more than the folder.
+            let before = files.get(&entry.file.path);
             let by_tool = before.is_some_and(|(file, before)| {
-                before.via == Via::Tool && file.change != FileChange::Deleted
+                before.via == Via::Tool
+                    && before.turn == entry.turn
+                    && file.change != FileChange::Deleted
             });
             let mut of = entry.clone();
             if by_tool && entry.via == Via::Folder && entry.file.change != FileChange::Deleted {
@@ -730,8 +763,7 @@ impl Gather {
             files.add(entry.file, of);
         }
         let mut entries: Vec<Entry> = files
-            .entries
-            .into_iter()
+            .into_entries()
             .map(|(file, of)| Entry { file, ..of })
             .collect();
         let over = entries.len().saturating_sub(limit);

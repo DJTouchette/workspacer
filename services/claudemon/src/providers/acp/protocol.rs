@@ -232,6 +232,17 @@ impl CallFiles {
                 .map(|path| Changed::new(path, FileChange::Unknown))
                 .collect();
         }
+        // Claude's diff for a whole file shows none that was there before. Its
+        // result says it.
+        let tool = ended["_meta"]["claudeCode"]["toolName"].as_str();
+        if tool == Some("Write")
+            && (result.contains("has been updated")
+                || ended["rawOutput"].to_string().contains("has been updated"))
+        {
+            for file in &mut found {
+                file.change = FileChange::Modified;
+            }
+        }
         let mut files: Vec<Changed> = Vec::new();
         // The protocol wants whole paths. Gemini has bare names in a replay,
         // without their folder.
@@ -1892,6 +1903,19 @@ mod tests {
             st.begin_turn();
             files_of(&mut st, said, false)
         };
+        // Claude's adapter 0.16.2, which never has the old text of a whole file.
+        for (said, change) in [
+            ("File created successfully at: /w/a.txt", F::Added),
+            (
+                "The file /w/a.txt has been updated successfully.",
+                F::Modified,
+            ),
+        ] {
+            let meta = json!({ "claudeCode": { "toolName": "Write" } });
+            let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "status": "pending", "title": "Write /w/a.txt", "kind": "edit", "content": [diff("/w/a.txt", Value::Null, None)], "locations": [{ "path": "/w/a.txt" }], "_meta": meta });
+            let ended = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed", "rawOutput": said, "_meta": meta });
+            assert_eq!(of(&[call, ended]), file("/w/a.txt", change), "{said}");
+        }
         for (path, old, kind, change) in [
             ("/w/new.txt", json!(""), "add", F::Added),
             ("/w/over.txt", json!("one\n"), "modify", F::Modified),
