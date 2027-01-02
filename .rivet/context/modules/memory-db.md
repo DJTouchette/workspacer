@@ -124,8 +124,9 @@ a lost `memory.db` it works as it is. `chats.importBackup` takes either file and
 looks which it is (`shared_notes`).
 
 - What is here stays. A shared note is not added beside one with the same topic
-  that is newer or says the same. One the Lookout forgot stays forgotten; a shared
-  note that was forgotten leaves no trace, so an import brings it back.
+  that is newer or says the same. One that was replaced or forgotten here stays
+  so: its id alone is remembered in `file_ids` (`files::gone`). Recaps and requests
+  of a backup get only the places that are free.
 - Each owner says how it takes one in: `files::Reader::restore`. All of them go in
   one transaction.
 - Easy to get wrong: what the Lookout remembers is held in the process too.

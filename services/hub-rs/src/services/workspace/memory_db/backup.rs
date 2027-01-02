@@ -5,8 +5,8 @@
 //! another name, synced, read back and compared, and only then named.
 //!
 //! **Restoring** adds what is not here. What is here stays as it is, a note that
-//! was replaced since is not brought back beside its replacement, and one the
-//! Lookout forgot stays forgotten.
+//! was replaced since is not brought back beside its replacement, and one that
+//! was forgotten stays forgotten.
 use super::{MemoryDb, State, VERSION};
 use anyhow::{Context as _, Result, bail, ensure};
 use claudemon::store::chats::backup::{make_whole, new_partial};

@@ -319,7 +319,7 @@ fn settled(conn: &mut Connection, dir: &Path, name: &str, reader: &Reader) -> Re
     Ok(true)
 }
 
-pub(in crate::services::workspace) fn seen(conn: &Connection, file: &str) -> Result<Seen> {
+pub fn seen(conn: &Connection, file: &str) -> Result<Seen> {
     let mut seen = Seen::default();
     let mut ids = conn.prepare_cached("SELECT id, there FROM file_ids WHERE file = ?1")?;
     let mut ids = ids.query([file])?;
@@ -331,6 +331,14 @@ pub(in crate::services::workspace) fn seen(conn: &Connection, file: &str) -> Res
         seen.ever.insert(id);
     }
     Ok(seen)
+}
+
+/// Remember that the note `id` went, as if in a file `of` its own: a backup may
+/// have it.
+pub fn gone(conn: &Connection, of: &str, id: &str) -> Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO file_ids (file, id, there) VALUES (?1, ?2, 0)")?
+        .execute([of, id])?;
+    Ok(())
 }
 
 /// The file holds `ids` now.

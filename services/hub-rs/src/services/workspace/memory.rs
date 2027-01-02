@@ -125,6 +125,8 @@ pub const JSON_FILE: &str = "project-memory.json";
 const JSON_VERSION: u64 = 2;
 
 const INDEX: &str = "shared_index";
+/// Where the ids of notes that were replaced or forgotten are kept.
+const GONE: &str = "deleted shared notes";
 const COLUMNS: &str = "id, key, text, project, at, provider, session_id";
 /// The notes a session in the project `?1` may read and change.
 const APPLIES: &str = "(project IS NULL OR project = ?1)";
@@ -152,7 +154,7 @@ fn note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
 /// The notes `which` selects, the last one saved first.
 fn select(conn: &Connection, which: &str, with: impl rusqlite::Params) -> Result<Vec<Note>> {
     let mut notes = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM shared_notes WHERE {which} ORDER BY n DESC"
+        "SELECT {COLUMNS} FROM shared_notes WHERE {which} ORDER BY at DESC, n DESC"
     ))?;
     let notes = notes.query_map(with, note_row)?;
     Ok(notes.collect::<rusqlite::Result<_>>()?)
@@ -253,7 +255,8 @@ fn restore(
         let topic = (note.project.clone(), note.key.clone());
         here.entry(topic).or_default().push(note);
     }
-    let seen = files::seen(conn, JSON_FILE)?;
+    let mut gone = files::seen(conn, JSON_FILE)?.ever;
+    gone.extend(files::seen(conn, GONE)?.ever);
     // Oldest first, as they were saved.
     for mut note in select(from, "TRUE", [])?.into_iter().rev() {
         let id_is_used = exists(conn, &note.id)?;
@@ -262,8 +265,8 @@ fn restore(
             .into_iter()
             .flatten()
             .any(|known| known.text == note.text || known.at > note.at || known.id == note.id);
-        // One that came from a file and is not here was deleted here.
-        if is_here || !id_is_used && seen.ever.contains(&note.id) {
+        // One that came from a file and is not here was deleted here too.
+        if is_here || !id_is_used && gone.contains(&note.id) {
             restored.there += 1;
             continue;
         }
@@ -346,6 +349,7 @@ fn remove(conn: &Connection, id: &str) -> Result<bool> {
         .optional()?;
     if let Some(n) = n {
         memory_db::unindex(conn, INDEX, n)?;
+        files::gone(conn, GONE, id)?;
         memory_db::gone_for_good(conn)?;
     }
     Ok(n.is_some())

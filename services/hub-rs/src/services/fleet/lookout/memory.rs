@@ -207,8 +207,16 @@ const JSON: files::Reader = files::Reader {
     },
     settle: None,
     restore: |conn, from, _| {
-        // What is here counts as the later.
-        store(conn, &stored(from)?.and(stored(conn)?))
+        // What is here stays: the backup has only the places that are free.
+        let (mut from, here) = (stored(from)?, stored(conn)?);
+        from.recaps.retain(|recap| !here.recaps.contains(recap));
+        from.recaps
+            .truncate(RECAPS_KEPT.saturating_sub(here.recaps.len()));
+        from.said.retain(|said| !here.said.contains(said));
+        let free = SAID_KEPT.saturating_sub(here.said.len());
+        let excess = from.said.len().saturating_sub(free);
+        from.said.drain(..excess);
+        store(conn, &from.and(here))
     },
 };
 
@@ -1704,5 +1712,27 @@ Assistant, when its agents reported: <<<Tide is done: 2 words.>>>\n"
         assert_eq!(memory.said.len(), 3);
         assert_eq!(memory.heard_in("l1").len(), 1);
         assert_eq!(memory.cursor.session_id, "l2");
+    }
+
+    #[test]
+    fn a_backup_takes_no_place_of_what_is_here() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let full = |dir: &tempfile::TempDir, name: &str, at: i64| {
+            let db = MemoryDb::at(dir.path());
+            let mut memory = Memory::open(&db);
+            for n in 0..SAID_KEPT as i64 {
+                memory.heard(name, &format!("{name} {n}"), at + n);
+                memory.set_recap(name, &format!("{name} {n}"), at + n);
+            }
+            memory.save(&db).unwrap();
+            (db, memory)
+        };
+        let (newer, _) = full(&one, "newer", 1000);
+        let (db, before) = full(&two, "here", 1);
+        let folder = tempfile::tempdir().unwrap();
+        let made = newer.back_up(folder.path()).unwrap().unwrap();
+        db.restore(&made.path).unwrap();
+        let after = db.read(stored).unwrap();
+        assert_eq!((after.recaps, after.said), (before.recaps, before.said));
     }
 }

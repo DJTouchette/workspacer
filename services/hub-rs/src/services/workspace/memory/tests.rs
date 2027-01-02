@@ -677,6 +677,28 @@ fn a_backup_brings_back_what_is_gone_and_doubles_nothing() {
     lost.note("b", "port", "it listens on 5000", id).unwrap();
     assert_eq!(counts(&lost), (0, 3, 0));
     assert_eq!(lost.found("a", "listens"), ["it listens on 5000"]);
+    // Nor under another topic, nor one that was forgotten.
+    let new = lost.note("b", "port", "it listens on 6000", "").unwrap();
+    let all = lost.memory.list(None).unwrap()["projects"].to_string();
+    assert!(all.contains("6000"), "{new} {all}");
+    for key in ["build", "tone"] {
+        let id = lost
+            .memory
+            .read(|conn| select(conn, "key = ?1", [key]))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .id;
+        lost.memory.forget(None, &id).unwrap();
+    }
+    assert_eq!(counts(&lost), (0, 3, 0));
+
+    // The newest first, however late the old ones came.
+    let late = Fixture::new();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    late.note("a", "lint", "listens twice", "").unwrap();
+    counts(&late);
+    assert_eq!(late.found("a", "listens")[0], "listens twice");
 }
 
 #[test]
