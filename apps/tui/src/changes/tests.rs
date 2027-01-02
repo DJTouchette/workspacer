@@ -30,6 +30,10 @@ fn result(id: &str, is_error: bool) -> Value {
     json!({ "kind": "tool_result", "tool_use_id": id, "content": "", "is_error": is_error })
 }
 
+fn said_result(id: &str, content: &str) -> Value {
+    with(result(id, false), "content", content.into())
+}
+
 fn by_tool(id: &str, path: &str, change: &str) -> Value {
     json!({
         "kind": "file", "id": path, "path": path, "change": change, "via": "tool",
@@ -75,10 +79,6 @@ fn turns(changes: &Changes) -> Vec<String> {
     turns.collect()
 }
 
-fn session(changes: &Changes) -> Vec<String> {
-    changes.session.iter().map(said).collect()
-}
-
 /// `contracts/schemas/chat-item-cases.json`, and a word of a later version.
 #[test]
 fn the_cases_are_read() {
@@ -101,8 +101,8 @@ fn the_cases_are_read() {
     }
 }
 
-/// A file item in the middle of a message: no line, no split, and what was
-/// rendered is rendered again.
+/// A file item in the middle of a message: no line, no split, and nothing to
+/// render again.
 #[test]
 fn a_file_is_no_line_of_the_chat() {
     let piece = |text: &str| json!({ "kind": "assistant_text", "text": text, "message_id": "m1" });
@@ -110,9 +110,9 @@ fn a_file_is_no_line_of_the_chat() {
     let commits = fold.commits();
     let file = by_folder("/w/a.rs", "modified", 1);
     assert!(fold.apply_delta(3, false, std::slice::from_ref(&file)));
-    assert_eq!(fold.commits(), commits + 1);
+    assert_eq!(fold.commits(), commits);
     assert!(fold.apply_delta(4, false, &[file]), "told twice");
-    assert_eq!(fold.commits(), commits + 1);
+    assert_eq!(fold.commits(), commits);
     assert!(fold.apply_delta(5, false, &[piece("lo")]));
     assert_eq!(fold.pending_text(), Some("Hello"));
     assert!(fold.held_items().is_empty());
@@ -154,7 +154,7 @@ fn a_folder_item_goes_to_the_turn_of_its_time() {
             "Added /w/before.json ~",
         ]
     );
-    assert_eq!(changes.session.len(), 6);
+    assert_eq!(changes.count, 6);
 }
 
 #[test]
@@ -193,14 +193,7 @@ fn a_file_is_there_once_as_the_last_change_left_it() {
             "Added /w/new.rs, Modified /w/b.rs",
         ]
     );
-    assert_eq!(
-        session(&changes),
-        [
-            "Renamed /w/c.rs -> /w/moved.rs",
-            "Deleted /w/b.rs",
-            "Added /w/new.rs",
-        ]
-    );
+    assert_eq!(changes.count, 3);
 }
 
 /// Two edits of one call and two calls add up. A failed one, a file that was
@@ -243,6 +236,15 @@ fn lines_are_those_of_the_calls_that_say_them() {
             }),
         ),
         by_tool("t6", "/w/all.rs", "modified"),
+        call(
+            "t9",
+            "MultiEdit",
+            json!({ "file_path": "/w/multi.rs", "edits": [
+                { "old_string": "a", "new_string": "b" },
+                { "old_string": "c", "new_string": "d", "replace_all": true },
+            ] }),
+        ),
+        by_tool("t9", "/w/multi.rs", "modified"),
         call("t7", "apply_patch", json!({ "changes": changes })),
         by_tool("t7", "/w/add.txt", "added"),
         by_tool("t7", "/w/del.txt", "deleted"),
@@ -257,19 +259,20 @@ fn lines_are_those_of_the_calls_that_say_them() {
     ];
     let changes = fold(&items).changes(None);
     assert_eq!(
-        session(&changes),
+        changes.turns[0].files.iter().map(said).collect::<Vec<_>>(),
         [
             "Modified /w/aa.rs",
             "Renamed /w/old.txt -> /w/ren.txt +1 -1",
             "Deleted /w/del.txt +0 -1",
             "Added /w/add.txt +2 -0",
+            "Modified /w/multi.rs",
             "Modified /w/all.rs",
             "Added /w/new.rs +1 -0",
             "Modified /w/over.rs",
             "Modified /w/a.rs +3 -3",
         ]
     );
-    assert_eq!(total(&changes.session), None);
+    assert_eq!(total(&changes.turns[0].files), None);
 }
 
 #[test]
@@ -326,8 +329,132 @@ fn an_older_chat_has_what_the_engine_answers() {
             "earlier: Deleted /w/old.rs",
         ]
     );
-    assert_eq!((changes.session.len(), changes.more()), (3, 3));
+    assert_eq!((changes.count, changes.earlier), (6, 3));
     assert!(fold.changes(Some(&Answer::default())).turns.is_empty());
+}
+
+/// The answer has each file once, with its last change. The turns before keep
+/// theirs: an older chat's, and the old part of one that goes on with items.
+#[test]
+fn an_earlier_turn_keeps_its_files() {
+    let old = [
+        user(1),
+        call(
+            "t1",
+            "Write",
+            json!({ "file_path": "b.rs", "content": "1\n2\n" }),
+        ),
+        said_result("t1", "File created successfully"),
+        edit("t2", "src/a.rs", "1", "1\n2\n3"),
+        result("t2", false),
+        edit("t3", "src/a.rs", "x", "such"),
+        result("t3", true),
+        // Nothing came of it, and the engine has no such file.
+        edit("t4", "src/a.rs", "x", "y"),
+        edit("t5", "/w/same.rs", "x", "x"),
+        result("t5", false),
+        user(2),
+        edit("t6", "/w/src/a.rs", "1", "2"),
+        result("t6", false),
+    ];
+    let last = |path: &str, call: &str| json!({ "path": path, "change": "modified", "via": "tool", "tool_use_id": call });
+    let first = "Modified /w/src/a.rs +3 -1, Added /w/b.rs +2 -0";
+    let chat = fold(&old);
+    let answered = answer(json!([last("/w/src/a.rs", "t6"), last("/w/b.rs", "t7")]), 0);
+    let changes = chat.changes(Some(&answered));
+    assert_eq!(
+        turns(&changes),
+        [
+            "Modified /w/src/a.rs +1 -1",
+            first,
+            "earlier: Modified /w/b.rs",
+        ]
+    );
+    assert_eq!(changes.count, 2);
+
+    let new = [
+        user(3),
+        edit("t7", "/w/b.rs", "1", "2"),
+        result("t7", false),
+        by_tool("t7", "/w/b.rs", "modified"),
+        edit("t8", "/w/src/a.rs", "1", "2"),
+        result("t8", false),
+        by_tool("t8", "/w/src/a.rs", "modified"),
+        // The engine knows better than the call what this was.
+        edit("t9", "/w/src/a.rs", "1", "1"),
+        result("t9", false),
+    ];
+    let all: Vec<_> = old.into_iter().chain(new).collect();
+    let changes = fold(&all).changes(None);
+    assert_eq!(
+        turns(&changes),
+        [
+            "Modified /w/src/a.rs +1 -1, Modified /w/b.rs +1 -1",
+            "Modified /w/src/a.rs +1 -1",
+            first,
+        ]
+    );
+    assert_eq!(changes.count, 2);
+}
+
+/// Two files of one name: each has its own lines.
+#[test]
+fn the_path_that_says_most_is_the_one() {
+    let patch = |path: &str, new: &str| {
+        let diff = format!("@@\n-old\n{new}");
+        json!({ "path": path, "kind": "update", "diff": diff })
+    };
+    let both = json!([patch("mod.rs", "+1\n"), patch("src/mod.rs", "+1\n+2\n")]);
+    let chat = [
+        user(1),
+        call("t1", "apply_patch", json!({ "changes": both })),
+        result("t1", false),
+    ];
+    let items = [
+        by_tool("t1", "/w/src/mod.rs", "modified"),
+        by_tool("t1", "/w/mod.rs", "modified"),
+    ];
+    let all: Vec<_> = chat.iter().cloned().chain(items.iter().cloned()).collect();
+    let lines = "Modified /w/mod.rs +1 -1, Modified /w/src/mod.rs +2 -1";
+    assert_eq!(turns(&fold(&all).changes(None)), [lines]);
+
+    // The other way around: what the engine calls the file that a call said.
+    let all: Vec<_> = chat.iter().cloned().chain([user(2)]).chain(items).collect();
+    let mut all = all;
+    for (at, id) in [(4, "t2"), (5, "t3")] {
+        all[at]["by"]["tool_use_id"] = id.into();
+    }
+    let changes = turns(&fold(&all).changes(None));
+    assert_eq!(
+        changes[1],
+        "Modified /w/src/mod.rs +2 -1, Modified /w/mod.rs +1 -1"
+    );
+}
+
+/// Reading a long chat costs each item once, not each of its edits again.
+#[test]
+fn a_long_chat_is_read_in_one_go() {
+    let items = (0..20_000).flat_map(|nth| {
+        let (id, path) = (format!("t{nth}"), format!("/w/{nth}/mod.rs"));
+        [
+            edit(&id, &path, "x", "y"),
+            result(&id, true),
+            by_tool(&id, &path, "modified"),
+        ]
+    });
+    let items: Vec<_> = items.collect();
+    let mut log = Log::default();
+    let started = std::time::Instant::now();
+    for of_call in items.chunks(3) {
+        let id = of_call[0]["id"].as_str();
+        log.call(id, &of_call[0]["input"]);
+        log.result(id.unwrap(), true, "");
+        log.file(&of_call[2]);
+    }
+    assert_eq!(log.files.len(), 20_000);
+    // 400 million comparisons take far longer, also on a slow machine.
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
 
 /// Where the chat has items they win: the answer is older, and only adds what
@@ -358,8 +485,8 @@ fn the_answer_adds_what_the_items_do_not_say() {
         ]
     );
     assert_eq!(
-        (changes.earlier, changes.more()),
-        (1, 6),
+        (changes.earlier, changes.count),
+        (1, 9),
         "5 are in both numbers"
     );
 }
@@ -389,6 +516,12 @@ fn without_the_engine_the_calls_say_it() {
             "Write",
             json!({ "file_path": "/w/new.rs", "content": "a\nb\nc" }),
         ),
+        said_result("t3", "File created successfully at: /w/new.rs"),
+        call(
+            "t7",
+            "Write",
+            json!({ "file_path": "/w/over.rs", "content": "a" }),
+        ),
         call("t4", "Read", json!({ "file_path": "/w/read.rs" })),
         call("t5", "apply_patch", patch),
         edit("t6", "/w/failed.rs", "x", "y"),
@@ -398,11 +531,11 @@ fn without_the_engine_the_calls_say_it() {
     assert_eq!(
         turns(&changes),
         [
-            "Modified src/p.rs +2 -1, Unknown /w/new.rs +3 -0",
+            "Modified src/p.rs +2 -1, Unknown /w/over.rs, Added /w/new.rs +3 -0",
             "Modified /w/a.rs +5 -3",
         ]
     );
-    assert_eq!(total(&changes.session), Some((10, 4)));
+    assert_eq!(total(&changes.turns[1].files), Some((5, 3)));
 }
 
 #[test]

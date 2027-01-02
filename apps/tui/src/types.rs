@@ -1457,9 +1457,7 @@ impl ConvFold {
                         .get("is_error")
                         .and_then(|e| e.as_bool())
                         .unwrap_or(false);
-                    if is_error && !tid.is_empty() {
-                        self.files.failed(tid);
-                    }
+                    self.files.result(tid, is_error, content);
                     if content.is_empty() {
                         // Still settles the call: a Code Mode script's own
                         // calls finish without output on the wire, and a
@@ -1571,11 +1569,7 @@ impl ConvFold {
                     self.flush_text();
                 }
                 // Shown in the Changes pane, and not a line of the chat.
-                "file" => {
-                    if self.files.file(item) {
-                        self.commits += 1;
-                    }
-                }
+                "file" => self.files.file(item),
                 // What an agent made or touched, and kinds of a later version:
                 // one can come between two pieces of a message.
                 _ => {
@@ -1632,8 +1626,8 @@ pub(crate) fn edit_pairs(input: Option<&Value>) -> Vec<(String, String)> {
 
 /// Fold a unified patch into `(removed, added)` line groups, one pair per
 /// contiguous `-`/`+` run, so it renders through the same colored-diff path as
-/// Claude's Edit pairs. Headers (`diff`/`index`/`---`/`+++`/`@@`) and context
-/// lines act as group separators and are dropped.
+/// Claude's Edit pairs. Headers and context lines act as group separators and
+/// are dropped.
 fn unified_diff_pairs(diff: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let (mut old, mut new) = (String::new(), String::new());
@@ -1642,33 +1636,71 @@ fn unified_diff_pairs(diff: &str) -> Vec<(String, String)> {
             out.push((std::mem::take(old), std::mem::take(new)));
         }
     };
-    for line in diff.lines() {
-        if line.starts_with("+++")
-            || line.starts_with("---")
-            || line.starts_with("diff ")
-            || line.starts_with("index ")
-            || line.starts_with("@@")
-            || line.starts_with("*** ")
-        {
+    // The old and new lines still to come of the hunk it is in.
+    let mut hunk: Option<(u64, u64)> = None;
+    let mut lines = diff.lines().peekable();
+    while let Some(line) = lines.next() {
+        let is_hunk = line.starts_with("@@");
+        // In a hunk they are lines that begin with `--` and `++`.
+        let is_header = hunk.is_none()
+            && line.starts_with("--- ")
+            && lines.peek().is_some_and(|next| next.starts_with("+++ "));
+        if is_hunk || is_header {
             flush(&mut old, &mut new, &mut out);
+            if is_header {
+                lines.next();
+            } else {
+                // One that does not say its size ends at the next header.
+                hunk = Some(hunk_size(line).unwrap_or((u64::MAX, u64::MAX)));
+            }
             continue;
         }
-        if let Some(rest) = line.strip_prefix('-') {
-            // A `-` after `+` starts a new change group, keeping hunk order.
-            if !new.is_empty() {
-                flush(&mut old, &mut new, &mut out);
+        let (of_old, of_new) = match line.as_bytes().first() {
+            Some(b'-') => {
+                // A `-` after `+` starts a new change group, keeping hunk order.
+                if !new.is_empty() {
+                    flush(&mut old, &mut new, &mut out);
+                }
+                old.push_str(&line[1..]);
+                old.push('\n');
+                (1, 0)
             }
-            old.push_str(rest);
-            old.push('\n');
-        } else if let Some(rest) = line.strip_prefix('+') {
-            new.push_str(rest);
-            new.push('\n');
-        } else {
-            flush(&mut old, &mut new, &mut out);
-        }
+            Some(b'+') => {
+                new.push_str(&line[1..]);
+                new.push('\n');
+                (0, 1)
+            }
+            // `\ No newline at end of file`.
+            Some(b'\\') => (0, 0),
+            Some(b' ') | None => {
+                flush(&mut old, &mut new, &mut out);
+                (1, 1)
+            }
+            // No line of a hunk: the next file.
+            Some(_) => {
+                flush(&mut old, &mut new, &mut out);
+                hunk = None;
+                continue;
+            }
+        };
+        hunk = hunk
+            .map(|(old, new)| (old.saturating_sub(of_old), new.saturating_sub(of_new)))
+            .filter(|left| *left != (0, 0));
     }
     flush(&mut old, &mut new, &mut out);
     out
+}
+
+/// The old and new lines of a hunk, by its `@@ -1,3 +1,4 @@`.
+fn hunk_size(line: &str) -> Option<(u64, u64)> {
+    let mut ranges = line.split_whitespace().skip(1);
+    let mut size = |sign| {
+        let range = ranges.next()?.strip_prefix(sign)?;
+        range
+            .split_once(',')
+            .map_or(Some(1), |(_, size)| size.parse().ok())
+    };
+    Some((size('-')?, size('+')?))
 }
 
 /// Slash-command echoes, injected reminders, and background-task notifications
@@ -2369,6 +2401,28 @@ mod tests {
                 ("removed\n".to_string(), String::new()),
             ]
         );
+    }
+
+    /// A line that begins with `--` or `++` looks like a header, and is one
+    /// only between two hunks.
+    #[test]
+    fn a_line_in_a_hunk_is_no_header() {
+        let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+        let counted = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n ctx\n--- old comment\n+++ i;\n\
+                       --- a/y\n+++ b/y\n@@ -1 +1 @@ fn\n--- a\n\\ No newline at end of file\n+b\n";
+        let all = vec![pair("-- old comment\n", "++ i;\n"), pair("-- a\n", "b\n")];
+        assert_eq!(unified_diff_pairs(counted), all);
+        // A patch of Codex's has no sizes, and a `diff` may have no hunks.
+        let patch = "*** Begin Patch\n*** Update File: x\n@@\n--- old comment\n+++ i;\n\
+                     *** Update File: y\n@@ fn\n--- a\n+b\n*** End Patch";
+        assert_eq!(unified_diff_pairs(patch), all);
+        assert_eq!(unified_diff_pairs("+++i;\n"), [pair("", "++i;\n")]);
+        let plain = "--- a/x\n+++ b/x\n-one\n+two\n";
+        assert_eq!(unified_diff_pairs(plain), [pair("one\n", "two\n")]);
+        // Two files, the first without sizes.
+        let two = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@\n-1\n\
+                   diff --git a/y b/y\n--- a/y\n+++ b/y\n@@\n-2\n";
+        assert_eq!(unified_diff_pairs(two), [pair("1\n", ""), pair("2\n", "")]);
     }
 
     #[test]

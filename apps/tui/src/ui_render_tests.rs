@@ -296,6 +296,35 @@ fn a_narrow_changes_pane_keeps_the_marks_and_the_new_name() {
     has("  R src/b [31m.rs");
     has("  D gen/out.json ~");
     has("  M src/a.rs");
+    has("~ during this turn");
+    has("~* folder shared");
+    let rows = changes_pane(chat_with_files(), None, 15);
+    assert!(!rows.iter().any(|row| row.starts_with('~')), "{rows:#?}");
+    for width in 15..60 {
+        let rows = changes_pane(chat_with_files(), None, width);
+        let of_words = rows.iter().position(|row| row == "latest turn").unwrap();
+        assert!(of_words <= 5, "{width}: {rows:#?}");
+    }
+}
+
+/// Once the engine has answered each file is there with its last change only:
+/// the number for the whole chat would be too small.
+#[test]
+fn the_session_has_no_line_total() {
+    let chat = serde_json::json!([
+        { "kind": "user_message", "text": "Go" },
+        { "kind": "tool_use", "id": "t1", "name": "Edit",
+          "input": { "file_path": "/w/a.rs", "old_string": "x", "new_string": "y" } },
+    ]);
+    assert_eq!(
+        changes_pane(chat, None, 40),
+        [
+            "1 file  this session",
+            "",
+            "latest turn  +1 −1",
+            "  M w/a.rs  +1 −1"
+        ]
+    );
 }
 
 /// An agent that changed nothing and one whose commands nobody looked at are

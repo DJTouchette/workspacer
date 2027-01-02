@@ -87,14 +87,13 @@ async fn the_engine_is_asked_for_changed_files() {
         asked.at = Instant::now() - Duration::from_secs(seconds);
         asked.waits = false;
     };
-    // Nothing new, and an answer that may still get better.
-    long_ago(&mut app, 10);
-    app.ask_changed_files(false);
-    assert!(!app.changed_files["s1"].waits);
-    long_ago(&mut app, 31);
-    app.ask_changed_files(false);
-    assert!(app.changed_files["s1"].waits);
-
+    // Nothing new, and an answer that may get better in a moment: it is asked
+    // twice more, and then no longer.
+    for (seconds, asks) in [(4, false), (6, true), (6, false), (21, true), (999, false)] {
+        long_ago(&mut app, seconds);
+        app.ask_changed_files(false);
+        assert_eq!(app.changed_files["s1"].waits, asks, "{seconds}");
+    }
     app.apply_msg(told(answer(None)));
     long_ago(&mut app, 31);
     app.ask_changed_files(false);

@@ -89,19 +89,48 @@ fn short(path: &str) -> String {
 /// What the input of a call says of a file it changes.
 #[derive(Debug)]
 struct Edit {
-    call: String,
-    turn: usize,
-    path: String,
-    change: Change,
+    file: ChangedFile,
     /// It wrote the whole file. What it replaced, it does not say.
     whole: bool,
-    lines: Lines,
-    failed: bool,
 }
 
-/// The files in `input`, each with its lines; none of a call that changes
-/// nothing (a read, a search) or does not name its file.
-fn edits(input: &Value) -> Vec<(String, Change, bool, Lines)> {
+impl Edit {
+    fn new(path: String, change: Change, lines: Lines) -> Self {
+        let file = ChangedFile {
+            path,
+            old_path: None,
+            change,
+            folder: false,
+            shared: false,
+            lines,
+        };
+        Self { file, whole: false }
+    }
+
+    /// Its lines, given what it did. By how much a file was written over is
+    /// not known.
+    fn lines(&self, change: Change) -> Lines {
+        self.file
+            .lines
+            .filter(|_| !self.whole || change == Change::Added)
+    }
+
+    /// The file, by the name that `known` has for it.
+    fn named(&self, known: &Known) -> Option<ChangedFile> {
+        let file = &self.file;
+        let old = file.old_path.as_ref();
+        Some(ChangedFile {
+            path: known.find(&file.path)?,
+            old_path: old.map(|old| known.find(old).unwrap_or_else(|| old.clone())),
+            lines: self.lines(file.change),
+            ..file.clone()
+        })
+    }
+}
+
+/// The files in `input`; none of a call that changes nothing (a read, a
+/// search) or does not name its file.
+fn edits(input: &Value) -> Vec<Edit> {
     let text = |value: &Value| {
         let text = value.as_str().map(str::trim).unwrap_or_default();
         Some(text.to_owned()).filter(|text| !text.is_empty())
@@ -115,14 +144,8 @@ fn edits(input: &Value) -> Vec<(String, Change, bool, Lines)> {
     let changes = input["changes"].as_array().into_iter().flatten();
     let listed = changes.filter_map(|change| {
         let kind = &change["kind"];
-        let to = text(&kind["move_path"]).or_else(|| text(&change["move_path"]));
-        let path = to.clone().or_else(|| text(&change["path"]))?;
+        let path = text(&change["path"])?;
         let word = kind.as_str().or_else(|| kind["type"].as_str());
-        let kind = if to.is_some() {
-            Change::Renamed
-        } else {
-            Change::of(word)
-        };
         let lines = change["diff"].as_str().and_then(|diff| match word {
             // The file itself, not a patch.
             Some("add") => Some((diff.lines().count(), 0)),
@@ -130,11 +153,16 @@ fn edits(input: &Value) -> Vec<(String, Change, bool, Lines)> {
             Some("update") => Some(count(edit_pairs(Some(change)))),
             _ => None,
         });
-        Some((path, kind, false, lines))
+        let to = text(&kind["move_path"]).or_else(|| text(&change["move_path"]));
+        let Some(to) = to else {
+            return Some(Edit::new(path, Change::of(word), lines));
+        };
+        let mut edit = Edit::new(to, Change::Renamed, lines);
+        edit.file.old_path = Some(path);
+        Some(edit)
     });
     let listed: Vec<_> = listed.collect();
-    let several = listed.len() > 1;
-    if listed.iter().any(|(_, _, _, lines)| lines.is_some()) || several {
+    if listed.len() > 1 || listed.iter().any(|edit| edit.file.lines.is_some()) {
         return listed;
     }
     let keys = ["file_path", "notebook_path", "path"];
@@ -143,7 +171,9 @@ fn edits(input: &Value) -> Vec<(String, Change, bool, Lines)> {
     };
     if let (Some(content), None) = (input["content"].as_str(), input.get("old_string")) {
         let lines = Some((content.lines().count(), 0));
-        return vec![(path, Change::Unknown, true, lines)];
+        let mut edit = Edit::new(path, Change::Unknown, lines);
+        edit.whole = true;
+        return vec![edit];
     }
     let pairs = edit_pairs(Some(input));
     if pairs.is_empty() {
@@ -151,16 +181,56 @@ fn edits(input: &Value) -> Vec<(String, Change, bool, Lines)> {
     }
     // How often it replaced them it does not say, nor which of the `paths` of a
     // patch has which lines.
-    let is_vague = input["replace_all"] == true || input["paths"].is_array();
+    let mut each = input["edits"].as_array().into_iter().flatten();
+    let is_vague = input["paths"].is_array()
+        || input["replace_all"] == true
+        || each.any(|edit| edit["replace_all"] == true);
     let lines = (!is_vague).then(|| count(pairs));
-    vec![(path, Change::Modified, false, lines)]
+    vec![Edit::new(path, Change::Modified, lines)]
 }
 
-/// Whether a call that `said` a path, which can be of its folder, meant `path`.
-fn is_same(path: &str, said: &str) -> bool {
+/// Whether a call that `said` a path, which can be of its folder, can have
+/// meant `path`.
+fn can_be(path: &str, said: &str) -> bool {
     let said = said.strip_prefix("./").unwrap_or(said);
     path.strip_suffix(said)
         .is_some_and(|folder| folder.is_empty() || folder.ends_with(['/', '\\']))
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// The paths that the engine has for files, by the name at their end.
+#[derive(Clone, Default)]
+struct Known<'a>(HashMap<&'a str, HashSet<&'a str>>);
+
+impl<'a> Known<'a> {
+    fn add(&mut self, file: &'a ChangedFile) {
+        for path in [Some(&file.path), file.old_path.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            self.0.entry(name_of(path)).or_default().insert(path);
+        }
+    }
+
+    fn has(&self, path: &str) -> bool {
+        (self.0.get(name_of(path))).is_some_and(|paths| paths.contains(path))
+    }
+
+    /// The one a call `said`: that very path, or else the one with the least
+    /// before it.
+    fn find(&self, said: &str) -> Option<String> {
+        if self.has(said) {
+            return Some(said.to_owned());
+        }
+        let paths = self.0.get(name_of(said))?.iter();
+        let paths = paths.filter(|path| can_be(path, said));
+        paths
+            .min_by_key(|path| path.len())
+            .map(|path| (*path).to_owned())
+    }
 }
 
 /// A UTC time that sorts as text. `None` for any other: then the place of an
@@ -177,15 +247,40 @@ fn utc(timestamp: &Value) -> Option<String> {
     Some(time.to_owned())
 }
 
+/// A call, and the files its input names.
+#[derive(Debug)]
+struct Call {
+    turn: usize,
+    edits: Vec<Edit>,
+    /// Whether it went well, once it is over.
+    went_well: Option<bool>,
+}
+
+impl Call {
+    /// The lines of `file`: of the edits of that very path, or else of the one
+    /// that says most of it.
+    fn lines_of(&self, file: &ChangedFile) -> Lines {
+        let said = |path: &String| {
+            let said = self.edits.iter().map(|edit| &edit.file.path);
+            let said = said.filter(|said| can_be(path, said));
+            said.max_by_key(|said| said.len())
+        };
+        // A patch can name a file it renames by its old name.
+        let said = said(&file.path).or_else(|| said(file.old_path.as_ref()?))?;
+        let its = self.edits.iter().filter(|edit| edit.file.path == *said);
+        its.map(|edit| edit.lines(file.change)).reduce(sum)?
+    }
+}
+
 /// What the chat as far as it is held says of files.
 #[derive(Debug, Default)]
 pub struct Log {
     /// When each message that began a turn was sent. Turns count from 1: what
     /// comes before the first message is turn 0.
     began: Vec<Option<String>>,
-    /// The turn of each call.
-    calls: HashMap<String, usize>,
-    edits: Vec<Edit>,
+    calls: Vec<Call>,
+    /// Where the call with an id is in `calls`.
+    call_at: HashMap<String, usize>,
     files: Vec<(usize, ChangedFile)>,
     /// Files an item only counts.
     more: Vec<(usize, u64)>,
@@ -200,47 +295,44 @@ impl Log {
     }
 
     pub fn call(&mut self, id: Option<&str>, input: &Value) {
-        let turn = self.began.len();
         if let Some(id) = id {
-            self.calls.insert(id.to_owned(), turn);
+            self.call_at.insert(id.to_owned(), self.calls.len());
         }
-        let edits = edits(input).into_iter();
-        self.edits
-            .extend(edits.map(|(path, change, whole, lines)| Edit {
-                call: id.unwrap_or_default().to_owned(),
-                turn,
-                path,
-                change,
-                whole,
-                lines,
-                failed: false,
-            }));
+        self.calls.push(Call {
+            turn: self.began.len(),
+            edits: edits(input),
+            went_well: None,
+        });
     }
 
-    /// The call `id` changed nothing.
-    pub fn failed(&mut self, id: &str) {
-        let of_it = self.edits.iter_mut().filter(|edit| edit.call == id);
-        of_it.for_each(|edit| edit.failed = true);
+    /// What came of the call `id`.
+    pub fn result(&mut self, id: &str, is_error: bool, said: &str) {
+        let Some(&at) = self.call_at.get(id) else {
+            return;
+        };
+        let call = &mut self.calls[at];
+        call.went_well = Some(!is_error);
+        if said.starts_with("File created") {
+            let whole = call.edits.iter_mut().filter(|edit| edit.whole);
+            whole.for_each(|edit| edit.file.change = Change::Added);
+        }
     }
 
-    /// A `file` item; whether it says anything new.
-    pub fn file(&mut self, item: &Value) -> bool {
+    /// A `file` item.
+    pub fn file(&mut self, item: &Value) {
         let Some(mut file) = ChangedFile::of(item) else {
-            return false;
+            return;
         };
-        let call = item["by"]["tool_use_id"].as_str();
-        let once = match call {
-            Some(call) => call.to_owned(),
-            None => item["timestamp"].to_string(),
-        };
+        let id = item["by"]["tool_use_id"].as_str();
+        let once = id.map_or_else(|| item["timestamp"].to_string(), str::to_owned);
         if !self.told.insert((once, file.path.clone())) {
-            return false;
+            return;
         }
-        let turn = match call {
-            Some(call) => {
-                file.lines = self.lines_of(&file, |edit| edit.call == call);
-                self.calls.get(call).copied()
-            }
+        let turn = match id {
+            Some(id) => self.call_at.get(id).map(|&at| {
+                file.lines = self.calls[at].lines_of(&file);
+                self.calls[at].turn
+            }),
             // The folder is looked at when the turn is over, and the next may
             // have begun.
             None => utc(&item["timestamp"]).map(|at| {
@@ -253,79 +345,79 @@ impl Log {
             self.more.push((turn, more));
         }
         self.files.push((turn, file));
-        true
-    }
-
-    /// The lines of `file` in those of the edits that `are` its.
-    fn lines_of(&self, file: &ChangedFile, are: impl Fn(&Edit) -> bool) -> Lines {
-        let names = || [Some(&file.path), file.old_path.as_ref()];
-        let its = self.edits.iter().filter(|edit| {
-            let is_it = |path: &String| is_same(path, &edit.path);
-            !edit.failed && are(edit) && names().into_iter().flatten().any(is_it)
-        });
-        // By how much a file was written over is not known.
-        let lines = its.map(|edit| match edit.whole && file.change != Change::Added {
-            true => None,
-            false => edit.lines,
-        });
-        lines.reduce(sum).flatten()
     }
 
     /// What there is to show, with what the engine answered.
     pub fn changes(&self, answer: Option<&Answer>) -> Changes {
-        // The turn, or `None` for one before those that are held.
-        let mut files: Vec<(Option<usize>, ChangedFile)> = Vec::new();
-        let told = self.files.iter().map(|(_, file)| file);
-        let told = told.flat_map(|file| [Some(&file.path), file.old_path.as_ref()]);
-        let told: HashSet<&String> = told.flatten().collect();
+        // The turn, or `None` for one before those that are held, and the call
+        // in it.
+        let mut files: Vec<(Option<usize>, usize, ChangedFile)> = Vec::new();
+        let mut told = Known::default();
+        self.files.iter().for_each(|(_, file)| told.add(file));
+        let mut known = told.clone();
+        let mut answered: HashSet<(usize, &str)> = HashSet::new();
         for (file, call) in answer.iter().flat_map(|answer| &answer.files) {
+            known.add(file);
             // The items are newer, or say the same.
-            if told.contains(&file.path) {
+            if told.has(&file.path) {
                 continue;
             }
-            let mut file = file.clone();
-            let turn = call.as_ref().and_then(|call| self.calls.get(call)).copied();
-            if let Some(turn) = turn {
-                file.lines = self.lines_of(&file, |edit| edit.turn == turn);
+            let at = call.as_ref().and_then(|call| self.call_at.get(call));
+            let Some(&at) = at else {
+                files.push((None, 0, file.clone()));
+                continue;
+            };
+            let lines = self.calls[at].lines_of(file);
+            let file_of_it = ChangedFile {
+                lines,
+                ..file.clone()
+            };
+            files.push((Some(self.calls[at].turn), at, file_of_it));
+            answered.insert((at, &file.path));
+        }
+        // The answer has only the last change of each file, and a turn from
+        // before there were items has none: its calls say what it changed.
+        let has_items: HashSet<usize> = self.files.iter().map(|(turn, _)| *turn).collect();
+        let is_all = self.files.is_empty() && answer.is_none();
+        for (at, call) in self.calls.iter().enumerate() {
+            let counts = match is_all {
+                true => call.went_well != Some(false),
+                false => call.went_well == Some(true) && !has_items.contains(&call.turn),
+            };
+            for edit in call.edits.iter().filter(|_| counts) {
+                let file = match is_all {
+                    true => Some(ChangedFile {
+                        lines: edit.lines(edit.file.change),
+                        ..edit.file.clone()
+                    }),
+                    false => edit.named(&known),
+                };
+                let file = file.filter(|file| !answered.contains(&(at, &file.path)));
+                files.extend(file.map(|file| (Some(call.turn), at, file)));
             }
-            files.push((turn, file));
         }
         let items = self.files.iter().cloned();
-        files.extend(items.map(|(turn, file)| (Some(turn), file)));
-        if self.files.is_empty() && answer.is_none() {
-            let edits = self.edits.iter().filter(|edit| !edit.failed);
-            files = edits
-                .map(|edit| {
-                    let file = ChangedFile {
-                        path: edit.path.clone(),
-                        old_path: None,
-                        change: edit.change,
-                        folder: false,
-                        shared: false,
-                        lines: edit.lines,
-                    };
-                    (Some(edit.turn), file)
-                })
-                .collect();
-        }
-        files.sort_by_key(|(turn, _)| *turn);
-        let of_turns = files.chunk_by(|(a, _), (b, _)| a == b).rev();
+        files.extend(items.map(|(turn, file)| (Some(turn), usize::MAX, file)));
+        files.sort_by_key(|(turn, at, _)| (*turn, *at));
+
+        let of_turns = files.chunk_by(|a, b| a.0 == b.0).rev();
         let turns = of_turns.map(|files| {
             let turn = files[0].0;
             let more = self.more.iter().filter(|(of, _)| Some(*of) == turn);
             TurnChanges {
                 is_held: turn.is_some(),
-                files: merged(files.iter().map(|(_, file)| file.clone())),
+                files: merged(files.iter().map(|(.., file)| file.clone())),
                 more: more.map(|(_, more)| more).sum(),
             }
         });
         let turns: Vec<_> = turns.collect();
         let counted: u64 = self.more.iter().map(|(_, more)| more).sum();
+        // The engine counts those of the items too.
+        let more = answer.map_or(0, |answer| answer.more).max(counted);
         Changes {
             turns,
-            // The engine counts those of the items too.
-            earlier: answer.map_or(0, |answer| answer.more.saturating_sub(counted)),
-            session: merged(files.into_iter().map(|(_, file)| file)),
+            earlier: more - counted,
+            count: merged(files.into_iter().map(|(.., file)| file)).len() as u64 + more,
         }
     }
 }
@@ -403,8 +495,8 @@ pub struct Changes {
     pub turns: Vec<TurnChanges>,
     /// Files that are only counted and belong to none of them.
     pub earlier: u64,
-    /// Every file once.
-    pub session: Vec<ChangedFile>,
+    /// How many files changed in all of the chat.
+    pub count: u64,
 }
 
 #[derive(Debug)]
@@ -415,13 +507,6 @@ pub struct TurnChanges {
     pub files: Vec<ChangedFile>,
     /// How many more there were.
     pub more: u64,
-}
-
-impl Changes {
-    /// How many files there are only the number of.
-    pub fn more(&self) -> u64 {
-        self.earlier + self.turns.iter().map(|turn| turn.more).sum::<u64>()
-    }
 }
 
 /// What the engine answered for the whole chat

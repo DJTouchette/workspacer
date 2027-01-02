@@ -56,21 +56,17 @@ pub(super) fn render_changes(f: &mut Frame, area: Rect, app: &App) {
     let asked = app.changed_files.get(pane.session_id.as_str());
     let answer = asked.and_then(|asked| asked.answer.as_ref());
     let changes = fold.changes(answer);
-    let count = changes.session.len() as u64 + changes.more();
+    let count = changes.count;
 
     if count == 0 {
         let none = "this agent hasn't changed any files yet";
         lines.push(Line::from(Span::styled(none, dim)));
     } else {
         let files = if count == 1 { "file" } else { "files" };
-        let mut head = vec![Span::styled(format!("{count} {files}"), bold(t.fg))];
-        // The lines of some would pass for those of all.
-        head.extend(count_spans(
-            t,
-            total(&changes.session).filter(|_| changes.more() == 0),
-        ));
-        head.push(Span::styled("  this session", dim));
-        lines.push(Line::from(head));
+        lines.push(Line::from(vec![
+            Span::styled(format!("{count} {files}"), bold(t.fg)),
+            Span::styled("  this session", dim),
+        ]));
     }
     if let Some(why) = answer.and_then(|answer| answer.unchecked.as_ref()) {
         let why = format!("commands not checked: {why}");
@@ -78,13 +74,24 @@ pub(super) fn render_changes(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(Span::styled(why, dim)));
     }
     let listed = || changes.turns.iter().flat_map(|turn| &turn.files);
-    if listed().any(|file| file.folder) {
-        let mark = "~ changed during this turn, no tool named it";
-        lines.push(Line::from(Span::styled(mark, dim)));
-    }
-    if listed().any(|file| file.shared) {
-        let mark = "~* the same, and other agents work in its folder";
-        lines.push(Line::from(Span::styled(mark, dim)));
+    let folder = [
+        "~ changed during this turn, no tool named it",
+        "~ changed during this turn",
+        "~ during this turn",
+    ];
+    let shared = [
+        "~* the same, and other agents work in its folder",
+        "~* other agents work there",
+        "~* folder shared",
+    ];
+    let marks = [
+        (listed().any(|file| file.folder), folder),
+        (listed().any(|file| file.shared), shared),
+    ];
+    for (_, words) in marks.iter().filter(|(is_there, _)| *is_there) {
+        // One row each, or none.
+        let words = words.iter().find(|words| words.len() <= w as usize);
+        lines.extend(words.map(|words| Line::from(Span::styled(*words, dim))));
     }
     lines.push(Line::raw(""));
 

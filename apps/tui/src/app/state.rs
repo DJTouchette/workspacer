@@ -581,6 +581,8 @@ pub struct FilesAsked {
     pub(in crate::app) seq: u64,
     pub(in crate::app) at: std::time::Instant,
     pub(in crate::app) waits: bool,
+    /// How often it was asked again with nothing new in the chat.
+    pub(in crate::app) again: usize,
     pub answer: Option<crate::changes::Answer>,
 }
 
@@ -591,6 +593,7 @@ impl FilesAsked {
             seq: 0,
             at: std::time::Instant::now(),
             waits: false,
+            again: 0,
             answer: Some(answer),
         }
     }
