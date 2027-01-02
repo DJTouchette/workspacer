@@ -774,12 +774,37 @@ async fn verify_stands_down_when_the_user_types_in_the_window() {
     tokio::task::yield_now().await;
     assert_eq!(next_input(&mut rx), pasted("hi"));
 
-    store.note_client_input("s1"); // user starts typing in the terminal
+    store.note_client_input("s1", b"a"); // user starts typing in the terminal
     tokio::time::sleep(std::time::Duration::from_millis(SUBMIT_VERIFY_DELAY_MS * 4)).await;
     assert!(
         rx.try_recv().is_err(),
         "no corrective CR while the user is typing"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_claude_put_back_is_taken_out_before_a_message_is_typed() {
+    // Also where somebody types while it is taken out: that stays.
+    for typed in [None, Some("x")] {
+        let store = SessionStore::new();
+        let (h, mut rx) = handle_with_rx();
+        store.register_wrapper("s1", "/w", h);
+        store.composer_begins("s1", true);
+        store.composer_put_back("s1");
+        tokio::time::sleep(std::time::Duration::from_millis(FLUSH_DELAY_MS * 10)).await;
+        store.submit_message("s1", "hi".into());
+        tokio::task::yield_now().await;
+        assert_eq!(next_input(&mut rx), [0x15; 20]);
+        if let Some(typed) = typed {
+            store.note_client_input("s1", typed.as_bytes());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        if typed.is_none() {
+            assert_eq!(next_input(&mut rx), [0x15; 20]);
+            assert_eq!(next_input(&mut rx), [0x15; 20]);
+        }
+        assert_eq!(next_input(&mut rx), pasted("hi"));
+    }
 }
 
 #[tokio::test(start_paused = true)]

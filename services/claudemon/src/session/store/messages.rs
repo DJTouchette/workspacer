@@ -546,7 +546,8 @@ impl SessionStore {
     /// keystrokes, picker answers). Called by the `/input` and `/answer`
     /// handlers so an in-flight verify ladder knows the composer is no longer
     /// exclusively ours and stands down.
-    pub fn note_client_input(&self, session_id: &str) {
+    pub fn note_client_input(&self, session_id: &str, bytes: &[u8]) {
+        self.composer_gets(session_id, bytes);
         self.client_input_at
             .insert(session_id.to_string(), tokio::time::Instant::now());
     }
@@ -616,17 +617,24 @@ impl SessionStore {
             if !remaining.is_zero() {
                 tokio::time::sleep(remaining).await;
             }
-            if !store.flush_epoch_is(&sid, epoch) {
-                return; // superseded by a newer schedule (or the queue was cleared)
-            }
-            if store.states.get(&sid).map(|s| s.mode) != Some(SessionMode::Input) {
-                return; // no longer ready — the queue survives for the next transition
+            // Not superseded by a newer schedule (nor was the queue cleared),
+            // and still ready: if not, the queue survives for the next transition.
+            let is_ready = || {
+                store.flush_epoch_is(&sid, epoch)
+                    && store.states.get(&sid).map(|s| s.mode) == Some(SessionMode::Input)
+            };
+            if !is_ready() {
+                return;
             }
             if store.paste_mode_off(&sid) {
                 // The TUI has bracketed paste explicitly disabled (cold-start
                 // trust/OAuth screens) — a paste now would land as literal
                 // marker text. Hold; `record_output` reschedules on the enable
                 // sequence.
+                return;
+            }
+            store.clear_put_back(&sid).await;
+            if !is_ready() {
                 return;
             }
             let sent = store.flush_pending_messages(&sid);
@@ -759,6 +767,7 @@ impl SessionStore {
         bytes.extend_from_slice(b"\x1b[200~");
         bytes.extend_from_slice(body.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~\r");
+        self.composer_entered(session_id);
         if handle
             .tx
             .send(WrapperMessage::Input {

@@ -51,6 +51,10 @@ pub(super) async fn post_input(
         return (StatusCode::BAD_REQUEST, "expected `text` or `bytes_b64`").into_response();
     };
 
+    // Raw keystrokes mean the composer is no longer exclusively ours — any
+    // in-flight submit-verify ladder must stand down (see `note_client_input`),
+    // and nothing may be rubbed out behind them.
+    store.note_client_input(&id, &raw);
     if handle
         .tx
         .send(WrapperMessage::Input {
@@ -60,9 +64,6 @@ pub(super) async fn post_input(
     {
         return (StatusCode::GONE, "wrapper disconnected").into_response();
     }
-    // Raw keystrokes mean the composer is no longer exclusively ours — any
-    // in-flight submit-verify ladder must stand down (see `note_client_input`).
-    store.note_client_input(&id);
     Json(json!({ "ok": true, "bytes": raw.len() })).into_response()
 }
 

@@ -359,7 +359,7 @@ pub(super) async fn post_answer(
         return (StatusCode::GONE, "wrapper disconnected").into_response();
     }
     // Picker keystrokes count as client input for the submit-verify ladder.
-    store.note_client_input(&id);
+    store.note_client_input(&id, &bytes);
     keep(&conv, &db, &id, decided);
     Json(json!({ "ok": true, "bytes": bytes.len() })).into_response()
 }

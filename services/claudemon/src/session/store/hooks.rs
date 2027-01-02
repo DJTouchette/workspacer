@@ -246,6 +246,10 @@ impl SessionStore {
             let became_stopped = entry.mode == SessionMode::Stopped;
             (entry.clone(), became_input, became_stopped)
         };
+        let asked = event.payload.get("trigger").and_then(Value::as_str) == Some("manual");
+        if event.event == "UserPromptSubmit" || (event.event == "PreCompact" && asked) {
+            self.composer_sent(&event.session_id);
+        }
         // After a `/clear` or `/resume` the same terminal goes on.
         let reason = event.payload.get("reason").and_then(Value::as_str);
         let goes_on = event.event == "SessionEnd" && matches!(reason, Some("clear" | "resume"));

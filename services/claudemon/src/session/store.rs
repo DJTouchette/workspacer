@@ -37,6 +37,7 @@ use crate::protocol::WrapperMessage;
 
 mod account_usage;
 mod channels;
+mod composer;
 mod hooks;
 mod lifecycle;
 mod messages;

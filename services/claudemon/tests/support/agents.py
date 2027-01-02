@@ -171,8 +171,8 @@ def pi_file(session):
     return '%s/%s_%s.jsonl' % (folder, now().replace(':', '-').replace('.', '-'), session)
 
 
-def typed(inbox, interrupt=None):
-    """The messages pasted into the terminal, and a Ctrl-C."""
+def typed(inbox, interrupt=None, chat=None):
+    """The messages pasted into the terminal, each behind what stood in the composer of `chat`, and a Ctrl-C."""
     # What was pasted before the terminal was raw ends in a newline.
     typed = b''
     while True:
@@ -184,11 +184,19 @@ def typed(inbox, interrupt=None):
             typed = typed.replace(b'\x03', b'')
             interrupt.set()
         while True:
-            pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
-            if not pasted:
+            key = re.search(rb'\x15|\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
+            if not key:
                 break
-            inbox.put(pasted.group(1).decode())
-            typed = typed[pasted.end():]
+            line = chat.composer + typed[:key.start()].decode().strip('\r') if chat else ''
+            typed = typed[key.end():]
+            if key.group() == b'\x15':
+                # A line up to the cursor, or the break before it.
+                before, end, rest = line.rpartition('\n')
+                chat.composer = before + end if rest else before
+                continue
+            if chat:
+                chat.composer = ''
+            inbox.put(line + key.group(1).decode())
 
 
 def pi_terminal():
@@ -230,6 +238,7 @@ def pi_terminal():
 
 class Claude:
     """A conversation of Claude's: its transcript, and what is written there."""
+    composer = ''  # What stands there.
 
     def __init__(self, session, resumed):
         self.folder = '%s/.claude/projects/%s' % (HOME, re.sub('[^a-zA-Z0-9]', '-', os.getcwd()))
@@ -361,9 +370,15 @@ class Claude:
         frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
 
+    def says(self, status):
+        """In the file of its process, which it writes whenever that changes."""
+        os.makedirs(HOME + '/.claude/sessions', exist_ok=True)
+        with open('%s/.claude/sessions/%d.json' % (HOME, os.getpid()), 'w') as file:
+            json.dump({'pid': os.getpid(), 'sessionId': self.session, 'status': status, 'statusUpdatedAt': ms()}, file)
+
     def interrupted(self, prompt, interrupt):
         """A turn that goes on until it is interrupted: in its `text`, in a `call`, or before it says a word,
-        when only the file of its process tells that it is at its prompt."""
+        when only the file of its process tells that it is at its prompt, where the prompt stands again."""
         self.user(prompt)
         of = 'msg_' + uuid.uuid4().hex
         if prompt.endswith('text'):
@@ -378,9 +393,7 @@ class Claude:
             self.user([{'type': 'tool_result', 'tool_use_id': 'toolu_cut', 'content': 'The user does not want this.', 'is_error': True}])
             self.user([{'type': 'text', 'text': '[Request interrupted by user for tool use]'}])
         else:
-            os.makedirs(HOME + '/.claude/sessions', exist_ok=True)
-            with open('%s/.claude/sessions/%d.json' % (HOME, os.getpid()), 'w') as file:
-                json.dump({'pid': os.getpid(), 'sessionId': self.session, 'status': 'idle', 'statusUpdatedAt': ms()}, file)
+            self.composer = prompt
 
     def child(self, said):
         """The transcript of a subagent, `a<said>`."""
@@ -502,7 +515,9 @@ def claude_terminal():
 
     def run():
         while True:
+            chat.says('idle')
             prompt = inbox.get()
+            chat.says('busy')
             if prompt == '/clear':
                 # What was typed behind it is gone.
                 time.sleep(.1)
@@ -525,6 +540,10 @@ def claude_terminal():
                     chat.compact()
                     hook('SessionStart', source='compact')
                     hook('PostCompact', trigger='manual')
+                elif prompt == '/compact until interrupted':
+                    interrupt.wait()
+                    interrupt.clear()
+                    chat.composer = prompt
                 else:
                     while os.path.exists(HOME + '/hold'):
                         time.sleep(.02)
@@ -533,6 +552,19 @@ def claude_terminal():
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.ask(prompt)
                 hook('Stop')
+            elif prompt == 'hand it on':
+                # To two subagents, which go on when its answer is over.
+                hook('UserPromptSubmit', prompt=prompt)
+                chat.user(prompt)
+                for kid in 'ab':
+                    hook('SubagentStart', agent_id=kid, agent_type='general-purpose')
+                work()
+                chat.block('msg_' + uuid.uuid4().hex, {'type': 'text', 'text': 'handed on'}, 'end_turn')
+                hook('Stop')
+                while os.path.exists(HOME + '/subagents'):
+                    time.sleep(.02)
+                for kid in 'ab':
+                    hook('SubagentStop', agent_id=kid, agent_type='general-purpose')
             elif prompt.startswith('wait for '):
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.interrupted(prompt, interrupt)
@@ -550,7 +582,7 @@ def claude_terminal():
     starts()
     hook('SessionStart', source='resume' if '--resume' in args else 'startup')
     threading.Thread(target=run, daemon=True).start()
-    typed(inbox, interrupt)
+    typed(inbox, interrupt, chat)
 
 
 def opencode():

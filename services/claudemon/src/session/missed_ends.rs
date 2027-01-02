@@ -14,8 +14,9 @@ use super::prompt_cache::{now_ms, row_timestamp_ms};
 use super::state::{HookEvent, SessionMode, SessionState, Transport};
 use super::store::SessionStore;
 
-/// How long a hook may take to arrive after what it tells of is on disk.
-const HOOK_TAKES_MS: i64 = 1_000;
+/// How long Claude is at rest when a turn is over. Its hook may take that long
+/// to arrive, and between a subagent's end and what follows it rests too.
+const SETTLES_MS: i64 = 1_000;
 /// How much of a transcript's end is read.
 const TAIL: u64 = 256 * 1024;
 
@@ -28,6 +29,8 @@ enum End {
     Said(String),
     Failed(String),
     Interrupted,
+    /// Interrupted with nothing said: its prompt is in the composer again.
+    TakenBack,
     Compacted,
 }
 
@@ -51,7 +54,9 @@ pub(crate) async fn watch(store: SessionStore) {
     }
 }
 
-/// How the turn ended that `state` says still runs, if it did.
+/// How the turn ended that `state` says still runs, if it did. Only Claude
+/// itself knows that it did: what it said last can be the end of an answer
+/// whose subagents are still at work.
 fn missed(state: &SessionState, now: i64) -> Option<End> {
     let transcript = Path::new(state.transcript_path.as_deref()?);
     let heard = match state.parent_turn_ended {
@@ -60,27 +65,31 @@ fn missed(state: &SessionState, now: i64) -> Option<End> {
         true => state.heard_at + 1_000,
         false => state.heard_at,
     };
-    let is_news = |at: i64| at > heard && now - at >= HOOK_TAKES_MS;
+    let rests = at_rest_since(transcript)?;
+    if rests <= heard || now - rests < SETTLES_MS {
+        return None;
+    }
     let tail = crate::providers::codex_usage::read_tail(transcript, TAIL)?;
     let mut rows = tail
         .lines()
         .filter_map(|row| serde_json::from_str::<Value>(row).ok());
-    if state.compacting && state.compact_asked {
-        let (at, end) = end_of_compact(rows)?;
-        return is_news(at).then_some(end);
+    let is_compact = state.compacting && state.compact_asked;
+    let ended = match is_compact {
+        true => end_of_compact(rows),
+        false => rows.rfind(is_said).as_ref().and_then(end_of),
+    };
+    if let Some((_, end)) = ended.filter(|(at, _)| *at > heard) {
+        return Some(end);
     }
-    let last = rows.rfind(|row| {
-        matches!(row["type"].as_str(), Some("user" | "assistant")) && row["isSidechain"] != true
-    });
-    if let Some((at, end)) = last.as_ref().and_then(end_of) {
-        return is_news(at).then_some(end);
-    }
-    // It was interrupted before it said a word, or at work of its own: only
-    // Claude itself knows.
-    let rests = state.mode == SessionMode::Responding
-        && !state.parent_turn_ended
-        && at_prompt_since(transcript).is_some_and(is_news);
-    rests.then_some(End::Interrupted)
+    // Interrupted before it said a word, it writes nothing. A question of its
+    // is not answered by the next message.
+    let is_it = state.mode == SessionMode::Responding && !state.parent_turn_ended;
+    is_it.then_some(End::TakenBack)
+}
+
+/// Whether this row is of the conversation itself.
+fn is_said(row: &Value) -> bool {
+    matches!(row["type"].as_str(), Some("user" | "assistant")) && row["isSidechain"] != true
 }
 
 /// When and how the last `/compact` ended. What it prints is written when it is
@@ -95,7 +104,8 @@ fn end_of_compact(rows: impl Iterator<Item = Value>) -> Option<(i64, End)> {
                     output, is_error, ..
                 } if is_compact => {
                     let end = match is_error {
-                        true if output.contains("Compaction canceled") => End::Interrupted,
+                        // Claude does not print it as an error.
+                        _ if output.contains("Compaction canceled") => End::Interrupted,
                         true => End::Failed(output),
                         false => End::Compacted,
                     };
@@ -131,9 +141,9 @@ fn end_of(row: &Value) -> Option<(i64, End)> {
     Some((at, end))
 }
 
-/// Since when the Claude that writes `transcript` is at its prompt, as it says
-/// beside its transcripts for each of its processes.
-fn at_prompt_since(transcript: &Path) -> Option<i64> {
+/// Since when the Claude that writes `transcript` is at rest, as it says beside
+/// its transcripts for each of its processes.
+fn at_rest_since(transcript: &Path) -> Option<i64> {
     let conversation = transcript.file_stem()?.to_str()?;
     let processes = transcript.ancestors().nth(3)?.join("sessions");
     let said = std::fs::read_dir(processes).ok()?.flatten();
@@ -142,7 +152,13 @@ fn at_prompt_since(transcript: &Path) -> Option<i64> {
         .filter_map(|file| serde_json::from_slice::<Value>(&std::fs::read(file.path()).ok()?).ok());
     let of_it = said.filter(|process| process["sessionId"] == conversation);
     let last = of_it.max_by_key(|process| process["statusUpdatedAt"].as_i64())?;
-    (last["status"] == "idle").then(|| last["statusUpdatedAt"].as_i64())?
+    match last["status"].as_str()? {
+        // With `shell` one of its shells goes on in the background.
+        "idle" | "shell" => last["statusUpdatedAt"].as_i64(),
+        // `busy` with its own work or a subagent's, `waiting` for an answer, or
+        // a word that is not known here.
+        _ => None,
+    }
 }
 
 impl SessionStore {
@@ -155,10 +171,14 @@ impl SessionStore {
         let (event, reply) = match &end {
             End::Said(reply) => ("Stop", Some(reply)),
             End::Failed(why) => ("StopFailure", Some(why)),
-            End::Interrupted | End::Compacted => ("Stop", None),
+            End::Interrupted | End::TakenBack | End::Compacted => ("Stop", None),
         };
+        if end == End::TakenBack {
+            self.composer_put_back(session_id);
+        }
         let mut payload = Map::new();
-        payload.insert(MISSED.to_owned(), Value::from(end == End::Interrupted));
+        let interrupt = matches!(end, End::Interrupted | End::TakenBack);
+        payload.insert(MISSED.to_owned(), Value::from(interrupt));
         if let Some(reply) = reply {
             payload.insert("last_assistant_message".to_owned(), reply.as_str().into());
         }
@@ -205,6 +225,14 @@ mod tests {
         (config, state)
     }
 
+    /// What the process `pid` of Claude's says of itself.
+    fn says(config: &tempfile::TempDir, pid: u32, of: &str, status: &str, after: i64) {
+        let processes = config.path().join("sessions");
+        std::fs::create_dir_all(&processes).unwrap();
+        let said = json!({ "sessionId": of, "status": status, "statusUpdatedAt": HEARD + after });
+        std::fs::write(processes.join(format!("{pid}.json")), said.to_string()).unwrap();
+    }
+
     fn said(text: &str, stop: &str) -> Value {
         let content = json!([{ "type": "text", "text": text }]);
         json!({ "type": "assistant", "message": { "content": content, "stop_reason": stop } })
@@ -223,24 +251,26 @@ mod tests {
         let other = json!({ "type": "system", "subtype": "turn_duration" });
         let cut = "[Request interrupted by user for tool use]";
         for (row, end) in [
-            (said("done", "end_turn"), Some(End::Said("done".into()))),
-            (user(cut), Some(End::Interrupted)),
-            (failed, Some(End::Failed("API Error: overloaded".into()))),
-            (said("I look", "tool_use"), None),
-            (user("go on"), None),
+            (said("done", "end_turn"), End::Said("done".into())),
+            (user(cut), End::Interrupted),
+            (failed, End::Failed("API Error: overloaded".into())),
+            (user("go on"), End::TakenBack),
         ] {
             let rows = [(10, row), (20, child.clone()), (30, other.clone())];
-            let (_config, state) = at_work(&rows);
-            assert_eq!(missed(&state, HEARD + 2_000), end);
+            let (config, state) = at_work(&rows);
+            says(&config, 1, "c", "idle", 30);
+            assert_eq!(missed(&state, HEARD + 2_000), Some(end));
         }
     }
 
     #[test]
     fn an_end_is_missed_only_after_its_turn_began_and_the_hook_had_time() {
         let end = said("done", "end_turn");
-        let (_config, state) = at_work(&[(-10, end.clone())]);
+        let (config, state) = at_work(&[(-10, end.clone())]);
+        says(&config, 1, "c", "idle", -10);
         assert_eq!(missed(&state, HEARD + 60_000), None);
-        let (_config, mut state) = at_work(&[(10, end)]);
+        let (config, mut state) = at_work(&[(10, end)]);
+        says(&config, 1, "c", "idle", 10);
         assert_eq!(missed(&state, HEARD + 500), None);
         assert!(missed(&state, HEARD + 2_000).is_some());
         // It was heard, and waits for a subagent.
@@ -249,25 +279,33 @@ mod tests {
     }
 
     #[test]
-    fn claude_says_itself_that_it_was_interrupted_before_it_said_a_word() {
-        let (config, mut state) = at_work(&[(10, user("go on"))]);
-        let processes = config.path().join("sessions");
-        std::fs::create_dir(&processes).unwrap();
-        let says = |pid: u32, of: &str, status: &str, after: i64| {
-            let said =
-                json!({ "sessionId": of, "status": status, "statusUpdatedAt": HEARD + after });
-            std::fs::write(processes.join(format!("{pid}.json")), said.to_string()).unwrap();
-        };
+    fn a_turn_goes_on_for_as_long_as_claude_does_not_say_that_it_rests() {
+        // Its answer is over, and its subagents may be at work.
+        let (config, mut state) = at_work(&[(10, said("done", "end_turn"))]);
         let now = HEARD + 5_000;
-        says(1, "another", "idle", 100);
+        assert_eq!(missed(&state, now), None);
+        says(&config, 1, "another", "idle", 100);
         // One that is gone by now.
-        says(2, "c", "idle", -100);
+        says(&config, 2, "c", "idle", -100);
         assert_eq!(missed(&state, now), None);
-        says(3, "c", "busy", 20);
-        assert_eq!(missed(&state, now), None);
-        says(3, "c", "idle", 100);
-        assert_eq!(missed(&state, now), Some(End::Interrupted));
+        for status in ["busy", "waiting", "anything new"] {
+            says(&config, 3, "c", status, 20);
+            assert_eq!(missed(&state, now), None, "{status}");
+        }
+        for half in ["", "{\"sessionId\":\"c\",\"status\":\"idle\""] {
+            std::fs::write(config.path().join("sessions/3.json"), half).unwrap();
+            assert_eq!(missed(&state, now), None);
+        }
+        // A shell of its may go on.
+        for status in ["idle", "shell"] {
+            says(&config, 3, "c", status, 100);
+            let end = Some(End::Said("done".into()));
+            assert_eq!(missed(&state, now), end, "{status}");
+        }
         // What it asks is not answered by the next message.
+        let transcript = state.transcript_path.as_deref().unwrap();
+        std::fs::write(transcript, "").unwrap();
+        assert_eq!(missed(&state, now), Some(End::TakenBack));
         state.mode = SessionMode::Approval;
         assert_eq!(missed(&state, now), None);
     }
@@ -285,14 +323,19 @@ mod tests {
         for (row, end) in [
             (fails(error), End::Failed(error.into())),
             (fails("Error: Compaction canceled."), End::Interrupted),
+            (
+                prints("local-command-stdout", "Compaction canceled."),
+                End::Interrupted,
+            ),
             (prints("local-command-stdout", "Compacted"), End::Compacted),
         ] {
-            let (_config, mut state) = at_work(&[(10, asks("compact")), (10, row)]);
+            let (config, mut state) = at_work(&[(10, asks("compact")), (10, row)]);
+            says(&config, 1, "c", "idle", 20);
             (state.compacting, state.compact_asked) = (true, true);
             assert_eq!(missed(&state, HEARD + 500), None);
             assert_eq!(missed(&state, HEARD + 2_000), Some(end));
-            // A turn that compacts by itself goes on.
-            state.compact_asked = false;
+            // It goes on for as long as Claude says so.
+            says(&config, 1, "c", "busy", 20);
             assert_eq!(missed(&state, HEARD + 2_000), None);
         }
     }
@@ -310,12 +353,14 @@ mod tests {
             (20, said("done", "end_turn")),
         ]);
         (state.compacting, state.compact_asked) = (true, true);
-        // Nobody has seen what Claude says of itself while it compacts.
-        let processes = config.path().join("sessions");
-        std::fs::create_dir(&processes).unwrap();
-        let idle = json!({ "sessionId": "c", "status": "idle", "statusUpdatedAt": HEARD + 30 });
-        std::fs::write(processes.join("1.json"), idle.to_string()).unwrap();
-        assert_eq!(missed(&state, HEARD + 60_000), None);
+        for (status, after) in [("idle", -10), ("busy", 5)] {
+            says(&config, 1, "c", status, after);
+            assert_eq!(missed(&state, HEARD + 60_000), None);
+        }
+        // Interrupted, it prints nothing.
+        says(&config, 1, "c", "idle", 2_000);
+        assert_eq!(missed(&state, HEARD + 2_500), None);
+        assert_eq!(missed(&state, HEARD + 3_000), Some(End::TakenBack));
     }
 
     #[test]

@@ -132,14 +132,23 @@ See [the HTTP API](claudemon-http-api.md#message-and-action-responses).
 
 Claude fires no `Stop` hook for an interrupt, and one that fires while no engine
 runs is not heard. For a Claude terminal at work `session/missed_ends.rs` looks
-each second at the last row of the transcript: an interruption marker, an API
-error or an `end_turn` that is newer than the last hook of a turn supplies the
-transition. Interrupted before a word was said, a turn leaves no such row; then
-`<config>/sessions/<pid>.json`, in which Claude says itself that it is `idle`,
-stands in. A `/compact` that fails fires nothing after `PreCompact`: what it
-prints, a row written when it is over, supplies its end, and only that. It still
-goes through the hook-owned state path rather than clearing a
-managed/federated decision unconditionally.
+each second at `<config>/sessions/<pid>.json`, where Claude says itself whether
+it rests. Only `idle` or `shell` (a shell of its goes on in the background) for a
+second and since the last hook of a turn ends one: `busy` also covers subagents
+that go on behind the answer, and a word that is not known or a file that cannot
+be read ends nothing. How it ended is in the last row of the transcript: an
+interruption marker, an API error or an `end_turn`; of a `/compact`, which fires
+nothing after `PreCompact` when it fails, in what it prints. Interrupted before a
+word was said, both leave no row. It still goes through the hook-owned state path
+rather than clearing a managed/federated decision unconditionally.
+
+Without a row Claude puts the prompt (or `/compact `) back into its
+composer, and what is pasted next would stand behind it. So `clear_put_back`
+(`session/store/composer.rs`) rubs it out with Ctrl-U before the queue is typed,
+but only where this engine saw all input of the terminal since its last prompt
+and nobody typed: a person's draft is never rubbed out. After a restart of the
+engine, and in a wrapper's own terminal, that is not known; there the next
+message goes behind what Claude put back until Claude took one prompt again.
 
 ## Pending decisions: feed ownership and request ownership
 

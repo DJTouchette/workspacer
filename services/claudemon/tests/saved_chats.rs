@@ -2797,6 +2797,83 @@ async fn a_claude_terminal_that_was_interrupted_takes_the_next_message() {
     }
 }
 
+/// Its subagents are at work when its answer is over, and say so to the engine
+/// that did not hear the end of that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_is_at_work_for_as_long_as_its_subagents_are() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    for file in ["hold", "subagents"] {
+        std::fs::write(home.join(file), "").unwrap();
+    }
+    let row = async |e: &Engine| e.get(&format!("/sessions/{SESSION}")).await;
+    let hands_on = async |e: &Engine| row(e).await["background_tasks"] == 2;
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "hand it on").await;
+    engine.until("its subagents are at work", hands_on).await;
+    engine.kill();
+    std::fs::remove_file(home.join("hold")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let engine = Engine::start(home, &shim).await;
+    shows(&engine, "handed on").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(engine.mode().await, "responding");
+    assert!(hands_on(&engine).await, "{}", row(&engine).await);
+    std::fs::remove_file(home.join("subagents")).unwrap();
+    engine.at_its_prompt().await;
+    let row = row(&engine).await;
+    assert_eq!(row["background_tasks"], 0);
+    assert_eq!(row["last_turn"]["reply"], "handed on", "{row}");
+    engine.kill();
+}
+
+/// Claude puts the prompt back into its composer; a person writes on there.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_person_typed_into_a_claude_terminal_after_an_interrupt_is_not_lost() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine
+        .launch(TERMINAL, home, false, "wait for nothing")
+        .await;
+    shows(&engine, "wait for nothing").await;
+    for typed in ["\x03", ", or this: "] {
+        let input = json!({ "text": typed, "newline": false });
+        engine.session("/input", input).await;
+        engine.at_its_prompt().await;
+    }
+    sends(&engine, "ask 2").await;
+    shows(&engine, "wait for nothing, or this: ask 2").await;
+    engine.kill();
+}
+
+/// Nor is there a row in the transcript of a `/compact` that is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_terminal_whose_compact_was_interrupted_takes_the_next_message() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "ask 1").await;
+    shows(&engine, "said 1 after").await;
+    engine.at_its_prompt().await;
+    sends(&engine, "/compact until interrupted").await;
+    let row = async |e: &Engine| e.get(&format!("/sessions/{SESSION}")).await;
+    let compacts = async |e: &Engine| row(e).await["compacting"] == true;
+    engine.until("it compacts", compacts).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(compacts(&engine).await);
+    engine
+        .session("/signal", json!({ "signal": "SIGINT" }))
+        .await;
+    engine.at_its_prompt().await;
+    let row = row(&engine).await;
+    assert_eq!(row["last_turn"]["outcome"], "stopped", "{row}");
+    assert_eq!(row["compacting"], false);
+    sends(&engine, "ask 2").await;
+    shows(&engine, "said 2 after").await;
+    engine.kill();
+}
+
 /// Nor of a compaction that fails.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_terminal_whose_compact_failed_takes_the_next_message() {
