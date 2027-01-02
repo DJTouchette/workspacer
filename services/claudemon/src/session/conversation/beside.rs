@@ -193,7 +193,9 @@ impl ConversationStore {
                 return self.push(session_id, items);
             };
             log.beside.waiting.append(&mut items);
-            if log.beside.writing || log.beside.replaying {
+            // Nobody ends a message of a session that is over.
+            let ended = log.saved.as_ref().is_some_and(|saved| saved.ended);
+            if !ended && (log.beside.writing || log.beside.replaying) {
                 self.save_soon(session_id, log, None);
                 None
             } else {

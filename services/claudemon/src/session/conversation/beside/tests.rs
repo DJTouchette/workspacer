@@ -481,6 +481,25 @@ fn what_waits_is_kept_when_the_engine_is_killed() {
     }
 }
 
+/// A driver that winds down says a last word.
+#[test]
+fn nothing_waits_in_a_session_that_is_over_and_its_place_stays() {
+    let path = file();
+    let (conv, source) = engine_on(&path);
+    play(&source, &[Does::Says(vec![user("go")])]);
+    conv.forget("s");
+    assert!(conv.flush_chats(LONG));
+    let place = || conv.saver().unwrap().db.cursor("s", "").unwrap();
+    let before = place();
+    assert!(before.is_some());
+    conv.push("s", vec![says("Bye")]);
+    conv.put_beside("s", vec![board("b")]);
+    assert!(conv.save_now("s", LONG));
+    assert!(conv.logs.get("s").is_none());
+    assert_eq!(chat(&conv), [">go", "\"Bye", "@b"]);
+    assert_eq!(place(), before);
+}
+
 #[test]
 fn a_message_goes_on_though_its_agent_is_said_to_rest() {
     let conv = a_chat();

@@ -720,8 +720,11 @@ impl Saver {
             .collect();
         saved.cutting = saved.cut.take();
         let waiting = log.beside.to_save();
-        if saved.cursor.as_ref().map_or(0, |c| c.waiting.len()) + waiting.len() > 0 {
-            let cursor = saved.cursor.get_or_insert_default();
+        if saved.cursor.is_none() && !waiting.is_empty() && !saved.ended {
+            // A log of an ended session may not know the cursor in the store.
+            saved.cursor = Some(Cursor::default());
+        }
+        if let Some(cursor) = &mut saved.cursor {
             if cursor.waiting != waiting {
                 cursor.waiting = waiting;
                 saved.cursor_saved = false;
@@ -1151,9 +1154,12 @@ impl ConversationStore {
         loop {
             {
                 let mut log = self.logs.get_mut(session_id);
-                let Some(saved) = log.as_mut().and_then(|log| log.saved.as_mut()) else {
+                let Some(log) = log.as_mut() else {
                     // It was let go of, which is once it is written.
                     return true;
+                };
+                let Some(saved) = &mut log.saved else {
+                    return false;
                 };
                 if saved.given_up.is_some() {
                     return false;

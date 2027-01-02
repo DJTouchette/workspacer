@@ -102,7 +102,7 @@ pub(super) async fn post_items(
         conv.put_beside(&id, items);
         // The Hub says it once, and no agent says it again.
         if !conv.save_now(&id, SAVED_WITHIN) {
-            tracing::debug!(%id, "what the hub added to a chat is not saved yet");
+            tracing::info!(%id, "what the hub added to a chat is not saved yet");
         }
     })
     .await;
