@@ -42,7 +42,7 @@ pub(super) struct Derive {
     /// failed too.
     pub(super) of_result:
         fn(key: &str, call: &ConversationItem, result: &ConversationItem) -> Vec<ConversationItem>,
-    /// From a whole message, of the user's or the agent's. An error is none.
+    /// From a whole message, of the user's or the agent's, or a command typed. An error is none.
     pub(super) of_message: fn(key: &str, message: &ConversationItem) -> Vec<ConversationItem>,
 }
 
@@ -363,9 +363,9 @@ impl ConversationStore {
     ) -> Vec<ConversationItem> {
         match item {
             ConversationItem::AssistantText { .. } if !is_streamed(item) => Vec::new(),
-            ConversationItem::UserMessage { .. } | ConversationItem::AssistantText { .. } => {
-                (self.derive.of_message)(key, item)
-            }
+            ConversationItem::UserMessage { .. }
+            | ConversationItem::SlashCommand { .. }
+            | ConversationItem::AssistantText { .. } => (self.derive.of_message)(key, item),
             ConversationItem::ToolResult { tool_use_id, .. } => {
                 for earlier in before {
                     match earlier {

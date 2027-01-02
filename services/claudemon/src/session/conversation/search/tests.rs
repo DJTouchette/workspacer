@@ -1147,9 +1147,12 @@ fn what_a_chat_links_to_is_found() {
         ] {
             assert_eq!(finds(&conv, query), [found], "{query} {when}");
         }
-        let by_repo = look(&conv, "acme shop").hits;
-        assert_eq!(by_repo.len(), 1, "{when}");
-        assert!(by_repo[0].snippet.starts_with("see "), "{when}");
+        // The address has all of it: one hit, and that is the message.
+        for query in ["acme shop", "shop 12", "#12"] {
+            let by_address = look(&conv, query).hits;
+            assert_eq!(by_address.len(), 1, "{query} {when}");
+            assert!(by_address[0].snippet.starts_with("see "), "{query} {when}");
+        }
         assert!(finds(&conv, "zebra").is_empty(), "{when}");
         let agent = &look(&conv, "reviewer").hits[0];
         assert_eq!((agent.kind, &agent.opening), ("user", &None), "{when}");

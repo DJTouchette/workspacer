@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use workspacer_kernel::agent_message::agent_message;
 use workspacer_kernel::hub_blocks;
-use workspacer_kernel::remote::{parse_pull_request, PrRef};
+use workspacer_kernel::remote::{parse_pull_request, Kind, PrRef};
 use workspacer_kernel::search_text::Words;
 use workspacer_kernel::web_refs::{mentioned, pull_request_id, WebRef};
 
@@ -69,7 +69,9 @@ pub(super) fn of_message(key: &str, message: &ConversationItem) -> Vec<Conversat
             let sender = agent_message(text).map(|message| message.session.to_owned());
             (sender, timestamp.as_ref())
         }
-        ConversationItem::AssistantText { timestamp, .. } => (None, timestamp.as_ref()),
+        ConversationItem::AssistantText { timestamp, .. }
+        // `/review <address>`
+        | ConversationItem::SlashCommand { timestamp, .. } => (None, timestamp.as_ref()),
         _ => return Vec::new(),
     };
     // Only the agent that started a subagent asks it for anything.
@@ -119,85 +121,186 @@ pub(super) fn of_result(
     else {
         return Vec::new();
     };
-    let makes = command_of(input).map_or(0, |command| makes_pull_requests(&command));
+    let Some(host) = command_of(input).and_then(|command| made_by(&command)) else {
+        return Vec::new();
+    };
     // `gh` names the one that is there already in the same way.
-    if makes == 0 || content.contains("already exists") {
+    let is_there = |line: &str| {
+        line.contains("already exists")
+            && (line.contains("pull request") || line.contains("merge request"))
+    };
+    if content.lines().any(is_there) {
         return Vec::new();
     }
-    // It prints the address alone in a line.
-    let made = content
-        .lines()
-        .filter_map(|line| parse_pull_request(line.trim(), None).filter(|_| is_address(line)));
+    // It prints the address alone in a line, and last.
+    let made = content.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let is_address = (line.starts_with("https://") || line.starts_with("http://"))
+            && !line.contains(|c: char| c.is_whitespace() || c == '#' || c == '?');
+        is_address.then(|| parse_pull_request(line, Some(host)))?
+    });
     let by = By {
         who: Who::Agent,
         session: None,
         tool_use_id: Some(id.clone()),
     };
-    let made = made.take(makes).map(|pr| {
-        let how = (by.clone(), Via::Tool);
+    let made = made.map(|pr| {
+        let how = (by, Via::Tool);
         pull_request(&pr, PullRequestAction::Created, how, timestamp.as_ref())
     });
-    made.collect()
-}
-
-fn is_address(line: &str) -> bool {
-    let line = line.trim();
-    (line.starts_with("https://") || line.starts_with("http://"))
-        && !line.contains(char::is_whitespace)
+    made.into_iter().collect()
 }
 
 /// The shell command a tool call ran, as the providers spell it.
 fn command_of(input: &Value) -> Option<String> {
-    match input.get("command").or_else(|| input.get("cmd"))? {
+    let named = ["command", "cmd", "CommandLine"];
+    match named.iter().find_map(|name| input.get(name))? {
         Value::String(command) => Some(command.clone()),
         Value::Array(words) => {
             let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
-            Some(words.join(" "))
+            match &words[..] {
+                [_, .., flag, command] if runs_a_command(flag) => Some((*command).to_owned()),
+                _ => Some(words.join(" ")),
+            }
         }
         _ => None,
     }
 }
 
-/// How often `command` says `gh pr create`, or the same for GitLab.
-fn makes_pull_requests(command: &str) -> usize {
-    let parts = command.split([';', '|', '&', '\n', '(', ')', '`']);
-    parts.filter(|part| makes_one(part)).count()
+/// Of a shell: `bash -lc '...'`.
+fn runs_a_command(flag: &str) -> bool {
+    matches!(flag, "-c" | "-lc" | "-ic" | "-Command")
 }
 
-fn makes_one(command: &str) -> bool {
-    let word = |word: &str| -> String { word.trim_matches(['"', '\'']).to_owned() };
-    let mut words = command.split_whitespace().map(word);
-    let is_cli = |word: &String| {
-        let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
-        let name = name.strip_suffix(".exe").unwrap_or(name);
-        matches!(name, "gh" | "glab")
-    };
-    if !words.any(|word| is_cli(&word)) {
-        return false;
+/// The kind of server `command` makes one pull request on. `None` where it makes
+/// none, or may print the address of another: it makes several, or has `gh` or
+/// `glab` do something else as well (`gh pr view || gh pr create`).
+fn made_by(command: &str) -> Option<Kind> {
+    if !command.contains("gh") && !command.contains("glab") {
+        return None;
     }
-    let words: Vec<String> = words.collect();
-    // `-R owner/name` may be before either word.
-    let noun = words.iter().position(|word| word == "pr" || word == "mr");
-    let made = noun.is_some_and(|at| {
-        let mut rest = words[at + 1..].iter();
-        let verb = loop {
-            match rest.next().map(String::as_str) {
-                Some("-R" | "--repo") => drop(rest.next()),
-                Some(flag) if flag.starts_with('-') => {}
-                verb => break verb,
+    let mut all = Vec::new();
+    hosted_commands(command, 0, &mut all);
+    match all[..] {
+        [Some(kind)] => Some(kind),
+        _ => None,
+    }
+}
+
+/// Each `gh` and `glab` in `command`: the kind of server where it makes a pull
+/// request, else `None`.
+fn hosted_commands(command: &str, depth: u8, all: &mut Vec<Option<Kind>>) {
+    for words in simple_commands(&without_heredocs(command)) {
+        if let Some(at) = words.iter().position(|word| runs_a_command(word)) {
+            let is_shell =
+                ["sh", "bash", "zsh", "pwsh", "powershell"].contains(&program(&words[0]));
+            if let Some(inner) = words.get(at + 1).filter(|_| is_shell && depth < 3) {
+                hosted_commands(inner, depth + 1, all);
+                continue;
             }
+        }
+        // `GH_TOKEN=x`, `env`, `then` and the like may come first.
+        let Some(at) = words
+            .iter()
+            .take(6)
+            .position(|word| matches!(program(word), "gh" | "glab"))
+        else {
+            continue;
         };
-        at <= 2 && matches!(verb, Some("create" | "new"))
-    });
-    made && !words
-        .iter()
-        .any(|word| word == "--dry-run" || word == "--web" || word == "-w")
+        let (kind, noun) = match program(&words[at]) {
+            "gh" => (Kind::Github, "pr"),
+            _ => (Kind::Gitlab, "mr"),
+        };
+        all.push(makes_one(&words[at + 1..], noun).then_some(kind));
+    }
+}
+
+fn program(word: &str) -> &str {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    name.strip_suffix(".exe").unwrap_or(name)
+}
+
+/// Whether `gh` or `glab` with `words` makes a pull request.
+fn makes_one(words: &[String], noun: &str) -> bool {
+    let (mut said, mut words) = (Vec::new(), words.iter().map(String::as_str));
+    while let Some(word) = words.next() {
+        match word {
+            // It only says what it would do, or leaves it to the browser.
+            "--dry-run" | "--web" | "-w" => return false,
+            // Before or behind either word.
+            "-R" | "--repo" => drop(words.next()),
+            word if !word.starts_with('-') => said.push(word),
+            _ => {}
+        }
+    }
+    matches!(said[..], [of, "create" | "new", ..] if of == noun)
+}
+
+/// `command` without the texts that are in it (`<<'EOF'`).
+fn without_heredocs(command: &str) -> String {
+    let command = command.replace("\\\n", " ");
+    let mut lines = command.lines();
+    let mut all = String::new();
+    while let Some(line) = lines.next() {
+        all.push_str(line);
+        all.push('\n');
+        let Some((_, rest)) = line.split_once("<<") else {
+            continue;
+        };
+        let end = rest.trim_start_matches('-').trim_start();
+        let end = end.trim_start_matches(['\'', '"', '\\']);
+        let end: String = { end.chars() }
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        // `<<<` is no such text.
+        if !end.is_empty() && !rest.starts_with('<') {
+            lines.by_ref().find(|line| line.trim() == end);
+        }
+    }
+    all
+}
+
+/// The words of each command in a line of shell, without their quotes. What is
+/// in quotes is one word; nothing is filled in.
+fn simple_commands(command: &str) -> Vec<Vec<String>> {
+    let (mut all, mut words): (Vec<Vec<String>>, Vec<String>) = Default::default();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some('"') | None, '\\') => {
+                // A Windows path has them too.
+                let next = chars.next();
+                let word = word.get_or_insert_default();
+                if next.is_some_and(|next| next.is_alphanumeric()) {
+                    word.push('\\');
+                }
+                word.extend(next);
+            }
+            (Some(_), c) => word.get_or_insert_default().push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, ';' | '|' | '&' | '\n' | '(' | ')' | '`') => {
+                words.extend(word.take());
+                all.push(std::mem::take(&mut words));
+            }
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    all.push(words);
+    all.retain(|words| !words.is_empty());
+    all
 }
 
 // ── What a search finds them by ──────────────────────────────────────────
 
-/// The words of a linked item; `None` for one the message beside it has as
-/// well.
+/// The words of a linked item.
 pub(super) fn words(item: &ConversationItem) -> Option<String> {
     let with = |name: &str, more: &Option<String>| match more {
         Some(more) => format!("{name} {more}"),
@@ -211,38 +314,30 @@ pub(super) fn words(item: &ConversationItem) -> Option<String> {
             title,
             ..
         } => with(&format!("{repo}#{number}"), title),
-        ConversationItem::Ticket {
-            key, title, action, ..
-        } => {
-            // The address in the message has `PROJ-7`, but not `o/r#12`.
-            if *action == TicketAction::Mentioned && !key.contains('#') {
-                return None;
-            }
-            with(key, title)
-        }
+        ConversationItem::Ticket { key, title, .. } => with(key, title),
         ConversationItem::Agent { label, .. } => label.clone(),
         _ => return None,
     })
 }
 
-/// Whether `item`, which has all of `looked_for`, is only mentioned, and that
-/// by nothing but its repository: the message itself is found by that, and a
-/// repository is in every address of a list.
+/// Whether `item`, which has all of `looked_for`, is only mentioned, and its
+/// address has that too: then the message with the address is found already.
+/// `shop#12` is in no address.
 pub(crate) fn is_told_by_message(item: &ConversationItem, looked_for: &Words) -> bool {
-    let repo = match item {
-        ConversationItem::PullRequest {
-            repo,
-            action: PullRequestAction::Mentioned,
-            ..
-        } => repo,
-        ConversationItem::Ticket {
-            key,
-            action: TicketAction::Mentioned,
-            ..
-        } => key.split('#').next().unwrap_or(key),
-        _ => return false,
+    let (ConversationItem::PullRequest {
+        linked,
+        action: PullRequestAction::Mentioned,
+        ..
+    }
+    | ConversationItem::Ticket {
+        linked,
+        action: TicketAction::Mentioned,
+        ..
+    }) = item
+    else {
+        return false;
     };
-    looked_for.all_in_text(repo)
+    looked_for.all_in_text(&linked.link.target)
 }
 
 // ── Once in a chat ───────────────────────────────────────────────────────
@@ -324,8 +419,32 @@ impl ConversationStore {
         items.retain(|item| named.is_news(item));
     }
 
-    /// What the store's part of `log` names (blocking, a small read: each item
-    /// is read once).
+    /// Read what the saved part of the chat `key` names, before its lock is held
+    /// for anybody who has something to say (blocking).
+    pub(super) fn know_names(&self, key: &str) {
+        let stands = |log: &TailLog| (log.epoch, log.held_from());
+        let at = self.logs.get(key).and_then(|log| {
+            let is_older = log.saved.as_ref()?.older.is_some();
+            is_older.then(|| stands(&log))
+        });
+        let Some((epoch, below)) = at else { return };
+        let Some(read) = self.named_in_store(key, 0..below) else {
+            return;
+        };
+        let mut log = self
+            .logs
+            .get_mut(key)
+            .filter(|log| stands(log) == (epoch, below));
+        if let Some(saved) = log.as_mut().and_then(|log| log.saved.as_mut()) {
+            let mut named = Named::default();
+            named.add(&read);
+            saved.named = StoredNames { below, named };
+        }
+    }
+
+    /// What the store's part of `log` names (blocking, but [`Self::know_names`]
+    /// read it; what the log let go of since is a small read, and all of it is
+    /// only read here after a cut).
     fn stored_names(&self, key: &str, log: &mut TailLog) -> Named {
         let held_from = log.held_from();
         let Some(saved) = log.saved.as_mut().filter(|saved| saved.older.is_some()) else {
@@ -333,10 +452,10 @@ impl ConversationStore {
         };
         let stored = &mut saved.named;
         if stored.below < held_from {
-            if let Some(read) = self.named_in_store(key, stored.below..held_from) {
-                stored.named.add(&read);
-                stored.below = held_from;
-            }
+            // One that cannot be read is not tried again with every link.
+            let read = self.named_in_store(key, stored.below..held_from);
+            stored.named.add(&read.unwrap_or_default());
+            stored.below = held_from;
         }
         stored.named.clone()
     }

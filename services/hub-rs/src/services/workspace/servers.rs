@@ -16,7 +16,6 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 pub(crate) use workspacer_kernel::remote::{KINDS, base, local};
 
-
 /// One configured server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Server {

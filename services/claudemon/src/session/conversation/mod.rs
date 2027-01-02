@@ -861,7 +861,8 @@ impl ConversationStore {
     /// `reset` so late joiners adopt history wholesale. No-op for empty items,
     /// and on a driver's handle for what is saved already (see [`source`]).
     ///
-    /// Never waits for the disk: a saved log is written behind it.
+    /// Does not wait for the disk: a saved log is written behind it. Only a link
+    /// has it look up what the store alone has of the chat's links.
     pub fn push(&self, session_id: &str, mut items: Vec<ConversationItem>) {
         if items.is_empty() {
             return;
@@ -1051,8 +1052,15 @@ impl ConversationStore {
             let Some((kept, _)) = end.find(|(_, item)| is_it(item)) else {
                 return false;
             };
-            let (results, behind): (Vec<_>, Vec<_>) =
-                log.items[kept..].iter().cloned().partition(is_result);
+            // A link stays with what it follows from.
+            let mut moves = false;
+            let end = log.items[kept..].iter().cloned();
+            let (results, behind): (Vec<_>, Vec<_>) = end.partition(|item| {
+                if item.linked().is_none() {
+                    moves = is_result(item);
+                }
+                moves
+            });
             if results.is_empty() && items.is_empty() {
                 return true;
             }

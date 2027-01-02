@@ -292,6 +292,21 @@ async fn run(root: PathBuf) {
             })
     })
     .await;
+    until("parent-chat-names-the-child", async || {
+        client
+            .call("sessions.conversation", json!({"sessionId":parent_id}))
+            .await
+            .is_ok_and(|chat| {
+                chat["items"].as_array().unwrap().iter().any(|item| {
+                    item["kind"] == "agent"
+                        && item["id"] == child_id
+                        && item["label"] == "Fixture child"
+                        && item["provider"] == "claude"
+                        && item["by"] == json!({"who":"agent"})
+                })
+            })
+    })
+    .await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let event = events.recv().await.unwrap();

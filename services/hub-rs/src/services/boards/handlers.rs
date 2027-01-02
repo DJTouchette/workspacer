@@ -6,7 +6,9 @@ use super::{
     store::{self, New, Shot},
 };
 use crate::{
-    Caller, Registrar, runtime::params::parse, services::workspace::tickets::write::owner,
+    Caller, Registrar,
+    runtime::params::parse,
+    services::{sessions::chat_items, workspace::tickets::write::owner},
 };
 use anyhow::{Context as _, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -181,6 +183,9 @@ fn publish(boards: &Boards, session: &str, p: Publish) -> Result<Value> {
         agent,
         project,
     })?;
+    let revision = board.revision.into();
+    let item = chat_items::board(&board.id, &board.title, &board.summary, revision);
+    boards.chat.put(session, item);
     Ok(json!({
         "id": board.id, "title": board.title, "kind": board.kind,
         "revision": board.revision, "url": boards.url(&board.id)?, "notes": notes,
@@ -261,6 +266,44 @@ pub(super) fn install(registrar: &mut Registrar, boards: &Arc<Boards>) {
 
 #[cfg(test)]
 mod tests {
+    use crate::services::sessions::chat_items::ChatItems;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn each_revision_is_in_its_makers_chat() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut host = crate::Options::default();
+        host.data_dir = Some(folder.path().into());
+        let (chat, mut kept) = ChatItems::kept(None, None);
+        let boards = super::super::open(&host, Arc::new(|_| None), chat).unwrap();
+        boards
+            .address
+            .set("127.0.0.1:1".parse().unwrap())
+            .expect("it has no address yet");
+        let publish = |page: serde_json::Value| {
+            super::publish(&boards, "s", serde_json::from_value(page).unwrap())
+        };
+        let page = |id: Option<&str>| {
+            json!({"id": id, "title": "Load test", "kind": "report",
+                "summary": "p95 by route", "html": "<p>Fast.</p>"})
+        };
+        assert!(publish(json!({"title": "No kind"})).is_err());
+        assert!(kept.try_recv().is_err(), "nothing was published");
+        let made = publish(page(None)).unwrap();
+        let id = made["id"].as_str().unwrap();
+        publish(page(Some(id))).unwrap();
+        for revision in [1, 2] {
+            let (session, item) = kept.try_recv().unwrap();
+            assert_eq!(session, "s");
+            assert_eq!(item["id"], id);
+            assert_eq!(item["revision"], revision);
+            assert_eq!(item["title"], "Load test");
+            assert_eq!(item["summary"], "p95 by route");
+            assert_eq!(item["link"], json!({"open": "board", "target": id}));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_named_pipe_is_refused_before_it_is_opened() {

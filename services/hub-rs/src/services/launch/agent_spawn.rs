@@ -10,7 +10,10 @@ use crate::services::{
     launch::review::ReviewSource,
     launch::spawn_plan::{self, Plan},
     platform::paths,
-    sessions::session_references::{self, SessionReferences},
+    sessions::{
+        chat_items::{self, ChatItems},
+        session_references::{self, SessionReferences},
+    },
     shell::config::Config,
     workspace::git::foreign_code_guard,
     workspace::library::Library,
@@ -26,7 +29,10 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use workspacer_kernel::{ProjectPath, methods};
+use workspacer_kernel::{
+    ProjectPath, methods,
+    remote::{Kind as Host, parse_pull_request},
+};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -118,6 +124,8 @@ pub struct SpawnCoordinator {
     reviews: Mutex<Option<Arc<dyn ReviewSource>>>,
     /// Moves what belongs to a conversation to the session continuing it.
     carry_over: Mutex<Option<CarryOver>>,
+    /// Where a chat says what was started from it, and a new one what it is about.
+    chat_items: std::sync::OnceLock<Arc<ChatItems>>,
     /// Where a slow launch says what it is doing (`launch.progress`).
     events: Mutex<Option<crate::Handle>>,
     accepting: Mutex<bool>,
@@ -203,12 +211,16 @@ impl SpawnCoordinator {
             references: Mutex::new(None),
             carry_over: Mutex::new(None),
             reviews: Mutex::new(None),
+            chat_items: std::sync::OnceLock::new(),
             events: Mutex::new(None),
             accepting: Mutex::new(true),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
             stopping: tokio::sync::Notify::new(),
         })
+    }
+    pub(crate) fn set_chat_items(&self, chat_items: Arc<ChatItems>) {
+        let _ = self.chat_items.set(chat_items);
     }
     pub fn set_events(&self, hub: crate::Handle) {
         *self.events.lock().unwrap() = Some(hub);
@@ -689,6 +701,28 @@ impl SpawnCoordinator {
         }
         changed
     }
+    /// The chat a new session is started from, and whether its agent does it
+    /// rather than the user: the parent the launch names, which admission let it
+    /// name. Read before the Lookout is dropped as one, as its chat has it too.
+    ///
+    /// None for a session that goes on from another (a resume, a provider
+    /// switch): nothing was started. Nor for another hub's call, or a parent on
+    /// another machine: that chat is not here.
+    fn asked_in(&self, params: &Value, caller: Option<&crate::Caller>) -> Option<(String, bool)> {
+        let parent = text(params, "parentSessionId");
+        if caller.is_some_and(|caller| caller.federated)
+            || !text(params, "resumeSessionId").is_empty()
+            || !text(params, "continuesFrom").is_empty()
+            || !self.is_local_session(parent)
+        {
+            return None;
+        }
+        // The facade names the owner for an agent alone. Without one, only the
+        // user's own connection is the user: an agent's shell has its token.
+        let agent = text(params, "dispatchOwnerSessionId") == parent
+            || !caller.is_some_and(crate::services::workspace::tickets::write::in_person);
+        Some((parent.to_owned(), agent))
+    }
     fn has_fleet_ancestor(&self, parent: &str) -> bool {
         // Most launches name no parent: nothing to walk, nothing to copy.
         if parent.is_empty() {
@@ -1126,6 +1160,9 @@ impl SpawnCoordinator {
             // The account its transcript is in: nobody picked its pins.
             Some(fork) => fork.outside.is_some(),
         };
+        let asked_in = (previous.is_none() && fork.is_none() && remote.is_none() && !lookout)
+            .then(|| self.asked_in(&params, caller.as_ref()))
+            .flatten();
         // Every launcher (spawn_agent, dispatch_workflow_step, respawn_with, a
         // job, a resume of an older child) passes here: none makes a child of
         // the Lookout. The Lookout's own launch names no parent.
@@ -1572,6 +1609,26 @@ impl SpawnCoordinator {
             }
             let receipt=if let Some(reservation)=reservation{self.lifecycle.launch_reserved(plan.clone(),reservation).await}else{self.lifecycle.launch(plan.clone()).await};
             let mut receipt=receipt?;
+            if let Some(chat)=self.chat_items.get() {
+                if let Some((parent,agent))=&asked_in {
+                    let item=chat_items::agent(&id,text(&plan.metadata,"label"),text(&params,"message"),&plan.provider,chat_items::by(*agent));
+                    chat.put(parent,item);
+                }
+                // What a resume brings is attached already, or comes again.
+                if text(&params,"resumeSessionId").is_empty() {
+                    let by=match &asked_in {
+                        Some((parent,true))=>chat_items::by_agent_of(parent),
+                        _=>chat_items::by(source==session_references::Source::Agent),
+                    };
+                    for reference in &references {chat.attached(&id,reference,Some(std::path::Path::new(&project)),by.clone());}
+                    if let Some((found,_))=&review {
+                        let provider=found.details["provider"].as_str().and_then(Host::from_id);
+                        if let Some(pr)=parse_pull_request(&found.url,provider) {
+                            chat.put(&id,chat_items::pull_request(&pr,found.details["title"].as_str(),"attached",by));
+                        }
+                    }
+                }
+            }
             // Only now: a start that failed leaves the session as it was.
             if let Some(from)=continued.as_ref().map(|_|text(&params,"continuesFrom").to_owned()) {
                 let carry_over=self.carry_over.lock().unwrap().clone();

@@ -32,6 +32,7 @@ use dashmap::DashMap;
 use time::OffsetDateTime;
 
 use super::decisions::time_of;
+use super::linked::Via;
 use super::links::StoredNames;
 use super::search::Index;
 use super::source::Cursor;
@@ -1121,6 +1122,7 @@ impl ConversationStore {
         if !anew {
             saver.is_deleted(owner);
         }
+        let mut put = Vec::new();
         let delta = {
             let mut entry = self.logs.entry(session_id.to_string()).or_default();
             let log = &mut *entry;
@@ -1128,6 +1130,11 @@ impl ConversationStore {
             // the store may not have yet; any other is not this chat's.
             let held = (log.saved.as_ref()).is_some_and(|saved| saved.given_up.is_none());
             if !held {
+                // But what the Hub put there: a terminal's chat is only opened
+                // once its file is known.
+                put = std::mem::take(&mut log.items);
+                put.retain(|item| item.linked().is_some_and(|linked| linked.via == Via::Hub));
+                put.append(&mut log.beside.waiting);
                 *log = self.log_to_append_to(session_id);
             }
             log.most = self.most;
@@ -1157,6 +1164,9 @@ impl ConversationStore {
                     saved.cursor = chat.cursor;
                     saved.messages = chat.messages;
                     saved.messages_before_life = chat.messages_before_life;
+                } else if saved.cursor.is_none() {
+                    // Something was added to the chat while nobody ran it.
+                    saved.cursor = chat.cursor;
                 }
                 // What the log holds already is as new or newer, and what it
                 // took back may still be in the store.
@@ -1196,8 +1206,15 @@ impl ConversationStore {
                 reactions: None,
             })
         };
-        if let Some(delta) = delta.filter(|_| !importing) {
+        if importing {
+            return;
+        }
+        if let Some(delta) = delta {
             let _ = self.tx.send(delta);
+        }
+        self.know_names(session_id);
+        if !put.is_empty() {
+            self.put_beside(session_id, put);
         }
     }
 

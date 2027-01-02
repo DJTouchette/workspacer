@@ -4,7 +4,7 @@
 //! Only addresses are looked for in a message. `PROJ-7` alone is also how
 //! `UTF-8` is written, and `#12` may be anything.
 
-use crate::remote::{parse_pull_request, PrRef};
+use crate::remote::{parse_pull_request, Kind, PrRef};
 use url::Url;
 
 /// A ticket with a page of its own.
@@ -153,7 +153,13 @@ fn mentioned_ticket(address: &str) -> Option<TicketRef> {
         [_, _, "issues", number, ..] if is_public_forge(host) => digits(number),
         [_, _, .., "-", "issues" | "work_items", number] => digits(number),
         // Jira, which may be below a path of a company's own host.
-        [.., "browse", key] => !key.contains('#') && ticket_like(key),
+        // A shop has `/browse/shoes-40`.
+        [.., "browse", key] => {
+            let is_jira = host.ends_with(".atlassian.net") || host.contains("jira");
+            !key.contains('#')
+                && ticket_like(key)
+                && (is_jira || !key.contains(|c: char| c.is_ascii_lowercase()))
+        }
         _ => false,
     };
     is_one.then(|| ticket_at(address, None)).flatten()
@@ -168,7 +174,14 @@ fn is_public_forge(host: &str) -> bool {
 
 /// What an address in a message names, if it is a pull request or a ticket.
 pub fn web_ref(address: &str) -> Option<WebRef> {
-    if let Some(pr) = parse_pull_request(address, None) {
+    let pr = parse_pull_request(address, None).or_else(|| {
+        // GitHub on a company's own server: nobody else writes `/pull/12`.
+        let url = Url::parse(address).ok()?;
+        let mut path = url.path_segments()?.skip(2);
+        let is_github = path.next() == Some("pull") && path.next().is_some_and(digits);
+        is_github.then(|| parse_pull_request(address, Some(Kind::Github)))?
+    });
+    if let Some(pr) = pr {
         return Some(WebRef::PullRequest(pr));
     }
     mentioned_ticket(address).map(WebRef::Ticket)
@@ -254,6 +267,14 @@ mod tests {
                 "pr git.acme.com/a/b/c#5",
             ),
             (
+                "https://github.acme.com/o/r/pull/12/files",
+                "pr github.acme.com/o/r#12",
+            ),
+            (
+                "https://issues.acme.com/browse/PROJ-7",
+                "ticket issues.acme.com/PROJ-7",
+            ),
+            (
                 "http://localhost:3000/dj/app/pulls/7",
                 "pr localhost:3000/dj/app#7",
             ),
@@ -297,6 +318,8 @@ mod tests {
             "https://example.com/issue/ENG-12",
             "https://example.com/browse/shoes",
             "https://example.com/browse/shoes-40/red",
+            "https://example.com/browse/shoes-40",
+            "https://example.com/o/r/pull/request",
             "http http:// https:// httpshttps://",
             "github.com/o/r/pull/12",
         ] {

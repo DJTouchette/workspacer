@@ -242,6 +242,7 @@ fn install_origin(
         return Ok(nothing());
     };
     let origin = Origin::open(directory, hub.clone(), Arc::new(routes.clone()), delivery)?;
+    origin.set_chat_items(services.chat_items.clone());
     origin.observer_ready(false);
     let paired = super::paired::Paired::install(
         registrar,
