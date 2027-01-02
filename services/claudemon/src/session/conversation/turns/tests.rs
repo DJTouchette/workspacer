@@ -6,6 +6,7 @@ fn said(id: &str, text: &str) -> ConversationItem {
         text: text.into(),
         message_id: Some(id.into()),
         timestamp: None,
+        error: None,
     }
 }
 
@@ -155,4 +156,44 @@ fn where_every_call_has_the_same_id_one_is_known_by_what_it_says() {
     // The third is not in the file yet.
     let begun = turn(&all[..4], false);
     assert_eq!(settled(&chat, &[begun]), "| 0 1 +call_0 +call_0 2 3");
+}
+
+#[test]
+fn what_follows_from_what_was_missed_comes_with_it_once() {
+    use crate::session::conversation::beside::tests::{result, that_derives, words};
+    let conv = that_derives(ConversationStore::new());
+    let heard = [
+        vec![sent("u")],
+        vec![tool("a")],
+        vec![result("a", "1")],
+        vec![said("m", "On o/r#2")],
+        vec![tool("b")],
+    ];
+    for items in heard {
+        conv.push("s", items);
+    }
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "1"),
+        said("m", "On o/r#2 not o/r#3"),
+        tool("b"),
+        result("b", "2"),
+        said("n", "And o/r#4"),
+    ];
+    let since = conv.since("s", 0).unwrap();
+    let turns = [turn(&all, true)];
+    let history = History::default();
+    let changes = conv.changes("s", &since, &turns, &history, (true, true));
+    assert_eq!(changes.items.len(), changes.were.len());
+    assert!(conv.change("s", &since, changes, &Place::default()));
+    let (_, items) = conv.snapshot("s").unwrap();
+    let words = words(&items);
+    let links = words.iter().filter(|word| word.starts_with('@'));
+    let links: Vec<_> = links.map(String::as_str).collect();
+    assert_eq!(
+        links,
+        ["@a=1", "@o/r#3", "@o/r#2", "@b=2", "@o/r#4"],
+        "{words:?}"
+    );
 }

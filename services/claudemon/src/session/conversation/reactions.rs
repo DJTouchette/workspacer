@@ -206,8 +206,9 @@ impl ConversationItem {
                 text,
                 message_id,
                 timestamp,
+                error,
             } => {
-                if is_error(text) {
+                if error.is_some() || is_error(text) {
                     *message_id = None;
                 } else if message_id.is_none() {
                     *message_id = Some(mint(text, timestamp.as_deref()));
@@ -243,6 +244,7 @@ pub(super) fn name_live(
         if let ConversationItem::AssistantText {
             text,
             message_id: id @ None,
+            error: None,
             ..
         } = item
         {
@@ -473,6 +475,7 @@ mod tests {
             text: text.into(),
             message_id: id.map(str::to_owned),
             timestamp: at.map(str::to_owned),
+            error: None,
         }
     }
 

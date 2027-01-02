@@ -394,6 +394,10 @@ impl ConversationStore {
             for at in super::decisions::place(&mut later, &missing) {
                 were_later.insert(at, 0);
             }
+            let had = &since.items;
+            self.derive_new(key, [&had[..same], &[]], (&mut items, &mut were), had);
+            let before = [&had[..same], &items[..]];
+            self.derive_new(key, before, (&mut later, &mut were_later), had);
         }
         let over = match over {
             0 => None,
@@ -1305,6 +1309,7 @@ fn in_order(
     held(&mut all, None, Spot::Last);
     let writing = all.iter().rev().find_map(|entry| match entry {
         Entry::Held(at) if matches!(chat[*at], ConversationItem::UserMessage { .. }) => None,
+        Entry::Held(at) if chat[*at].linked().is_some() => None,
         Entry::Held(at) => Some(*at),
         Entry::New(_) => Some(usize::MAX),
     });

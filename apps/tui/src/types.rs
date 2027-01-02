@@ -1330,6 +1330,11 @@ impl ConvFold {
                 }
                 "assistant_text" => {
                     let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    // An error is a part of its own.
+                    let is_error = item.get("error").is_some_and(Value::is_object);
+                    if is_error {
+                        self.flush_text();
+                    }
                     if self.stream {
                         // Never trim or drop a fragment — whitespace-only tokens
                         // are the joining glue between words.
@@ -1342,6 +1347,9 @@ impl ConvFold {
                             }
                             self.pending.push_str(block);
                         }
+                    }
+                    if is_error {
+                        self.flush_text();
                     }
                 }
                 "tool_use" => {
@@ -1501,11 +1509,13 @@ impl ConvFold {
                         },
                     );
                 }
-                _ => {
-                    // Any future kinds — still a boundary between assistant
-                    // messages, so close any open text run.
+                "reasoning" | "compaction" | "model_switch" | "decision" => {
+                    // Not shown, and still a boundary between messages.
                     self.flush_text();
                 }
+                // What an agent made or touched, and kinds of a later version:
+                // one can come between two pieces of a message.
+                _ => {}
             }
         }
     }
@@ -1911,6 +1921,68 @@ mod tests {
 
     fn frag(text: &str) -> Value {
         serde_json::json!({ "kind": "assistant_text", "text": text })
+    }
+
+    /// What an agent made or touched, and kinds of a later version, come
+    /// anywhere: `contracts/schemas/chat-item-cases.json`.
+    #[test]
+    fn nothing_beside_what_is_said_changes_it() {
+        let cases = include_str!("../../../contracts/schemas/chat-item-cases.json");
+        let cases: Value = serde_json::from_str(cases).unwrap();
+        let all = |key: &str| cases[key].as_array().unwrap().clone();
+        let items = all("cases").into_iter().map(|case| case["item"].clone());
+        let mut beside: Vec<Value> = items.filter(|item| item["link"].is_object()).collect();
+        beside.extend(all("unknown"));
+        assert!(beside.len() > 5);
+        let fold = |stream: bool, items: &[Value]| {
+            let mut fold = ConvFold::new(stream);
+            for (nth, item) in items.iter().enumerate() {
+                assert!(fold.apply_delta(nth as u64 + 1, false, std::slice::from_ref(item)));
+            }
+            fold.flush_text();
+            fold.turns
+        };
+        for stream in all("streams") {
+            let items = stream["items"].as_array().unwrap();
+            let is_beside = |item: &&Value| item["kind"] == "*";
+            let plain: Vec<_> = items.iter().filter(|i| !is_beside(i)).cloned().collect();
+            for streams in [true, false] {
+                let plain = fold(streams, &plain);
+                for beside in &beside {
+                    let with = items.iter().map(|i| if is_beside(&i) { beside } else { i });
+                    let with = fold(streams, &with.cloned().collect::<Vec<_>>());
+                    assert_eq!(
+                        format!("{with:?}"),
+                        format!("{plain:?}"),
+                        "{} {}",
+                        stream["name"],
+                        beside["kind"]
+                    );
+                }
+                if streams {
+                    let texts = plain
+                        .iter()
+                        .flat_map(|turn| &turn.parts)
+                        .map(|part| match part {
+                            Part::Text(text) => text.as_str(),
+                            part => panic!("{part:?}"),
+                        });
+                    let said = stream["says"].as_array().unwrap().iter();
+                    let said = said.map(|said| said["text"].as_str().unwrap().trim());
+                    // This app joins messages that follow each other.
+                    if stream["name"] != "between two messages" {
+                        assert_eq!(texts.collect::<Vec<_>>(), said.collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+        for item in all("cases")
+            .iter()
+            .map(|case| &case["item"])
+            .chain(&all("unknownFields"))
+        {
+            fold(true, std::slice::from_ref(item));
+        }
     }
 
     /// The point of the fold being stateful: a token arrives, the open message

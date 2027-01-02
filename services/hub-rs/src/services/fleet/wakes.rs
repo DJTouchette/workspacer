@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use workspacer_kernel::chat_item::is_beside;
 pub type Capture = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 pub type Delivery = Arc<
     dyn Fn(String, String, Vec<(String, String)>) -> BoxFuture<'static, Result<()>> + Send + Sync,
@@ -302,8 +303,9 @@ impl Wakes {
         let mut look = std::hash::DefaultHasher::new();
         items.map(|items| json!(items).to_string()).hash(&mut look);
         let look = look.finish();
+        let of_turn = |item: &&Value| !is_beside(item["kind"].as_str().unwrap_or(""));
         let said = items
-            .and_then(|items| items.last())
+            .and_then(|items| items.iter().rev().find(of_turn))
             .is_some_and(|item| item["kind"] == "assistant_text");
         let wait = if said { SAID_MS } else { UNSAID_MS };
         if row["lastTurn"].is_object() || look == before && now.saturating_sub(since) >= wait {
@@ -1795,7 +1797,8 @@ mod remote_tests {
                 Box::pin(async {
                     Ok(
                         json!({"items":[{"kind":"user_message","text":"task"},{"kind":"assistant_text","text":"done"},
-                            {"kind":"assistant_text","text":"Pi stopped.","notice":true}]}),
+                            {"kind":"assistant_text","text":"Pi stopped.","notice":true},
+                            {"kind":"board","id":"b","title":"Report"}]}),
                     )
                 })
             }),

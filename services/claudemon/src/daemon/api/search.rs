@@ -533,6 +533,7 @@ mod tests {
                     text: "Done — nothing about that here.".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

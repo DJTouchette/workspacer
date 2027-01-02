@@ -337,6 +337,16 @@ impl ConversationItem {
                 }
             }
             Self::Decision(_) => {}
+            Self::Board { .. }
+            | Self::PullRequest { .. }
+            | Self::Ticket { .. }
+            | Self::File { .. }
+            | Self::Agent { .. } => {
+                let timestamp = self.linked_mut().and_then(|it| it.timestamp.as_mut());
+                if let Some(timestamp) = timestamp {
+                    at.clone_into(timestamp);
+                }
+            }
         }
     }
 }

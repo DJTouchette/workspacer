@@ -97,6 +97,14 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
             )
             .await;
             rotation = rotation.wrapping_add(1);
+            // A driver that ended without saying that its agent rests.
+            for id in conv.waiting() {
+                let mode = sessions.get(&id).map(|state| state.mode);
+                if mode.is_none_or(|mode| matches!(mode, SessionMode::Input | SessionMode::Stopped))
+                {
+                    conv.end_message(&id, true);
+                }
+            }
             if started.elapsed() > TAIL_INTERVAL {
                 tracing::warn!(
                     duration_ms = started.elapsed().as_millis(),

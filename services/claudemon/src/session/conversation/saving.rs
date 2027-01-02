@@ -913,6 +913,9 @@ impl ConversationStore {
     pub fn close_chats(&self, agents_stay: bool, timeout: Duration) {
         let Some(saver) = self.saver() else { return };
         self.imports_stop();
+        for session in self.waiting() {
+            self.end_message(&session, false);
+        }
         if !agents_stay {
             for mut log in self.logs.iter_mut() {
                 if let Some(saved) = &mut log.saved {
@@ -1016,6 +1019,8 @@ impl ConversationStore {
         importing: bool,
     ) {
         let Some(saver) = self.saver() else { return };
+        // Of the life before.
+        self.end_message(session_id, false);
         // One of the same id that was deleted and is still in the file goes
         // with this one's first write, and its note after that.
         let owner = owner(session_id).0;

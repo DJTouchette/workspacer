@@ -753,6 +753,7 @@ impl FileReader for ChildFile {
                         text: text.to_owned(),
                         message_id: Some(format!("agy-sub-text-{index}")),
                         timestamp,
+                        error: None,
                     });
                 }
             }

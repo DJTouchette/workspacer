@@ -189,6 +189,7 @@ impl ConversationStore {
                         saved.life_from = cursor.from;
                         // The agent goes on with what it was saying.
                         log.sealed = false;
+                        log.beside.replays();
                     }
                     before => {
                         place.now.files =
@@ -418,10 +419,13 @@ impl ConversationStore {
     /// too.
     pub fn caught_up(&self) {
         let Some(source) = &self.source else { return };
-        let mut place = source.place();
-        if place.saved.take().is_some() {
-            self.note_place(source, &place);
+        {
+            let mut place = source.place();
+            if place.saved.take().is_some() {
+                self.note_place(source, &place);
+            }
         }
+        self.all_heard_again(&source.session_id);
     }
 
     /// The log holds the source up to `place`.

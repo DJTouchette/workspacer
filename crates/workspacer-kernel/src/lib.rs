@@ -56,6 +56,7 @@ mod string_newtype;
 
 pub mod agent_message;
 pub mod attachment;
+pub mod chat_item;
 mod codex_access;
 pub mod hub_blocks;
 mod ids;

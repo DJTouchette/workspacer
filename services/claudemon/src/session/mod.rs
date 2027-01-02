@@ -11,6 +11,8 @@ pub mod evidence;
 pub mod handoff;
 pub mod images;
 pub(crate) mod inventory;
+#[cfg(test)]
+pub(crate) mod json_schema;
 pub mod launch_preamble;
 pub mod permission_mode;
 pub mod pricing;

@@ -1594,6 +1594,7 @@ mod tests {
                     text: "x".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 }],
             );
         }
@@ -1623,6 +1624,7 @@ mod tests {
                 text: "reply to follow-up".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         let (_, body) = request(
@@ -1658,6 +1660,7 @@ mod tests {
             text: text.into(),
             message_id: None,
             timestamp: None,
+            error: None,
         };
         state.conv.push("ids", vec![user("ask")]); // 1
         state.conv.push("ids", vec![chunk("a")]); // 2
@@ -1731,6 +1734,7 @@ mod tests {
                     text: "a long answer stays whole".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
                 ConversationItem::ToolResult {
                     tool_use_id: "t1".into(),
@@ -1927,6 +1931,7 @@ mod tests {
                     text: "two".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
                 ConversationItem::UserMessage {
                     text: "three".into(),
@@ -2077,6 +2082,7 @@ mod tests {
                 text: "hello".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         let (seq, epoch) = state.conv.position("epoch-live").unwrap();
@@ -2152,6 +2158,7 @@ mod tests {
                 text: "hello".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         assert_eq!(state.conv.idle_epoch("ended-1"), None);
@@ -2553,6 +2560,7 @@ mod history_api_tests {
                     text: "a secret".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

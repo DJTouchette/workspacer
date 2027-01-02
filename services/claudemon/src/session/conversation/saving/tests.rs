@@ -56,6 +56,7 @@ pub(in crate::session::conversation) fn says(text: &str) -> ConversationItem {
         text: text.into(),
         message_id: None,
         timestamp: None,
+        error: None,
     }
 }
 

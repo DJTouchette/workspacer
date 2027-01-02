@@ -1,0 +1,471 @@
+{
+  "schema": "chat-item.schema.json",
+  "_comment": [
+    "Chat items as they are sent, for everybody who writes or reads them.",
+    "`cases`: every stored kind, once with all it can have and once with the least. `stored` is its kind in chats.db.",
+    "`unknown`: kinds and fields of a later version. Nobody may fail on them.",
+    "`streams`: items as they arrive one by one on a streaming session, and what was said then, message by message. A stream with `{\"kind\": \"*\"}` is tried with every case of a linked kind (board to agent) and every `unknown` kind in its place; none of them changes what was said. Spaces around a message do not count, and a reader that joins messages may."
+  ],
+  "cases": [
+    {
+      "name": "user_message",
+      "stored": "user_message",
+      "item": {
+        "kind": "user_message",
+        "text": "Fix the build",
+        "uuid": "u1",
+        "message_id": "u1",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "receipt_uuid": "r1"
+      }
+    },
+    {
+      "name": "user_message, no more than it needs",
+      "stored": "user_message",
+      "item": {"kind": "user_message", "text": "Fix the build"}
+    },
+    {
+      "name": "assistant_text",
+      "stored": "assistant_text",
+      "item": {"kind": "assistant_text", "text": "Done.", "message_id": "m1", "timestamp": "2026-01-02T03:04:05Z"}
+    },
+    {
+      "name": "assistant_text, no more than it needs",
+      "stored": "assistant_text",
+      "item": {"kind": "assistant_text", "text": "Done."}
+    },
+    {
+      "name": "assistant_questions",
+      "stored": "assistant_questions",
+      "item": {
+        "kind": "assistant_text",
+        "text": "Which one?",
+        "questions": [{"title": "Which one?", "options": ["a", "b"]}],
+        "async": true,
+        "item_id": "i1",
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "assistant_questions, no more than it needs",
+      "stored": "assistant_questions",
+      "item": {
+        "kind": "assistant_text",
+        "text": "Which one?",
+        "questions": [{"title": "Which one?", "options": ["a", "b"]}],
+        "async": true
+      }
+    },
+    {
+      "name": "assistant_notice",
+      "stored": "assistant_notice",
+      "item": {
+        "kind": "assistant_text",
+        "text": "An MCP server asked for input that Workspacer cannot show.",
+        "notice": true,
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "assistant_notice, no more than it needs",
+      "stored": "assistant_notice",
+      "item": {
+        "kind": "assistant_text",
+        "text": "An MCP server asked for input that Workspacer cannot show.",
+        "notice": true
+      }
+    },
+    {
+      "name": "tool_use",
+      "stored": "tool_use",
+      "item": {
+        "kind": "tool_use",
+        "id": "t1",
+        "name": "Bash",
+        "input": {"command": "cargo test"},
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "tool_use, no more than it needs",
+      "stored": "tool_use",
+      "item": {"kind": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cargo test"}}
+    },
+    {
+      "name": "tool_result",
+      "stored": "tool_result",
+      "item": {
+        "kind": "tool_result",
+        "tool_use_id": "t1",
+        "content": "ok",
+        "is_error": false,
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "tool_result, no more than it needs",
+      "stored": "tool_result",
+      "item": {"kind": "tool_result", "tool_use_id": "t1", "content": "ok", "is_error": false}
+    },
+    {
+      "name": "plan",
+      "stored": "plan",
+      "item": {
+        "kind": "plan",
+        "steps": [{"content": "Run the tests", "status": "in_progress", "activeForm": "Running the tests"}],
+        "updatedAt": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "plan, no more than it needs",
+      "stored": "plan",
+      "item": {
+        "kind": "plan",
+        "steps": [{"content": "Run the tests", "status": "in_progress", "activeForm": "Running the tests"}]
+      }
+    },
+    {
+      "name": "slash_command",
+      "stored": "slash_command",
+      "item": {
+        "kind": "slash_command",
+        "name": "compact",
+        "args": "keep the plan",
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "slash_command, no more than it needs",
+      "stored": "slash_command",
+      "item": {"kind": "slash_command", "name": "compact"}
+    },
+    {
+      "name": "command_output",
+      "stored": "command_output",
+      "item": {"kind": "command_output", "output": "Compacted", "timestamp": "2026-01-02T03:04:05Z", "is_error": true}
+    },
+    {
+      "name": "command_output, no more than it needs",
+      "stored": "command_output",
+      "item": {"kind": "command_output", "output": "Compacted"}
+    },
+    {
+      "name": "reasoning",
+      "stored": "reasoning",
+      "item": {
+        "kind": "reasoning",
+        "item_id": "r1",
+        "text": "The test fails because",
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "reasoning, no more than it needs",
+      "stored": "reasoning",
+      "item": {"kind": "reasoning", "item_id": "r1", "text": "The test fails because"}
+    },
+    {
+      "name": "model_switch",
+      "stored": "model_switch",
+      "item": {
+        "kind": "model_switch",
+        "model": "opus",
+        "effort": "high",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "context_window": 200000
+      }
+    },
+    {
+      "name": "model_switch, no more than it needs",
+      "stored": "model_switch",
+      "item": {"kind": "model_switch"}
+    },
+    {
+      "name": "decision",
+      "stored": "decision",
+      "item": {
+        "kind": "decision",
+        "subject": "question",
+        "outcome": "answered",
+        "tool_use_id": "t1",
+        "tool": "Bash",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "request_id": "1",
+        "summary": "s",
+        "rule": "r",
+        "note": "n",
+        "questions": [
+          {"question": "q", "header": "h", "multi_select": true, "options": ["o"], "answer": "o"},
+          {"question": "Key?", "secret": true}
+        ]
+      }
+    },
+    {
+      "name": "decision, no more than it needs",
+      "stored": "decision",
+      "item": {"kind": "decision", "subject": "approval", "outcome": "allowed"}
+    },
+    {
+      "name": "compaction",
+      "stored": "compaction",
+      "item": {
+        "kind": "compaction",
+        "trigger": "auto",
+        "pre_tokens": 180000,
+        "post_tokens": 20000,
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {"name": "compaction, no more than it needs", "stored": "compaction", "item": {"kind": "compaction"}},
+    {
+      "name": "board",
+      "stored": "board",
+      "item": {
+        "kind": "board",
+        "id": "3f2a",
+        "title": "Load test",
+        "summary": "p95 by route",
+        "revision": 2,
+        "link": {"open": "board", "target": "3f2a"},
+        "by": {"who": "agent"},
+        "via": "hub",
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "board, no more than it needs",
+      "stored": "board",
+      "item": {
+        "kind": "board",
+        "id": "3f2a",
+        "title": "Load test",
+        "revision": 2,
+        "link": {"open": "board", "target": "3f2a"},
+        "by": {"who": "agent"},
+        "via": "hub"
+      }
+    },
+    {
+      "name": "pull_request",
+      "stored": "pull_request",
+      "item": {
+        "kind": "pull_request",
+        "id": "github.com/o/r#12",
+        "repo": "o/r",
+        "number": 12,
+        "action": "created",
+        "link": {"open": "url", "target": "https://github.com/o/r/pull/12"},
+        "by": {"who": "agent", "session": "5b1c", "tool_use_id": "t1"},
+        "via": "hub",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "title": "Faster start"
+      }
+    },
+    {
+      "name": "pull_request, no more than it needs",
+      "stored": "pull_request",
+      "item": {
+        "kind": "pull_request",
+        "id": "github.com/o/r#12",
+        "repo": "o/r",
+        "number": 12,
+        "action": "created",
+        "link": {"open": "url", "target": "https://github.com/o/r/pull/12"},
+        "by": {"who": "agent", "tool_use_id": "t1"},
+        "via": "hub"
+      }
+    },
+    {
+      "name": "ticket",
+      "stored": "ticket",
+      "item": {
+        "kind": "ticket",
+        "id": "acme.atlassian.net/PROJ-7",
+        "key": "PROJ-7",
+        "action": "attached",
+        "link": {"open": "url", "target": "https://acme.atlassian.net/browse/PROJ-7"},
+        "by": {"who": "user"},
+        "via": "hub",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "title": "Slow start"
+      }
+    },
+    {
+      "name": "ticket, no more than it needs",
+      "stored": "ticket",
+      "item": {
+        "kind": "ticket",
+        "id": "acme.atlassian.net/PROJ-7",
+        "key": "PROJ-7",
+        "action": "attached",
+        "link": {"open": "url", "target": "https://acme.atlassian.net/browse/PROJ-7"},
+        "by": {"who": "user"},
+        "via": "hub"
+      }
+    },
+    {
+      "name": "file",
+      "stored": "file",
+      "item": {
+        "kind": "file",
+        "id": "/w/src/a.rs",
+        "path": "/w/src/a.rs",
+        "change": "renamed",
+        "link": {"open": "file", "target": "/w/src/a.rs"},
+        "by": {"who": "agent"},
+        "via": "folder",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "old_path": "/w/src/b.rs",
+        "shared": true,
+        "more": 7
+      }
+    },
+    {
+      "name": "file, no more than it needs",
+      "stored": "file",
+      "item": {
+        "kind": "file",
+        "id": "/w/src/a.rs",
+        "path": "/w/src/a.rs",
+        "change": "modified",
+        "link": {"open": "file", "target": "/w/src/a.rs"},
+        "by": {"who": "agent", "tool_use_id": "t2"},
+        "via": "tool"
+      }
+    },
+    {
+      "name": "agent",
+      "stored": "agent",
+      "item": {
+        "kind": "agent",
+        "id": "5b1c",
+        "label": "Review",
+        "provider": "codex",
+        "link": {"open": "session", "target": "5b1c"},
+        "by": {"who": "agent"},
+        "via": "hub",
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "agent, no more than it needs",
+      "stored": "agent",
+      "item": {
+        "kind": "agent",
+        "id": "5b1c",
+        "label": "Review",
+        "provider": "codex",
+        "link": {"open": "session", "target": "5b1c"},
+        "by": {"who": "agent"},
+        "via": "hub"
+      }
+    },
+    {
+      "name": "error",
+      "stored": "assistant_text",
+      "item": {
+        "kind": "assistant_text",
+        "text": "⚠️ Error: rate limited\n",
+        "error": {
+          "id": "e1",
+          "scope": "turn",
+          "message": "rate limited",
+          "by": {"who": "agent"},
+          "link": {"open": "item", "target": "t1"}
+        },
+        "timestamp": "2026-01-02T03:04:05Z"
+      }
+    },
+    {
+      "name": "error, no more than it needs",
+      "stored": "assistant_text",
+      "item": {
+        "kind": "assistant_text",
+        "text": "⚠️ Error: rate limited\n",
+        "error": {"id": "e1", "scope": "turn", "message": "rate limited", "by": {"who": "agent"}}
+      }
+    }
+  ],
+  "unknown": [
+    {
+      "kind": "hologram",
+      "id": "h1",
+      "text": "not said",
+      "link": {"open": "portal", "target": "x"},
+      "timestamp": "2026-01-02T03:04:05Z"
+    }
+  ],
+  "unknownFields": [
+    {"kind": "assistant_text", "text": "Done.", "message_id": "m1", "mood": {"good": 1}},
+    {
+      "kind": "assistant_text",
+      "text": "⚠️ Error: lost\n",
+      "error": {"id": "e1", "scope": "galaxy", "message": "lost", "by": {"who": "nobody"}}
+    }
+  ],
+  "streams": [
+    {
+      "name": "between two pieces of a message",
+      "items": [
+        {"kind": "user_message", "text": "Go", "message_id": "u1"},
+        {"kind": "assistant_text", "text": "Hel", "message_id": "m1"},
+        {"kind": "*"},
+        {"kind": "assistant_text", "text": "lo", "message_id": "m1"}
+      ],
+      "says": [{"by": "user", "text": "Go"}, {"by": "agent", "text": "Hello"}]
+    },
+    {
+      "name": "after the last reply",
+      "items": [
+        {"kind": "user_message", "text": "Go", "message_id": "u1"},
+        {"kind": "assistant_text", "text": "Done", "message_id": "m1"},
+        {"kind": "*"}
+      ],
+      "says": [{"by": "user", "text": "Go"}, {"by": "agent", "text": "Done"}]
+    },
+    {
+      "name": "before the reply",
+      "items": [
+        {"kind": "user_message", "text": "Go", "message_id": "u1"},
+        {"kind": "*"},
+        {"kind": "assistant_text", "text": "Done", "message_id": "m1"}
+      ],
+      "says": [{"by": "user", "text": "Go"}, {"by": "agent", "text": "Done"}]
+    },
+    {
+      "name": "between two messages",
+      "items": [
+        {"kind": "user_message", "text": "Go", "message_id": "u1"},
+        {"kind": "assistant_text", "text": "One", "message_id": "m1"},
+        {"kind": "*"},
+        {"kind": "assistant_text", "text": "Two", "message_id": "m2"}
+      ],
+      "says": [{"by": "user", "text": "Go"}, {"by": "agent", "text": "One"}, {"by": "agent", "text": "Two"}]
+    },
+    {
+      "name": "errors are messages of their own",
+      "items": [
+        {"kind": "user_message", "text": "Go", "message_id": "u1"},
+        {"kind": "assistant_text", "text": "Hm", "message_id": "m1"},
+        {
+          "kind": "assistant_text",
+          "text": "⚠️ Error: rate limited\n",
+          "error": {"id": "e1", "scope": "turn", "message": "rate limited", "by": {"who": "agent"}}
+        },
+        {
+          "kind": "assistant_text",
+          "text": "⚠️ Error: still\n",
+          "error": {"id": "e2", "scope": "turn", "message": "still", "by": {"who": "agent"}}
+        },
+        {"kind": "assistant_text", "text": "Done", "message_id": "m2"}
+      ],
+      "says": [
+        {"by": "user", "text": "Go"},
+        {"by": "agent", "text": "Hm"},
+        {"by": "agent", "text": "⚠️ Error: rate limited\n"},
+        {"by": "agent", "text": "⚠️ Error: still\n"},
+        {"by": "agent", "text": "Done"}
+      ]
+    }
+  ]
+}

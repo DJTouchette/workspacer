@@ -525,6 +525,7 @@ impl CodexFile {
                     text,
                     message_id: Some(id),
                     timestamp: at,
+                    error: None,
                 })
             }
             Says::Tool => tool(&row["payload"], at),
@@ -1222,6 +1223,7 @@ fn words(payload: &Value, id: String, at: Option<String>) -> Option<Conversation
             text: proposed_plan(plan),
             message_id: Some(id),
             timestamp: at,
+            error: None,
         });
     }
     let text = match said["message"].as_str() {
@@ -1244,6 +1246,7 @@ fn words(payload: &Value, id: String, at: Option<String>) -> Option<Conversation
             text,
             message_id: Some(id),
             timestamp: at,
+            error: None,
         });
     }
     let text = match text.trim() {

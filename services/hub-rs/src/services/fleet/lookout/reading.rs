@@ -9,7 +9,7 @@ pub use crate::services::sessions::user_request::is_user_request;
 use crate::{client::Client, services::sessions::live_controls::summary::redact};
 use serde_json::{Value, json};
 use std::time::Duration;
-use workspacer_kernel::methods;
+use workspacer_kernel::{chat_item::ends_reply, methods};
 
 /// Files one member's reading lists at most; the rest are counted.
 pub const SUMMARY_FILES: usize = 20;
@@ -229,8 +229,6 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
                 }
                 in_run = true;
             }
-            // These sit between the fragments of one reply without ending it.
-            "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => {}
             "tool_use" => {
                 for path in files_of(item) {
                     if out.files.contains(&path) {
@@ -244,7 +242,9 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
                 }
                 in_run = false;
             }
-            _ => in_run = false,
+            kind if ends_reply(kind) => in_run = false,
+            // The rest sits between the fragments of one reply.
+            _ => {}
         }
     }
     if let Some(exchange) = current.filter(|e| !e.reply.is_empty()) {
@@ -271,8 +271,8 @@ pub(super) async fn page(client: &Client, params: Value) -> Option<Value> {
 }
 
 /// A page's items with only what a reading uses: user and assistant text,
-/// the files a tool call edited, and every other item's kind (each still
-/// ends a run of assistant text).
+/// the files a tool call edited, and every other item's kind (which may end
+/// a run of assistant text).
 fn slim(window: &Value) -> Vec<Value> {
     window["items"]
         .as_array()

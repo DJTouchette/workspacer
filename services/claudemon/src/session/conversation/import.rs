@@ -473,7 +473,7 @@ impl ConversationStore {
 
     pub(super) fn is_importing(&self, key: &str) -> bool {
         let log = self.logs.get(key);
-        log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.importing))
+        log.is_some_and(|log| log.is_importing())
     }
 
     fn read_into(
@@ -747,6 +747,9 @@ impl ConversationStore {
                 .logs
                 .entry(key.to_string())
                 .or_insert_with(|| self.log_to_append_to(key));
+            if !log.is_importing() {
+                items = self.with_derived(key, &log.items, items);
+            }
             let reset = log.seq == 0;
             let first_of = log.seq + 1;
             log.seq += items.len() as u64;

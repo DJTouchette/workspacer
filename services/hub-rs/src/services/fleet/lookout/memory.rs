@@ -57,6 +57,7 @@ use crate::services::sessions::session_seen::says_noted;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
+use workspacer_kernel::chat_item::ends_reply;
 
 pub const MEMORY_FILE: &str = "lookout-memory.json";
 /// Recaps kept, newest first.
@@ -397,8 +398,9 @@ pub fn own_exchanges(items: &[Value], heard: &BTreeSet<String>) -> Vec<Exchange>
                 }
                 in_run = true;
             }
-            "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => {}
-            _ => in_run = false,
+            kind if ends_reply(kind) => in_run = false,
+            // The rest sits between the fragments of one reply.
+            _ => {}
         }
     }
     if let Some(exchange) = current {

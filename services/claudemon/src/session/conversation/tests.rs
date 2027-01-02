@@ -404,6 +404,7 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
                 text: "chunk".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -434,6 +435,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "hi".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert!(conv.snapshot("s1").is_some(), "log present after push");
@@ -446,6 +448,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "again".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert_eq!(conv.snapshot("s1").map(|(seq, _)| seq), Some(1));
@@ -513,6 +516,7 @@ fn push_bounds_the_in_memory_log() {
             text: format!("m{i}"),
             message_id: None,
             timestamp: None,
+            error: None,
         })
         .collect();
     conv.push("s", items);
@@ -1370,6 +1374,7 @@ fn streamed_assistant_text_folds_into_one_item() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1392,6 +1397,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "before".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1409,6 +1415,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "after".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     let (_, items) = conv.snapshot("s1").expect("log present");
@@ -1424,6 +1431,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
             text: "reply".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1452,6 +1460,7 @@ fn a_multi_item_batch_is_appended_whole() {
             text: "one".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1461,11 +1470,13 @@ fn a_multi_item_batch_is_appended_whole() {
                 text: "two".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
             ConversationItem::AssistantText {
                 text: "three".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
         ],
     );
@@ -1485,6 +1496,7 @@ fn each_chunk_is_still_broadcast_as_its_own_delta() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1578,6 +1590,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
                 text: format!("chunk{i}"),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1718,6 +1731,7 @@ fn assistant(text: &str) -> ConversationItem {
         text: text.into(),
         message_id: None,
         timestamp: None,
+        error: None,
     }
 }
 
@@ -2206,6 +2220,7 @@ fn replayed_logs_get_their_decisions_back() {
         text: text.into(),
         message_id: None,
         timestamp: at(when),
+        error: None,
     };
     let items = vec![
         said("running", "00"),

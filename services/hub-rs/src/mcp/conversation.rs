@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workspacer_kernel::{methods, turn::TurnEnd};
+use workspacer_kernel::{chat_item::ends_reply, methods, turn::TurnEnd};
 
 use crate::client::Client;
 
@@ -37,17 +37,16 @@ pub(crate) fn reduce(
         let mut blocks = Vec::new();
         for item in items.iter().rev() {
             match item["kind"].as_str().unwrap_or("") {
-                // Reasoning, compaction boundaries and model switches sit between the
-                // fragments of one reply without ending it.
-                "usage" | "plan" | "reasoning" | "compaction" | "model_switch" | "decision" => (),
-                // Nor do Workspacer's notices, which are not the agent's words.
+                // Workspacer's notices are not the agent's words.
                 "assistant_text" if item["notice"] == true => (),
                 "assistant_text" => {
                     if let Some(text) = item["text"].as_str().filter(|s| !s.is_empty()) {
                         blocks.push(text);
                     }
                 }
-                _ => break,
+                kind if ends_reply(kind) => break,
+                // Reasoning, a plan, a board: between the fragments of one reply.
+                _ => (),
             }
         }
         if blocks.is_empty() {
@@ -79,6 +78,61 @@ pub(crate) fn reduce(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::fleet::lookout::{
+        memory::{own_exchanges, said_hash},
+        reading::reading,
+    };
+
+    /// The streams of `contracts/schemas/chat-item-cases.json`, each with every
+    /// item that can be beside what was said where it has a `*`, and what the
+    /// agent said after the user's last message, without the spaces.
+    fn streams() -> Vec<(String, Vec<Value>, String)> {
+        let cases = include_str!("../../../../contracts/schemas/chat-item-cases.json");
+        let cases: Value = serde_json::from_str(cases).unwrap();
+        let items = cases["cases"].as_array().unwrap().iter();
+        let mut beside: Vec<Value> = items
+            .map(|case| case["item"].clone())
+            .filter(|item| item["link"].is_object())
+            .collect();
+        beside.extend(cases["unknown"].as_array().unwrap().iter().cloned());
+        assert!(beside.len() > 5);
+        let mut all = Vec::new();
+        for stream in cases["streams"].as_array().unwrap() {
+            let says = stream["says"].as_array().unwrap();
+            let asked = says.iter().rposition(|said| said["by"] == "user").unwrap();
+            let last = says[asked + 1..].iter();
+            let last: String = last.map(|said| said["text"].as_str().unwrap()).collect();
+            for beside in &beside {
+                let items = stream["items"].as_array().unwrap().iter();
+                let items = items.map(|item| if item["kind"] == "*" { beside } else { item });
+                let name = format!("{} {}", stream["name"], beside["kind"]);
+                all.push((name, items.cloned().collect(), tight(&last)));
+            }
+        }
+        all
+    }
+
+    fn tight(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    #[test]
+    fn nothing_beside_a_reply_ends_it_for_any_reader() {
+        for (name, items, last) in streams() {
+            let chat = json!({"seq": items.len(), "items": items});
+            let reply = reduce(chat, true, false, None);
+            let reply = reply["lastMessage"].as_str().unwrap_or("");
+            assert_eq!(tight(reply), last, "lastMessage: {name}");
+            let read = reading(&items, 1, 5);
+            assert_eq!(read.exchanges.len(), 1, "{name}");
+            assert_eq!(tight(&read.exchanges[0].reply), last, "digest: {name}");
+            let heard = items[0]["text"].as_str().unwrap();
+            let heard = [said_hash(heard)].into();
+            let own = own_exchanges(&items, &heard);
+            assert_eq!(tight(&own[0].reply), last, "memory: {name}");
+        }
+    }
+
     #[test]
     fn reductions_preserve_sequence_and_only_join_the_final_assistant_run() {
         let value = json!({"seq":42,"items":[{"kind":"assistant_text","text":"old"},{"kind":"tool_result"},{"kind":"assistant_text","text":"part one"},{"kind":"usage"},{"kind":"assistant_text","text":"part two"},{"kind":"plan"}]});
