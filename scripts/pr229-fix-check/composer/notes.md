@@ -22,3 +22,10 @@ After an interrupt the input line holds:
 It is there 0.1 s after Esc, when `sessions/<pid>.json` says idle.
 
 Versions (`version.py`, npm packages, made-up key): `sessions/<pid>.json` has `statusUpdatedAt` from 2.1.172 (10 June 2026). 2.1.170 writes `status` and `updatedAt`, but no `statusUpdatedAt`. Both put the prompt back after Esc.
+
+If the cursor was moved by arrows, Ctrl+U leaves what is behind it. Best way: 3 x 20 Ctrl+U, then 3 x 20 Ctrl+K, 20 ms apart. `both.py uk`: 22 of 22, and 22 of 22 with a background shell at work (cursor at the end, left, up, home; two lines, a pasted block, wrapped lines; nothing in it).
+Not Down: 22 of 22 without a shell, but with a background shell at work Down leaves the input line for "↓ to manage", and the messages behind it never arrive (all 14 tries). Ctrl+E alone is not enough with the cursor lines up.
+
+Ctrl+U and the next message in one read: the Ctrl+U do nothing (`cursor.py stalled`, 3 of 3). So wait until Claude has drawn (`redraw.py`, 6 of 6 with stalls up to 3 s).
+
+`children.py`: in a terminal the status is busy while a background subagent works, shell while only a background shell does. Headless: idle with a shell, busy with a subagent. One run each.
