@@ -329,6 +329,7 @@ impl ConversationStore {
                 before: None,
                 below: Some(first),
                 limit: usize::MAX,
+                kinds: None,
             };
             let part = saver.part(key, select).map_err(std::io::Error::other)?;
             let mut part = part.map(|(_, part)| part).unwrap_or_default();
