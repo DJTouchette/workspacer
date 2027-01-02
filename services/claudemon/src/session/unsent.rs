@@ -343,34 +343,58 @@ impl OnTheWay {
     /// Returns the last of them, if nothing else is in it.
     pub(super) fn begun(&self, prompt: &Prompt) -> Option<String> {
         self.kept(|kept| {
-            let all = |step| kept.messages.iter().filter(move |m| m.step == step);
-            let new: Vec<&Message> = all(Step::Typed).collect();
-            // One that the agent put back may be sent once more.
-            let again: Vec<&Message> = all(Step::Begun).collect();
-            let run = |of| {
-                let run = run_of(&new, prompt.text, of).map(|run| &new[run]);
-                run.or_else(|| Some(&again[run_of(&again, prompt.text, of)?]))
+            let of_step = |step| kept.messages.iter().filter(move |m| m.step == step);
+            let new: Vec<&Message> = of_step(Step::Typed).collect();
+            // One that the agent put back may be sent once more, or stand before
+            // one that is new.
+            let again: Vec<&Message> = of_step(Step::Begun).collect();
+            let all: Vec<&Message> = kept.messages.iter().filter(|m| m.is_typed()).collect();
+            let run = |text: &str, place, of| {
+                [&new, &again, &all].into_iter().find_map(|open| {
+                    let (run, rest) = run_of(open, text, place, of)?;
+                    Some((&open[run], rest))
+                })
             };
+            let just_that = run(prompt.text, Place::Whole, plain).map(|(run, _)| run);
             let all_new = || (prompt.is_ours && may_be(&new, prompt.text)).then_some(&new[..]);
-            let just_that = run(plain).or_else(all_new);
-            let run = just_that.or_else(|| run(letters))?;
+            let just_that = just_that.or_else(all_new);
             let text = just_that.and_then(|run| Some(run.last()?.text.clone()));
-            let ids: HashSet<String> = run.iter().map(|m| m.id.clone()).collect();
+            let mut ids: HashSet<String> = just_that
+                .iter()
+                .copied()
+                .flatten()
+                .map(|m| m.id.clone())
+                .collect();
+            if just_that.is_none() {
+                let mut left = prompt.text.to_owned();
+                for (place, of) in READINGS {
+                    if let Some((run, rest)) = run(&left, place, of) {
+                        ids.extend(run.iter().map(|m| m.id.clone()));
+                        left = rest;
+                    }
+                }
+            }
+            if ids.is_empty() {
+                return None;
+            }
 
             // What the chat has from then on is of this prompt or a later one.
             let typed = ids.iter().filter_map(|id| kept.since.get(id));
             let typed = typed.map(|since| now_ms() - since.at.elapsed().as_millis() as i64);
             let from = typed.chain(prompt.rested_at).max();
-            let mut others = 0;
+            let (mut others, mut is_behind) = (0, false);
             for message in &mut kept.messages {
                 if ids.contains(&message.id) {
+                    is_behind = true;
                     message.step = Step::Begun;
                     message.at = message.at.max(from.unwrap_or_default());
                     let since = Since::now(prompt.nth.saturating_sub(1));
                     kept.since.insert(message.id.clone(), since);
                 } else if message.step == Step::Typed {
                     // Each of them waits for a prompt of its own, behind this one.
-                    if let Some(since) = kept.since.get_mut(&message.id) {
+                    // But one before it may be in a prompt that was not known.
+                    let waits = |since: &&mut Since| is_behind || since.prompts + 1 >= prompt.nth;
+                    if let Some(since) = kept.since.get_mut(&message.id).filter(waits) {
                         since.prompts = prompt.nth + others;
                         others += 1;
                     }
@@ -468,9 +492,14 @@ fn ms(at: &Option<String>) -> Option<i64> {
 }
 
 /// When the agent wrote it down, if it did: a message of the user's, what it
-/// takes for one, or what it said or did.
+/// takes for one, or what it said or did. What the engine put in is none.
 fn written_at(item: &ConversationItem) -> Option<i64> {
     match item {
+        ConversationItem::UserMessage {
+            uuid: None,
+            receipt_uuid: Some(_),
+            ..
+        } => None,
         ConversationItem::UserMessage { timestamp, .. }
         | ConversationItem::SlashCommand { timestamp, .. }
         | ConversationItem::CommandOutput { timestamp, .. }
@@ -532,24 +561,69 @@ fn may_be(messages: &[&Message], prompt: &str) -> bool {
     !is_claudes && (messages.len() == 1 || length(prompt) + length(&last.text) / 2 >= all)
 }
 
-/// Which of `messages`, in the order they were typed, are together `prompt`:
-/// Claude takes those that waited for a turn to end as one. Never one that is
-/// only a part of it. They are compared by what `of` leaves of a text; one of
-/// which it leaves nothing is in no run.
-fn run_of(messages: &[&Message], prompt: &str, of: fn(&str) -> String) -> Option<Range<usize>> {
+/// Where in a prompt messages stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Whole,
+    /// Behind something else: a draft, or what the agent put back.
+    End,
+    Start,
+}
+
+type Reading = (Place, fn(&str) -> String);
+
+/// How a prompt is compared with the messages that are open, the surest first.
+const READINGS: [Reading; 6] = [
+    (Place::Whole, plain),
+    (Place::Whole, letters),
+    (Place::End, plain),
+    (Place::End, letters),
+    (Place::Start, plain),
+    (Place::Start, letters),
+];
+
+/// Which of `messages`, in the order they were typed, stand one behind the other
+/// at that place in `prompt`, and what else is in it: Claude takes those that
+/// waited for a turn to end as one. They are compared by what `of` leaves of a
+/// text; one of which it leaves nothing is in no run.
+fn run_of(
+    messages: &[&Message],
+    prompt: &str,
+    place: Place,
+    of: fn(&str) -> String,
+) -> Option<(Range<usize>, String)> {
+    if messages.is_empty() || prompt.is_empty() {
+        return None;
+    }
     let prompt = of(prompt);
     let texts: Vec<String> = messages.iter().map(|m| of(&m.text)).collect();
-    (0..texts.len()).find_map(|first| {
-        let mut left = prompt.as_str();
-        for (at, text) in texts.iter().enumerate().skip(first) {
-            left = left
-                .strip_prefix(text.as_str())
-                .filter(|_| !text.is_empty())?;
-            if left.is_empty() {
-                return Some(first..at + 1);
+    // How many of `texts` stand there, and the rest.
+    fn walk<'a>(
+        mut left: &'a str,
+        texts: impl Iterator<Item = &'a String>,
+        cut: fn(&'a str, &'a str) -> Option<&'a str>,
+    ) -> (usize, &'a str) {
+        let mut count = 0;
+        for text in texts {
+            match cut(left, text).filter(|_| !text.is_empty()) {
+                Some(rest) => (count, left) = (count + 1, rest),
+                None => break,
             }
         }
-        None
+        (count, left)
+    }
+    if place == Place::End {
+        return (1..=texts.len()).rev().find_map(|end| {
+            let before = texts[..end].iter().rev();
+            let (count, rest) = walk(&prompt, before, |left, text| left.strip_suffix(text));
+            (count > 0).then(|| (end - count..end, rest.to_owned()))
+        });
+    }
+    (0..texts.len()).find_map(|first| {
+        let behind = texts[first..].iter();
+        let (count, rest) = walk(&prompt, behind, |left, text| left.strip_prefix(text));
+        let fits = count > 0 && (place == Place::Start || rest.is_empty());
+        fits.then(|| (first..first + count, rest.to_owned()))
     })
 }
 
@@ -589,63 +663,52 @@ fn in_chat(conv: &ConversationStore, session_id: &str, messages: &[Message]) -> 
             .filter(|m| !found.contains_key(m.id.as_str()));
         open.filter(since).collect()
     };
-    // One that it began with has a place there, whatever stands in it: the first
-    // from then until it began with the next one.
+    // The agent has one that it began with if it wrote down anything since. The
+    // first of the user's from then until it began with the next one is its item,
+    // whatever stands in it.
     let begun = || messages.iter().filter(|m| m.step == Step::Begun);
     let starts: BTreeSet<i64> = begun().map(|m| m.at).collect();
     for start in &starts {
-        let end = starts.range(start + 1..).next();
-        let its = |at: &i64| at >= start && end.is_none_or(|end| at < end);
-        if let Some(at) = written.iter().copied().find(its) {
+        if let Some(at) = written.iter().copied().find(|at| at >= start) {
             let all = begun().filter(|m| m.at == *start);
             found.extend(all.map(|m| (m.id.as_str(), at)));
-            let item = items
-                .iter()
-                .position(|item| item.at.as_ref().is_some_and(its));
-            item.map(|item| items.remove(item));
         }
+        let end = starts.range(start + 1..).next();
+        let its = |at: i64| at >= *start && end.is_none_or(|end| at < *end);
+        let item = items.iter().position(|item| item.at.is_some_and(its));
+        item.map(|item| items.remove(item));
     }
-    // All that say just that, before one is taken for what reads much like it.
-    for of in [plain, letters] {
-        items.retain(|item| {
+    // In all items the surest way first, so that none that says just that is
+    // taken for another message.
+    for (place, of) in READINGS {
+        for item in &mut items {
             let open = open(&found, item);
-            let Some(run) = run_of(&open, &item.text, of) else {
-                return true;
+            let Some((run, rest)) = run_of(&open, &item.text, place, of) else {
+                continue;
             };
             let run = open[run].iter();
             found.extend(run.map(|m| (m.id.as_str(), item.at.unwrap_or(m.at))));
-            false
-        });
-    }
-    // The first one may have the session's instructions before it.
-    for item in items {
-        let is_end = |m: &&&Message| {
-            item.text
-                .trim()
-                .ends_with(&format!("\n\n{}", m.text.trim()))
-        };
-        if let Some(message) = open(&found, &item).iter().find(is_end) {
-            found.insert(message.id.as_str(), item.at.unwrap_or(message.at));
+            item.text = rest;
         }
     }
     let found = messages.iter().map(|m| found.get(m.id.as_str()).copied());
     found.collect()
 }
 
-/// Show the user `messages` that the agent does not have: those the chat lacks,
-/// and after them `notice`. They are on no record after that.
+/// Show the user `messages` that the agent does not have: those the chat lacks
+/// by what it `shown` before anything was put in, and after them `notice`. They
+/// are on no record after that.
 fn tell(
     conv: &ConversationStore,
     way: &OnTheWay,
-    messages: &[Message],
+    (messages, shown): (&[Message], &HashMap<String, i64>),
     notice: impl FnOnce(usize) -> Option<String>,
 ) {
     let Some(notice) = notice(messages.len()) else {
         return;
     };
     let id = &way.session_id;
-    let found = way.shown(conv);
-    let lacking = messages.iter().filter(|m| !found.contains_key(&m.id));
+    let lacking = messages.iter().filter(|m| !shown.contains_key(&m.id));
     let lacking = lacking.map(|message| ConversationItem::UserMessage {
         text: message.text.clone(),
         uuid: None,
@@ -669,7 +732,10 @@ pub(crate) async fn doubt(
     label: &str,
     messages: &[Message],
 ) {
-    tell(conv, way, messages, |n| may_not_have_got(label, n));
+    let shown = way.shown(conv);
+    tell(conv, way, (messages, &shown), |n| {
+        may_not_have_got(label, n)
+    });
     save_chat(conv, &way.session_id).await;
     way.got_all(&ids(messages));
 }
@@ -737,9 +803,16 @@ pub(crate) async fn settle(store: &SessionStore, conv: &ConversationStore, sessi
     let _settling = way.all.0.settling.lock().await;
     let messages = way.left();
     let generation = store.spawn_generation(session_id);
-    let state = store.get(session_id);
+    let state = match (store.get(session_id), way.all.0.db.get()) {
+        (None, Some(db)) => crate::daemon::chat_import::ended(db, session_id).await,
+        (state, _) => state,
+    };
     let opened = !conv.is_driven(session_id);
     if messages.is_empty() || opened && !conv.saves_chats() {
+        return;
+    }
+    // Whose chat it is has to be known to save it.
+    if opened && state.is_none() {
         return;
     }
     if opened {
@@ -766,27 +839,35 @@ pub(crate) async fn settle(store: &SessionStore, conv: &ConversationStore, sessi
     let recorded = on_record(&state, &messages).await;
     let is_claude = state.as_ref().is_some_and(|s| s.provider.is_claude());
     let is_begun = |id: &str| receipt(state.as_ref(), id).is_some_and(|r| r.state != "queued");
-    let (mut missed, mut doubted) = (Vec::new(), Vec::new());
+    // In the order they were sent, and whether it is known that they are missed.
+    let mut told: Vec<(bool, Vec<Message>)> = Vec::new();
     // A command is on no record, but what it was given behind one is.
     let last = messages.iter().rposition(|m| recorded.contains(&m.id));
     for (ix, message) in messages.iter().enumerate() {
-        let list = match message.step {
-            Step::Waiting => &mut missed,
+        let is_missed = match message.step {
+            Step::Waiting => true,
             Step::Handed if recorded.contains(&message.id) => continue,
             Step::Handed if message.text.starts_with('/') && Some(ix) < last => continue,
-            Step::Handed if is_queued(state.as_ref(), &message.id) => &mut missed,
+            Step::Handed if is_queued(state.as_ref(), &message.id) => true,
             Step::Handed if is_begun(&message.id) => continue,
             // Codex tells when it reads a message.
-            Step::Handed if !message.earlier && !is_claude => &mut missed,
+            Step::Handed if !message.earlier && !is_claude => true,
             Step::Typed | Step::Begun if shown.contains_key(&message.id) => continue,
-            Step::Handed | Step::Typed | Step::Begun => &mut doubted,
+            Step::Handed | Step::Typed | Step::Begun => false,
         };
-        list.push(message.clone());
+        match told.last_mut() {
+            Some((same, list)) if *same == is_missed => list.push(message.clone()),
+            _ => told.push((is_missed, vec![message.clone()])),
+        }
     }
     let label = label(state.as_ref());
     store.with_generation(session_id, generation, || {
-        tell(conv, &way, &missed, |n| stopped_before(label, n));
-        tell(conv, &way, &doubted, |n| may_not_have_got(label, n));
+        for (is_missed, messages) in &told {
+            tell(conv, &way, (messages, &shown), |n| match is_missed {
+                true => stopped_before(label, n),
+                false => may_not_have_got(label, n),
+            });
+        }
     });
     save_chat(conv, session_id).await;
     way.got_all(&ids(&messages));
@@ -866,7 +947,8 @@ async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &Session
     }
     let label = label(Some(state));
     if !stale.is_empty() {
-        tell(conv, &way, &stale, |n| never_got(label, n));
+        let shown = way.shown(conv);
+        tell(conv, &way, (&stale, &shown), |n| never_got(label, n));
         save_chat(conv, id).await;
         way.got_all(&ids(&stale));
     }
@@ -997,12 +1079,8 @@ mod tests {
         ];
         conv.push("s", vec![heard("onetwo    b", 1_500)]);
         assert_eq!(found(&conv, &all), [true, true, false, false]);
-        // No part of what was said is a message that was not.
-        conv.push(
-            "s",
-            vec![heard("ok then", 1_500), heard("is that ok", 1_500)],
-        );
-        conv.push("s", vec![heard("twoone", 1_500), heard("onethree", 1_500)]);
+        // What stands in the middle of something else may be only a part of it.
+        conv.push("s", vec![heard("is that ok then", 1_500)]);
         assert_eq!(found(&conv, &all), [true, true, false, false]);
         let marked = "ok<pasted_content id=\"1\">\nthree\n</pasted_content id=\"1\">\n";
         conv.push("s", vec![heard(marked, 1_500)]);
@@ -1031,6 +1109,59 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_found_beside_what_somebody_else_wrote() {
+        let conv = ConversationStore::new();
+        let known = |sent_all: &[&str], text: &str| {
+            let id = format!("{sent_all:?}{text}");
+            let all: Vec<_> = sent_all.iter().map(|text| sent(text, text)).collect();
+            conv.push(&id, vec![heard(text, 1_500)]);
+            let found = in_chat(&conv, &id, &all);
+            found.iter().map(Option::is_some).collect::<Vec<_>>()
+        };
+        assert_eq!(known(&["two", "three"], "my draft: two three"), [true; 2]);
+        assert_eq!(known(&["(two)", "three"], "[two] and more"), [true, false]);
+        assert_eq!(known(&["one", "two"], "one, or this, two"), [true; 2]);
+        assert_eq!(known(&["\u{1f44d}"], "see \u{1f44d}"), [true]);
+        assert_eq!(known(&["\u{1f44d}"], "\u{1f44d} or not?"), [true]);
+        assert_eq!(known(&["\u{1f44d}"], "see?"), [false]);
+        // Somebody typed into the middle of it.
+        assert_eq!(known(&["mend the gate"], "mend x the gate"), [false]);
+        // One that says just that goes first.
+        conv.push("s", vec![heard("not ok", 1_500), heard("ok", 1_600)]);
+        let one = [sent("1", "ok")];
+        assert_eq!(in_chat(&conv, "s", &one), [Some(1_600)]);
+    }
+
+    #[test]
+    fn a_prompt_with_a_draft_or_an_old_message_in_it_is_begun() {
+        let begun = |put_back: &[&str], texts: &[&str], prompt: &str| {
+            let way = Unsent::default().of("s");
+            way.begins(true);
+            for (nth, text) in put_back.iter().chain(texts).enumerate() {
+                way.add(Some((*text).into()), text, || None);
+                way.type_in(text, text, 0);
+                if nth < put_back.len() {
+                    begins(&way, text, 1, false);
+                }
+            }
+            let last = begins(&way, prompt, 2, false);
+            let all = texts
+                .iter()
+                .map(|id| is_begun(&way, id))
+                .collect::<Vec<_>>();
+            (last, all)
+        };
+        assert_eq!(begun(&[], &["two"], "draft two"), (None, vec![true]));
+        assert_eq!(
+            begun(&[], &["two", "three"], "two, draft"),
+            (None, vec![true, false])
+        );
+        let both = Some("two".to_owned());
+        assert_eq!(begun(&["one"], &["two"], "onetwo"), (both, vec![true]));
+        assert_eq!(begun(&[], &["two"], "a two b"), (None, vec![false]));
+    }
+
+    #[test]
     fn of_two_equal_messages_the_chat_has_as_many_as_stand_there() {
         let conv = ConversationStore::new();
         let all = [sent("1", "go on"), sent("2", "go on")];
@@ -1046,7 +1177,8 @@ mod tests {
         way.kept(|kept| kept.messages = all.to_vec());
         way.shows(&["1"], &HashMap::from([("1".into(), 1_500)]));
         assert!(way.shown(&conv).is_empty());
-        tell(&conv, &way, &way.left(), |_| Some("lost".into()));
+        let had = way.shown(&conv);
+        tell(&conv, &way, (&way.left(), &had), |_| Some("lost".into()));
         let texts: Vec<_> = (conv.snapshot("s").unwrap().1.iter())
             .filter_map(|item| Some(shown(item)?.text))
             .collect();
@@ -1136,17 +1268,60 @@ mod tests {
             "s",
             vec![heard("before", 900), heard("what is this", 2_500)],
         );
-        // Not by the prompt of another, and not one that was only typed.
-        assert_eq!(found(&conv, &all), [false, true, false]);
-        conv.push(
-            "s",
-            vec![ConversationItem::CommandOutput {
-                output: "/x".into(),
-                is_error: false,
-                timestamp: rfc3339_of_ms(1_500),
-            }],
-        );
+        // But not one that was only typed.
         assert_eq!(found(&conv, &all), [true, true, false]);
+        let output = ConversationItem::CommandOutput {
+            output: "/x".into(),
+            is_error: false,
+            timestamp: rfc3339_of_ms(1_500),
+        };
+        conv.push("t", vec![output]);
+        assert_eq!(in_chat(&conv, "t", &all), [Some(1_500), None, None]);
+    }
+
+    /// An agent that only History knows by now began with one and died, and
+    /// another never went to it.
+    #[tokio::test]
+    async fn what_an_agent_did_not_get_is_told_in_order_and_is_no_word_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("state.db")).unwrap();
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        conv.save_chats_in(&dir.path().join("chats.db"), &db);
+        store.unsent().keep_in(&db);
+        let way = store.unsent().of("s");
+        way.begins(true);
+        for id in ["a", "b"] {
+            let state = || Some(SessionState::new("s".into(), Some("/repo".into())));
+            way.add(Some(id.into()), id, state);
+        }
+        way.type_in("a", "a", 0);
+        begins(&way, "a", 1, true);
+        let begun = way.left();
+        settle(&store, &conv, "s").await;
+        assert!(way.left().is_empty());
+
+        assert!(conv.flush_chats(Duration::from_secs(10)));
+        let chat = conv.load_chat("s");
+        conv.open_chat("s", "claude", None, chat);
+        let mut said = Vec::new();
+        conv.look_back("s", |item| {
+            said.extend(match item {
+                ConversationItem::UserMessage { text, .. }
+                | ConversationItem::AssistantNotice { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            true
+        });
+        said.reverse();
+        let notices = [may_not_have_got("Claude", 1), stopped_before("Claude", 1)];
+        let [doubt, missed] = notices.map(Option::unwrap);
+        assert_eq!(said, ["a", doubt.as_str(), "b", missed.as_str()]);
+        // Of one that was begun before these the chat still says nothing.
+        let earlier = Message {
+            id: "c".into(),
+            ..begun[0].clone()
+        };
+        assert_eq!(in_chat(&conv, "s", &[earlier]), [None]);
     }
 
     #[test]
@@ -1159,10 +1334,11 @@ mod tests {
         }
         let since = |id: &str| way.kept(|kept| kept.since[id].prompts).unwrap();
         let begun = |id: &str| (is_begun(&way, id), since(id));
-        assert_eq!(begins(&way, "what is b", 5, false), None);
+        assert_eq!(begins(&way, "what b is", 5, false), None);
         assert_eq!(begins(&way, "bc", 6, false).as_deref(), Some("c"));
         let all = ["a", "b", "c", "d"].map(begun);
-        assert_eq!(all, [(false, 6), (true, 5), (true, 5), (false, 7)]);
+        // The first may have been in the prompt that was not known.
+        assert_eq!(all, [(false, 4), (true, 5), (true, 5), (false, 6)]);
         // Put back, and sent once more.
         assert_eq!(begins(&way, "bc", 7, false).as_deref(), Some("c"));
     }

@@ -73,7 +73,8 @@ The file can hold chats of a provider this version does not save: a later versio
 it and was taken back. `save_chats_in` sets them aside (`ChatDb::leave_alone`): no reader
 or writer finds them, so the session is shown from the provider's files as before, and the
 later version goes on where it was. Only a delete from History takes them out. They never
-expire, but are in a backup.
+expire, but are in a backup. An empty provider is not known, which is no reason to set a
+chat aside, and is never saved.
 
 A driver that replays or recites anything on a reattach uses a source (below), or every
 reattach saves the replay again.

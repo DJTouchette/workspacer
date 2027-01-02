@@ -197,6 +197,11 @@ async fn bring_up_or_hold(
     Ok(is_found)
 }
 
+/// The session `id` as History has it, for one that no longer runs.
+pub(crate) async fn ended(db: &Db, id: &str) -> Option<SessionState> {
+    history_row(db, id).await.as_ref().map(state_of)
+}
+
 async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
     let (db, id) = (db.clone(), id.to_owned());
     tokio::task::spawn_blocking(move || db.history_row(&id).ok().flatten())

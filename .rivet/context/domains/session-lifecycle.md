@@ -176,8 +176,15 @@ open, whatever it says; of several it is all, unless it is clearly shorter. That
 is on record (`Step::Begun`), and the message is done when the transcript has a
 row from then on. Where somebody typed, or after a restart before the hook, the
 texts are compared (`run_of`, one item of the chat for one message, so equal ones
-are two): a prompt is the messages that are together exactly
-that, never a part of it, and then by letters and digits alone.
+are two), first as they are and then by letters and digits alone: messages that
+are together exactly the prompt, or else stand whole at its end or its start,
+beside a draft or a prompt that Claude put back. In the middle of something else a
+message is not known.
+
+`unsent::settle` looks at the chat once, before it puts in anything, and tells in
+the order the messages were sent. What the engine puts in is never taken for a word
+of the agent's. A session that only History knows gets its provider from there:
+without one no chat is opened and the record stays.
 
 ## Pending decisions: feed ownership and request ownership
 
