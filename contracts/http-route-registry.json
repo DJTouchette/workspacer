@@ -152,6 +152,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/:id/changed-files",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "get_changed_files"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "the files an agent changed in one session's conversation, by path and how: read from the same items /sessions/:id/conversation serves, never from the folder",
+      "twin": "sessions.changedFiles",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/hooks/stream",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

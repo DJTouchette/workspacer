@@ -230,6 +230,7 @@
     "sessions.approveSame",
     "sessions.attachReference",
     "sessions.attachTerminal",
+    "sessions.changedFiles",
     "sessions.chatImport",
     "sessions.checkpoints",
     "sessions.clearGoal",

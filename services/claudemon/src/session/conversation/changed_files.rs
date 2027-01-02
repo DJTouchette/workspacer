@@ -56,17 +56,22 @@ pub fn changed_files(
     if is_error {
         return Vec::new();
     }
-    let mut files = listed(input);
+    let mut files = match is_patch(name) {
+        true => listed(input),
+        false => Vec::new(),
+    };
     if files.is_empty() {
         files = match patch_in(name, input) {
             Some(patch) if applied(result) => {
-                let mut files = in_patch(&patch.text);
+                let mut files = in_patch(patch.text);
                 for file in &mut files {
                     file.old_path = file.old_path.take().map(|old| patch.at(old));
                     file.path = patch.at(std::mem::take(&mut file.path));
                 }
                 // What a patch too long to be kept whole does not show.
-                for path in input["paths"].as_array().into_iter().flatten() {
+                let paths = input["paths"].as_array().into_iter().flatten();
+                let first = files.is_empty().then_some(&input["path"]);
+                for path in first.into_iter().chain(paths) {
                     let known = |file: &Changed| {
                         Some(file.path.as_str()) == path.as_str()
                             || file.old_path.as_deref() == path.as_str()
@@ -122,6 +127,10 @@ fn listed(input: &Value) -> Vec<Changed> {
     files.collect()
 }
 
+fn is_patch(name: &str) -> bool {
+    ["apply_patch", "patch", "filechange"].contains(&name.to_ascii_lowercase().as_str())
+}
+
 /// The text of a patch, and the folder that the command which applied it went
 /// to first.
 struct Patch<'a> {
@@ -141,7 +150,7 @@ impl Patch<'_> {
 fn patch_in<'a>(name: &str, input: &'a Value) -> Option<Patch<'a>> {
     let own = ["diff", "patch", "patchText", "input"];
     let own = own.iter().find_map(|key| input[*key].as_str());
-    if name.eq_ignore_ascii_case("apply_patch") {
+    if is_patch(name) {
         let text = own.or_else(|| input.as_str()).unwrap_or_default();
         return Some(Patch { text, folder: None });
     }
@@ -157,9 +166,12 @@ fn patch_in<'a>(name: &str, input: &'a Value) -> Option<Patch<'a>> {
     let command = command
         .as_str()
         .or_else(|| command.as_array()?.last()?.as_str())?;
-    let (before, patch) = command.split_once("apply_patch")?;
+    let (before, patch) = ["apply_patch", "applypatch"]
+        .iter()
+        .find_map(|name| command.split_once(name))?;
     let begins = patch.find("*** Begin Patch")?;
-    if !patch[..begins].trim_start().starts_with("<<") {
+    let between = patch[..begins].trim();
+    if !between.starts_with("<<") && !["", "'", "\""].contains(&between) {
         return None;
     }
     let folder = before
@@ -173,11 +185,27 @@ fn patch_in<'a>(name: &str, input: &'a Value) -> Option<Patch<'a>> {
 }
 
 /// Whether the result of a patch says it was applied. Codex's own file has
-/// failures and refusals that no flag marks.
+/// failures and refusals that no flag marks. They can go on with lines of the
+/// file, which can say anything.
 fn applied(result: &str) -> bool {
+    // Old output can be taken out of a saved chat, and most patches went well.
+    if result.starts_with("[This output was removed") {
+        return true;
+    }
     let starts = ["Success", "Added ", "Modified ", "Deleted "];
     let mut lines = result.lines().map(str::trim_start);
-    lines.any(|line| starts.iter().any(|start| line.starts_with(start)))
+    lines
+        .find_map(|line| match line {
+            _ if starts.iter().any(|start| line.starts_with(start)) => Some(true),
+            _ if ["failed", "Failed", "rejected"]
+                .iter()
+                .any(|word| line.contains(word)) =>
+            {
+                Some(false)
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 fn in_patch(patch: &str) -> Vec<Changed> {
@@ -273,6 +301,16 @@ pub(crate) fn absolute(path: &str, cwd: Option<&str>) -> String {
                 .to_owned(),
         )
     };
+    // A folder that is none says nothing of where the file is.
+    let cwd = cwd.filter(|cwd| is_absolute(cwd));
+    // Pi takes an address too.
+    let path = match path.strip_prefix("file://") {
+        Some(of_drive) if is_absolute(of_drive.trim_start_matches('/')) => {
+            of_drive.trim_start_matches('/')
+        }
+        Some(rest) if is_absolute(rest) => rest,
+        _ => path,
+    };
     let whole = match path.strip_prefix("~/") {
         Some(rest) => home().map_or(path.to_owned(), |home| format!("{home}/{rest}")),
         None => match cwd.filter(|_| !is_absolute(path)) {
@@ -290,17 +328,17 @@ pub(crate) fn absolute(path: &str, cwd: Option<&str>) -> String {
     } else {
         ("/", &['/'])
     };
-    let shares = if whole.starts_with("\\\\") { 2 } else { 0 };
-    let root = match (windows, shares) {
-        (true, 2) => "\\\\",
-        (true, _) => "",
-        _ => "/",
+    // The parts that no `..` leaves: the drive, or the computer and its share.
+    let (root, fixed) = match windows {
+        true if whole.starts_with("\\\\") => ("\\\\", 2),
+        true => ("", 1),
+        false => ("/", 0),
     };
     let mut parts: Vec<&str> = Vec::new();
     for part in whole.split(separators) {
         match part {
             "" | "." => {}
-            ".." if parts.len() > usize::from(windows) => {
+            ".." if parts.len() > fixed => {
                 parts.pop();
             }
             ".." => {}
@@ -342,19 +380,28 @@ impl<T> Files<T> {
             if let Some((old, _)) = old {
                 // It came to be here, or had yet another name.
                 match old.change {
-                    F::Added => (file.change, file.old_path) = (F::Added, None),
+                    F::Added => {
+                        let was_there = before.is_some_and(|before| before.change != F::Added);
+                        file.change = if was_there { F::Modified } else { F::Added };
+                        file.old_path = None;
+                    }
                     F::Renamed => file.old_path = old.old_path,
                     _ => {}
                 }
             }
+            if file.old_path.as_deref() == Some(&file.path) {
+                (file.change, file.old_path) = (F::Modified, None);
+            }
         } else if let Some(before) = before {
             match (before.change, file.change) {
+                // Its first name is gone too.
+                (F::Renamed, F::Deleted) => file.old_path = before.old_path,
                 (_, F::Deleted) => {}
-                (F::Added, _) => file.change = F::Added,
                 (F::Renamed, _) => file = before,
                 // Gone and back.
                 (F::Deleted, _) => file.change = F::Modified,
-                (known, F::Unknown) => file.change = known,
+                // "Added" can be written over what was there.
+                (F::Added, _) | (_, F::Added | F::Unknown) => file.change = before.change,
                 _ => {}
             }
         }
@@ -581,6 +628,8 @@ impl Gather {
                 } if inside => {
                     if let Some(call) = &linked.by.tool_use_id {
                         self.told.insert(call.clone());
+                        // A call can be answered twice.
+                        self.results.remove(call);
                     }
                     self.more += more.unwrap_or_default();
                     let file = Changed {
@@ -644,6 +693,15 @@ impl Gather {
         }
     }
 
+    /// What is looked at from now on is another chat, in the folder `cwd`, which
+    /// went before. Its items have smaller ids.
+    pub fn before_it(&mut self, cwd: Option<String>) {
+        self.cwd = cwd;
+        self.no_turn.clear();
+        self.told.clear();
+        self.results.clear();
+    }
+
     fn found(&mut self, entry: Entry) {
         self.no_turn.push(self.found.len());
         self.found.push(entry);
@@ -661,7 +719,9 @@ impl Gather {
                 .entries
                 .iter()
                 .find(|(file, _)| file.path == entry.file.path);
-            let by_tool = before.is_some_and(|(_, before)| before.via == Via::Tool);
+            let by_tool = before.is_some_and(|(file, before)| {
+                before.via == Via::Tool && file.change != FileChange::Deleted
+            });
             let mut of = entry.clone();
             if by_tool && entry.via == Via::Folder && entry.file.change != FileChange::Deleted {
                 (of.via, of.shared) = (Via::Tool, false);

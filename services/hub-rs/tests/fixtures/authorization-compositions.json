@@ -303,6 +303,7 @@
     "sessions.outside",
     "sessions.search",
     "sessions.find",
+    "sessions.changedFiles",
     "sessions.references",
     "sessions.kept",
     "layoutPresets.list",

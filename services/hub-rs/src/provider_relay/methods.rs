@@ -91,6 +91,7 @@ const FULL: &[&str] = &[
     "sessions.importChats",
     "sessions.search",
     "sessions.find",
+    "sessions.changedFiles",
     "sessions.forget",
     "fleet.reportProgress",
     "fleet.notifyWhen",

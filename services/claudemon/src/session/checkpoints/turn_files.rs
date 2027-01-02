@@ -8,33 +8,37 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::git::{self, Skip};
-use super::{ActiveTurn, ConversationStore, READ_BUDGET};
+use super::{ActiveTurn, ConversationStore, Ended, READ_BUDGET};
 use crate::session::conversation::changed_files::{absolute, folder_items, Changed};
 use crate::session::conversation::FileChange;
 
 /// How long the chat may take to have what its agent wrote of its last calls.
 const UNTIL_READ: Duration = Duration::from_secs(2);
 
-/// Put into the chat of `id` what `turn` changed `between` the two trees and no
-/// tool named. `shared`: other sessions worked in the folder too.
-pub(super) async fn tell(
-    conv: &ConversationStore,
-    id: &str,
-    turn: &ActiveTurn,
-    (before, after): (&str, &str),
-    shared: bool,
-) -> Result<(), Skip> {
+/// Put into the chat of `id` what changed in the turn `ended` and no tool
+/// named.
+pub(super) async fn tell(conv: &ConversationStore, id: &str, ended: &Ended) -> Result<(), Skip> {
+    let turn = &ended.turn;
+    let no_chat = || Skip::new("the session has no chat");
     let deadline = Instant::now() + READ_BUDGET;
+    let (before, after) = (&ended.before, &ended.after);
     let changes = turn.repo.changes(before, after, true, deadline).await?;
     conv.until_read(id, UNTIL_READ).await;
     if conv.position(id).is_none() {
-        return Err(Skip::new("the session has no chat"));
+        return Err(no_chat());
     }
-    let named = conv.named_since(id, turn.started_at);
+    let mut named = conv.named_since(id, turn.started_at);
+    // The next turn may be at work already.
+    let later = conv.named_since(id, ended.taken_at).len();
+    named.truncate(named.len().saturating_sub(later));
     let (top, cwd) = (turn.repo.top.clone(), PathBuf::from(&turn.cwd));
     let files = tokio::task::spawn_blocking(move || unnamed(changes, &named, &top, &cwd));
     let files = files.await.map_err(|err| Skip::new(err.to_string()))?;
-    conv.put_beside(id, folder_items(files, shared, Some(during(turn))));
+    // It would begin one.
+    if conv.position(id).is_none() {
+        return Err(no_chat());
+    }
+    conv.put_beside(id, folder_items(files, ended.shared, Some(during(turn))));
     Ok(())
 }
 
@@ -70,11 +74,15 @@ fn unnamed(
     // The real path of the repository is not what the session calls it where a
     // link leads there.
     let below = whole(cwd).strip_prefix(&real_top).map(Path::to_path_buf);
+    let below = below.unwrap_or_default();
+    let called = cwd.ancestors().nth(below.components().count());
+    let called = called.filter(|called| whole(called) == real_top);
+    // Or the link leads right to a folder in it.
+    let is_below = whole(cwd) == real_top.join(&below);
     let spelled = |path: &str| {
-        let path = Path::new(path);
-        let whole = match below.as_ref().map(|below| path.strip_prefix(below)) {
-            Ok(Ok(rest)) => cwd.join(rest),
-            _ => top.join(path),
+        let whole = match Path::new(path).strip_prefix(&below) {
+            Ok(rest) if is_below => cwd.join(rest),
+            _ => called.unwrap_or(top).join(path),
         };
         absolute(&whole.to_string_lossy(), None)
     };
@@ -95,10 +103,11 @@ fn unnamed(
             // tool wrote for the same.
             return file.old_path.as_deref().and_then(gone);
         }
-        let old_path = file
-            .old_path
-            .as_deref()
-            .filter(|_| change == FileChange::Renamed);
+        let old_path = file.old_path.as_deref();
+        let old_path = old_path.filter(|_| change == FileChange::Renamed);
+        if old_path.is_some_and(|old| left_as(old) == Some(FileChange::Deleted)) {
+            return Some(Changed::new(spelled(&file.path), FileChange::Added));
+        }
         Some(Changed {
             path: spelled(&file.path),
             old_path: old_path.map(spelled),

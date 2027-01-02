@@ -1,7 +1,7 @@
 //! What a lineage summary reads from one member's conversation, with no
 //! model: the user's own requests, the latest exchanges, and the files the
-//! member edited (from its tool calls). Built from `sessions.conversation`
-//! items; [`reading`] is the pure part, [`read`] the bus part. Nothing it
+//! member edited. Built from `sessions.conversation` items ([`reading`]), and
+//! the files from `sessions.changedFiles`; [`read`] is the bus part. Nothing it
 //! returns has been redacted: [`Reading::redacted`] masks credentials before
 //! any of it is rendered for a model or shown.
 use super::{SUMMARY_MESSAGE, clip};
@@ -27,9 +27,6 @@ pub const SUMMARY_PATH: usize = 160;
 /// thread, or a read past a cursor paging back to it.
 const READ_ITEMS: u64 = 200;
 pub const READ_PAGES: usize = 5;
-/// The characters of each string in a tool call's input a read asks for:
-/// enough for a path, never a whole file body.
-const INPUT_CHARS: u64 = 512;
 /// The newest items read for a latest exchange when nothing was said since
 /// the last summary.
 const LATEST_ITEMS: u64 = 40;
@@ -55,8 +52,9 @@ pub struct Reading {
     /// The latest exchanges, oldest first (the last is the newest), each
     /// reply clipped to [`SUMMARY_MESSAGE`].
     pub exchanges: Vec<Exchange>,
-    /// The files edited in what was read, deduplicated, at most
-    /// [`SUMMARY_FILES`].
+    /// The files edited in what was read, each once, the latest
+    /// [`SUMMARY_FILES`]. One that no tool call names says so (see
+    /// [`file_line`]).
     pub files: Vec<String>,
     /// Further files edited, not listed.
     pub files_more: usize,
@@ -99,22 +97,6 @@ pub struct Read {
     pub whole: bool,
 }
 
-/// The files one `tool_use` item edits: Claude's Edit, Write, MultiEdit and
-/// NotebookEdit (their path argument), and Codex's `apply_patch` (its
-/// paths, changes, or the patch's own file headers). Anything else edits
-/// nothing as far as the hub can tell.
-pub fn files_of(item: &Value) -> Vec<String> {
-    // A slimmed item (see [`slim`]) carries its files already.
-    if let Some(files) = item["files"].as_array() {
-        return files
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-    }
-    edited(item).iter().map(|path| cap_path(path)).collect()
-}
-
 /// `path`, at most [`SUMMARY_PATH`] characters: a longer one keeps its end
 /// (the file's name) behind an ellipsis.
 pub fn cap_path(path: &str) -> String {
@@ -126,70 +108,23 @@ pub fn cap_path(path: &str) -> String {
     format!("…{tail}")
 }
 
-/// The paths one `tool_use` item edits, whole.
-fn edited(item: &Value) -> Vec<String> {
-    let name = item["name"].as_str().unwrap_or("").to_ascii_lowercase();
-    let input = &item["input"];
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(str::to_owned)
-    };
-    match name.as_str() {
-        "edit" | "write" | "multiedit" | "notebookedit" => {
-            ["file_path", "filePath", "notebook_path", "path"]
-                .iter()
-                .find_map(|key| text(&input[*key]))
-                .into_iter()
-                .collect()
-        }
-        "apply_patch" => {
-            let mut paths: Vec<String> = input["paths"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(text)
-                .collect();
-            paths.extend(
-                input["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|change| text(&change["path"])),
-            );
-            if paths.is_empty() {
-                let patch = input["diff"]
-                    .as_str()
-                    .or_else(|| input["input"].as_str())
-                    .or_else(|| input["patch"].as_str())
-                    .or_else(|| input.as_str())
-                    .unwrap_or("");
-                for line in patch.lines() {
-                    for header in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
-                        if let Some(path) = line.strip_prefix(header).map(str::trim)
-                            && !path.is_empty()
-                        {
-                            paths.push(path.to_owned());
-                        }
-                    }
-                }
-            }
-            if paths.is_empty()
-                && let Some(path) = text(&input["path"])
-            {
-                paths.push(path);
-            }
-            paths
-        }
-        _ => Vec::new(),
-    }
+/// One file of `sessions.changedFiles` as a summary lists it. The turn
+/// checkpoints find a file that no tool call names (`via: "folder"`): a
+/// command of the agent's changed it, or somebody else did meanwhile.
+fn file_line(file: &Value) -> Option<String> {
+    let path = cap_path(file["path"].as_str().filter(|path| !path.is_empty())?);
+    Some(if file["via"] != "folder" {
+        path
+    } else if file["shared"] == true {
+        format!("{path} (changed during its turns, perhaps by another agent)")
+    } else {
+        format!("{path} (changed during its turns)")
+    })
 }
 
 /// A reading of conversation `items` (oldest first) whose newest sequence
-/// number is `seq`: the user's requests, the last `exchanges` exchanges and
-/// the files edited, all mechanical.
+/// number is `seq`: the user's requests and the last `exchanges` exchanges, all
+/// mechanical.
 pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
     let mut out = Reading {
         seq,
@@ -237,19 +172,6 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
                 }
                 in_run = true;
             }
-            "tool_use" => {
-                for path in files_of(item) {
-                    if out.files.contains(&path) {
-                        continue;
-                    }
-                    if out.files.len() < SUMMARY_FILES {
-                        out.files.push(path);
-                    } else {
-                        out.files_more += 1;
-                    }
-                }
-                in_run = false;
-            }
             kind if ends_reply(kind) => in_run = false,
             // The rest sits between the fragments of one reply.
             _ => {}
@@ -278,9 +200,8 @@ pub(super) async fn page(client: &Client, params: Value) -> Option<Value> {
         .ok()
 }
 
-/// A page's items with only what a reading uses: user and assistant text,
-/// the files a tool call edited, and every other item's kind (which may end
-/// a run of assistant text).
+/// A page's items with only what a reading uses: user and assistant text, and
+/// every other item's kind (which may end a run of assistant text).
 fn slim(window: &Value) -> Vec<Value> {
     window["items"]
         .as_array()
@@ -293,7 +214,6 @@ fn slim(window: &Value) -> Vec<Value> {
                     json!({"kind": kind, "text": item["text"], "notice": item["notice"],
                         "message_id": item["message_id"]})
                 }
-                "tool_use" => json!({"kind": kind, "files": files_of(item)}),
                 _ => json!({"kind": kind}),
             }
         })
@@ -313,14 +233,29 @@ fn full(window: &Value) -> bool {
 /// all; what that leaves out is counted in [`Reading::unread`], never
 /// skipped silently.
 pub(crate) async fn read(client: &Client, session: &str, read: Read) -> Option<Reading> {
-    read_pages(|params| page(client, params), session, read).await
+    let files = |params| async move {
+        client
+            .call_with_timeout(methods::SESSIONS_CHANGED_FILES, params, READ_TIMEOUT)
+            .await
+            .inspect_err(|err| tracing::debug!(%err, session, "changed files not read"))
+            .ok()
+    };
+    read_pages(|params| page(client, params), files, session, read).await
 }
 
-/// [`read`] over `fetch`, one `sessions.conversation` call each.
-async fn read_pages<F, Fut>(fetch: F, session: &str, read: Read) -> Option<Reading>
+/// [`read`] over `fetch`, one `sessions.conversation` call each, and `files`,
+/// the one `sessions.changedFiles` call.
+async fn read_pages<F, Fut, G, Files>(
+    fetch: F,
+    files: G,
+    session: &str,
+    read: Read,
+) -> Option<Reading>
 where
     F: Fn(Value) -> Fut,
-    Fut: std::future::Future<Output = Option<Value>>,
+    Fut: Future<Output = Option<Value>>,
+    G: Fn(Value) -> Files,
+    Files: Future<Output = Option<Value>>,
 {
     let gathered = gather(&fetch, session, read.since, read.whole).await?;
     let (items, seq, unread, since) = (
@@ -331,7 +266,24 @@ where
     );
     let mut out = reading(&items, seq, read.exchanges.max(1));
     out.unread = unread;
+    // The same span: what came after `seq` is for the next read.
+    let mut params = json!({
+        "sessionId": session,
+        "beforeSeq": seq + 1,
+        "limit": SUMMARY_FILES,
+    });
+    if let Some(after) = gathered.files_since {
+        params["sinceSeq"] = json!(after);
+    }
+    let changed = files(params).await;
+    if let Some(changed) = &changed {
+        let files = changed["files"].as_array().into_iter().flatten();
+        out.files = files.filter_map(file_line).collect();
+        out.files_more = changed["more"].as_u64().unwrap_or(0) as usize;
+    }
+    // Files that could not be read may have changed.
     out.unchanged = since.is_some()
+        && changed.is_some()
         && unread == 0
         && out.requests.is_empty()
         && out.exchanges.is_empty()
@@ -347,14 +299,14 @@ where
     Some(out)
 }
 
-/// One `sessions.conversation` request's parameters. Tool results are not
-/// read and tool inputs only so far as a path goes: one page stays small.
+/// One `sessions.conversation` request's parameters. What tools were given and
+/// gave back is not read: one page stays small.
 fn base(session: &str, limit: u64) -> Value {
     json!({
         "sessionId": session,
         "limit": limit,
         "resultChars": 1,
-        "inputChars": INPUT_CHARS,
+        "inputChars": 1,
     })
 }
 
@@ -367,6 +319,10 @@ pub(crate) struct Gathered {
     pub seq: u64,
     pub unread: u64,
     pub since: Option<u64>,
+    /// The files that changed after this entry belong to the same read: the
+    /// cursor, or with none the entry before the page read. `None`: all of
+    /// them.
+    files_since: Option<u64>,
 }
 
 /// The slimmed items of `session`'s conversation after `since` (or its
@@ -380,7 +336,7 @@ async fn gather<F, Fut>(
 ) -> Option<Gathered>
 where
     F: Fn(Value) -> Fut,
-    Fut: std::future::Future<Output = Option<Value>>,
+    Fut: Future<Output = Option<Value>>,
 {
     let mut since = since;
     let mut params = base(session, READ_ITEMS);
@@ -397,6 +353,10 @@ where
         seq = window["seq"].as_u64()?;
     }
     let mut items = slim(&window);
+    let files_since = match since {
+        None if !whole => { window["window_first_seq"].as_u64() }.map(|first| first.max(1) - 1),
+        since => since,
+    };
     // Where paging back stops: just past the cursor, or the first retained
     // item. A newest-page read with no cursor does not page back.
     let floor = match since {
@@ -442,6 +402,7 @@ where
         seq,
         unread,
         since,
+        files_since,
     })
 }
 
@@ -573,63 +534,93 @@ mod tests {
         assert_eq!(tail.exchanges[0].reply, "late reply");
     }
 
+    /// The engine's answer about changed files, and what it was asked.
+    fn read_files(read: Read, reply: Option<Value>) -> (Reading, Value) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let files = |params: Value| {
+            asked.borrow_mut().push(params);
+            std::future::ready(reply.clone())
+        };
+        let out =
+            futures_util::FutureExt::now_or_never(read_pages(engine(600, true), files, "s", read));
+        let mut asked = asked.into_inner();
+        assert_eq!(asked.len(), 1);
+        (out.flatten().unwrap(), asked.remove(0))
+    }
+
     #[test]
-    fn files_touched_come_from_edit_tools_deduplicated_and_capped() {
-        let mut items = vec![
-            tool(
-                "Edit",
-                json!({"file_path": "/w/app/src/a.rs", "old_string": "x"}),
-            ),
-            tool(
-                "Write",
-                json!({"file_path": "/w/app/src/b.rs", "content": "y"}),
-            ),
-            tool(
-                "MultiEdit",
-                json!({"file_path": "/w/app/src/a.rs", "edits": []}),
-            ),
-            tool("NotebookEdit", json!({"notebook_path": "/w/app/n.ipynb"})),
-            tool("Read", json!({"file_path": "/w/app/src/c.rs"})),
-            tool("Bash", json!({"command": "rm -rf x"})),
-            // Codex: the app-server's changes, the rollout's patch headers.
-            tool(
-                "apply_patch",
-                json!({"path": "src/d.rs", "changes": [{"path": "src/d.rs"}, {"path": "src/e.rs"}]}),
-            ),
-            tool(
-                "apply_patch",
-                json!({"diff": "*** Begin Patch\n*** Update File: src/f.rs\n@@\n*** Add File: src/g.rs\n*** End Patch"}),
-            ),
-        ];
-        let read = reading(&items, 1, 1);
+    fn files_come_from_the_engine_and_say_when_no_tool_named_them() {
+        let long = format!("/w/{}/main.rs", "deep/".repeat(60));
+        let reply = json!({"files": [
+            {"path": "/w/app/src/a.rs", "change": "modified", "via": "tool"},
+            {"path": "/w/app/b.rs", "change": "added", "via": "folder"},
+            {"path": "/w/app/c.rs", "change": "deleted", "via": "folder", "shared": true},
+            {"path": long, "change": "modified", "via": "tool"},
+        ], "more": 7});
+        let (read, _) = read_files(Read::default(), Some(reply));
         assert_eq!(
-            read.files,
+            read.files[..3],
             [
                 "/w/app/src/a.rs",
-                "/w/app/src/b.rs",
-                "/w/app/n.ipynb",
-                "src/d.rs",
-                "src/e.rs",
-                "src/f.rs",
-                "src/g.rs"
+                "/w/app/b.rs (changed during its turns)",
+                "/w/app/c.rs (changed during its turns, perhaps by another agent)",
             ]
         );
-        assert_eq!(read.files_more, 0);
-        for i in 0..30 {
-            items.push(tool(
-                "Write",
-                json!({"file_path": format!("/w/app/f{i}.rs")}),
-            ));
-        }
-        let read = reading(&items, 1, 1);
-        assert_eq!(read.files.len(), SUMMARY_FILES);
-        assert_eq!(read.files_more, 7 + 30 - SUMMARY_FILES);
-        assert_eq!(relative("/w/app/src/a.rs", Some("/w/app/")), "src/a.rs");
+        // A long path keeps its end.
+        assert_eq!(read.files[3].chars().count(), SUMMARY_PATH);
+        assert!(read.files[3].starts_with('…') && read.files[3].ends_with("/main.rs"));
+        assert_eq!(read.files_more, 7);
+        assert_eq!(
+            relative(&read.files[1], Some("/w/app/")),
+            "b.rs (changed during its turns)"
+        );
         assert_eq!(
             relative("/elsewhere/a.rs", Some("/w/app")),
             "/elsewhere/a.rs"
         );
         assert_eq!(relative("src/d.rs", None), "src/d.rs");
+    }
+
+    #[test]
+    fn files_are_asked_for_the_span_that_was_read() {
+        let none = || Some(json!({"files": [], "more": 0}));
+        let asked = |since, whole| {
+            let read = Read {
+                since,
+                exchanges: 1,
+                whole,
+            };
+            let (read, asked) = read_files(read, none());
+            assert!(read.files.is_empty());
+            assert_eq!(asked["sessionId"], "s");
+            assert_eq!(asked["beforeSeq"], 601);
+            assert_eq!(asked["limit"], SUMMARY_FILES);
+            asked["sinceSeq"].as_u64()
+        };
+        assert_eq!(asked(Some(100), false), Some(100));
+        // The newest page is the entries 401 to 600.
+        assert_eq!(asked(None, false), Some(400));
+        assert_eq!(asked(None, true), None);
+        // A cursor past the chat is not used.
+        assert_eq!(asked(Some(9_000), false), Some(400));
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_neither_fail_a_reading_nor_leave_it_unchanged() {
+        let at_end = Read {
+            since: Some(600),
+            exchanges: 1,
+            whole: false,
+        };
+        let (read, _) = read_files(at_end, None);
+        assert!(read.files.is_empty() && !read.unchanged);
+        assert_eq!(read.exchanges[0].reply, "reply 600");
+        let (read, _) = read_files(at_end, Some(json!({"files": [], "more": 0})));
+        assert!(read.unchanged);
+        // A file the folder showed after the last words is something new.
+        let late = json!({"files": [{"path": "/w/a", "via": "folder"}], "more": 0});
+        let (read, _) = read_files(at_end, Some(late));
+        assert!(!read.unchanged);
     }
 
     #[test]
@@ -659,22 +650,15 @@ mod tests {
     }
 
     #[test]
-    fn long_paths_keep_their_end() {
-        let long = format!("/w/{}/main.rs", "deep/".repeat(60));
-        let read = reading(&[tool("Write", json!({"file_path": long}))], 1, 1);
-        assert_eq!(read.files[0].chars().count(), SUMMARY_PATH);
-        assert!(read.files[0].starts_with('…') && read.files[0].ends_with("/main.rs"));
-    }
-
-    #[test]
     fn a_reading_is_redacted_before_it_is_used() {
         let secret = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let items = vec![
             user(&format!("use the key {secret}")),
             said(&format!("Set {secret} in the env.")),
-            tool("Write", json!({"file_path": format!("/w/{secret}.env")})),
         ];
-        let read = reading(&items, 3, 1).redacted();
+        let mut read = reading(&items, 3, 1);
+        read.files = vec![format!("/w/{secret}.env")];
+        let read = read.redacted();
         let all = format!("{read:?}");
         assert!(!all.contains(secret), "{all}");
         assert!(read.requests[0].contains("[redacted]"));
@@ -713,7 +697,8 @@ mod tests {
     }
 
     fn read_now(fetch: impl Fn(Value) -> std::future::Ready<Option<Value>>, read: Read) -> Reading {
-        futures_util::FutureExt::now_or_never(read_pages(fetch, "s", read))
+        let files = |_| std::future::ready(Some(json!({"files": [], "more": 0})));
+        futures_util::FutureExt::now_or_never(read_pages(fetch, files, "s", read))
             .flatten()
             .unwrap()
     }

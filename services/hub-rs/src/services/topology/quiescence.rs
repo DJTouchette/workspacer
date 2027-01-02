@@ -571,6 +571,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "sessions.mcpStatus"
             | "sessions.checkpoints"
             | "sessions.turnDiff"
+            | "sessions.changedFiles"
             | "sessions.get"
             | "sessions.stats"
             | "sessions.analytics"

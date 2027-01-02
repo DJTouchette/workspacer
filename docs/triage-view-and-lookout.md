@@ -802,19 +802,21 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   characters, the oldest left out first); then the latest exchange of the
   root and of each member that changed since (newest first, at most 8
   members, each reply capped at 1,500 characters), each with the files it
-  edited since the last update. Files touched are mechanical, from the
-  conversation's `tool_use` items: the path of Edit, Write, MultiEdit and
-  NotebookEdit, and `apply_patch`'s paths, changes or patch headers;
-  deduplicated, relative to the member's project, each at most 160
-  characters (a longer one keeps its end), at most 20 per member (the
-  rest counted). Each read starts where the last summary's read stopped:
+  edited since the last update. The files come from the engine
+  (`sessions.changedFiles`, for the same part of the conversation), which
+  knows every provider's tools and leaves out edits that failed. A file
+  that no tool call names but that was different after a turn is listed
+  with "(changed during its turns)", and "perhaps by another agent" when
+  others worked in the folder. Each file once, relative to the member's
+  project, at most 160 characters (a longer one keeps its end), the latest
+  20 per member (the rest counted). Each read starts where the last summary's read stopped:
   the stored summary keeps a per-member conversation cursor (`cursors`,
   never shown in briefings). A page holds the newest 200 items, so a read
   past a cursor pages back (`beforeSeq`) to it, 5 pages at most; what
   that leaves out is said in the input ("About N earlier conversation
-  entries were not read"). Reads ask the engine to clip each tool input's
-  strings (`inputChars`, 512) and results to one character, and keep only
-  user and assistant text and edited paths. A member with nothing new
+  entries were not read"). Reads ask the engine to clip tool inputs and
+  results to one character, and keep only user and assistant text. Files
+  that cannot be read are left out, and the member counts as changed. A member with nothing new
   still gives its latest exchange; when no member has anything new past
   its cursor, no model runs: the previous summary stands and now covers
   those finishes. Each member's part is rendered and checked against the
@@ -930,8 +932,8 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   coordinator check again where they act (the spawn coordinator by the
   launch record's `lookout` mark). The reads stay open (`snapshot`,
   `snapshots`, `conversation`, `transcript`, `subagentConversation`,
-  `taskOutput`, `checkpoints`, `turnDiff`, `mcpStatus`, `pullRequest`,
-  `references`, `recent`, `history`, `search`, `kept`, `orphans`,
+  `taskOutput`, `checkpoints`, `turnDiff`, `changedFiles`, `mcpStatus`,
+  `pullRequest`, `references`, `recent`, `history`, `search`, `kept`, `orphans`,
   `forDirectory`): the `sessions.*` feed already reaches a Peer. The
   user's own calls, an agent's and the hub's own delivery of a tell are
   untouched, and so is a Peer's call on any other session. A Peer may

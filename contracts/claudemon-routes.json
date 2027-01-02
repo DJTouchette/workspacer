@@ -112,6 +112,11 @@
     },
     {
       "method": "GET",
+      "pattern": "/sessions/:id/changed-files",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
       "pattern": "/sessions/:id/checkpoints",
       "server": "claudemon-api"
     },
