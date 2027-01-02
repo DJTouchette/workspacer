@@ -626,6 +626,8 @@ pub(super) async fn run(
     if let Some(lifecycle) = &core.services.lifecycle {
         lifecycle.close().await;
     }
+    // After whatever may still have said something.
+    core.services.chat_items.close().await;
     if let Some(lookout) = core.services.lookout.clone() {
         let _ = tokio::task::spawn_blocking(move || lookout.flush()).await;
     }

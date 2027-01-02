@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::workspace::memory_db::MemoryDb;
 use crate::{
     Hub, Options,
     services::{
@@ -54,6 +55,7 @@ struct Fixture {
 impl Fixture {
     async fn new(config: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
         let path = dir.path().join("config.yaml");
         std::fs::write(&path, config).unwrap();
         let hub = Hub::start(Options::default()).unwrap();
@@ -112,6 +114,7 @@ impl Fixture {
                 engine,
                 keeper,
                 changing: Default::default(),
+                notes: notes::Notes::new(Some(MemoryDb::at(&data))),
             }),
             fence,
             needed,
