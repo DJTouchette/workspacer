@@ -161,12 +161,15 @@ Where a person's draft may stand in the composer, Ctrl-S goes in front of the
 paste, in the same write (`write_message`): Claude puts the draft aside, sends the
 message alone and brings the draft back. That holds one draft only, so what the
 terminal shows (`look_at_composer`) decides: where "draft stashed" is on the screen
-already, nothing more is put aside, and a new draft beside that one still goes out
-with the message. Of several messages one goes at a time, each once the draft is
-back (`draft_comes_back`). Claude does not bring back a `/…` or `!…` by itself:
-`bring_draft_back` does after a second. The Enter that is pressed again when no turn
-began is not pressed once the draft is back, as it would send that. Keys that a
-client types within 100 ms of a message wait (`held_keys`): Claude takes what it
+already, no key is pressed, and a new draft beside that one still goes out with the
+message. Where the composer is not to be seen whole (a draft taller than the
+terminal), the key is pressed unless the person pressed it before. Of several
+messages one goes at a time, each once the draft is back (`draft_comes_back`), also
+where no end of a turn is heard (a wrapped terminal). Claude does not bring back a
+`/…` or `!…` by itself: `bring_draft_back` tries once, after a second. The Enter
+that is pressed again when no turn began is not pressed once the draft is back, as
+it would send that. Keys that a client types within 100 ms of a message wait
+(`held_keys`): Claude takes what it
 reads in one go for part of the message. Claude before 2.0.77 or with that key
 rebound puts nothing aside: there a draft goes out with the message.
 

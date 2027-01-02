@@ -36,7 +36,8 @@ pub(super) struct PtyHub {
     /// Those of them where a person may have put a draft aside (Ctrl-S), which
     /// Claude brings back after any message.
     pub(super) drafts_aside: Arc<DashSet<String>>,
-    /// When a message last went in behind a draft that was put aside.
+    /// When a message last went in behind a draft that was put aside, until the
+    /// screen shows that it is back.
     pub(super) behind_draft_at: Arc<DashMap<String, tokio::time::Instant>>,
     /// What a person types while a message goes in, to be written right after.
     pub(super) held_keys: Arc<DashMap<String, VecDeque<Vec<u8>>>>,

@@ -45,6 +45,17 @@ const BROUGHT_BACK: Duration = Duration::from_millis(1000);
 /// And by then what this engine brought back is there.
 const NEXT_MESSAGE: Duration = Duration::from_millis(1300);
 
+/// Where a draft of a person's may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Draft {
+    None,
+    /// In the composer, from where it can be put aside.
+    Here,
+    /// Put aside by the person. There is room for one only, and the key would bring
+    /// that back before the message.
+    Aside,
+}
+
 /// What the screen shows of Claude's composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Look {
@@ -127,6 +138,7 @@ impl SessionStore {
     pub(crate) fn composer_begins(&self, session_id: &str, is_launched: bool) {
         let composer = if is_launched {
             self.pty.drafts_aside.remove(session_id);
+            self.pty.behind_draft_at.remove(session_id);
             Composer::Untouched
         } else {
             self.pty.drafts_aside.insert(session_id.to_owned());
@@ -175,16 +187,21 @@ impl SessionStore {
                 return false;
             }
         }
-        drop(composer);
         self.client_input_at
             .insert(session_id.to_string(), tokio::time::Instant::now());
+        drop(composer);
         true
+    }
+
+    /// Whether this may be a Claude terminal (a wrapped one says nothing).
+    fn is_claude(&self, session_id: &str) -> bool {
+        let session = self.native_get(session_id);
+        session.is_none_or(|session| session.provider == Provider::Claude)
     }
 
     /// How the composer of a Claude terminal looks.
     pub(super) async fn look_at_composer(&self, session_id: &str) -> Option<Look> {
-        let session = self.native_get(session_id);
-        if session.is_some_and(|session| session.provider != Provider::Claude) {
+        if !self.is_claude(session_id) {
             return None;
         }
         let bytes = self.output_snapshot(session_id).await?;
@@ -195,20 +212,55 @@ impl SessionStore {
         Look::at(&rows)
     }
 
-    /// Whether a draft of a person's may stand in the composer, and can be put
-    /// aside. Not if one is aside already: it would be lost, or come back before
-    /// the message.
-    pub(super) fn has_draft(&self, session_id: &str, look: Option<Look>) -> bool {
+    /// Nothing is aside any more: what was is back in the composer, if it is not
+    /// empty.
+    fn nothing_is_aside(&self, session_id: &str, look: Look) {
+        let composer = self.pty.composers.get_mut(session_id);
+        let was_by_person = self.pty.drafts_aside.remove(session_id).is_some();
+        let was_by_us = self.pty.behind_draft_at.remove(session_id).is_some();
+        let Some(mut composer) = composer.filter(|_| was_by_person || was_by_us) else {
+            return;
+        };
+        if look.is_blank {
+            return;
+        }
+        *composer = match std::mem::take(&mut *composer) {
+            Composer::Typed(message, _) => Composer::Typed(message, false),
+            Composer::Untouched | Composer::Begun => Composer::default(),
+            other => other,
+        };
+    }
+
+    /// Where a draft of a person's may be when the next message is typed.
+    pub(super) fn draft(&self, session_id: &str, look: Option<Look>) -> Draft {
+        if !self.is_claude(session_id) {
+            return Draft::None;
+        }
+        if let Some(look) = look {
+            if look.is_aside {
+                return Draft::Aside;
+            }
+            self.nothing_is_aside(session_id, look);
+        }
         let composer = self.pty.composers.get(session_id);
-        let may_be_aside = self.pty.drafts_aside.contains(session_id);
         let is_known = matches!(
             composer.as_deref(),
             Some(Composer::Untouched | Composer::Begun | Composer::Typed(_, true))
         );
-        match look {
-            _ if is_known && !may_be_aside => false,
-            Some(look) => !look.is_aside,
-            None => composer.is_some() && !may_be_aside,
+        if look.is_none() {
+            // What this engine put aside came back with the message before.
+            if composer.is_none() {
+                return Draft::None;
+            } else if self.pty.drafts_aside.contains(session_id) {
+                return Draft::Aside;
+            } else if self.pty.behind_draft_at.contains_key(session_id) {
+                return Draft::Here;
+            }
+        }
+        if is_known {
+            Draft::None
+        } else {
+            Draft::Here
         }
     }
 
@@ -219,24 +271,22 @@ impl SessionStore {
         let Some(look) = self.look_at_composer(session_id).await else {
             return;
         };
+        if !look.is_aside {
+            self.nothing_is_aside(session_id, look);
+            return;
+        }
         let mode = self.states.get(session_id).map(|state| state.mode);
         let Some(handle) = self.wrapper(session_id) else {
             return;
         };
         // What is typed from here on comes behind it.
         let _composer = self.pty.composers.get_mut(session_id);
-        if self.client_typed_since(session_id, since) {
-            return;
-        }
         // Else the message may still stand there.
         let is_gone = mode == Some(SessionMode::Responding)
             || look.is_blank && mode == Some(SessionMode::Input);
-        if look.is_aside && is_gone {
+        if is_gone && !self.client_typed_since(session_id, since) {
             let bytes = B64.encode(PUT_ASIDE);
             let _ = handle.tx.send(WrapperMessage::Input { bytes });
-        } else if look.is_blank && !look.is_aside {
-            // There was none.
-            self.pty.drafts_aside.remove(session_id);
         }
     }
 
@@ -292,21 +342,22 @@ impl SessionStore {
     }
 
     /// Paste a message into the terminal, of which `bytes` are the keys, and put
-    /// aside what stands there before if `is_behind_draft`.
+    /// aside what stands there before if that may be a `draft`.
     pub(super) fn write_message(
         &self,
         session_id: &str,
         handle: &WrapperHandle,
         message: &str,
         bytes: &[u8],
-        is_behind_draft: bool,
+        draft: Draft,
     ) -> bool {
         let mut composer = self.pty.composers.get_mut(session_id);
         let mut keys = Vec::new();
-        if is_behind_draft {
-            self.pty.drafts_aside.insert(session_id.to_owned());
+        if draft != Draft::None {
             let now = tokio::time::Instant::now();
             self.pty.behind_draft_at.insert(session_id.to_owned(), now);
+        }
+        if draft == Draft::Here {
             keys.extend_from_slice(PUT_ASIDE);
         }
         keys.extend_from_slice(bytes);
@@ -342,7 +393,9 @@ impl SessionStore {
 
     /// Claude put the prompt back that it began with last.
     pub(crate) fn composer_put_back(&self, session_id: &str) {
-        if self.pty.drafts_aside.contains(session_id) {
+        if self.pty.drafts_aside.contains(session_id)
+            || self.pty.behind_draft_at.contains_key(session_id)
+        {
             return;
         }
         if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
@@ -517,7 +570,9 @@ mod tests {
         store.composer_begins("a", true);
         for step in steps {
             match step.split_at(1) {
-                (">", message) => assert!(store.write_message("a", &handle, message, b"", false)),
+                (">", message) => {
+                    assert!(store.write_message("a", &handle, message, b"", Draft::None))
+                }
                 ("=", prompt) => store.composer_sent("a", prompt),
                 _ => assert!(store.write_client_input("a", &handle, step.as_bytes())),
             }
@@ -624,13 +679,13 @@ mod tests {
             if is_taken_over {
                 store.composer_begins("a", false);
             }
-            store.write_message("a", &handle, "one", b"", false);
+            store.write_message("a", &handle, "one", b"", Draft::None);
             assert!(!store.composer_is_ours("a"));
             store.composer_sent("a", "one");
             store.composer_put_back("a");
             assert!(!store.rub_out("a", FIRST));
             // Once a message stood there alone, so does the next.
-            store.write_message("a", &handle, "two", b"", false);
+            store.write_message("a", &handle, "two", b"", Draft::None);
             assert_eq!(store.composer_is_ours("a"), is_taken_over);
         }
     }

@@ -1,7 +1,7 @@
 //! Chat message submission: the deferred queue held until a session reaches
 //! its prompt, the guarded flush and its submit-verify ladder.
 
-use super::composer::Look;
+use super::composer::{Draft, Look};
 use super::*;
 
 /// Max deferred inputs held per session while it isn't yet accepting input.
@@ -640,11 +640,11 @@ impl SessionStore {
                 return;
             }
             let flushed_at = tokio::time::Instant::now();
-            let (sent, is_behind_draft) = store.flush_pending_messages(&sid, look);
+            let (sent, draft) = store.flush_pending_messages(&sid, look);
             if sent.is_empty() {
                 return;
             }
-            if is_behind_draft {
+            if draft == Draft::Here {
                 let (store, sid) = (store.clone(), sid.clone());
                 tokio::spawn(async move { store.bring_draft_back(&sid, flushed_at).await });
             }
@@ -655,7 +655,8 @@ impl SessionStore {
             if sent.iter().all(|t| t.trim_start().starts_with('/')) {
                 // What waits behind a draft: no turn has to begin, so none has to
                 // end either. Behind a `/clear` the next conversation begins.
-                if is_behind_draft && sent.iter().all(|t| t.trim() != "/clear") && is_ready() {
+                if draft != Draft::None
+ && sent.iter().all(|t| t.trim() != "/clear") && is_ready() {
                     store.schedule_pending_flush(&sid);
                 }
                 return;
@@ -677,8 +678,11 @@ impl SessionStore {
                 if store.has_taken_message(&sid) {
                     return; // and was done with it in no time
                 }
-                if is_behind_draft && !store.stands_before_draft(&sid).await {
-                    break; // the draft is back, and an Enter would send it
+                if draft != Draft::None && !store.stands_before_draft(&sid).await {
+                    // The draft is back, and an Enter would send it. A wrapped
+                    // terminal may have no end of a turn that lets the next go.
+                    store.schedule_pending_flush(&sid);
+                    return;
                 }
                 // No UserPromptSubmit arrived — the Enter was swallowed and the
                 // text is sitting in the composer. Submit it.
@@ -701,6 +705,7 @@ impl SessionStore {
                     session_id = %sid,
                     "chat send not confirmed after verify retries; text may be stranded in the composer"
                 );
+                store.schedule_pending_flush(&sid);
             }
         });
     }
@@ -715,16 +720,19 @@ impl SessionStore {
     /// queued behind a `/clear` waits for the next one to begin.
     ///
     /// Behind a draft of a person's only the first one goes, and the draft is put
-    /// aside for it (`true`): it comes back before the next one could be typed.
+    /// aside for it: it comes back before the next one could be typed.
     pub(super) fn flush_pending_messages(
         &self,
         session_id: &str,
         look: Option<Look>,
-    ) -> (Vec<String>, bool) {
+    ) -> (Vec<String>, Draft) {
         let mut queued = self.take_queue(session_id);
-        let is_behind_draft = self.has_draft(session_id, look);
+        let draft = match queued.is_empty() {
+            true => Draft::None,
+            false => self.draft(session_id, look),
+        };
         let clear = queued.iter().position(|next| next.text.trim() == "/clear");
-        let last = if is_behind_draft { Some(0) } else { clear };
+        let last = if draft != Draft::None { Some(0) } else { clear };
         let waits = queued.split_off(last.map_or(queued.len(), |at| queued.len().min(at + 1)));
         if !waits.is_empty() {
             if let Some(mut queue) = self.pending_messages.get_mut(session_id) {
@@ -740,15 +748,13 @@ impl SessionStore {
             if let Some(uuid) = &uuid {
                 way.type_in(uuid, &text, prompts);
             }
-            if self.send_message_now(session_id, text.clone(), is_behind_draft)
-                == MessageOutcome::Sent
-            {
+            if self.send_message_now(session_id, text.clone(), draft) == MessageOutcome::Sent {
                 sent.push(text);
             } else if let Some(uuid) = &uuid {
                 way.take_back(uuid);
             }
         }
-        (sent, is_behind_draft)
+        (sent, draft)
     }
 
     /// Atomically drain the queue (`mem::take` under the shard lock), leaving
@@ -781,7 +787,7 @@ impl SessionStore {
         &self,
         session_id: &str,
         text: String,
-        is_behind_draft: bool,
+        draft: Draft,
     ) -> MessageOutcome {
         let Some(handle) = self.wrapper(session_id) else {
             return MessageOutcome::NoWrapper;
@@ -800,7 +806,7 @@ impl SessionStore {
         bytes.extend_from_slice(b"\x1b[200~");
         bytes.extend_from_slice(body.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~\r");
-        match self.write_message(session_id, &handle, body, &bytes, is_behind_draft) {
+        match self.write_message(session_id, &handle, body, &bytes, draft) {
             true => MessageOutcome::Sent,
             false => MessageOutcome::WrapperGone,
         }

@@ -1,3 +1,4 @@
+use super::composer::Draft;
 use super::messages::{FLUSH_DELAY_MS, MAX_PENDING_MESSAGES, SUBMIT_VERIFY_DELAY_MS};
 use super::pending::{post_switch_context_confirmation_policy, PostSwitchContextConfirmation};
 use super::pty::{PasteModeTracker, MAX_TERM_SIZE};
@@ -792,7 +793,7 @@ async fn sent_after_an_interrupt() -> (SessionStore, mpsc::UnboundedReceiver<Wra
     let (h, mut rx) = handle_with_rx();
     store.register_wrapper("s1", "/w", h.clone());
     store.composer_begins("s1", true);
-    store.write_message("s1", &h, "go on", b"go on", false);
+    store.write_message("s1", &h, "go on", b"go on", Draft::None);
     assert_eq!(next_input(&mut rx), b"go on");
     store.composer_sent("s1", "go on");
     store.composer_put_back("s1");
@@ -809,7 +810,7 @@ async fn a_long_message_that_claude_put_back_is_known_by_its_words() {
     let (h, mut rx) = handle_with_rx();
     store.register_wrapper("s1", "/w", h.clone());
     store.composer_begins("s1", true);
-    store.write_message("s1", &h, "one\n\ttwo", b"pasted", false);
+    store.write_message("s1", &h, "one\n\ttwo", b"pasted", Draft::None);
     next_input(&mut rx);
     let mut hooks = store.subscribe_hooks();
     let prompt = "\n\n<pasted_content id=\"da83\">\none\n    two\n</pasted_content id=\"da83\">\n";
@@ -839,7 +840,8 @@ async fn what_claude_put_back_is_taken_out_before_a_message_is_typed() {
         if stands > 30_000 {
             // What may still stand there is put aside, and comes back after it.
             assert_eq!(next_input(&mut rx), behind_draft("hi"));
-            assert!(rx.try_recv().is_err(), "the next one waits for that");
+            // No turn began: the next one goes the same way.
+            assert_eq!(next_input(&mut rx), behind_draft("ho"));
             continue;
         }
         assert!(rx.is_empty(), "it would be read with the first keys");
@@ -929,7 +931,10 @@ async fn a_draft_is_put_aside_and_no_enter_sends_it_when_it_is_back() {
         store.record_output("s1", &screen).await;
         after(SUBMIT_VERIFY_DELAY_MS + 100).await;
         if is_back {
-            assert!(rx.try_recv().is_err(), "that would send the draft");
+            // An Enter would send the draft. The next message goes like the first.
+            assert_eq!(next_input(&mut rx), behind_draft("ho"));
+            assert!(rx.try_recv().is_err());
+            continue;
         } else {
             assert_eq!(next_input(&mut rx), b"\r");
             assert!(rx.try_recv().is_err(), "the message is not gone yet");
@@ -957,6 +962,72 @@ async fn what_waits_behind_a_command_and_a_draft_needs_no_turn_to_end() {
     assert_eq!(next_input(&mut rx), behind_draft("hi"));
 }
 
+/// A long draft fills a small terminal, and its composer is not to be seen whole.
+#[tokio::test(start_paused = true)]
+async fn a_draft_is_put_aside_for_every_message_when_it_cannot_be_seen() {
+    let (store, _, mut rx) = with_draft().await;
+    store.record_output("s1", b"\x1b[2J\x1b[Hone\r\ntwo").await;
+    for message in ["hi", "ho", "ha"] {
+        store.submit_message("s1", message.into());
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert_eq!(next_input(&mut rx), behind_draft(message));
+        store.ingest(hook("UserPromptSubmit", "s1", "/w"));
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        store.ingest(hook("Stop", "s1", "/w"));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+/// Its keys are not all seen, and no hook may tell of its turns.
+#[tokio::test(start_paused = true)]
+async fn a_wrapped_terminal_gets_every_message() {
+    let store = SessionStore::new();
+    let (h, mut rx) = handle_with_rx();
+    store.register_wrapper("s1", "/w", h);
+    store.pty.ensure_output("s1");
+    store.record_output("s1", &composer("", "")).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    for message in ["one", "two", "three"] {
+        store.submit_message("s1", message.into());
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    for message in ["one", "two", "three"] {
+        assert_eq!(next_input(&mut rx), behind_draft(message));
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_agents_terminal_gets_no_key_of_claudes() {
+    let (store, _, mut rx) = with_draft().await;
+    store.edit_state("s1", |state| state.provider = Provider::Codex);
+    store.submit_message("s1", "one".into());
+    store.submit_message("s1", "two".into());
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    assert_eq!(next_input(&mut rx), pasted("one"));
+    assert_eq!(next_input(&mut rx), pasted("two"));
+}
+
+/// A turn may be over before anybody looks.
+#[tokio::test(start_paused = true)]
+async fn no_enter_follows_a_message_that_was_taken() {
+    let (store, _, mut rx) = with_draft().await;
+    store.submit_message("s1", "hi".into());
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    assert_eq!(next_input(&mut rx), behind_draft("hi"));
+    let began = serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1",
+                                    "cwd": "/w", "prompt": "hi" });
+    store.ingest(serde_json::from_value(began).unwrap());
+    store.ingest(hook("Stop", "s1", "/w"));
+    // A `!` that is not back yet, and looks like a message.
+    store
+        .record_output("s1", &composer("draft stashed", "a suggestion"))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert!(rx.try_recv().is_err());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_draft_that_a_person_put_aside_stays_there() {
     let (store, h, mut rx) = with_draft().await;
@@ -968,6 +1039,13 @@ async fn a_draft_that_a_person_put_aside_stays_there() {
     store.submit_message("s1", "hi".into());
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     assert_eq!(next_input(&mut rx), pasted("hi"));
+    // It comes back first.
+    store.submit_message("s1", "ho".into());
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(rx.try_recv().is_err(), "both would go out with it");
+    store.record_output("s1", &composer("", "a draft")).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(next_input(&mut rx), behind_draft("ho"));
 }
 
 /// Claude does not do that by itself with a `!` or a `/`.
