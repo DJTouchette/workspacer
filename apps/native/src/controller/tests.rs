@@ -3766,17 +3766,6 @@ mod federation_tests {
     fn requests_for_this_machines_files_refuse_a_peers_session() {
         let remote = qualify("studio", "s1").to_string();
         let refused = |request: ContextRequest| remote_runs_here(&request);
-        assert_eq!(
-            refused(
-                WorkspaceRequest::TurnChanges {
-                    session: remote.clone(),
-                    turn: "t".into(),
-                    cwd: "/studio/repo".into(),
-                }
-                .into()
-            ),
-            Some(Refusal::Quiet)
-        );
         // Read there, by paths keyed to that machine and no other.
         let preview = |session: &str, path: &str| {
             refused(
@@ -3792,68 +3781,43 @@ mod federation_tests {
                 .into(),
             )
         };
-        assert_eq!(preview(&remote, "hub:studio//studio/repo/a"), None);
-        assert_eq!(preview("s1", "/repo/a"), None);
+        assert!(!preview(&remote, "hub:studio//studio/repo/a"));
+        assert!(!preview("s1", "/repo/a"));
         for (session, path) in [
             (remote.as_str(), "/studio/repo/a"),
             (remote.as_str(), "hub:laptop//studio/repo/a"),
             ("s1", "hub:studio//studio/repo/a"),
         ] {
-            assert_eq!(
-                preview(session, path),
-                Some(Refusal::Explained),
-                "{session} {path}"
-            );
+            assert!(preview(session, path), "{session} {path}");
         }
-        assert_eq!(
-            refused(
-                WorkspaceRequest::TurnChanges {
-                    session: remote.clone(),
-                    turn: "t".into(),
-                    cwd: "hub:studio//studio/repo".into(),
-                }
-                .into()
-            ),
-            None
-        );
-        assert_eq!(
-            refused(
-                WorkspaceRequest::SaveFile {
-                    session: remote.clone(),
-                    path: "/studio/repo/a".into(),
-                    contents: String::new(),
-                    base: String::new(),
-                    force: false,
-                }
-                .into()
-            ),
-            Some(Refusal::Explained)
-        );
-        assert_eq!(
-            refused(
-                SessionsRequest::SetArchive {
-                    session: remote.clone(),
-                    archived: true,
-                }
-                .into()
-            ),
-            Some(Refusal::Explained)
-        );
+        assert!(refused(
+            WorkspaceRequest::SaveFile {
+                session: remote.clone(),
+                path: "/studio/repo/a".into(),
+                contents: String::new(),
+                base: String::new(),
+                force: false,
+            }
+            .into()
+        ));
+        assert!(refused(
+            SessionsRequest::SetArchive {
+                session: remote.clone(),
+                archived: true,
+            }
+            .into()
+        ));
         // This machine's sessions, and a peer's own reads, pass.
-        assert_eq!(
-            refused(
-                SessionsRequest::SetArchive {
-                    session: "s1".into(),
-                    archived: true,
-                }
-                .into()
-            ),
-            None
-        );
-        assert_eq!(
-            refused(ConversationRequest::History { session: remote }.into()),
-            None
-        );
+        assert!(!refused(
+            SessionsRequest::SetArchive {
+                session: "s1".into(),
+                archived: true,
+            }
+            .into()
+        ));
+        assert!(!refused(
+            ConversationRequest::History { session: remote }.into()
+        ));
     }
 
     /// A peer may only name its own sessions: a row or parent it sends

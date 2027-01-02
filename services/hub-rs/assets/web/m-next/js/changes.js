@@ -79,6 +79,14 @@ export function followTurns(sessionId, redraw) {
   return it;
 }
 
+/** `path` as seen from `folder`, or '' when it is not in it. On Windows git
+ *  writes C:/w where the engine writes C:\w. */
+export function within(path, folder) {
+  const plain = (p) => (/^([a-z]:[\\/]|\\\\)/i.test(p) ? p.replace(/\\/g, '/').replace(/^\w:/, (d) => d.toUpperCase()) : p);
+  const base = plain(String(folder || '')).replace(/\/+$/, ''), full = plain(path);
+  return base && full.startsWith(base + '/') ? full.slice(base.length + 1) : '';
+}
+
 // ── what the chat says changed ────────────────────────────────────────────
 /** A file that no tool call names was only different after the turn. */
 export const DURING = 'changed during this turn', BY_OTHERS = ', maybe by another agent';
@@ -90,13 +98,12 @@ export const changeWords = (f, strip) => ({ added: 'added', modified: 'modified'
 
 /** Each file `told` of once, in the order they were last changed (native
  *  `Turn::add`, and claudemon's changed_files.rs, which answers for older
- *  chats). `calls`: the calls that changed it, null when something else did
- *  too. */
+ *  chats). */
 export function eachOnce(told) {
   const all = new Map();
   const take = (path) => { const f = all.get(path); all.delete(path); return f; };
   for (const m of told) {
-    const f = { path: m.path, oldPath: m.oldPath, change: m.change, during: m.via === 'folder', shared: m.shared, calls: m.via === 'tool' && m.call ? [m.call] : null };
+    const f = { path: m.path, oldPath: m.oldPath, change: m.change, during: m.via === 'folder', shared: m.shared };
     const before = take(f.path), old = f.change === 'renamed' && f.oldPath ? take(f.oldPath) : undefined;
     if (f.change === 'renamed') {
       // It came to be here, or had yet another name.
@@ -114,7 +121,6 @@ export function eachOnce(told) {
     for (const was of [before, old]) if (was) {
       // The folder may only show what a tool did to it.
       f.during = f.during && was.during;
-      f.calls = f.calls && was.calls && [...was.calls, ...f.calls];
     }
     f.shared = f.shared && f.during;
     all.set(f.path, f);
@@ -144,22 +150,22 @@ export function toldFiles(transcript) {
   return turns;
 }
 
-/** A `sessions.changedFiles` reply, or null. */
-export function parseFiles(reply) {
+/** A `sessions.changedFiles` reply about the turn that began at `since`, or
+ *  null. What a command of the turn before did may have landed in this one: the
+ *  engine says which turn it is of. */
+export function parseFiles(reply, since = 0) {
   if (!reply || !Array.isArray(reply.files)) return null;
   const text = (v) => (typeof v === 'string' ? v : '');
   return {
     more: Number.isSafeInteger(reply.more) && reply.more > 0 ? reply.more : 0,
-    files: reply.files.filter((f) => f && text(f.path)).map((f) => {
+    files: reply.files.filter((f) => f && text(f.path) && !(typeof f.turn === 'number' && f.turn < since)).map((f) => {
       // A tool of the agent's may have changed it before.
       const during = f.via === 'folder' && f.edited !== true;
-      // Which calls changed it is not said, only the last one.
-      return { path: f.path, oldPath: text(f.old_path), change: text(f.change), during, shared: during && f.shared === true, calls: f.via === 'folder' ? null : undefined };
+      return { path: f.path, oldPath: text(f.old_path), change: text(f.change), during, shared: during && f.shared === true };
     }),
   };
 }
 
-const MAX_ASKED = 200;
 /** Ask about older turns while a chat is open: one at a time, newest first,
  *  each once. Nothing more is asked over a connection that refused or failed
  *  one, as an older engine does. */
@@ -177,13 +183,10 @@ export function askFiles(sessionId, redraw) {
       if (!next || busy || refused === on || !online(s) || !linkFor(s).scope.methods.length || !can('sessions.changedFiles', s)) return;
       busy = true;
       let got;
-      try { got = parseFiles(await call(qualify(sessionId, 'sessions.changedFiles'), { sessionId, sinceSeq: next.since, ...(next.before && { beforeSeq: next.before }) })); } catch { refused = on; }
+      try { got = parseFiles(await call(qualify(sessionId, 'sessions.changedFiles'), { sessionId, sinceSeq: next.since, ...(next.before && { beforeSeq: next.before }) }), next.since); } catch { refused = on; }
       busy = false;
       if (over) return;
-      if (got !== undefined && at === space) {
-        if (told.size >= MAX_ASKED) told.delete(told.keys().next().value);
-        told.set(next.since, got);
-      }
+      if (got !== undefined && at === space) told.set(next.since, got);
       redraw();
     },
     stop() { over = true; },

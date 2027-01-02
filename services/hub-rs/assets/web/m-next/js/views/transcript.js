@@ -7,7 +7,7 @@
 import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName, providerName } from '../util.js';
 import { renderMarkdown, assistantBlocks, namedPictures } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
-import { placeTurns, toldFiles, filesOf, DURING, BY_OTHERS } from '../changes.js';
+import { placeTurns, toldFiles, filesOf, DURING, BY_OTHERS, within } from '../changes.js';
 import { parseAgentMessage, parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { lineWords } from '../lines.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
@@ -80,45 +80,30 @@ function patchLines(diff) {
   }
   return { added, removed };
 }
-// A newline ends the last line; it does not start another.
-const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
-/** What one call edited: [{ path, added, removed, sure }]. Not `sure` where the
- *  call does not show every line: a text replaced throughout, or a file written
- *  over another (`whole`). */
-function callEdits(tc) {
-  const i = tc.input || {};
-  if (Array.isArray(i.changes)) return i.changes.filter((ch) => ch && ch.path).map((ch) => {
-    // A new file or one that is gone comes as its own text.
-    const type = (ch.kind && ch.kind.type) || ch.kind, text = typeof ch.diff === 'string' ? ch.diff : '';
-    const n = ['add', 'delete'].includes(type) && !/^(@@|--- )/m.test(text) ? (text ? lineCount(text) : 0) : -1;
-    return { path: ch.path, ...(n < 0 ? patchLines(text) : type === 'add' ? { added: n, removed: 0 } : { added: 0, removed: n }), sure: typeof ch.diff === 'string' };
-  });
-  const path = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
-  if (!path) return [];
-  if (typeof i.diff === 'string') return [{ path, ...patchLines(i.diff), sure: true }];
-  const list = Array.isArray(i.edits) ? i.edits : [i], e = { path, added: 0, removed: 0, sure: list.length > 0 };
-  for (const one of list) {
-    const from = one && (one.old_string ?? one.oldString ?? one.old_str ?? one.oldText), to = one && (one.new_string ?? one.newString ?? one.new_str ?? one.newText);
-    if (typeof from === 'string' && from) e.removed += lineCount(from);
-    if (typeof to === 'string' && to) e.added += lineCount(to);
-    e.sure = e.sure && typeof from === 'string' && typeof to === 'string' && !one.replace_all && !one.replaceAll;
-  }
-  const whole = i.content ?? i.file_text;
-  if (typeof whole === 'string') { e.whole = true; if (whole) e.added += lineCount(whole); }
-  return [e];
-}
 /** A call that went through. One that was refused or failed changed nothing,
  *  and one still running or waiting has not yet. */
 const wentThrough = (tc) => !denied(tc.decision) && tc.status !== 'failed' && tc.status !== 'running';
 /** The files these calls edited. */
 export function editedFiles(calls) {
   const out = new Map();
+  // A newline ends the last line; it does not start another.
+  const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
+  const bump = (p, a, r) => { if (!p) return; const e = out.get(p) || { added: 0, removed: 0 }; e.added += a; e.removed += r; out.set(p, e); };
   for (const tc of calls) {
     if (!EDIT.has(lower(tc.name)) || !wentThrough(tc)) continue;
-    for (const { path, added, removed } of callEdits(tc)) {
-      const e = out.get(path) || { added: 0, removed: 0 };
-      e.added += added; e.removed += removed; out.set(path, e);
+    const i = tc.input || {};
+    if (Array.isArray(i.changes)) { for (const ch of i.changes) { const c = patchLines(ch && ch.diff); bump(ch && ch.path, c.added, c.removed); } continue; }
+    const p = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
+    if (!p) continue;
+    if (typeof i.diff === 'string') { const c = patchLines(i.diff); bump(p, c.added, c.removed); continue; }
+    let added = 0, removed = 0;
+    const edits = Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string, new_string: i.new_string }];
+    for (const e of edits) {
+      if (typeof (e && e.old_string) === 'string' && e.old_string) removed += lineCount(e.old_string);
+      if (typeof (e && e.new_string) === 'string' && e.new_string) added += lineCount(e.new_string);
     }
+    if (typeof i.content === 'string' && i.content) added += lineCount(i.content);
+    bump(p, added, removed);
   }
   return out;
 }
@@ -126,24 +111,6 @@ export function editedFiles(calls) {
 const ALSO_EDIT = new Set(['create', 'replace', 'str_replace', 'write_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_to_file', 'filechange']);
 /** Whether a call may have changed files, so that its turn is worth a question. */
 const mayEdit = (tc) => wentThrough(tc) && (EDIT.has(lower(tc.name)) || ALSO_EDIT.has(lower(tc.name)) || (SHELL.has(lower(tc.name)) && JSON.stringify(tc.input || '').includes('apply_patch')));
-/** The lines the calls of a turn added to and took from a file (eachOnce,
- *  parseFiles), or null where they do not say it all. */
-function linesOf(f, calls, cwd) {
-  if (f.calls === null) return null;
-  const base = String(cwd || '').replace(/\/+$/, ''), sum = { added: 0, removed: 0 };
-  let edits = 0, found = 0;
-  for (const tc of calls) {
-    if (f.calls ? !f.calls.includes(tc.id) : !mayEdit(tc)) continue;
-    found++;
-    const all = callEdits(tc), own = all.filter((e) => [f.path, f.oldPath].includes(e.path) || `${base}/${String(e.path).replace(/^\.\//, '')}` === f.path);
-    if (f.calls ? !own.length : !all.length) return null;
-    for (const e of own) {
-      if (e.whole ? f.change !== 'added' || edits : !e.sure) return null;
-      edits++; sum.added += e.added; sum.removed += e.removed;
-    }
-  }
-  return !edits || (f.calls && found < new Set(f.calls).size) || (f.change === 'deleted' && edits > 1) ? null : sum;
-}
 
 /** A sent message without its attachment tags, and the attachments. */
 function splitAttachments(content) {
@@ -503,11 +470,11 @@ function madeHtml(m, s) {
 const errorHtml = (e) => `<div class="toolcard errcard"><div class="h">${ic('circle-x', 's14 t-error')}<b>${e.scope === 'turn' ? 'Turn failed' : e.scope === 'session' ? 'Session error' : 'Error'}</b></div><div class="bs">${esc(e.message)}</div></div>`;
 
 /** The card of the files a turn changed. `lines`: {added, removed}, when they
- *  are known of all; `files`: those there is something to say of, without the
+ *  are known; `files`: those there is something to say of, without the
  *  `more` that the chat only counts. */
 function filesHtml({ attrs, count, more = 0, lines, files, cwd }) {
-  const base = String(cwd || '').replace(/\/+$/, ''), strip = (p) => (base && p.startsWith(base + '/') ? p.slice(base.length + 1) : basename(p));
-  const names = files.slice(0, 3).map((f) => (f.change === 'renamed' && f.oldPath ? `${strip(f.oldPath)} → ${strip(f.path)}` : strip(f.path))).join(' · ') + (files.length && count > 3 ? ` · +${count - Math.min(3, files.length)}` : '');
+  const strip = (p) => within(p, cwd) || basename(p);
+  const names = files.slice(0, 3).map((f) => (f.change === 'renamed' && f.oldPath ? `${strip(f.oldPath)} → ${strip(f.path)}` : strip(f.path))).join(' · ') + (files.length && count > Math.min(3, files.length) ? ` · +${count - Math.min(3, files.length)}` : '');
   const during = files.filter((f) => f.during);
   const who = more ? 'Some of them' : during.length === 1 ? basename(during[0].path) : during.length < count ? `${during.length} of them` : 'All';
   return `<button class="files" ${attrs}><span class="a">${count} file${count === 1 ? '' : 's'} changed` +
@@ -681,8 +648,11 @@ export function transcriptBlocks(turns, ctx) {
       const root = ctx.recorded.root, key = `${s.sessionId}:r:${r.turn}`;
       const own = filesOf(all.filter((m) => Math.max(0, records.findLastIndex((x) => x.startedAt <= m.at)) === n));
       ctx.editedByKey.set(key, { ...own, root });
+      // Git leaves out what it ignores and what was put back. With more told of
+      // than it recorded, only what the folder showed is sure to be among them.
+      const here = own.files.filter((f) => !root || within(f.path, root)), named = here.length > r.files ? here.filter((f) => f.during) : here;
       out.push(filesHtml({ attrs: `data-turn="${esc(r.turn)}" data-changes="${esc(key)}"`, count: r.files, lines: { added: Number(r.insertions) || 0, removed: Number(r.deletions) || 0 },
-        more: own.more, files: own.files.filter((f) => !root || f.path.startsWith(root + '/')).slice(0, r.files), cwd: s.cwd }));
+        more: own.more, files: named.slice(0, r.files), cwd: s.cwd }));
     });
     if (records.length) return;
     let known = all.length ? filesOf(all) : null, edited = null;
@@ -697,9 +667,8 @@ export function transcriptBlocks(turns, ctx) {
     }
     const key = `${s.sessionId}:g:${group}`, attrs = `data-changes="${esc(key)}"`;
     if (known && known.files.length) {
-      const files = known.files.map((f) => ({ ...f, lines: linesOf(f, groupCalls, s.cwd) })), sum = (of) => files.reduce((n, f) => n + f.lines[of], 0);
-      ctx.editedByKey.set(key, { files, more: known.more });
-      out.push(filesHtml({ attrs, count: files.length + known.more, more: known.more, lines: !known.more && files.every((f) => f.lines) ? { added: sum('added'), removed: sum('removed') } : null, files, cwd: s.cwd }));
+      ctx.editedByKey.set(key, known);
+      out.push(filesHtml({ attrs, count: known.files.length + known.more, more: known.more, files: known.files, cwd: s.cwd }));
     } else if (edited && edited.size) {
       const lines = { added: 0, removed: 0 };
       for (const e of edited.values()) { lines.added += e.added; lines.removed += e.removed; }

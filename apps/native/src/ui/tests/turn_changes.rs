@@ -1,6 +1,5 @@
 //! Turn checkpoints in the chat: the card under each recorded turn, its
-//! files and their diffs (and the same card for a turn known only from its
-//! tool calls), and "Restore files to before this turn" (preview, the
+//! files and their diffs, and "Restore files to before this turn" (preview, the
 //! later-edits warning, a confirm bound to the preview, Undo through a
 //! preview, Undo withdrawn once the agent works again), also from a Claude
 //! message; who shared the folder; when the list is read; the stalled notice.
@@ -359,37 +358,96 @@ fn a_large_turn_lists_its_files_and_opens_each_diff_from_its_row(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_turn_known_only_from_its_tools_has_the_same_card(cx: &mut TestAppContext) {
-    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+fn a_recorded_turn_marks_what_only_the_folder_shows(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1200.), px(1600.)));
-    let mut view = state("a");
+    let file = |path: &str, via: &str| {
+        json!({"kind": "file", "id": path, "path": path, "change": "modified", "via": via,
+            "timestamp": T1_END})
+    };
     let items: Vec<Item> = serde_json::from_value(json!([
-        {"kind":"user_message","text":"Write it"},
-        {"kind":"tool_use","id":"e1","name":"Edit","input":
-            {"file_path":"src/a.txt","old_string":"one","new_string":"two\nthree"}},
-        {"kind":"tool_result","tool_use_id":"e1","content":"ok"},
-        {"kind":"assistant_text","text":"Done."}
+        {"kind":"user_message","text":"Write it","timestamp":T1},
+        file("/w/src/a.txt", "tool"),
+        {"kind":"assistant_text","text":"Done.","timestamp":T1_END},
+        {"kind":"user_message","text":"Again","timestamp":T2},
+        // The folder was looked at once the next turn ran.
+        file("/w/b.txt", "folder"),
+        {"kind":"assistant_text","text":"Again done.","timestamp":T2_END}
     ]))
     .unwrap();
+    let mut view = chat("opencode", "stream", "input");
     view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: items.len() as u64,
         first_seq: 1,
         items,
     });
-    let last = view.conversation.transcript.rows.len() - 1;
-    let head: &'static str = Box::leak(format!("turn-estimate-{last}").into_boxed_str());
+    let mut recorded = list();
+    recorded["repo"] = json!("/w");
+    view.put_request(RequestState {
+        request: list_request().into(),
+        number: 1,
+        loading: false,
+        error: None,
+        value: Arc::new(recorded),
+    });
     show(&workspace, &mut visual, view);
-    assert!(visual.debug_bounds(head).is_some());
-    assert!(visual.debug_bounds("turn-estimate-files").is_none());
-    sessions_requests(&mut commands);
-    tap(&mut visual, head);
-    assert!(visual.debug_bounds("turn-estimate-files").is_some());
     assert!(
-        !sessions_requests(&mut commands)
-            .iter()
-            .any(|r| matches!(r, SessionsRequest::TurnDiff { .. })),
-        "there is no recorded diff to read"
+        visual.debug_bounds("turn-files-1").is_none(),
+        "one card for a turn"
     );
+    tap(&mut visual, "turn-changes-badge-1");
+    let request = SessionsRequest::TurnDiff {
+        session: "a".into(),
+        turn: 1,
+    };
+    let of = |path: &str| {
+        json!({"path": path, "status": "modified", "insertions": 50, "deletions": 0,
+            "binary": false})
+    };
+    let diff = json!({"sessionId": "a", "turn": 1, "patch": "",
+        "files": [of("b.txt"), of("src/a.txt")]});
+    answer(&workspace, &mut visual, request, 2, diff);
+    let note = visual.debug_bounds("file-during-turn").expect("marked");
+    let row = visual.debug_bounds("turn-changes-file-0").unwrap();
+    assert!(note.top() >= row.top() && note.bottom() <= row.bottom());
+    let tool = workspace.read_with(&visual, |this, _| this.notes_of_turn(1, "/w"));
+    assert_eq!(tool.into_keys().collect::<Vec<_>>(), ["b.txt"]);
+}
+
+#[gpui::test]
+fn a_message_into_a_running_turn_leaves_it_one_card(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    let items: Vec<Item> = serde_json::from_value(json!([
+        {"kind":"user_message","text":"Write it","timestamp":T1},
+        {"kind":"assistant_text","text":"On it.","timestamp":T1_END},
+        {"kind":"file","id":"/w/a","path":"/w/a","change":"modified","via":"tool"},
+        {"kind":"user_message","text":"In blue","timestamp":T2},
+        {"kind":"assistant_text","text":"Done.","timestamp":T2_END}
+    ]))
+    .unwrap();
+    let mut view = chat("opencode", "stream", "input");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: items.len() as u64,
+        first_seq: 1,
+        items,
+    });
+    for (started, cards) in [(ms(T2), 1), (ms(T1), 0)] {
+        let mut view = view.clone();
+        view.put_request(RequestState {
+            request: list_request().into(),
+            number: 1 + started as u64,
+            loading: false,
+            error: None,
+            value: Arc::new(json!({"sessionId":"a","enabled":true,"available":true,
+                "turns":[{"turn":1,"complete":true,"files":1,"insertions":1,"deletions":0,
+                    "startedAt":started,"anchorAt":ms(T2_END)}]})),
+        });
+        show(&workspace, &mut visual, view);
+        let shown = visual
+            .update(|_, cx| workspace.update(cx, |this, cx| this.render_turn_end(1, cx).is_some()));
+        assert_eq!(usize::from(shown), cards);
+    }
 }
 
 #[gpui::test]

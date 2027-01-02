@@ -242,14 +242,14 @@ assert.ok(line[1].startsWith('<button class="files"'));
   const draw = (items, more) => { const held = new Map(); const blocks = render(fold(items.flat()), { editedByKey: held, ...more }); return { blocks, held: [...held.values()], cards: blocks.filter((b) => b.startsWith('<button class="files"')) }; };
   const words = (card) => card.replace(/<svg.*?<\/svg>/g, '').replace(/<[^>]+>/g, '|').replace(/\|+/g, '|').replace(/^\||\|$/g, '');
 
-  // Of tools, and of a command: each once, lines only where all are known.
+  // Of tools, and of a command: each once. How many lines is not said.
   let got = draw([you('Go', 1), edit('a', 'a.rs', 2), edit('b', 'a.rs', 3), reply('Done.', 4)]);
-  assert.deepEqual(got.cards.map(words), ['1 file changed|+4|−2|Changes|a.rs']);
+  assert.deepEqual(got.cards.map(words), ['1 file changed|Changes|a.rs']);
   got = draw([you('Go', 1), edit('a', 'a.rs', 2), reply('Done.', 4), file('Cargo.lock', 'modified', 3)]);
   assert.deepEqual(got.cards.map(words), ['2 files changed|Changes|a.rs · Cargo.lock|Cargo.lock changed during this turn']);
-  assert.deepEqual(got.held[0].files.map((f) => [f.path, f.during, f.lines]), [['/p/a.rs', false, { added: 2, removed: 1 }], ['/p/Cargo.lock', true, null]]);
+  assert.deepEqual(got.held[0].files.map((f) => [f.path, f.during]), [['/p/a.rs', false], ['/p/Cargo.lock', true]]);
   assert.match(words(draw([you('Go', 1), file('a', 'added', 2, { shared: true }), file('b', 'deleted', 2, { shared: true, more: 7 })]).cards[0]), /^9 files changed\|Changes\|a · b · \+7\|Some of them changed during this turn, maybe by another agent$/);
-  // The folder only shows what a tool did too: no mark, and its lines are not all known.
+  // The folder only shows what a tool did too: no mark.
   assert.deepEqual(draw([you('Go', 1), edit('a', 'a.rs', 2), file('a.rs', 'modified', 3, { shared: true })]).cards.map(words), ['1 file changed|Changes|a.rs']);
 
   // The folder is looked at when the next message may be there already.
@@ -267,30 +267,33 @@ assert.ok(line[1].startsWith('<button class="files"'));
     [[['b', 'renamed', 'a'], ['c', 'renamed', 'b']], 'renamed a>c'], [[['b', 'renamed', 'a'], ['a', 'renamed', 'b']], 'modified >a'], [[['a', 'added'], ['b', 'renamed', 'a']], 'added >b'],
     [[['a', 'renamed', 'b'], ['a', 'modified']], 'renamed b>a'], [[['a', 'renamed', 'b'], ['a', 'deleted']], 'deleted b>a'], [[['a', 'unknown']], 'unknown >a'],
   ]) assert.deepEqual(became(...files), [want]);
-  assert.match(words(draw([you('Go', 1), did('m', 'apply_patch', { changes: [{ path: '/p/a', kind: { type: 'update', move_path: '/p/b' }, diff: '@@ -1 +1 @@\n-x\n+y\n\n\nMoved to: /p/b' }, { path: '/p/n', kind: { type: 'add' }, diff: '- one\n- two\n' }] }, 2, ['b', 'renamed', { old_path: '/p/a' }], ['n', 'added'])]).cards[0]), /\+3\|−1\|Changes\|a → b · n$/);
-  // No line counts are made up.
-  for (const [input, change, known] of [[{ content: 'a\nb\n' }, 'added', true], [{ content: 'a\nb\n' }, 'modified', false], [{ content: 'a' }, 'unknown', false], [{ old_string: 'a', new_string: 'b', replace_all: true }, 'modified', false], [{ new_source: 'x' }, 'modified', false]]) {
-    assert.equal(!!draw([you('Go', 1), did('w', 'Write', { file_path: 'a.rs', ...input }, 2, ['a.rs', change])]).held[0].files[0].lines, known, JSON.stringify([input, change]));
-  }
+  assert.match(words(draw([you('Go', 1), did('m', 'apply_patch', { changes: [{ path: '/p/a', kind: { type: 'update', move_path: '/p/b' }, diff: '@@ -1 +1 @@\n-x\n+y\n\n\nMoved to: /p/b' }, { path: '/p/n', kind: { type: 'add' }, diff: '- one\n- two\n' }] }, 2, ['b', 'renamed', { old_path: '/p/a' }], ['n', 'added'])]).cards[0]), /\|Changes\|a → b · n$/);
 
   // A failed edit is none; nor is there an estimate once the engine tells.
   const fails = used('f', 'Edit', { file_path: '/p/no.rs', old_string: 'x', new_string: 'y' }, 3);
   got = draw([you('Go', 1), edit('a', 'a.rs', 2), fails, reply('Done.', 4), you('Again', 5), used('g', 'Edit', { file_path: '/p/no.rs', old_string: 'x', new_string: 'y' }, 6)], { simple: false });
-  assert.deepEqual(got.cards.map(words), ['1 file changed|+2|−1|Changes|a.rs']);
+  assert.deepEqual(got.cards.map(words), ['1 file changed|Changes|a.rs']);
   assert.ok(got.blocks.join('').includes('Edited 1 file<') && got.blocks.join('').includes('Used 1 tool<'), 'the rows of work agree');
   // A live turn: each file as soon as its call is over.
-  assert.deepEqual(draw([you('Go', 1), edit('a', 'a.rs', 2), used('b', 'Bash', {}, 3)[0]], { working: true }).cards.map(words), ['1 file changed|+2|−1|Changes|a.rs']);
+  assert.deepEqual(draw([you('Go', 1), edit('a', 'a.rs', 2), used('b', 'Bash', {}, 3)[0]], { working: true }).cards.map(words), ['1 file changed|Changes|a.rs']);
 
   // Recorded with git: that card, with the names and marks of the chat's.
   const base = Date.parse(at(0)), record = (turn, sec, more) => ({ turn, startedAt: base + sec * 1000, files: 3, insertions: 9, deletions: 4, ...more });
   const said = [you('Go', 1), edit('a', 'a.rs', 2), reply('Done.', 4), you('Next', 10), file('Cargo.lock', 'modified', 3), reply('Yes.', 11)];
   got = draw(said, { recorded: { turns: [record(7, 1)], whole: true, root: '/p' } });
-  assert.deepEqual(got.cards.map(words), ['3 files changed|+9|−4|Changes|a.rs · Cargo.lock|Cargo.lock changed during this turn']);
+  assert.deepEqual(got.cards.map(words), ['3 files changed|+9|−4|Changes|a.rs · Cargo.lock · +1|Cargo.lock changed during this turn']);
   assert.ok(got.cards[0].includes('data-turn="7"') && got.held[0].root === '/p');
   assert.equal(draw(said, { recorded: { turns: [], whole: true, root: '/p' } }).cards.length, 1, 'not recorded: what the chat says');
   // A message sent into it: recorded as one turn, so one card.
   got = draw([you('Go', 1), edit('a', 'a.rs', 2), reply('Half.', 8), you('And b', 9), edit('b', 'b.rs', 12), reply('Done.', 14)], { recorded: { turns: [record(7, 1, { anchorAt: base + 14000, files: 2 })], whole: true, root: '/p' } });
   assert.deepEqual(got.cards.map(words), ['2 files changed|+9|−4|Changes|a.rs · b.rs']);
+
+  // Git records no ignored file: told of more than it has, only what the folder showed is named.
+  got = draw([you('Go', 1), edit('e', '.env', 2), edit('a', 'a.rs', 3), file('gen.rs', 'added', 4), reply('Done.', 5)], { recorded: { turns: [record(7, 1, { files: 2 })], whole: true, root: '/p' } });
+  assert.deepEqual(got.cards.map(words), ['2 files changed|+9|−4|Changes|gen.rs · +1|gen.rs changed during this turn']);
+  // On Windows git writes a path another way than the engine.
+  got = draw([you('Go', 1), file('x', 'added', 2, { path: 'C:\\w\\app\\src\\gen.rs' }), reply('Done.', 5)], { recorded: { turns: [record(7, 1, { files: 1 })], whole: true, root: 'c:/w/app' } });
+  assert.deepEqual(got.cards.map(words), ['1 file changed|+9|−4|Changes|gen.rs|gen.rs changed during this turn']);
 
   // From before the chat had them: asked, with the estimate until there is an answer.
   const older = [you('One', 1), used('a', 'Edit', { file_path: '/p/a.rs', old_string: 'a', new_string: 'b' }, 2), you('Two', 5), used('b', 'Edit', { file_path: '/p/b.rs', old_string: 'a', new_string: 'b' }, 6), you('Three', 9), edit('c', 'c.rs', 10), you('Four', 12), used('d', 'Bash', { command: 'ls' }, 13)];
@@ -298,7 +301,7 @@ assert.ok(line[1].startsWith('<button class="files"'));
   assert.deepEqual([ask().unknown, ask().cards.map((c) => words(c).split('|').pop())], [[[1, 5], [5, 9]], ['a.rs', 'b.rs', 'c.rs']]);
   answers.set(1, { more: 0, files: [{ path: '/p/a.rs', oldPath: '', change: 'modified' }, { path: '/p/x.rs', oldPath: '', change: 'modified' }] });
   answers.set(5, { more: 0, files: [] });
-  assert.deepEqual([ask().unknown, ask().cards.map(words)], [[], ['2 files changed|Changes|a.rs · x.rs', '1 file changed|+2|−1|Changes|c.rs']]);
+  assert.deepEqual([ask().unknown, ask().cards.map(words)], [[], ['2 files changed|Changes|a.rs · x.rs', '1 file changed|Changes|c.rs']]);
   answers.set(5, null);
   assert.ok(words(ask().cards[1]).endsWith('b.rs') && !ask().unknown.length, 'no answer: the estimate, and not asked again');
 }

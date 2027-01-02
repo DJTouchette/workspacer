@@ -1,7 +1,8 @@
 # Chat item schema: build plan
 
-Status: pull requests 1 (the schema, the tests that hold it and the two hooks) and 3 (boards,
-pull requests, tickets and agents in the chat, and search) are built. Written 2027-01-01 from reading main at `37098d4`.
+Status: pull requests 1 (the schema, the tests that hold it and the two hooks), 3 (boards,
+pull requests, tickets and agents in the chat, and search) and 4 (the `error` field) are built.
+Written 2027-01-01 from reading main at `37098d4`.
 
 **[CC]** marks what depended on the pull request that saves Claude and Codex chats (#229). It
 merged on 2027-01-02, and each of those parts was checked again: what changed is said there.

@@ -140,11 +140,13 @@ replies.set('sessions.turnDiff', () => ({ patch: '', files: [{ path: 'web/a.js',
 const rowsSaid = () => [...overlay.innerHTML.matchAll(/<span class="n mono path">([^<]*)<\/span>\s*<span class="m">(.*?)<\/span><\/span>/g)].map((m) => [m[1], m[2].replace(/<[^>]+>/g, '')]);
 await openTurn(s, 1, { root: '/repo', files: [one('/repo/a.js', { during: true })] });
 check('a recorded file is marked by its whole path', same(rowsSaid(), [['web/a.js', '+1 −0'], ['a.js', 'added · changed during this turn · +1 −0']]), JSON.stringify(rowsSaid()));
+await openTurn(s, 1, { root: 'C:/repo', files: [one('C:\\repo\\web\\a.js', { during: true })] });
+check('on Windows too', rowsSaid()[0][1].startsWith('changed during this turn') && rowsSaid()[1][1] === 'added · +1 −0', JSON.stringify(rowsSaid()));
 check('and the sheet says what that means', /no tool of the agent/.test(overlay.innerHTML));
 
-// What the chat alone says: every change in words, and no lines nobody knows.
-await openChanges(s, { more: 2, files: [one('/repo/web/a.js', { lines: { added: 3, removed: 1 } }), one('/repo/web/new.js', { oldPath: '/repo/web/edited.js', change: 'renamed' }), one('/repo/x', { change: 'unknown' }), one('/repo/web/gone.js', { change: 'deleted', during: true, shared: true })] });
-check('each file, what became of it and its lines', same(rowsSaid(), [['a.js', 'modified · +3 −1'], ['new.js', 'renamed from edited.js'], ['/repo/x', 'changed'], ['gone.js', 'deleted · changed during this turn, maybe by another agent']]), JSON.stringify(rowsSaid()));
+// What the chat alone says: every change in words.
+await openChanges(s, { more: 2, files: [one('/repo/web/a.js'), one('/repo/web/new.js', { oldPath: '/repo/web/edited.js', change: 'renamed' }), one('/repo/x', { change: 'unknown' }), one('/repo/web/gone.js', { change: 'deleted', during: true, shared: true })] });
+check('each file, and what became of it', same(rowsSaid(), [['a.js', 'modified'], ['new.js', 'renamed from edited.js'], ['/repo/x', 'changed'], ['gone.js', 'deleted · changed during this turn, maybe by another agent']]), JSON.stringify(rowsSaid()));
 check('those not listed are counted', /2 more files are not listed/.test(overlay.innerHTML));
 buttons[0].onclick(); await settle();
 check('its diff leads back to the list', /data-return/.test(overlay.innerHTML));
@@ -160,6 +162,17 @@ older.want(s, 1, [{ since: 1, before: 5 }, { since: 5 }]); older.want(s, 1, [{ s
 await settle();
 check('one at a time, the newest first', same(asks(), [{ sessionId: 's1', sinceSeq: 5 }]) && drew === 1, JSON.stringify(asks()));
 check('the answer, as the chat would say it', same(older.get(5).files.map((f) => [f.path, f.during, f.shared]), [['/r/a', false, false], ['/r/b', false, false], ['/r/c', true, true]]) && older.get(5).more === 1, JSON.stringify(older.get(5)));
+// What a command of the turn before did can land behind the next message.
+replies.set('sessions.changedFiles', () => ({ files: [{ path: '/r/late', change: 'added', via: 'folder', turn: 1 }, { path: '/r/own', change: 'modified', via: 'tool', turn: 6 }, { path: '/r/any', change: 'modified', via: 'tool', turn: null }] }));
+older.want(s, 1, [{ since: 6 }]); await settle();
+check('a file of the turn before is not of this one', same(older.get(6).files.map((f) => f.path), ['/r/own', '/r/any']), JSON.stringify(older.get(6)));
+// Every answer is kept, however many turns are in view.
+replies.set('sessions.changedFiles', () => ({ files: [] }));
+const many = Array.from({ length: 260 }, (_, i) => ({ since: 10 + i })), unknown = () => many.filter((t) => older.get(t.since) === undefined);
+calls.length = 0;
+while (unknown().length && asks().length < 300) { older.want(s, 1, unknown()); await settle(); }
+check('each older turn is asked about once', asks().length === 260 && !unknown().length, String(asks().length));
+drew = 1;
 older.want(s, 2, []);
 check('a chat counted anew forgets them', older.get(5) === undefined);
 replies.set('sessions.changedFiles', () => { throw new Error('unknown method'); });

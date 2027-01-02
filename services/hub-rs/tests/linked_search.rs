@@ -294,6 +294,14 @@ async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
         assert_eq!(page["results"].as_array().unwrap().len(), 1, "{page}");
         one_by_one.extend(ids(&page, "results", "session_id"));
         cursor = page["next"].clone();
+        if one_by_one.len() == 1 {
+            let at: Value = serde_json::from_str(cursor.as_str().unwrap()).unwrap();
+            let home = at[""].as_str().unwrap();
+            assert!(
+                !home.is_empty(),
+                "nothing of it was shown, yet it began: {at}"
+            );
+        }
     }
     let home = ("home-new".to_owned(), None);
     assert_eq!(

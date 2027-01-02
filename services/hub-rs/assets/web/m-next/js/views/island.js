@@ -13,7 +13,7 @@ import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, provi
 import * as act from '../actions.js';
 import { notice, ask, pick, sheet, closeSheet, overlayOpened, overlayClosed } from '../ui.js';
 import { openTasks } from './tasks.js';
-import { filePatch, changeWords, noteOf, duringNote } from '../changes.js';
+import { filePatch, changeWords, noteOf, duringNote, within } from '../changes.js';
 import { menuGroups, runItem } from './sessionmenu.js';
 import { isNew, column, WORDS, statusText, readStatus, workOf, mayWork, isAt } from '../work.js';
 import { workSheet, remoteBar } from './commit.js';
@@ -275,7 +275,7 @@ export async function openTurn(s, turn, said) {
   if (!up()) return;
   const files = (r && Array.isArray(r.files) && r.files.filter((f) => f && f.path)) || [];
   const told = (said && said.files) || [], root = said && said.root;
-  const note = (f) => noteOf(told.find((m) => (root ? m.path === `${root}/${f.path}` : m.path.endsWith('/' + f.path))) || {});
+  const note = (f) => noteOf(told.find((m) => (root ? within(m.path, root) === f.path : m.path.endsWith('/' + f.path))) || {});
   const show = () => filesSheet({
     source: 'What this turn changed' + pulledNote(r), note: files.some(note) ? duringNote(told) : '',
     rows: files.map((f) => ({ path: f.path, note: note(f), status: f.status === 'modified' ? '' : f.status === 'typechange' ? 'type changed' : f.oldPath ? `${f.status} from ${f.oldPath}` : f.status || '',
@@ -298,11 +298,11 @@ const picked = new Map(), placeOf = (s) => `${hubOf(s)}:${s.cwd}`;
  *  ({ files, more }), or an estimate. */
 export async function openChanges(s, estimate, base, tab) {
   if (tab) picked.set(placeOf(s), tab);
-  const strip = (p) => { const c = String(s.cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : p; };
+  const strip = (p) => within(p, s.cwd) || p;
   if (estimate && estimate.files) {
     const { files, more } = estimate;
     const show = () => filesSheet({ source: 'What this turn changed', note: [more && `${more} more file${more === 1 ? ' is' : 's are'} not listed.`, duringNote(files)].filter(Boolean).join(' '),
-      rows: files.map((f) => ({ path: strip(f.path), status: changeWords(f, strip), note: noteOf(f), ...f.lines })),
+      rows: files.map((f) => ({ path: strip(f.path), status: changeWords(f, strip), note: noteOf(f) })),
       open: can('git.diff', s) ? (row) => openDiff(s, row.path, null, show) : null });
     show();
     return;

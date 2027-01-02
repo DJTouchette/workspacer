@@ -9,7 +9,7 @@ use workspacer_kernel::user_request::{claude_command, is_claude_meta};
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::transcript::{blocks, flatten_tool_result, Block};
 
-use super::ConversationItem;
+use super::{ConversationItem, ErrorScope};
 
 /// Parse one transcript row into zero or more conversation items.
 ///
@@ -106,10 +106,8 @@ fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationI
 /// The marker is a per-turn failure signal and must have exactly ONE producer.
 /// A managed/stream session's driver already emits one (providers/mod.rs folds
 /// `AgentUpdate::Error` into a marked assistant turn from the CLI's `result`
-/// frame), so a second one from the transcript row is not extra safety: the
-/// desktop coalesces a stream session's assistant text into a single bubble, so
-/// the two land as `⚠️ Error: <driver text>⚠️ Error: <row text>` whenever the
-/// two sources word the failure differently.
+/// frame), so a second one from the transcript row is not extra safety: the chat
+/// tells of one failure twice whenever the two sources word it differently.
 ///
 /// A PTY session has no driver: a real terminal produces no AgentUpdate at all,
 /// so there the transcript row is the ONLY signal and the tailer must mark it.
@@ -263,19 +261,27 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
             let own = msg.get("model").and_then(Value::as_str) == Some("<synthetic>");
-            for b in blocks(msg.get("content").unwrap_or(&Value::Null)) {
+            for (nth, b) in blocks(msg.get("content").unwrap_or(&Value::Null))
+                .into_iter()
+                .enumerate()
+            {
                 match b {
                     // The CLI closes a turn that was cut off with this row
                     // when it is resumed. Nobody said it.
                     Block::Text { text } if own && text.trim() == "No response requested." => {}
                     Block::Text { text } if !text.trim().is_empty() => {
-                        let text = if is_api_error {
-                            format!("⚠️ Error: {}\n", text.trim())
-                        } else {
-                            text.trim().to_string()
-                        };
+                        let text = text.trim();
+                        if is_api_error {
+                            out.push(ConversationItem::agent_error(
+                                error_row_id(value, nth, text),
+                                ErrorScope::Turn,
+                                text,
+                                ts.clone(),
+                            ));
+                            continue;
+                        }
                         out.push(ConversationItem::AssistantText {
-                            text,
+                            text: text.to_owned(),
                             message_id: msg
                                 .get("id")
                                 .and_then(Value::as_str)
@@ -454,6 +460,22 @@ fn reasoning_row_id(row: &Value, msg: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// The id of the error that the `nth` block of a transcript row tells of: the
+/// row's own uuid, or what it says and when.
+fn error_row_id(row: &Value, nth: usize, text: &str) -> String {
+    let field = |key: &str| row.get(key).and_then(Value::as_str);
+    match field("uuid").filter(|id| !id.is_empty()) {
+        Some(uuid) if nth == 0 => uuid.to_owned(),
+        Some(uuid) => format!("{uuid}:{nth}"),
+        None => {
+            // `new` has fixed keys: the same id whenever the row is read.
+            let mut hasher = DefaultHasher::new();
+            (text, field("timestamp"), nth).hash(&mut hasher);
+            format!("r-{:016x}", hasher.finish())
+        }
+    }
 }
 
 /// Extract the agent's current plan from a transcript row, if it carries a

@@ -1210,7 +1210,7 @@ mod tests {
                 "{change:?}"
             );
             let request = Request::ChangeTriage { change }.into();
-            assert_eq!(crate::controller::remote_runs_here(&request), None);
+            assert!(!crate::controller::remote_runs_here(&request));
         }
         let (method, params) = (methods::SESSION_SEEN_MARK, json!({"sessionId": session()}));
         assert_eq!(
@@ -1218,7 +1218,7 @@ mod tests {
             Routed::here(method, params)
         );
         let request = Request::MarkSeen { session: session() }.into();
-        assert_eq!(crate::controller::remote_runs_here(&request), None);
+        assert!(!crate::controller::remote_runs_here(&request));
     }
 
     #[test]
