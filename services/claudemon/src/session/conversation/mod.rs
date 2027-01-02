@@ -20,8 +20,10 @@ mod follow;
 mod idle;
 mod import;
 mod linked;
+mod links;
 mod reactions;
 mod replay;
+pub mod retention;
 mod rows;
 mod saving;
 mod search;
@@ -31,6 +33,7 @@ mod tail;
 mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
+mod trim;
 mod turns;
 
 use std::sync::Arc;
@@ -57,6 +60,7 @@ pub use linked::{
     By, ChatError, ErrorScope, FileChange, Link, Linked, Opens, PullRequestAction, TicketAction,
     Via, Who,
 };
+pub(crate) use links::is_told_by_message;
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
 pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
 pub(crate) use rows::compaction_item;
@@ -623,6 +627,8 @@ pub struct ConversationStore {
     /// Sessions whose chat is being imported: one import at a time each.
     imports: import::Holds,
     all_imports: Arc<import::All>,
+    /// How long chats are kept (see [`retention`]).
+    keeper: Arc<retention::Keeper>,
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
@@ -663,6 +669,7 @@ impl ConversationStore {
             children_scanned: Arc::new(DashMap::new()),
             imports: Default::default(),
             all_imports: Default::default(),
+            keeper: Default::default(),
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
             decision_store: Default::default(),
@@ -859,7 +866,8 @@ impl ConversationStore {
     /// `reset` so late joiners adopt history wholesale. No-op for empty items,
     /// and on a driver's handle for what is saved already (see [`source`]).
     ///
-    /// Never waits for the disk: a saved log is written behind it.
+    /// Does not wait for the disk: a saved log is written behind it. Only a link
+    /// has it look up what the store alone has of the chat's links.
     pub fn push(&self, session_id: &str, mut items: Vec<ConversationItem>) {
         if items.is_empty() {
             return;
@@ -895,6 +903,11 @@ impl ConversationStore {
             let last = log.items.last().filter(|_| !log.sealed);
             reactions::name_live(&mut items, writing.as_deref(), last, at);
             self.add_beside(session_id, &mut log, &mut items);
+            if items.is_empty() {
+                // The chat knows it all. A log made for it goes again.
+                self.save_soon(session_id, &mut log, None);
+                return;
+            }
             let first_of = log.seq + 1;
             log.seq += items.len() as u64;
             // The delta broadcast below is unchanged either way — live clients
@@ -1044,14 +1057,23 @@ impl ConversationStore {
             let Some((kept, _)) = end.find(|(_, item)| is_it(item)) else {
                 return false;
             };
-            let (results, behind): (Vec<_>, Vec<_>) =
-                log.items[kept..].iter().cloned().partition(is_result);
+            // A link stays with the message of the user's that it follows from.
+            // Right behind the one being written it would split that.
+            let mut stays = false;
+            let end = log.items[kept..].iter().cloned();
+            let (results, behind): (Vec<_>, Vec<_>) = end.partition(|item| {
+                if item.linked().is_none() {
+                    stays = waits(item);
+                }
+                !stays && is_result(item)
+            });
             if results.is_empty() && items.is_empty() {
                 return true;
             }
             let items = self.with_derived(session_id, &log.items, items);
-            let items: Vec<_> = results.into_iter().chain(items).collect();
+            let mut items: Vec<_> = results.into_iter().chain(items).collect();
             self.keep_first(session_id, &mut log, kept);
+            self.keep_news(session_id, &mut log, &mut items);
             let first = log.seq + 1;
             log.seq += (items.len() + behind.len()) as u64;
             log.extend_bounded(items.into_iter().chain(behind), first);

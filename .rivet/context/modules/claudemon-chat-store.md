@@ -12,6 +12,8 @@ related_paths:
   - "services/claudemon/src/session/conversation/stored.rs"
   - "services/claudemon/src/session/conversation/beside.rs"
   - "services/claudemon/src/session/conversation/linked.rs"
+  - "services/claudemon/src/session/conversation/links.rs"
+  - "services/claudemon/src/daemon/api/items.rs"
   - "contracts/schemas/chat-item.schema.json"
   - "services/claudemon/src/session/conversation/file.rs"
   - "services/claudemon/src/session/conversation/claude_file.rs"
@@ -34,7 +36,8 @@ last_reviewed: 2027-01-02
 
 Chats are saved in `chats.db`, beside `state.db` (a database of another name, `x.db`, has
 `x-chats.db`). It is the user's data, not a cache: no code deletes, renames or
-recreates the file, and only a delete from History removes a chat.
+recreates the file. A chat goes by a delete from History or, when the user set a period, by
+its age, which is the same delete (*How long chats are kept* below).
 
 | File | Knows |
 |---|---|
@@ -44,6 +47,7 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
 | `conversation/linked.rs` | the items for what an agent made or touched, and the `error` field |
 | `conversation/beside.rs` | when those go into the chat |
+| `conversation/links.rs` | the pull requests and tickets in messages, and that a chat names each thing once |
 | `conversation/file.rs` | what of a provider's file a chat lacks |
 | `conversation/turns.rs` | putting Codex's turns in order that a driver heard only a part of |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
@@ -52,6 +56,10 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/doubles.rs` | what an engine from before saved Claude and Codex chats added a second time |
 | `conversation/tail.rs`, `follow.rs` | adding it to one that runs: a Claude terminal's, and Codex's |
 | `daemon/chat_import.rs` | when: on demand, and all of History in the background |
+| `conversation/retention.rs` | how long chats are kept: what was agreed, what is due, what may go |
+| `conversation/trim.rs` | what is taken out of old tool output, and what never is |
+| `daemon/retention.rs` | doing it, backups and their import; the `/chats/retention` and `/chats/backup` routes |
+| `store/chats/aging.rs`, `backup.rs` | the rows for that |
 
 ## Which sessions are saved
 
@@ -63,7 +71,8 @@ running. A log nobody opened is never saved.
 The file can hold chats of a provider this version does not save: a later version ran on
 it and was taken back. `save_chats_in` sets them aside (`ChatDb::leave_alone`): no reader
 or writer finds them, so the session is shown from the provider's files as before, and the
-later version goes on where it was. Only a delete from History takes them out.
+later version goes on where it was. Only a delete from History takes them out. They never
+expire, but are in a backup.
 
 A driver that replays or recites anything on a reattach uses a source (below), or every
 reattach saves the replay again.
@@ -95,8 +104,12 @@ Tool results, command output and every string in a tool's input are stored up to
 
 Every kind, its fields and its reason is in `contracts/schemas/chat-item.schema.json`, and a
 test fails when it and `ConversationItem` differ. Boards, pull requests, tickets, files and
-started agents (`Linked`) come from the hub (`put_beside`) or from what was said
-(`beside::Derive`). Easy to get wrong:
+started agents (`Linked`) come from the hub (`POST /sessions/:id/items`, which ends in
+`put_beside`) or from what was said (`beside::Derive`). Easy to get wrong:
+
+- A chat names each board, pull request, ticket and agent once, and again only for more: a
+  stronger action, or a newer revision (`links.rs`). So whoever adds one need not look first, and
+  the hub may send it twice. What is only in the store is read for that once, and again after a cut.
 
 - They wait until the message that streams is over (`message_over`, or the next item that ends
   it). One pushed into it would split it for good.
@@ -558,7 +571,9 @@ what was asked for, that is served.
 the questions an agent put with their answers and notes (`search::said`; a `decision` item,
 but not one that says a question was stopped before anyone saw it). Not what tools did,
 notices, reasoning or context the hub adds, and not titles: `sessions.history` with a `query`
-finds those. Nor what Workspacer wrote in the user's place, such as a `[fleet]` report or
+finds those. The boards, pull requests, tickets and agents a chat links to are found by their
+names; one that is only mentioned only by its number (`links::is_told_by_message`), as the message
+itself has the rest. Nor is found what Workspacer wrote in the user's place, such as a `[fleet]` report or
 `[Request interrupted by user]`: `user_request::is_generated` in the kernel. It takes a message
 for that only when all of it is, or when it can tell where that part ends, so what the user wrote
 after it, or about it, is found. A message quotes others, so the last line that ends like one of its
@@ -600,7 +615,8 @@ last try, or after five minutes (`tries_again`). Rules:
   transaction, whichever engine does it. An engine that only adds leaves `chats.seq` ahead of
   `search_chats.seq`, which is how this one sees it.
 - A trigger may only use what an older engine can run: no function of ours.
-- A change of `fold`, of the pieces or of the kinds said needs `FORMAT` counted up. Chats of
+- A change of `fold`, of the pieces or of the kinds said needs `FORMAT` counted up. The triggers name
+  those kinds too, and are renewed when a file has others (`renew_triggers`). Chats of
   another format are indexed anew.
 - The index is derived: a damaged one is made again, the chats stay. `quick_check` of its
   tables tells its damage from that of the chats, so damaged chats never cost a good index.
@@ -699,6 +715,52 @@ At start every chat with neither a row in `sessions` nor a note gets a stopped H
 which nothing was said is left out, as History never had it. A `state.db` that is empty or new
 deletes nothing. Putting an old copy of `chats.db` back brings back what was deleted since.
 
+## How long chats are kept
+
+`daemon::retention` looks once an hour, when the user changed something, and after each
+import of History; never while that runs. One thing at a time (`Keeper::turn`), in parts of
+about 1 MB, each followed by a rest as long as it took. A backup or import that somebody
+asked for goes first.
+
+- **The config is a wish.** What the user agreed to in the app is in the table `retention` of
+  `chats.db` (`agreed`). The longer of the two holds (`in_force`), and a longer wish replaces
+  what was agreed. So an edited or lost `config.yaml` never makes anything shorter; the status
+  says `unconfirmed`. A config that cannot be read pauses everything.
+- **`passed`** is how far deletion has got: everything last used before it may go at once. To
+  agree sets it to now minus the period, for what gets shorter or is held (`Policy::releases`;
+  the preview counts the same). What became due since waits until the clock ran evenly
+  for 15 minutes, and is `held` for the user when it is more than 3 chats and more than a fifth
+  of all, or every chat that nobody uses. That is what a wrong clock looks like. Chats that
+  were saved only after that (`*_at`), such as imported ones, count as become due since. A
+  shorter period is refused (409) while the earlier chats are still being imported.
+- **Age** is from the latest of the chat's, its subagents' and the History row's times, and of
+  its return from a backup. One unknown or future time keeps the chat. A computer that
+  starts with an old time dates no chat before the last pass (`ChatDb::at_least`).
+- **Who stays** is `Retention::is_in_use` plus what the hub says (`Host::wanted`). Opening,
+  resuming, forking and handing over all go through `bring_up_whole`, which marks the chat as
+  used for ten minutes. An embedded engine does nothing before its host is set.
+- **Expiry** calls `Host::delete`, the hub's delete from History, which ends in
+  `forget_session`; that asks `may_go` once more. Sessions without a saved chat do not expire.
+  One that cannot be deleted or trimmed is noted and the others go on; five in a row end the pass,
+  unless it is damage. A long chat goes in parts of 8 MB: once one is gone it is never shown
+  again, and the writer thread takes out the rest.
+- **Trimming** rewrites bodies and leaves ids, sequence and `updated_at` alone, so a client, a
+  cursor and an import all go on where they were. `trimmed.through` says how far; items after
+  it are looked at the next time the chat is old. `trim::keeps` has the calls that are cards:
+  a new tool whose input or result an app turns into a card has to be added there.
+- **Search**: the index's triggers take a chat's pieces along with it. A long chat goes from its
+  newest item to its oldest, as the trigger drops everything from the part on that has the first
+  deleted item. Trimming changes no row that is searched. A chat that is being put back
+  (`aging::UNFINISHED`) is neither indexed nor found until it is whole.
+- **Backups** are written as `*.partial` (the path is in `retention` too, for a kill), synced,
+  read back and compared row by row, and only then renamed. What is in one and not gone yet
+  (`Keeper::copies`) goes later without another; a chat that cannot be read is left out, and stays. Rows are copied as they are, so
+  unknown kinds are carried. `history` in the file has what `state.db` says of each session.
+- **Import** writes a chat under an `agent_id` that starts with U+0001 until it is whole. No
+  reader and no older engine finds it by its session then. A chat that is here is left as it is.
+
+An older engine ignores the tables. A trigger removes their rows with the chat.
+
 ## When it does not work
 
 - A file that is damaged throughout, written by a later version (`user_version`), or missing
@@ -731,6 +793,8 @@ cd services/claudemon && cargo test --lib -- conversation claude_stream store::c
 cargo test --test saved_chats
 ```
 
+`tests/support/retention.rs` does every step above with `kill -9` at random moments; with
+`WKS_CHATS=2000 WKS_CHAT_KB=512` on 1 GB (`--nocapture` prints how long readers waited).
 `source/tests.rs` kills a fake engine at every point of a stream; `tests/saved_chats.rs`
 does it to the real binary with `kill -9`. The agents there are stand-ins; `tests/support/agents.py`
 speaks as OpenCode 1.19, Pi 1.12 and Copilot 1.0.129 were seen to. OpenCode and Pi run

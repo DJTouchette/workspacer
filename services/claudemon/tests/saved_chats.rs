@@ -16,6 +16,9 @@ use claudemon::daemon::embedded::{EmbeddedDaemon, Options};
 use claudemon::daemon::ServeConfig;
 use serde_json::{json, Value};
 
+#[path = "support/retention.rs"]
+mod retention;
+
 /// An agent that answers every prompt with `WORDS` numbered words, one a
 /// message, slowly enough to be interrupted (and gets no further than half of
 /// turn N while there is a file `half-N`); and recites the first turn when
@@ -941,6 +944,78 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_opencode_chat_is_saved_once_through_kills_and_a_resume() {
     a_whole_life(("opencode", None)).await;
+}
+
+/// What the hub adds goes in at once where an agent rests that the engine came
+/// back to: nobody waits for the end of a message that was heard before.
+async fn the_hub_adds_to_a_chat_after_a_kill(agent: Agent) {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let board = |revision: u64| {
+        json!({"items": [{
+            "kind": "board", "id": "b1", "title": "Load test", "revision": revision, "via": "hub",
+            "by": {"who": "agent"}, "link": {"open": "board", "target": "b1"},
+        }]})
+    };
+    // The file is written a moment later, and nobody says it again.
+    let saved = async |engine: &Engine, revision: u64| {
+        let text = format!("\"revision\":{revision}");
+        engine
+            .until("it is saved", async |_| in_the_files(home, &text))
+            .await;
+    };
+    let boards = async |engine: &Engine| {
+        let chat = engine
+            .get(&format!("/sessions/{SESSION}/conversation"))
+            .await;
+        let items = chat["items"].as_array().cloned().unwrap_or_default();
+        let boards = items.iter().filter(|item| item["kind"] == "board");
+        boards
+            .map(|item| item["revision"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(agent, home, false, "please 1").await;
+    let said = turn_of(agent, 1);
+    comes_to(&engine, &said).await;
+    engine.at_its_prompt().await;
+    engine.session("/items", board(1)).await;
+    engine
+        .until("the board is in", async |e| boards(e).await == [1])
+        .await;
+    saved(&engine, 1).await;
+    engine.kill();
+
+    let engine = Engine::start(home, &shim).await;
+    engine.at_its_prompt().await;
+    // The first is known, though another engine put it in.
+    engine.session("/items", board(1)).await;
+    engine.session("/items", board(2)).await;
+    engine
+        .until("the next one is in", async |e| boards(e).await == [1, 2])
+        .await;
+    saved(&engine, 2).await;
+    engine.stop().await;
+    engine.kill();
+    let engine = Engine::start(home, &shim).await;
+    assert_eq!(boards(&engine).await, [1, 2]);
+    assert!(engine.finds("load%20test").await);
+    engine.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hub_adds_to_an_opencode_chat_after_a_kill() {
+    the_hub_adds_to_a_chat_after_a_kill(("opencode", None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hub_adds_to_a_pi_chat_after_a_kill() {
+    the_hub_adds_to_a_chat_after_a_kill(("pi", Some("Be brief."))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hub_adds_to_a_copilot_chat_after_a_kill() {
+    the_hub_adds_to_a_chat_after_a_kill(("copilot", None)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

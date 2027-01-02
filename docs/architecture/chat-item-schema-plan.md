@@ -1,7 +1,7 @@
 # Chat item schema: build plan
 
-Status: pull request 1 is built: the schema, the tests that hold it and the two hooks. The
-other six are not. Written 2027-01-01 from reading main at `37098d4`.
+Status: pull requests 1 (the schema, the tests that hold it and the two hooks) and 3 (boards,
+pull requests, tickets and agents in the chat, and search) are built. Written 2027-01-01 from reading main at `37098d4`.
 
 **[CC]** marks what depended on the pull request that saves Claude and Codex chats (#229). It
 merged on 2027-01-02, and each of those parts was checked again: what changed is said there.
@@ -113,6 +113,9 @@ Readers:
 - Touches `mcp-tools.json`, `mcp-help.json`, `mcp-wire-contract.json`, the regenerated catalog
   (`make hub-mcp-catalog`), `mcp.rs`, `mcp/conversation.rs`, and
   `services/sessions/service/handlers.rs:477` for the new parameter.
+- **Built**, but for `changedFiles`, which waits for pull request 2. The names in `kinds` are the
+  stored ones, so a notice is not an `assistant_text`. The reply of an engine that filters names the
+  `kinds`; an older linked machine's does not, and the facade then sorts out the page it got.
 - `workspacer mcp` has six handwritten tools of its own and does not get this by itself.
 
 ## 4. Files an agent changed (O5)

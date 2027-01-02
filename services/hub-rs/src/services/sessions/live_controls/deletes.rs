@@ -98,12 +98,36 @@ impl Deletes {
     }
 }
 
+/// What came of a delete that was not refused or cut short.
+pub(super) enum Done {
+    /// The receipt.
+    Deleted(Value),
+    /// It is out of History, but something is left that Workspacer removes by
+    /// itself: what to tell.
+    Left(String),
+    /// Nothing was touched, as it runs: what to tell.
+    Runs(&'static str),
+    /// Nothing was touched, as [`Asked::Age`] found that it must stay.
+    Kept,
+}
+
 /// Who asks for a delete.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Asked {
     User,
+    /// The time the settings say is over.
+    Age(MayGo),
     /// Nobody now: it is one that was not finished.
     Again,
+}
+
+/// What this hub still had about a session the engine deleted.
+enum Here {
+    /// It is gone; whether there was anything.
+    Cleared(bool),
+    /// Some of it is still there.
+    Left(String),
+    /// It was started again, and what is here is that one's.
+    Runs,
 }
 
 impl Controls {
@@ -114,15 +138,34 @@ impl Controls {
         // In a task of its own: a client that hangs up must not stop it
         // halfway.
         let controls = self.clone();
-        tokio::spawn(async move { controls.delete(&id, Asked::User).await }).await?
+        match tokio::spawn(async move { controls.delete(&id, Asked::User).await }).await?? {
+            Done::Deleted(receipt) => Ok(receipt),
+            Done::Left(why) => bail!(why),
+            Done::Runs(why) => bail!(why),
+            Done::Kept => bail!("This session was not deleted"),
+        }
     }
 
-    async fn delete(&self, id: &str, asked: Asked) -> Result<Value> {
+    /// Delete a session whose chat was kept for as long as the settings say
+    /// (`sessions::retention`), as [`Self::forget`] does. One that is refused
+    /// or cut short before the engine deleted it is not tried again: it is
+    /// still in History then ([`Asked::Again`]), and due again later. What is
+    /// left of one that is out of History is an error, which says so.
+    pub(super) async fn expire(&self, id: &str, may_go: MayGo) -> Result<Expired> {
+        segment(id)?;
+        Ok(match self.delete(id, Asked::Age(may_go)).await? {
+            Done::Deleted(_) => Expired::Deleted,
+            Done::Left(why) => bail!(why.replacen("This session", "An old session", 1)),
+            Done::Runs(_) | Done::Kept => Expired::Kept,
+        })
+    }
+
+    async fn delete(&self, id: &str, asked: Asked) -> Result<Done> {
         let _turn = self.deletes.turn.lock().await;
         let before = self.deletes.get(id);
-        if asked == Asked::Again && (before.is_none() || self.in_history(id).await?) {
+        if matches!(asked, Asked::Again) && (before.is_none() || self.in_history(id).await?) {
             self.deletes.end(id);
-            return Ok(Value::Null);
+            return Ok(Done::Deleted(Value::Null));
         }
         if self.proxies.read().unwrap().contains_key(id) {
             bail!("History has no session {id}");
@@ -149,6 +192,14 @@ impl Controls {
                     "This session was not deleted: that could not be noted ({error:#})."
                 )
             })?;
+        // Last, as the delete may have waited for others.
+        if let Asked::Age(may_go) = asked {
+            let may_go = may_go.await;
+            if !matches!(may_go, Ok(true)) {
+                self.deletes.end(id);
+                return may_go.map(|_| Done::Kept);
+            }
+        }
         let receipt = match self
             .request("POST", format!("/sessions/{id}/forget"), Some(json!({})))
             .await
@@ -166,7 +217,9 @@ impl Controls {
                 // It runs: nothing here is touched.
                 Some(409) => {
                     self.deletes.end(id);
-                    bail!("This session is still running; stop it before deleting it from History")
+                    return Ok(Done::Runs(
+                        "This session is still running; stop it before deleting it from History",
+                    ));
                 }
                 // Nothing there, or an earlier try deleted that part.
                 Some(404) => None,
@@ -175,7 +228,15 @@ impl Controls {
                 ),
             },
         };
-        let held = self.forget_here(id, delete).await?;
+        let held = match self.forget_here(id, delete).await? {
+            Here::Cleared(held) => held,
+            Here::Left(why) => return Ok(Done::Left(why)),
+            Here::Runs => {
+                return Ok(Done::Runs(
+                    "This session was started again; stop it before deleting it from History",
+                ));
+            }
+        };
         self.deletes.end(id);
         if receipt.is_none() && !held && before.is_none() {
             bail!("History has no session {id}");
@@ -185,16 +246,16 @@ impl Controls {
             .as_ref()
             .and_then(|receipt| receipt["chat_left"].as_str())
         {
-            bail!(
+            return Ok(Done::Left(format!(
                 "This session is deleted from History, but the text of its chat is still on this computer: {why}. Workspacer tries again each time it starts."
-            );
+            )));
         }
-        Ok(json!({
+        Ok(Done::Deleted(json!({
             "ok": true,
             "sessionId": id,
             "transcriptCopyRemoved":
                 receipt.is_some_and(|receipt| receipt["transcript_copy_removed"] == true),
-        }))
+        })))
     }
 
     /// Whether the engine has session `id`, running or stopped.
@@ -211,8 +272,8 @@ impl Controls {
     }
 
     /// Drop what this hub keeps about session `id`, which the engine no
-    /// longer has. Whether there was anything.
-    async fn forget_here(&self, id: &str, delete: Unfinished) -> Result<bool> {
+    /// longer has.
+    async fn forget_here(&self, id: &str, delete: Unfinished) -> Result<Here> {
         let launch = match &self.lifecycle {
             Some(lifecycle) => lifecycle.forget(id, delete.conversations).await,
             None => Ok(Forgotten::Nothing),
@@ -221,7 +282,7 @@ impl Controls {
         // one's.
         if matches!(launch, Ok(Forgotten::Live)) {
             self.deletes.end(id);
-            bail!("This session was started again; stop it before deleting it from History");
+            return Ok(Here::Runs);
         }
         let gone = Gone {
             id: id.to_owned(),
@@ -236,12 +297,12 @@ impl Controls {
             }
         }
         if !cleared.left.is_empty() {
-            bail!(
+            return Ok(Here::Left(format!(
                 "This session is deleted from History, but some of what Workspacer kept about it is still there: {}. Workspacer removes the rest by itself.",
                 cleared.left.join("; ")
-            );
+            )));
         }
-        Ok(cleared.held)
+        Ok(Here::Cleared(cleared.held))
     }
 
     /// Try the unfinished deletes once more. `said` is what was logged about
@@ -250,12 +311,17 @@ impl Controls {
         let unfinished = self.deletes.ids();
         said.retain(|id, _| unfinished.contains(id));
         for id in unfinished {
-            if let Err(error) = self.delete(&id, Asked::Again).await {
-                let error = format!("{error:#}");
-                if said.get(&id) != Some(&error) {
-                    eprintln!("deleting session {id} is not finished: {error}");
-                    said.insert(id, error);
-                }
+            let error = match self.delete(&id, Asked::Again).await {
+                Ok(Done::Deleted(_) | Done::Kept) => None,
+                Ok(Done::Left(why)) => Some(why),
+                Ok(Done::Runs(why)) => Some(why.to_owned()),
+                Err(error) => Some(format!("{error:#}")),
+            };
+            if let Some(error) = error
+                && said.get(&id) != Some(&error)
+            {
+                eprintln!("deleting session {id} is not finished: {error}");
+                said.insert(id, error);
             }
         }
     }

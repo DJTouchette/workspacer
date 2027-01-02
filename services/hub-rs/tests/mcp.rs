@@ -588,6 +588,14 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         .handler("sessions.snapshots", |_,_| async {Ok(json!([{"sessionId":"remote","cwd":"/only-on-worker","hub":"forged-peer","requestedSelection":{"model":"opus","contextWindow":1000000},"resolvedContextWindow":1000000,"statusLine":{"contextWindowSize":200000}}]))})
         .handler("sessions.conversation", |_,params| async move {
             let since = params["sinceSeq"].as_u64();
+            if params["kinds"].is_array() {
+                anyhow::ensure!(
+                    matches!(params["limit"].as_u64(), Some(1 | 50)) && params.as_object().unwrap().len() == 3,
+                    "not what the engine takes: {params}"
+                );
+                let page = json!({"seq":9,"first_seq":1,"window_first_seq":7,"kinds":params["kinds"],"items":[{"kind":"board","id":"b"}]});
+                return Ok(page);
+            }
             anyhow::ensure!(
                 matches!(since, None | Some(2 | 70)) && params.as_object().unwrap().len() == 1 + usize::from(since.is_some()),
                 "facade options leaked to provider: {params}"
@@ -698,6 +706,44 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
             .unwrap(),
         json!({"seq":9,"lastMessage":"done","turnFailed":"It refused."})
     );
+    // Kinds are filtered by the engine there; what it is asked for is theirs.
+    for (limit, more) in [(json!({}), false), (json!({"limit":1}), true)] {
+        let mut arguments = json!({"sessionId":"remote","hub":"worker","kinds":["board"]});
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(limit.as_object().unwrap().clone());
+        let call = json!({"name":"get_conversation","arguments":arguments});
+        let response =
+            result(rpc(&client, &address, "host-fixture", "tools/call", call).await).await;
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        let mut expected = json!({"seq":9,"items":[{"kind":"board","id":"b"}]});
+        if more {
+            expected["olderBeforeSeq"] = json!(7);
+        }
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
+    }
+    for (arguments, refused) in [
+        (
+            json!({"sessionId":"remote","kinds":["boards"]}),
+            "unknown kind",
+        ),
+        (
+            json!({"sessionId":"remote","kinds":[]}),
+            "invalid tool arguments",
+        ),
+        (
+            json!({"sessionId":"remote","kinds":["board"],"textOnly":true}),
+            "either kinds",
+        ),
+    ] {
+        let call = json!({"name":"get_conversation","arguments":arguments});
+        let response =
+            result(rpc(&client, &address, "host-fixture", "tools/call", call).await).await;
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(refused), "{text}");
+    }
     // A place from before the engine counted the conversation anew.
     let response=result(rpc(&client,&address,"host-fixture","tools/call",json!({"name":"get_conversation","arguments":{"sessionId":"remote","hub":"worker","sinceSeq":70,"lastMessage":true}})).await).await;
     let reply: Value =
@@ -980,7 +1026,19 @@ async fn mcp_calls_the_in_memory_hub_and_revalidates_each_http_request() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["get_config", "help"]);
+    assert_eq!(names, vec!["chat_schema", "get_config", "help"]);
+    // It reads a file of the build, so the smallest credential gets it.
+    for (arguments, expected, failed) in [
+        (json!({}), "\nplan: ", false),
+        (json!({"kind":"board"}), "\n- revision: integer", false),
+        (json!({"kind":"boards"}), "unknown kind \"boards\"", true),
+    ] {
+        let call = json!({"name":"chat_schema","arguments":arguments});
+        let told = result(rpc(&client, &address, &view.token, "tools/call", call).await).await;
+        let text = told["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(expected), "{text}");
+        assert_eq!(told["result"]["isError"] == true, failed, "{told}");
+    }
     let help = result(
         rpc(
             &client,

@@ -110,6 +110,11 @@ impl All {
 }
 
 impl All {
+    /// What came of the import of `session` is of no matter any more.
+    pub(super) fn forget_note(&self, session: &str) {
+        self.notes.remove(session);
+    }
+
     pub(super) fn known(&self, notes: impl IntoIterator<Item = (String, ImportNote)>) {
         for (session, note) in notes {
             self.notes.insert(session, note);
@@ -422,6 +427,8 @@ impl ConversationStore {
         // Whatever came of it: the log is not to stay.
         let step = self.all_imports.step();
         if self.is_importing(key) {
+            // What the Hub said before there was a chat goes behind it.
+            self.end_message(key, false);
             self.end_saved(key);
         }
         drop(step);
