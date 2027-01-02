@@ -555,8 +555,8 @@ impl Db {
 
     /// The transcript of another session that an engine without such a list put
     /// the session `id` in, now that its hooks told that it never left its
-    /// first. `its` are its own.
-    pub fn was_put_in(&self, id: &str, its: &[String]) -> Result<Option<String>> {
+    /// first, and whether anything says whose it is. `its` are its own.
+    pub fn was_put_in(&self, id: &str, its: &[String]) -> Result<Option<(String, bool)>> {
         let Some(first) = its.first().and_then(|path| transcript_id(path)) else {
             return Ok(None);
         };
@@ -592,10 +592,11 @@ impl Db {
             }
             found
         };
-        match found {
-            Some(path) if self.is_anothers(id, &path)? => Ok(Some(path)),
-            _ => Ok(None),
-        }
+        let Some(path) = found else {
+            return Ok(None);
+        };
+        let is_known = self.is_anothers(id, &path)?;
+        Ok(Some((path, is_known)))
     }
 
     /// Whether anything says that the transcript at `path` is of another session
@@ -2178,7 +2179,7 @@ mod tests {
         let (first, put) = (("a", 1, begins, "a"), ("a", 2, begins, "b2"));
         let others = ("a", 3, "Stop", "b2");
         let own = ("a", 4, "UserPromptSubmit", "a");
-        let left = Some("/p/b2.jsonl".to_owned());
+        let left = Some(("/p/b2.jsonl".to_owned(), true));
         assert_eq!(was(&[first, put, others, own], &["a"]), left);
         assert_eq!(was(&[first, put, others], &["a"]), None);
         // It was in there itself, and came back.
@@ -2187,7 +2188,8 @@ mod tests {
         assert_eq!(was(&[first, put, others, own], &["a", "b2"]), None);
         // Nobody else is known to be in there.
         let nobodys = ("a", 2, begins, "c");
-        assert_eq!(was(&[first, nobodys, own], &["a"]), None);
+        let whose = Some(("/p/c.jsonl".to_owned(), false));
+        assert_eq!(was(&[first, nobodys, own], &["a"]), whose);
         // It went on in a third one later.
         let third = ("a", 5, begins, "a3");
         assert_eq!(was(&[first, put, own, third], &["a", "a3"]), left);

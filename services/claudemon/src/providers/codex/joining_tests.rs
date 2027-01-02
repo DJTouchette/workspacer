@@ -24,8 +24,7 @@ use crate::providers::{apply_updates, say, UsageAcc};
 use crate::session::conversation::tests::{cannot_be_read, is_away};
 use crate::session::conversation::{
     coalesce, index_all_for_good, search_differs, turn_end, CodexFile, ConversationDelta,
-    ConversationItem, FileReader, History,
-    Settled, Step, MISSING,
+    ConversationItem, FileReader, History, Settled, Step, MISSING,
 };
 use crate::session::state::SessionMode;
 use crate::session::{ConversationStore, SessionStore};
