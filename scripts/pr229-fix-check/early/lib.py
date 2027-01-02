@@ -129,4 +129,8 @@ class ERig(CRig):
 
 
 def finish(rig, name):
+    """From a `finally`: a script that broke off has not held, whatever it checked before."""
+    e = sys.exc_info()[1]
+    if e is not None and not isinstance(e, SystemExit): import traceback; traceback.print_exc(); FAILS.append('BROKE OFF: %r' % e)
+    elif isinstance(e, SystemExit): FAILS.append('BROKE OFF: ended from outside')
     rig.close(); print('%s %s: %s' % (name, BUILD, 'all held' if not FAILS else '%d FAILED: %s' % (len(FAILS), FAILS)), flush=True); sys.exit(bool(FAILS))

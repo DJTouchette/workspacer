@@ -30,4 +30,5 @@ try:
             if rig.row(id).get('mode') in ('stopped', None): rig.launch(provider, 'ask-dq-%02dx\nSAY said-dq-%02dx' % (n, n), resume=id, **({'transport': 'pty' if t else 'stream'} if provider in ('claude', 'codex') else {}))
             until(lambda: rig.row(id).get('mode') == 'input', 40)
     for k, v in sorted(tally.items(), key=str): print('  ', k, v)
+    if sum(tally.values()) < rounds * 4: FAILS.append('only %d tries of %d' % (sum(tally.values()), rounds * 4))
 finally: finish(rig, kind + ' busy' * inturn)
