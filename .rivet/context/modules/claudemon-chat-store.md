@@ -574,7 +574,9 @@ Easy to get wrong:
   cursor begins with `›` in the first column and nothing under it says "enter submit". A form of
   an MCP server, notes on a question, `/rename` and `/review` have such a field too, and since
   0.180 Codex says `state=blocked` in an OSC 7501 while it asks. In doubt the message waits: also
-  while a draft of more than one line is there.
+  while a draft of more than one line is there. Since 0.180 it also asks where its cursor is after
+  each resize, such as those of an engine that finds it again, and does nothing for two seconds if
+  nobody says it. Our panes do not, so the engine does (`Screen::says_where`).
 - With `local_thread_store_compression` (off by default in 0.180) Codex turns a rollout that was
   not used for some time into `.jsonl.zst`, and back as it resumes the thread. Only a chat that
   is not there or not whole looks for its own among those (`Unpacking`), and every one that is

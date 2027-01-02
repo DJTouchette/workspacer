@@ -536,12 +536,21 @@ pub(super) async fn run_rollout_fallback(
     let way = store.unsent().of(session_id);
     let prompts = || (store.get(session_id)).map_or(0, |state| state.user_prompts);
     let screen = if is_reattach {
+        let mut screen = Screen::of_left(store, session_id).await;
         // The end of its output need not draw its prompt: another size does.
         let (cols, rows) = store.term_size(session_id);
+        if let Some(screen) = &mut screen {
+            screen.resized();
+        }
         let _ = pty::resize(&tui, cols, rows.saturating_sub(1).max(1)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        for _ in 0..4 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if let Some(screen) = &mut screen {
+                read_screen(screen, store, session_id, &tui).await;
+            }
+        }
         let _ = pty::resize(&tui, cols, rows).await;
-        Screen::of_left(store, session_id).await
+        screen
     } else {
         output.map(|output| Screen::of_new(store, session_id, output))
     };
@@ -556,27 +565,29 @@ pub(super) async fn run_rollout_fallback(
     let mut since = tokio::time::Instant::now();
     let (mut told_question, mut told_slow) = (false, false);
     // The command that was typed last, when, and whether the chat says that
-    // Codex does not know it. Nothing is typed behind one that is still there.
+    // Codex refused it. Nothing is typed behind one that is still there.
     let mut command: Option<(String, tokio::time::Instant, bool)> = None;
 
     loop {
         tokio::select! {
             _ = typing.tick() => {
-                screen.read(store, session_id).await;
+                read_screen(&mut screen, store, session_id, &tui).await;
                 if !store.owns_generation(session_id, evidence.generation) { break; }
                 let was_declined = screen.was_declined();
                 if let Some((text, at, is_told)) = &mut command {
-                    if !screen.gave_back(text) {
-                        if at.elapsed() >= ANSWERS_A_COMMAND {
-                            command = None;
+                    match screen.gave_back(text) {
+                        // It may not have come to the Enter.
+                        _ if at.elapsed() < TAKES_A_COMMAND => {}
+                        Some(why) if !std::mem::replace(is_told, true) => {
+                            clear_prompt(&tui, text).await;
+                            let name = text.split_whitespace().next().unwrap_or_default();
+                            let notice = format!(
+                                "Codex did not get this message. “{name}” is a command {why}: {text}"
+                            );
+                            crate::providers::say(conv, session_id, notice);
                         }
-                    } else if !std::mem::replace(is_told, true) {
-                        clear_prompt(&tui, text).await;
-                        let name = text.split_whitespace().next().unwrap_or_default();
-                        let notice = format!(
-                            "Codex did not get this message, as it knows no command “{name}”: {text}"
-                        );
-                        crate::providers::say(conv, session_id, notice);
+                        None if at.elapsed() >= ANSWERS_A_COMMAND => command = None,
+                        _ => {}
                     }
                 }
                 if waiting.is_empty() || command.is_none() && screen.takes_messages() {
@@ -633,6 +644,24 @@ pub(super) async fn run_rollout_fallback(
     let _ = pty::signal_child(&tui, Signal::Sigkill);
     Ok(())
 }
+
+/// Bring `screen` up to what the TUI has written, and answer what it asks its
+/// terminal, which may be nobody else here.
+async fn read_screen(
+    screen: &mut Screen,
+    store: &SessionStore,
+    session_id: &str,
+    tui: &std::sync::Arc<pty::PtyHandle>,
+) {
+    screen.read(store, session_id).await;
+    let answer = screen.says_where(store, session_id);
+    if !answer.is_empty() {
+        let _ = pty::write_bytes(tui, &answer).await;
+    }
+}
+
+/// How long a command may still be in the prompt before Codex looks at it.
+const TAKES_A_COMMAND: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// How long the next message waits for Codex to refuse a command.
 const ANSWERS_A_COMMAND: std::time::Duration = std::time::Duration::from_secs(1);

@@ -24,6 +24,13 @@ const IDLE: &[u8] = b"\x1b]7501;state=idle";
 const STATE: &[u8] = b"\x1b]7501;state=";
 const BLOCKED: &[u8] = b"blocked";
 
+/// It asks where the cursor is, as it starts and after each resize, and does
+/// nothing else for two seconds unless the terminal says so.
+const ASKS_WHERE: &[u8] = b"\x1b[6n";
+
+/// How long what it asks may be for a resize of ours: two, one after the other.
+const AFTER_OURS: Duration = Duration::from_secs(4);
+
 /// It reads its first input just after that, several messages as one.
 const SETTLES: Duration = Duration::from_millis(250);
 
@@ -52,6 +59,10 @@ pub(super) struct Screen {
     output: Receiver<Vec<u8>>,
     /// The end of the output, which may be the beginning of a sign.
     tail: Vec<u8>,
+    /// Where the cursor was each time it asked, until it is told.
+    asked_where: Vec<(u16, u16)>,
+    /// When the engine gave it another size.
+    resized: Option<Instant>,
     /// From when on it takes input.
     up: Option<Instant>,
     /// It said so itself.
@@ -79,6 +90,8 @@ impl Screen {
             parser: vt100::Parser::new(rows, cols, 0),
             output,
             tail: Vec::new(),
+            asked_where: Vec::new(),
+            resized: None,
             up: None,
             said_up: false,
             is_blocked: false,
@@ -94,6 +107,8 @@ impl Screen {
         let (shown, output) = store.snapshot_and_subscribe(session_id).await?;
         let mut screen = Self::of_new(store, session_id, output);
         screen.take(&shown);
+        // That was a while ago.
+        screen.asked_where.clear();
         screen.look();
         Some(screen)
     }
@@ -116,6 +131,7 @@ impl Screen {
                     self.parser = vt100::Parser::new(rows, cols, 0);
                     self.output = output;
                     self.take(&shown);
+                    self.asked_where.clear();
                 }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
@@ -127,8 +143,18 @@ impl Screen {
     }
 
     fn take(&mut self, chunk: &[u8]) {
-        self.parser.process(chunk);
+        let mut drawn = self.tail.len();
         self.tail.extend(chunk);
+        for at in memchr::memmem::find_iter(&self.tail, ASKS_WHERE) {
+            let asked = at + ASKS_WHERE.len();
+            if asked > drawn {
+                self.parser.process(&self.tail[drawn..asked]);
+                self.asked_where
+                    .push(self.parser.screen().cursor_position());
+                drawn = asked;
+            }
+        }
+        self.parser.process(&self.tail[drawn..]);
         let mut signs = [TITLE, IDLE].iter();
         if !self.said_up && signs.any(|sign| find(&self.tail, sign).is_some()) {
             self.said_up = true;
@@ -166,6 +192,28 @@ impl Screen {
         }
     }
 
+    /// The engine gives it another size now.
+    pub(super) fn resized(&mut self) {
+        self.resized = Some(Instant::now());
+    }
+
+    /// What a terminal answers to the questions where the cursor is that came
+    /// since the last call.
+    pub(super) fn says_where(&mut self, store: &SessionStore, session_id: &str) -> Vec<u8> {
+        let asked = std::mem::take(&mut self.asked_where);
+        // A browser's terminal that is there answers too, one of our own panes
+        // does not, and they look the same. Codex drops a second answer, but an
+        // older one takes it for an Escape and text should it read only its
+        // first byte. So there is one to ours only, which would hold it up after
+        // every restart. This screen is one of the readers.
+        let is_ours = (self.resized).is_some_and(|at| at.elapsed() < AFTER_OURS);
+        if store.byte_readers(session_id) > 1 && !is_ours {
+            return Vec::new();
+        }
+        let answer = |(row, col)| format!("\x1b[{};{}R", row + 1, col + 1).into_bytes();
+        asked.into_iter().flat_map(answer).collect()
+    }
+
     /// The question that waits for the user, by the answer that an Enter gives.
     pub(super) fn question(&self) -> Option<&str> {
         match &self.shows {
@@ -190,24 +238,32 @@ impl Screen {
         declined
     }
 
-    /// Whether `text`, which was typed, is back in the prompt as a command that
-    /// Codex does not know.
-    pub(super) fn gave_back(&self, text: &str) -> bool {
+    /// Why `text`, which was typed, is back in the prompt: a command that Codex
+    /// does not know, or not while it works.
+    pub(super) fn gave_back(&self, text: &str) -> Option<&'static str> {
         let screen = self.parser.screen();
         let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
         let name = text.split_whitespace().next().unwrap_or_default();
-        let refusal = format!("Unrecognized command '{name}'");
+        let refusals = [
+            (format!("Unrecognized command '{name}'"), "it does not know"),
+            (
+                format!("'{name}' is disabled while"),
+                "it does not take while it works",
+            ),
+        ];
         let (row, _) = screen.cursor_position();
         // Longer ones go on in the rows below.
         let mut above = rows[..=usize::from(row)].iter().rev();
         let begins = above.find_map(|line| line.strip_prefix('›'));
         let plain = |text: &str| text.split_whitespace().collect::<String>();
-        !screen.hide_cursor()
-            && begins.is_some_and(|line| {
-                let line = plain(line);
-                !line.is_empty() && plain(text).starts_with(&line)
-            })
-            && rows.iter().any(|line| line.contains(&refusal))
+        let is_there = begins.is_some_and(|line| {
+            let line = plain(line);
+            !line.is_empty() && plain(text).starts_with(&line)
+        });
+        let said = |refusal: &String| rows.iter().any(|line| line.contains(refusal));
+        let mut refusals = refusals.iter().filter(|(refusal, _)| said(refusal));
+        let (_, why) = refusals.next_back()?;
+        (is_there && !screen.hide_cursor()).then_some(why)
     }
 }
 
@@ -427,11 +483,43 @@ mod tests {
             "\x1b[2J\x1b[H• Unrecognized command '/nosuch'. Type \"/\"{ROW}{ROW}› /nosuch do it{ROW}  again{ROW}{ROW}  gpt-5.4\x1b[4;8H{SHOW}"
         );
         tui.writes(&refused, LONG).await;
-        assert!(tui.1.gave_back("/nosuch do it again"));
-        assert!(!tui.1.gave_back("/model"));
+        let unknown = Some("it does not know");
+        assert_eq!(tui.1.gave_back("/nosuch do it again"), unknown);
+        assert_eq!(tui.1.gave_back("/model"), None);
+        let busy = refused.replace(
+            "Unrecognized command '/nosuch'. Type \"/\"",
+            "'/nosuch' is disabled while a task is in progress.",
+        );
+        tui.writes(&busy, LONG).await;
+        let not_now = Some("it does not take while it works");
+        assert_eq!(tui.1.gave_back("/nosuch do it again"), not_now);
         tui.writes(&refused.replace("› /nosuch do it", "› one"), LONG)
             .await;
-        assert!(!tui.1.gave_back("/nosuch do it again"));
+        assert_eq!(tui.1.gave_back("/nosuch do it again"), None);
+    }
+
+    /// It waits for that, and nobody else may be there to say it.
+    #[tokio::test(start_paused = true)]
+    async fn a_codex_that_asks_where_its_cursor_is_is_told_once() {
+        let mut tui = Tui::new().await;
+        tui.writes("\x1b[3;5H\x1b[6n\x1b[9;2H\x1b[", A_FRAME).await;
+        tui.writes("6n\x1b[1;1H", A_FRAME).await;
+        let Tui(store, screen) = &mut tui;
+        assert_eq!(screen.says_where(store, "s"), b"\x1b[3;5R\x1b[9;2R");
+        assert!(screen.says_where(store, "s").is_empty());
+
+        // What was asked before an engine came is over.
+        let mut again = Screen::of_left(store, "s").await.unwrap();
+        assert!(again.says_where(store, "s").is_empty());
+
+        // With a second reader only what a resize of the engine's led to.
+        tui.writes("\x1b[6n", A_FRAME).await;
+        assert!(tui.1.says_where(&tui.0, "s").is_empty());
+        tui.1.resized();
+        tui.writes("\x1b[6n", A_FRAME).await;
+        assert_eq!(tui.1.says_where(&tui.0, "s"), b"\x1b[1;1R");
+        tui.writes("\x1b[6n", AFTER_OURS).await;
+        assert!(tui.1.says_where(&tui.0, "s").is_empty());
     }
 
     /// Codex lists all tasks then, and the folder's prompt beside them.

@@ -467,6 +467,7 @@ mod tests {
     /// then the power goes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_the_last_turn_used_is_on_record_while_the_agent_rests() {
+        use crate::session::evidence::SessionUse;
         use crate::session::state::StatusLine;
         let store = SessionStore::new();
         let db = Db::open(crate::testtmp::db_path("recorder-rests")).unwrap();
@@ -486,6 +487,18 @@ mod tests {
         spent(100);
         until(|| (on_record() == Some(100)).then_some(())).await;
         mode(SessionMode::Responding);
+        // That it works is on record once this is, which comes after it.
+        let said = SessionUse {
+            prompts: 1,
+            tool_calls: 0,
+            first_prompt: Some("dig".into()),
+        };
+        store.raise_use("rests-1", &said);
+        until(|| {
+            let row = db.history_row("rests-1").unwrap();
+            row.filter(|row| row.user_prompts == 1)
+        })
+        .await;
         // Not one write for each of these.
         for tokens in 101..200 {
             spent(tokens);
