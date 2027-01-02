@@ -1,6 +1,7 @@
 """pr3_more_model.py with more words in a message, and rules for a compaction.
   WAIT <s>             nothing for so long, then the answer (a model silent before its first word)
   RETRY <status> <n>   its first n requests get that error
+  ENDFAIL <status>     the answer behind the tool calls is that error, each time it is asked for (behind WAIT <s>)
   USED <n>             the answer says that n input tokens were used (makes Claude compact by itself)
   BIG <kB>             the answer is that big
   SLOW <s> with PIECES <n>   an answer of n words over so many seconds
@@ -41,6 +42,7 @@ def decide(body, path):
         if seen[key, after] <= int(n): return dict(what, fail=int(status))
     if word('WAIT') and not what.get('tool'): what['wait'] = float(re.match(r'[\d.]*', word('WAIT')[1])[0] or 0)
     if word('USED') and (not after or what.get('text')): what['used'] = int(word('USED')[1]) if not after else 200
+    if word('ENDFAIL') and what.get('text'): what['fail'] = int(word('ENDFAIL')[1])
     if word('BIG') and what.get('text'): what['text'] += ' ' + 'b' * 1000 * int(word('BIG')[1])
     if word('PIECES') and what.get('text'): what['text'] = ' '.join('p%d' % k for k in range(int(word('PIECES')[1]))) + ' ' + what['text']
     return what
