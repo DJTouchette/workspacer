@@ -354,7 +354,14 @@ fn a_link_stays_behind_the_message_it_is_in() {
         vec![user(PR), result("t1", "https://github.com/o/r/pull/9")],
     );
     assert!(conv.push_before("s", "m1", Vec::new()));
-    let wanted = ["!t1", "=t1", "@github.com/o/r#9", "\"Hel"];
-    let wanted = [&wanted[..], &[&format!(">{PR}"), "@github.com/o/r#12"]].concat();
+    let said = format!(">{PR}");
+    let wanted = [
+        "!t1",
+        "=t1",
+        "@github.com/o/r#9",
+        "\"Hel",
+        &said,
+        "@github.com/o/r#12",
+    ];
     assert_eq!(seen(&chat(&conv)), wanted);
 }
