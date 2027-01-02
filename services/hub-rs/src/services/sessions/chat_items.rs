@@ -179,12 +179,14 @@ impl ChatItems {
             (Kind::Ticket, None) if self.queue.is_some() => {
                 let (items, session) = (self.clone(), session.to_owned());
                 let (reference, cwd) = (reference.clone(), cwd.map(Path::to_path_buf));
+                let attached_at = now();
                 // Jira is asked for the ticket, or git for the folder's repository.
                 tokio::spawn(async move {
                     let (key, title) = (&reference.key, reference.title.as_deref());
                     if let Some(url) = items.page(key, cwd).await
-                        && let Some(item) = ticket(&url, Some(key), title, by)
+                        && let Some(mut item) = ticket(&url, Some(key), title, by)
                     {
+                        item["timestamp"] = attached_at.into();
                         items.put(&session, item);
                     }
                 });
@@ -257,12 +259,15 @@ fn line(text: &str, limit: usize) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 /// What every item has, and `fields`.
 fn item(kind: &str, id: &str, open: &str, target: &str, by: Value, fields: Value) -> Value {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut item = json!({
         "kind": kind, "id": id, "link": {"open": open, "target": target},
-        "by": by, "via": "hub", "timestamp": now,
+        "by": by, "via": "hub", "timestamp": now(),
     });
     if let (Some(item), Value::Object(fields)) = (item.as_object_mut(), fields) {
         item.extend(fields.into_iter().filter(|(_, value)| !value.is_null()));
