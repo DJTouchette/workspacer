@@ -658,6 +658,18 @@ impl Workspace {
             .filter(|(n, _)| *n == self.view.sessions.turn_diff.number)
             .map(|(_, patch)| patch.clone());
         let small = opens_diffs(turn);
+        let list = self.view.sessions.checkpoints.ready();
+        let root = list
+            .filter(|list| list.session == session)
+            .and_then(|list| list.root.as_deref());
+        let row = self.turn_changes.placed.iter();
+        let row = row.filter(|(_, turns)| turns.iter().any(|t| t.turn == turn.turn));
+        let notes = row
+            .map(|(ix, _)| *ix)
+            .next()
+            .zip(root)
+            .map(|(ix, root)| self.notes_of_turn(ix, root))
+            .unwrap_or_default();
         let mut list = div()
             .debug_selector(|| "turn-changes-files".into())
             .flex()
@@ -673,6 +685,7 @@ impl Workspace {
                     added: file.insertions,
                     removed: file.deletions,
                     binary: file.binary,
+                    note: notes.get(&file.path).copied(),
                     open: Some(open),
                 },
                 p,

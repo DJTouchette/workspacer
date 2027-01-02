@@ -111,6 +111,7 @@ mod tickets;
 mod title;
 mod triage_view;
 mod turn_changes;
+mod turn_files;
 mod turn_rail;
 mod unstuck;
 mod viewer;

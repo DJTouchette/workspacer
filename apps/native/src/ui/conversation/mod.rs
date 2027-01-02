@@ -18,6 +18,7 @@ pub(super) mod side_panel;
 pub(super) mod split;
 pub(super) mod tools;
 pub(super) mod transcript;
+pub(super) mod turn_files;
 pub(super) mod turn_rail;
 pub(super) mod work;
 use super::*;

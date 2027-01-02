@@ -1,8 +1,7 @@
 //! Shared transcript presentation data. Never interpret tool output as assistant UI.
-use crate::{conversation::transcript::Item, conversation::transcript::Row};
+use crate::conversation::transcript::Item;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 pub fn tool_name(name: &str) -> &str {
     // Antigravity, Copilot and OpenCode, in that order.
@@ -110,9 +109,6 @@ impl Tool {
             .unwrap_or_else(|| self.name.clone())
     }
     pub fn changes(&self) -> Vec<FileChange> {
-        self.changes_with_diff(true)
-    }
-    fn changes_with_diff(&self, include_diff: bool) -> Vec<FileChange> {
         if self.category() != "Edit" || self.is_error {
             return vec![];
         }
@@ -120,7 +116,7 @@ impl Tool {
         let mut changes = Vec::new();
         if let Some(entries) = v["changes"].as_array() {
             for entry in entries.iter().take(100) {
-                add_change(&mut changes, entry, &self.name, include_diff);
+                add_change(&mut changes, entry, &self.name);
             }
         } else if v["edits"].is_array() {
             for edit in v["edits"].as_array().unwrap().iter().take(100) {
@@ -130,10 +126,10 @@ impl Tool {
                     .find_map(|key| v.get(*key))
                     .cloned()
                     .unwrap_or(Value::Null);
-                add_change(&mut changes, &edit, &self.name, include_diff);
+                add_change(&mut changes, &edit, &self.name);
             }
         } else {
-            add_change(&mut changes, &v, &self.name, include_diff);
+            add_change(&mut changes, &v, &self.name);
         }
         changes
     }
@@ -145,7 +141,7 @@ pub struct FileChange {
     pub removed: usize,
     pub diff: String,
 }
-fn add_change(out: &mut Vec<FileChange>, v: &Value, name: &str, include_diff: bool) {
+fn add_change(out: &mut Vec<FileChange>, v: &Value, name: &str) {
     let path = v["file_path"]
         .as_str()
         .or_else(|| v["path"].as_str())
@@ -222,10 +218,8 @@ fn add_change(out: &mut Vec<FileChange>, v: &Value, name: &str, include_diff: bo
             if line.starts_with('-') && !line.starts_with("---") {
                 current.removed += 1;
             }
-            if include_diff {
-                current.diff.push_str(line);
-                current.diff.push('\n');
-            }
+            current.diff.push_str(line);
+            current.diff.push('\n');
             has_lines = true;
         }
         if !current.path.is_empty() {
@@ -260,14 +254,11 @@ fn add_change(out: &mut Vec<FileChange>, v: &Value, name: &str, include_diff: bo
                 }
             })
             .unwrap_or("");
-        let diff = if include_diff {
-            old.lines()
-                .map(|l| format!("-{l}\n"))
-                .chain(new.lines().map(|l| format!("+{l}\n")))
-                .collect()
-        } else {
-            String::new()
-        };
+        let diff = old
+            .lines()
+            .map(|l| format!("-{l}\n"))
+            .chain(new.lines().map(|l| format!("+{l}\n")))
+            .collect();
         out.push(FileChange {
             path: path.into(),
             added: new.lines().count(),
@@ -275,32 +266,6 @@ fn add_change(out: &mut Vec<FileChange>, v: &Value, name: &str, include_diff: bo
             diff,
         });
     }
-}
-
-/// Rows within one assistant turn, with a frozen tool-input estimate, never a
-/// later repository status mislabeled as the state of an earlier turn.
-pub fn turn_changes<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<FileChange> {
-    let mut files = BTreeMap::<String, FileChange>::new();
-    for row in rows {
-        if let Some(tool) = &row.tool
-            && tool.complete
-        {
-            // The footer needs counts only. Constructing every inline diff on
-            // each render would allocate and immediately discard all its lines.
-            for change in tool.changes_with_diff(false) {
-                let file = files
-                    .entry(change.path.clone())
-                    .or_insert_with(|| FileChange {
-                        path: change.path.clone(),
-                        ..Default::default()
-                    });
-                file.added += change.added;
-                file.removed += change.removed;
-                // Summaries retain counts and paths; inline diffs live on the tool.
-            }
-        }
-    }
-    files.into_values().collect()
 }
 
 /// Preserve non-image markers and failed image paths. The UI strips only markers
@@ -1186,16 +1151,6 @@ mod tests {
                 ..Default::default()
             });
             assert_eq!(tool.changes(), expected);
-            assert_eq!(
-                tool.changes_with_diff(false),
-                expected
-                    .iter()
-                    .map(|change| FileChange {
-                        diff: String::new(),
-                        ..change.clone()
-                    })
-                    .collect::<Vec<_>>()
-            );
         }
     }
 
@@ -1309,117 +1264,7 @@ mod tests {
                     },
                 ],
             );
-            assert_eq!(
-                turn_changes(
-                    [&Row {
-                        tool: Some(tool),
-                        ..Default::default()
-                    }]
-                    .into_iter()
-                ),
-                vec![
-                    FileChange {
-                        path: "a".into(),
-                        added: 1,
-                        removed: 1,
-                        ..Default::default()
-                    },
-                    FileChange {
-                        path: "b".into(),
-                        added: 0,
-                        removed: 0,
-                        ..Default::default()
-                    },
-                    FileChange {
-                        path: "c".into(),
-                        added: 1,
-                        removed: 0,
-                        ..Default::default()
-                    },
-                ],
-            );
         }
-    }
-    #[test]
-    fn turn_summaries_match_inline_changes_without_materializing_diffs() {
-        let cases = [
-            (
-                "Edit",
-                json!({"file_path":"a","old_string":"old\r\n二","new_string":"new\nthree\n四"}),
-            ),
-            (
-                "MultiEdit",
-                json!({"file_path":"a","edits":[{"old_string":"one","new_string":"two\nthree"},{"oldString":"four\nfive","newString":"six"}]}),
-            ),
-            ("Write", json!({"path":"b","content":"one\ntwo\n"})),
-            (
-                "apply_patch",
-                json!({"patch":"*** Update File: c\n@@\n-old\n+new\n*** Add File: d\n+added\n*** Delete File: e\n-gone"}),
-            ),
-            (
-                "patch",
-                json!({"diff":"--- a/f\n+++ b/f\n context only\n--- a/g\n+++ b/g\n-old\n+new"}),
-            ),
-            (
-                "Edit",
-                json!({"changes":[{"path":"h","diff":"+added"},{"path":"i","oldString":"removed","newString":""}]}),
-            ),
-        ];
-        let mut expected = BTreeMap::<String, FileChange>::new();
-        let mut rows = Vec::new();
-        for (name, input) in cases {
-            let mut tool = Tool::from_item(&Item {
-                name: name.into(),
-                input,
-                ..Default::default()
-            });
-            tool.complete = true;
-            let full = tool.changes();
-            let summaries = tool.changes_with_diff(false);
-            assert_eq!(full.len(), summaries.len());
-            for (change, summary) in full.iter().zip(&summaries) {
-                assert!(!change.diff.is_empty());
-                assert!(summary.diff.is_empty());
-                assert_eq!(
-                    (&change.path, change.added, change.removed),
-                    (&summary.path, summary.added, summary.removed)
-                );
-                let total = expected
-                    .entry(change.path.clone())
-                    .or_insert_with(|| FileChange {
-                        path: change.path.clone(),
-                        ..Default::default()
-                    });
-                total.added += change.added;
-                total.removed += change.removed;
-            }
-            rows.push(Row {
-                tool: Some(tool.clone()),
-                ..Default::default()
-            });
-            tool.is_error = true;
-            rows.push(Row {
-                tool: Some(tool.clone()),
-                ..Default::default()
-            });
-            tool.is_error = false;
-            tool.complete = false;
-            rows.push(Row {
-                tool: Some(tool),
-                ..Default::default()
-            });
-        }
-        assert_eq!(
-            turn_changes(rows.iter()),
-            expected.into_values().collect::<Vec<_>>()
-        );
-        assert_eq!(
-            turn_changes(rows.iter())
-                .iter()
-                .find(|f| f.path == "a")
-                .map(|f| (f.added, f.removed)),
-            Some((6, 5))
-        );
     }
     #[test]
     fn edits_include_multifile_patches_and_failures_are_not_changes() {

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
+    changed::ChangedFiles,
     made::Made,
     reactions::{Reaction, ReactionList, Reactor},
 };
@@ -143,6 +144,19 @@ pub struct Item {
     pub provider: Value,
     #[serde(default)]
     pub link: Value,
+    /// Of a file that changed: see [`ChangedFiles`].
+    #[serde(default)]
+    pub path: Value,
+    #[serde(default)]
+    pub old_path: Value,
+    #[serde(default)]
+    pub change: Value,
+    #[serde(default)]
+    pub via: Value,
+    #[serde(default)]
+    pub shared: Value,
+    #[serde(default)]
+    pub more: Value,
 }
 
 /// What one or more adjacent `model_switch` items set: the divider's label
@@ -429,6 +443,8 @@ pub struct Row {
     /// What an agent made or touched: the row is its card, and nobody's
     /// words.
     pub made: Option<Box<Made>>,
+    /// The files that changed here, which the turn's card lists.
+    pub files: Option<Box<ChangedFiles>>,
 }
 
 impl Row {
@@ -453,6 +469,7 @@ impl Row {
             && self.message_id == other.message_id
             && self.reactions == other.reactions
             && self.made == other.made
+            && self.files == other.files
     }
 
     /// What a `You` row's delivery receipts name it by: the uuid it was
@@ -506,6 +523,7 @@ impl Row {
             + self.message_id.len()
             + self.decision.as_ref().map_or(0, |d| d.bytes())
             + self.made.as_ref().map_or(0, |made| made.bytes())
+            + self.files.as_ref().map_or(0, |files| files.bytes())
             + self
                 .questions
                 .iter()
@@ -1005,6 +1023,7 @@ impl Transcript {
             return;
         }
         let mut decision = crate::conversation::decision::Decision::from_item(&item).map(Box::new);
+        let mut files = None;
         if let Some(settled) = &decision {
             // On the call it settled, or replacing the same card's own row:
             // a decision told twice shows once.
@@ -1035,6 +1054,7 @@ impl Transcript {
             // A terminal agent writes a call down only after it was allowed.
             self.bytes -= early.bytes();
             decision = early.decision.clone();
+            files = early.files.clone();
         }
         let tool = (item.kind == "tool_use").then(|| {
             let mut tool = crate::conversation::presentation::Tool::from_item(&item);
@@ -1066,6 +1086,10 @@ impl Transcript {
             context_window: item.context_window,
             effort: item.effort.clone().unwrap_or_default(),
         });
+        if let Some(files) = ChangedFiles::from_item(&item) {
+            self.put_files(files, &item);
+            return;
+        }
         let made = Made::from_item(&item).map(Box::new);
         // Told again in the same turn, or told better: one card.
         if let Some(made) = &made
@@ -1232,11 +1256,45 @@ impl Transcript {
                 message_id,
                 is_error,
                 made,
+                files,
             };
             self.bytes += row.bytes();
             self.rows.push_back(Arc::new(row));
             self.next_key += 1;
         }
+        self.enforce_bounds();
+    }
+
+    /// Files that changed go with what was there when they did, and make no
+    /// row: the newest row, or for what the folder showed after a turn, which
+    /// can come behind the next message, that turn's last one.
+    fn put_files(&mut self, files: ChangedFiles, item: &Item) {
+        let mut end = self.rows.len();
+        let at = item
+            .timestamp
+            .as_deref()
+            .and_then(crate::conversation::timing::parse_timestamp);
+        if let Some(at) = at.filter(|_| item.via == "folder") {
+            let later = |row: &Arc<Row>| {
+                let sent = row.timestamp_ms;
+                let sent = sent.or_else(|| {
+                    row.timestamp
+                        .as_deref()
+                        .and_then(crate::conversation::timing::parse_timestamp)
+                });
+                row.role == "You" && sent.is_some_and(|sent| sent > at)
+            };
+            while let Some(next) = self.rows.range(..end).rposition(later) {
+                end = next;
+            }
+        }
+        let Some(row) = end.checked_sub(1).and_then(|ix| self.rows.get_mut(ix)) else {
+            return;
+        };
+        self.bytes -= row.bytes();
+        let row = Arc::make_mut(row);
+        row.files.get_or_insert_default().append(files);
+        self.bytes += row.bytes();
         self.enforce_bounds();
     }
 
@@ -1487,6 +1545,94 @@ mod tests {
         });
         let texts: Vec<_> = transcript.rows.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(texts, ["Allowed once · Bash · ls", "Denied · Bash"]);
+    }
+
+    /// A terminal agent writes a call down only after it was allowed, and what
+    /// the call before it changed can come in between.
+    #[test]
+    fn a_call_keeps_the_files_that_came_on_its_decision() {
+        let mut transcript = Transcript::default();
+        transcript.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items: items(json!([
+                {"kind": "user_message", "text": "Go"},
+                {"kind": "decision", "subject": "approval", "outcome": "allowed",
+                    "tool_use_id": "b", "tool": "Bash"},
+                {"kind": "file", "id": "/w/a", "path": "/w/a", "change": "added", "via": "tool"},
+                {"kind": "tool_use", "id": "b", "name": "Bash", "input": {"command": "ls"}},
+            ])),
+        });
+        let call = transcript.rows.back().unwrap();
+        assert!(call.role == "Tool" && call.decision.is_some());
+        assert_eq!(call.files.as_ref().unwrap().files[0].path, "/w/a");
+    }
+
+    #[test]
+    fn changed_files_go_with_their_turn_wherever_they_come() {
+        let file = |path: &str, via: &str, at: u32| {
+            json!({"kind": "file", "id": path, "path": path, "change": "modified", "via": via,
+                "timestamp": format!("2027-01-01T10:00:{at:02}Z")})
+        };
+        let said = |kind: &str, text: &str, at: u32| {
+            json!({"kind": kind, "text": text,
+                "timestamp": format!("2027-01-01T10:00:{at:02}Z")})
+        };
+        let all = json!([
+            // Its turn is not in reach, and nothing holds it.
+            file("/w/lost", "tool", 0),
+            said("user_message", "Write it", 1),
+            {"kind": "tool_use", "id": "t", "name": "Edit", "input": {"file_path": "a"}},
+            {"kind": "tool_result", "tool_use_id": "t", "content": "ok"},
+            file("/w/a", "tool", 3),
+            said("assistant_text", "Done.", 4),
+            said("user_message", "Again", 10),
+            // The folder was looked at after the next message was sent.
+            file("/w/b", "folder", 5),
+            file("/w/c", "folder", 12),
+        ]);
+        let mut whole = Transcript::default();
+        whole.snapshot(ConversationSnapshot {
+            seq: 9,
+            first_seq: 1,
+            items: items(all.clone()),
+        });
+        let held = |transcript: &Transcript| -> Vec<(String, Vec<String>)> {
+            let rows = transcript.rows.iter().map(|row| {
+                let files = row.files.iter().flat_map(|files| &files.files);
+                (row.role.clone(), files.map(|f| f.path.clone()).collect())
+            });
+            rows.collect()
+        };
+        let want = [
+            ("You", vec![]),
+            ("Tool", vec!["/w/a"]),
+            ("Assistant", vec!["/w/b"]),
+            ("You", vec!["/w/c"]),
+        ];
+        let want = want.map(|(role, files)| {
+            let files = files.into_iter().map(str::to_owned).collect();
+            (role.to_owned(), files)
+        });
+        assert_eq!(held(&whole), want);
+        // The same, told one by one.
+        let mut live = Transcript::default();
+        live.snapshot(ConversationSnapshot {
+            seq: 0,
+            first_seq: 1,
+            items: vec![],
+        });
+        for (ix, item) in items(all).into_iter().enumerate() {
+            let delta = Delta {
+                seq: ix as u64 + 1,
+                items: vec![item],
+                ..Default::default()
+            };
+            live.delta(delta, false);
+        }
+        assert_eq!(held(&live), want);
+        let counted = whole.rows.iter().map(|row| row.bytes()).sum::<usize>();
+        assert_eq!(whole.bytes, counted);
     }
 
     #[test]

@@ -708,9 +708,6 @@ mod tests {
             summarize_work(rows.iter()).text,
             "1 file changed · 1 script"
         );
-        let changes = crate::conversation::presentation::turn_changes(rows.iter());
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].path, "src/retry.ts");
     }
 
     #[test]
