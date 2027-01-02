@@ -85,21 +85,15 @@ impl Workspace {
             }
             What::Ticket { key: name, url, .. } => {
                 let p = self.palette();
-                let known = self.view.workspace.tickets_mine.value.as_deref();
-                let known = known.and_then(|list| {
-                    let same = |t: &&_| same_ticket(t, name, url);
-                    list.tickets.iter().find(same)
-                });
                 let face = Face {
                     kind: "ticket",
                     icon: tickets::icon(),
                     title: made.title(),
                     summary: String::new(),
                     note: format!("Ticket attached · {name}"),
-                    now: known.filter(|t| !t.status.is_empty()).map(|t| {
-                        let color = tickets::category_color(t.category, p);
-                        (t.status.clone(), color)
-                    }),
+                    // The list of tickets is only as new as when it was last
+                    // opened, so it does not say how this one is now.
+                    now: None,
                 };
                 // On a tracker this hub reads, it has a page here.
                 let here = self
@@ -119,28 +113,23 @@ impl Workspace {
             }
             What::Agent { label, provider } => {
                 let followed = self.child_ui.agents.carded.get(&made.id).filter(|_| live);
-                let mut child = followed.cloned().or_else(|| {
-                    let parent = self.selected_session()?;
+                let mut child = followed.cloned().unwrap_or_else(|| {
+                    let parent = self.selected_session().cloned().unwrap_or_default();
                     let fleet = &self.view.sessions.roster;
-                    Some(wks_native::sessions::child_agents::started(
-                        parent, &made.id, label, fleet,
-                    ))
+                    wks_native::sessions::child_agents::started(&parent, &made.id, label, fleet)
                 });
                 // Until its model is known, whose agent it is.
-                if let Some(child) = child.as_mut().filter(|child| child.model.is_empty())
-                    && !provider.is_empty()
-                {
+                if child.model.is_empty() && !provider.is_empty() {
                     child.model = Provider::from(provider.as_str()).label().to_owned();
                 }
                 let parent = self.view.sessions.selected.clone().unwrap_or_default();
-                let children = child.as_slice();
                 chrome::chat_card(self.palette())
                     .debug_selector(|| "made-agent-card".into())
                     .py_1()
                     .pr(px(COPY_ROOM))
                     .child(
                         // The card is its frame: no rail, as under a call.
-                        self.render_children(parent.as_str(), key, children, window, cx)
+                        self.render_children(parent.as_str(), key, &[child], window, cx)
                             .ml_0()
                             .pl_1()
                             .border_l_0(),
@@ -201,13 +190,9 @@ fn same_address(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
-fn same_ticket(ticket: &wks_native::workspace::tickets::Summary, key: &str, url: &str) -> bool {
-    ticket.key.eq_ignore_ascii_case(key)
-        && (ticket.url.is_empty() || same_address(&ticket.url, url))
-}
-
 fn made_card(face: Face, open: Option<Stateful<Div>>, p: Palette) -> Div {
     let kind = face.kind;
+    let note = face.note.clone();
     chrome::chat_card(p)
         .debug_selector(move || format!("made-{kind}-card"))
         .child(
@@ -253,9 +238,17 @@ fn made_card(face: Face, open: Option<Stateful<Div>>, p: Palette) -> Div {
                                 .gap_1()
                                 .text_size(px(scale::CAPTION))
                                 .text_color(rgb(p.muted))
-                                .child(div().min_w_0().truncate().child(face.note))
-                                .children(face.now.map(|(now, color)| {
+                                .child(
                                     div()
+                                        .debug_selector(move || format!("made-note-{note}"))
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(face.note),
+                                )
+                                .children(face.now.map(|(now, color)| {
+                                    let shown = now.clone();
+                                    div()
+                                        .debug_selector(move || format!("made-now-{shown}"))
                                         .flex_shrink_0()
                                         .flex()
                                         .gap_1()

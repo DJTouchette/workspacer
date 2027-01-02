@@ -120,6 +120,12 @@ fn a_published_page_has_a_card_that_opens_it_in_your_own_browser(cx: &mut TestAp
         shown.show(chat("a"));
         shown.sent();
         click(&mut shown.visual, "made-open");
+        assert!(
+            shown
+                .visual
+                .debug_bounds("made-note-Board · Version 2")
+                .is_some()
+        );
         let (asked, went) = shown.sent();
         let [ShellRequest::OpenBoard { page, theme }] = &asked[..] else {
             panic!("{asked:?}");
@@ -204,8 +210,14 @@ fn a_page_that_is_gone_says_so(cx: &mut TestAppContext) {
     assert_eq!(shown.sent().0.len(), 1);
     let unknown = format!("There is no board {ID:?}.");
     shown.answer(6, opened(), Err(&unknown));
-    click(&mut shown.visual, "made-board-card");
-    shown.update(|ws, _, _| assert!(ws.boards.missing.contains(ID)));
+    assert!(
+        shown
+            .visual
+            .debug_bounds("made-note-Board · No longer there")
+            .is_some()
+    );
+    // Where the button was.
+    click(&mut shown.visual, "made-open");
     assert!(shown.sent().0.is_empty());
 }
 

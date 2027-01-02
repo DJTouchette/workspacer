@@ -317,10 +317,8 @@ fn own_key(parent: &Session, id: &str) -> SessionId {
 /// name it was started under once the roster has it no more.
 pub fn started(parent: &Session, id: &str, label: &str, fleet: &[Session]) -> ChildAgent {
     let key = own_key(parent, id);
-    let ours = |s: &&Session| {
-        s.id == key && (s.parent_session_id.is_empty() || s.parent_session_id == parent.id)
-    };
-    match fleet.iter().find(ours) {
+    // Wherever it stands now: it may have been moved under another.
+    match fleet.iter().find(|s| s.id == key) {
         Some(session) => from_session(session),
         None => ChildAgent {
             id: format!("session:{key}"),

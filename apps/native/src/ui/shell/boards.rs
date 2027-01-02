@@ -70,6 +70,10 @@ impl Workspace {
     /// Show what the hub answered: the page in the browser pane, or the file
     /// to edit in its own app.
     pub(in crate::ui) fn show_asked_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Another hub may answer next, or this one after a fault.
+        if !self.view.shell.connected {
+            self.boards.missing.clear();
+        }
         let slot = &self.view.shell.board_open;
         if !slot.is_loading() && slot.number > self.boards.opened {
             self.boards.opened = slot.number;

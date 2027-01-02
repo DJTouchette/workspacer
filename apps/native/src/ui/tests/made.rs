@@ -82,6 +82,9 @@ fn a_pull_request_opens_here_when_it_is_the_sessions_own(cx: &mut TestAppContext
                     .debug_bounds("made-pull-request-card")
                     .is_some()
             );
+            // How it is now is only known of the session's own.
+            let now = shown.visual.debug_bounds("made-now-Merged");
+            assert_eq!(now.is_some(), here);
             click(&mut shown.visual, "made-open");
             assert_eq!(shown.screen() == Screen::PullRequest, here);
             let opened = shown.visual.opened_url();
@@ -149,4 +152,23 @@ fn an_agent_that_is_gone_keeps_its_card(cx: &mut TestAppContext) {
         let sent = effects(&mut shown.commands);
         assert!(!sent.iter().any(|c| matches!(c, Command::Select(_))));
     }
+}
+
+/// One that was moved under another session since is still the one it names.
+#[gpui::test]
+fn an_agent_that_moved_still_opens(cx: &mut TestAppContext) {
+    let mut view = chat(json!([{"kind": "user_message", "text": "Go"}, agent("b")]));
+    Arc::make_mut(&mut view.sessions.roster)
+        .iter_mut()
+        .find(|s| s.id == "b")
+        .unwrap()
+        .parent_session_id = "elsewhere".into();
+    let mut shown = show(cx, view);
+    effects(&mut shown.commands);
+    click(&mut shown.visual, "open-spawned-session");
+    let sent = effects(&mut shown.commands);
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, Command::Select(id) if id == "b"))
+    );
 }
