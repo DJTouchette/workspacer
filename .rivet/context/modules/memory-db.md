@@ -4,6 +4,8 @@ tags: [memory, notes, sqlite, search, lookout, juno, migration]
 related_paths:
   - "services/hub-rs/src/services/workspace/memory_db.rs"
   - "services/hub-rs/src/services/workspace/memory_db/files.rs"
+  - "services/hub-rs/src/services/workspace/memory_db/backup.rs"
+  - "services/hub-rs/src/services/sessions/retention/notes.rs"
   - "services/hub-rs/src/services/workspace/memory.rs"
   - "services/hub-rs/src/services/fleet/lookout/notes.rs"
   - "services/hub-rs/src/services/fleet/lookout/memory.rs"
@@ -23,6 +25,8 @@ never touches it. The hub is the only writer, over one connection
 |---|---|
 | `workspace/memory_db.rs` | the file: version, damage, schema, search indexes |
 | `workspace/memory_db/files.rs` | the JSON files of earlier hubs |
+| `workspace/memory_db/backup.rs` | backups, and taking one in |
+| `sessions/retention/notes.rs` | "Back up now" and "Import a backup" for them |
 | `workspace/memory.rs` | shared notes: who may do what |
 | `lookout/notes.rs`, `lookout/memory.rs` | the Lookout's notes; recaps, requests, cursor |
 
@@ -111,7 +115,26 @@ back here: that looks the same, and losing notes is worse.
 - On a full disk nothing can be forgotten either; the call says so.
 - An empty `memory.db` counts as a new one: a start can end right after making it.
 
-Nothing makes copies of `memory.db` by itself.
+## Backups
+
+"Back up now" (`chats.backup`) writes `workspacer-notes-….db` beside the file with
+the chats: all of `memory.db`, copied in memory first so nobody waits for a slow
+folder, then synced, read back and compared like a backup of chats. In the place of
+a lost `memory.db` it works as it is. `chats.importBackup` takes either file and
+looks which it is (`shared_notes`).
+
+- What is here stays. A shared note is not added beside one with the same topic
+  that is newer or says the same. One that was replaced or forgotten here stays
+  so: its id alone is remembered in `file_ids` (`files::gone`). Recaps and requests
+  of a backup get only the places that are free.
+- Each owner says how it takes one in: `files::Reader::restore`. All of them go in
+  one transaction.
+- Easy to get wrong: what the Lookout remembers is held in the process too.
+  `MemoryDb::restored` tells it to look again before it saves.
+- A note that is forgotten later is still in the backups made before.
+- Only "Back up now" does this. Chats that expire are backed up without the notes,
+  and nothing copies `memory.db` by itself.
+- A hub killed while it writes one can leave a `….db.partial` in the folder.
 
 ## Verification
 

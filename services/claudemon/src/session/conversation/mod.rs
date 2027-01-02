@@ -11,6 +11,7 @@
 
 mod amend;
 mod beside;
+pub mod changed_files;
 mod claude_file;
 mod codex_file;
 mod decisions;
@@ -655,6 +656,8 @@ pub struct ConversationStore {
     source: Option<Arc<source::Source>>,
     most: Most,
     derive: beside::Derive,
+    /// Per session, the folder it runs in: a tool may name a file by it.
+    folders: Arc<DashMap<String, String>>,
 }
 
 impl ConversationStore {
@@ -681,6 +684,7 @@ impl ConversationStore {
             source: None,
             most: Most::default(),
             derive: beside::Derive::default(),
+            folders: Arc::default(),
         }
     }
 
@@ -1161,6 +1165,7 @@ impl ConversationStore {
         self.preambles.remove(session_id);
         self.decisions.remove(session_id);
         self.writing.remove(session_id);
+        self.folders.remove(session_id);
     }
 }
 

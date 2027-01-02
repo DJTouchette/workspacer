@@ -17,7 +17,9 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use workspacer_kernel::{CodexAccess, linked::Reach, methods, search_text::Words};
+use workspacer_kernel::{
+    CodexAccess, chat_item::is_beside, linked::Reach, methods, search_text::Words,
+};
 
 /// Characters of an id shown, as many as tell the listed sessions apart.
 const SHORT: usize = 8;
@@ -1147,7 +1149,7 @@ pub(super) async fn logs(
     }
     let read = watch.conversation(&id, None).await?;
     watch.close();
-    let items = tail(&read, logs.tail);
+    let items = tail(&read, logs.tail, args.json);
     if args.json {
         for item in items {
             print_json(out, item)?;
@@ -1168,9 +1170,17 @@ pub(super) async fn logs(
     }
     Ok(0)
 }
-fn tail(read: &Value, count: Option<u32>) -> &[Value] {
+/// The last `count` entries of `read`. Text shows nothing of one beside the
+/// turns, as a file that changed, so unless `all` count, those do not.
+fn tail(read: &Value, count: Option<u32>, all: bool) -> &[Value] {
     let items = read["items"].as_array().map_or(&[][..], Vec::as_slice);
-    let start = count.map_or(0, |count| items.len().saturating_sub(count as usize));
+    let Some(count) = count else { return items };
+    let shown = |item: &Value| all || !is_beside(item["kind"].as_str().unwrap_or_default());
+    let mut counted = (0..items.len()).rev().filter(|at| shown(&items[*at]));
+    let start = match (count as usize).checked_sub(1) {
+        Some(before) => counted.nth(before).unwrap_or(0),
+        None => items.len(),
+    };
     &items[start..]
 }
 /// Whether `read` counts its entries from another start than the read before
@@ -1211,7 +1221,8 @@ async fn follow(
             read["items"] = json!([]);
             printed = 0;
         }
-        let items = tail(&read, count.filter(|_| seen.is_none() && printed == 0));
+        let count = count.filter(|_| seen.is_none() && printed == 0);
+        let items = tail(&read, count, args.json);
         if args.json {
             // Whole entries only, and the last one may still be growing. The
             // place in the transcript stays until then, so it is read again.
@@ -1798,6 +1809,22 @@ mod tests {
         // One that never does, and a hub that is gone, hold nothing up for good.
         shown_running(async || Ok(json!({"mode":"stopped"}))).await;
         shown_running(async || anyhow::bail!("gone")).await;
+    }
+
+    #[test]
+    fn the_last_entries_are_those_that_are_shown() {
+        let mut items = vec![
+            json!({"kind": "user_message", "text": "go"}),
+            json!({"kind": "assistant_text", "text": "done"}),
+        ];
+        items.extend((0..50).map(|n| json!({"kind": "file", "path": format!("/w/{n}")})));
+        let read = json!({ "items": items });
+        assert_eq!(tail(&read, Some(1), false)[0]["text"], "done");
+        assert_eq!(tail(&read, Some(2), false)[0]["text"], "go");
+        assert_eq!(tail(&read, Some(9), false).len(), 52);
+        assert_eq!(tail(&read, Some(20), true).len(), 20);
+        assert_eq!(tail(&read, Some(0), false).len(), 0);
+        assert_eq!(tail(&read, None, false).len(), 52);
     }
 
     fn row(id: &str, label: &str, mode: &str) -> Value {
