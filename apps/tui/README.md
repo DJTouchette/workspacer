@@ -122,10 +122,16 @@ analytics and rich browser/editor workflows. See
   consecutive tool calls (e.g. during a workflow) collapse into one compact
   `N tool calls · …` line.
 - **Changes pane** — `C` docks a pane listing the files the agent changed,
-  grouped by turn with `+`/`−` counts and a session total. This is the agent's
-  account of its own work, taken from the transcript, which is a *different*
-  question from what the work tree looks like now: a file the agent edited and
-  then reverted shows up here, and one you changed by hand does not.
+  grouped by turn: `A`dded, `M`odified, `D`eleted, `R`enamed (`old → new`), or
+  `·` where nobody said. It knows every provider's edit tools, and a failed edit
+  does not count. `~` marks a file that no tool named but that changed during
+  the turn, which is how the changes of shell commands are found; `~*` that
+  other agents work in its folder too. `+`/`−` line counts are there where the
+  edit itself gives them. Where commands could not be checked (no git folder,
+  say), one line says so. This is the agent's account of its own work, which is
+  a *different* question from what the work tree looks like now: a file the
+  agent edited and then reverted shows up here. With an engine too old to say
+  which files changed, the pane reads the edit calls it knows.
 - **Docked panes** — the changes (`C`) pane docks beside the conversation instead
   of covering it. The focused pane has the bright border and owns the keys;
   `Ctrl-w` moves focus between it and the chat, and `esc` closes it. From the

@@ -121,6 +121,8 @@ pub struct App {
     /// through all of it to express "one docked pane" would put those invariants
     /// at risk for no user-visible gain — nobody wants three docks side by side.
     pub side: Option<SidePane>,
+    /// What the engine said of changed files, by chat.
+    pub changed_files: HashMap<SessionId, FilesAsked>,
     /// The runs overlay: which session's subagents + workflows are on screen.
     /// `None` when closed.
     pub runs_open: Option<String>,
@@ -464,6 +466,7 @@ impl App {
             view: View::List,
             folds: std::collections::HashMap::new(),
             side: None,
+            changed_files: HashMap::new(),
             runs_open: None,
             runs: std::collections::HashMap::new(),
             resyncing: std::collections::HashMap::new(),
@@ -804,6 +807,13 @@ impl App {
                     .is_some();
                 if widened {
                     self.set_toast(format!("Could not read earlier messages: {error}"));
+                }
+            }
+            AppMsg::ChangedFiles { session_id, answer } => {
+                if let Some(asked) = self.changed_files.get_mut(&session_id) {
+                    asked.waits = false;
+                    // What is known stays when it cannot be asked again.
+                    asked.answer = answer.map(|answer| *answer).or(asked.answer.take());
                 }
             }
             AppMsg::ConvDelta(delta) => self.apply_conv_delta(*delta),

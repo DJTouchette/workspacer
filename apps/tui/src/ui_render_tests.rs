@@ -187,6 +187,136 @@ fn a_docked_side_pane_splits_the_content_column_and_yields_to_runs() {
     assert_ne!(docked, with_runs);
 }
 
+/// The docked changes pane of `alpha`, its chat and the engine's answer as
+/// given, `width` columns wide on the inside.
+fn changes_pane(chat: Value, answer: Option<Value>, width: u16) -> Vec<String> {
+    let mut app = app_with_agents();
+    app.seed_fold("alpha", &serde_json::json!({ "items": chat }));
+    app.side = Some(crate::app::SidePane {
+        kind: crate::app::SideKind::Changes,
+        session_id: "alpha".into(),
+        focused: true,
+        scroll: 0,
+    });
+    if let Some(answer) = answer {
+        app.changed_files.insert(
+            "alpha".into(),
+            crate::app::FilesAsked::answered(crate::changes::Answer::of(&answer).unwrap()),
+        );
+    }
+    let backend = TestBackend::new(width + 2, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let draw = |f: &mut Frame| super::render_side_pane(f, f.area(), &app);
+    terminal.draw(draw).unwrap();
+    let buffer = terminal.backend().buffer();
+    let row = |y| (1..=width).map(|x| buffer[(x, y)].symbol()).collect();
+    let rows = (1..23).map(|y| -> String { row(y) });
+    let mut rows: Vec<String> = rows.map(|row| row.trim_end().to_owned()).collect();
+    rows.truncate(
+        rows.iter()
+            .rposition(|row| !row.is_empty())
+            .map_or(0, |at| at + 1),
+    );
+    rows
+}
+
+/// A chat with every kind of change in two turns.
+fn chat_with_files() -> Value {
+    let file = |path: &str, change: &str, more: Value| {
+        let mut item = serde_json::json!({
+            "kind": "file", "id": path, "path": path, "change": change, "via": "tool",
+            "link": { "open": "file", "target": path }, "by": { "who": "agent" },
+        });
+        let more = more.as_object().unwrap().clone();
+        item.as_object_mut().unwrap().extend(more);
+        item
+    };
+    let of_call = |call: &str| serde_json::json!({ "by": { "tool_use_id": call } });
+    serde_json::json!([
+        { "kind": "user_message", "text": "Go", "timestamp": "2026-01-02T03:00:00Z" },
+        { "kind": "tool_use", "id": "t1", "name": "Write",
+          "input": { "file_path": "/w/src/new.rs", "content": "a\nb\n" } },
+        { "kind": "tool_result", "tool_use_id": "t1", "content": "File created" },
+        file("/w/src/new.rs", "added", of_call("t1")),
+        { "kind": "user_message", "text": "On", "timestamp": "2026-01-02T03:10:00Z" },
+        { "kind": "tool_use", "id": "t2", "name": "Edit",
+          "input": { "file_path": "/w/src/a.rs", "old_string": "x", "new_string": "y\nz" } },
+        { "kind": "tool_result", "tool_use_id": "t2", "content": "ok" },
+        file("/w/src/a.rs", "modified", of_call("t2")),
+        file("/w/src/b\u{1b}[31m.rs", "renamed", serde_json::json!({
+            "old_path": "/w/lib/before.rs", "by": { "tool_use_id": "t3" } })),
+        file("/w/src/odd.rs", "melted", of_call("t4")),
+        file("/w/gen/out.json", "deleted", serde_json::json!({
+            "via": "folder", "timestamp": "2026-01-02T03:12:00Z" })),
+        file("/w/gen/schema.json", "modified", serde_json::json!({
+            "via": "folder", "shared": true, "more": 7, "timestamp": "2026-01-02T03:12:00Z" })),
+    ])
+}
+
+#[test]
+fn the_changes_pane_says_how_each_file_changed() {
+    let answer = serde_json::json!({
+        "files": [], "more": 9,
+        "commands": { "checked": false, "reason": "this folder is not\u{1b}[2J in git" },
+    });
+    assert_eq!(
+        changes_pane(chat_with_files(), Some(answer), 52),
+        [
+            "15 files  this session",
+            "commands not checked: this folder is not [2J in git",
+            "~ changed during this turn, no tool named it",
+            "~* the same, and other agents work in its folder",
+            "",
+            "latest turn",
+            "  M gen/schema.json ~*",
+            "  D gen/out.json ~",
+            "  · src/odd.rs",
+            "  R lib/before.rs → src/b [31m.rs",
+            "  M src/a.rs  +2 −1",
+            "  … and 7 more",
+            "",
+            "1 turns back  +2 −0",
+            "  A src/new.rs  +2 −0",
+            "",
+            "  … and 2 more",
+        ]
+    );
+}
+
+#[test]
+fn a_narrow_changes_pane_keeps_the_marks_and_the_new_name() {
+    let rows = changes_pane(chat_with_files(), None, 24);
+    let has = |row: &str| assert!(rows.iter().any(|at| at == row), "{row}: {rows:#?}");
+    has("  M gen/schema.json ~*");
+    has("  R lib… → src/b [31m.rs");
+    has("  M src/a.rs  +2 −1");
+    let rows = changes_pane(chat_with_files(), None, 18);
+    let has = |row: &str| assert!(rows.iter().any(|at| at == row), "{row}: {rows:#?}");
+    has("  M gen/schema… ~*");
+    has("  R src/b [31m.rs");
+    has("  D gen/out.json ~");
+    has("  M src/a.rs");
+}
+
+/// An agent that changed nothing and one whose commands nobody looked at are
+/// not the same.
+#[test]
+fn an_empty_changes_pane_says_what_was_not_checked() {
+    let reason = "the folder is not in a git repository, or git is not installed";
+    let answer = |checked: Value| {
+        serde_json::json!({
+            "files": [], "more": 0, "commands": { "checked": checked, "reason": reason },
+        })
+    };
+    let none = "this agent hasn't changed any files yet";
+    let chat = || serde_json::json!([{ "kind": "user_message", "text": "Go" }]);
+    assert_eq!(
+        changes_pane(chat(), Some(answer(false.into())), 40),
+        [none, "commands not checked: the folder is not…"]
+    );
+    assert_eq!(changes_pane(chat(), Some(answer(Value::Null)), 40), [none]);
+}
+
 // ── overlay precedence ───────────────────────────────────────────────────────
 
 /// Help draws last, so it floats above every other overlay. This ordering is
