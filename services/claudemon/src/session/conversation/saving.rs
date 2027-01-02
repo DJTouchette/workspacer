@@ -91,6 +91,9 @@ pub(super) struct Saved {
     pub(super) named: StoredNames,
     /// Waiting for the writer already.
     queued: bool,
+    /// How often the writer took what is new, and which of these is in the store.
+    taken: u64,
+    stored: u64,
     /// The session ended: the log goes once it is written.
     pub(super) ended: bool,
     /// Until everything up to this sequence is in the store, nothing of the log
@@ -313,6 +316,8 @@ struct Gathered {
     /// See [`Saved::changed`].
     changed: Vec<u64>,
     cursor: Option<Cursor>,
+    /// See [`Saved::taken`].
+    nth: u64,
     used: Option<SessionUse>,
     items: Vec<(u64, u64, ConversationItem)>,
     /// They are read from a file, and may be old.
@@ -714,6 +719,18 @@ impl Saver {
             })
             .collect();
         saved.cutting = saved.cut.take();
+        let waiting = log.beside.to_save();
+        if saved.cursor.is_none() && !waiting.is_empty() && !saved.ended {
+            // A log of an ended session may not know the cursor in the store.
+            saved.cursor = Some(Cursor::default());
+        }
+        if let Some(cursor) = &mut saved.cursor {
+            if cursor.waiting != waiting {
+                cursor.waiting = waiting;
+                saved.cursor_saved = false;
+            }
+        }
+        saved.taken += 1;
         Gain::Items(Box::new(Gathered {
             key: key.to_owned(),
             provider: saved.provider.clone(),
@@ -724,6 +741,7 @@ impl Saver {
             cut: saved.cutting,
             changed,
             cursor: saved.cursor.clone().filter(|_| !saved.cursor_saved),
+            nth: saved.taken,
             used: (counts::numbers(&log.used) != saved.used).then(|| log.used.clone()),
             items,
         }))
@@ -751,6 +769,7 @@ impl Saver {
                 return false;
             }
             saved.anew = false;
+            saved.stored = gain.nth;
             saved.seq = saved.seq.max(gain.seq);
             if let Some(used) = &gain.used {
                 saved.used = counts::numbers(used);
@@ -1124,6 +1143,47 @@ impl ConversationStore {
         self.saver().is_none_or(|saver| saver.flush(timeout, true))
     }
 
+    /// The same for the chat of `session_id` alone, as it is now: what others
+    /// are in the middle of is not waited for.
+    pub(crate) fn save_now(&self, session_id: &str, timeout: Duration) -> bool {
+        let Some(saver) = self.saver() else {
+            return true;
+        };
+        let deadline = Instant::now() + timeout;
+        let mut taken = None;
+        loop {
+            {
+                let mut log = self.logs.get_mut(session_id);
+                let Some(log) = log.as_mut() else {
+                    // It was let go of, which is once it is written.
+                    return true;
+                };
+                let Some(saved) = &mut log.saved else {
+                    return false;
+                };
+                if saved.given_up.is_some() {
+                    return false;
+                }
+                if saved.stored > *taken.get_or_insert(saved.taken) {
+                    return true;
+                }
+                saver.queue(session_id, saved, false);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || !saver.flush(left, false) {
+                return false;
+            }
+            if self.is_mid_record(session_id) {
+                std::thread::sleep(RECORD_WAIT);
+            }
+        }
+    }
+
+    fn is_mid_record(&self, session_id: &str) -> bool {
+        let log = self.logs.get(session_id);
+        log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.mid_record))
+    }
+
     /// Whether the log of `key` can take in more of a file without losing what
     /// is not written yet. One that is never written has no such limit.
     pub(crate) fn has_room(&self, key: &str) -> bool {
@@ -1340,6 +1400,7 @@ impl ConversationStore {
                 chat
             };
             if let Some(chat) = chat {
+                let mut takes_waiting = !held;
                 if !held {
                     saved.cursor = chat.cursor;
                     saved.messages = chat.messages;
@@ -1347,6 +1408,10 @@ impl ConversationStore {
                 } else if saved.cursor.is_none() {
                     // Something was added to the chat while nobody ran it.
                     saved.cursor = chat.cursor;
+                    takes_waiting = true;
+                }
+                if let Some(cursor) = saved.cursor.as_ref().filter(|_| takes_waiting) {
+                    log.beside.waits_again(&cursor.waiting);
                 }
                 counts::raise(&mut log.used, chat.used);
                 // What the log holds already is as new or newer, and what it

@@ -76,6 +76,9 @@ const DEFAULT_LIMIT: usize = 50;
 /// the client waits 90 seconds for the whole answer.
 const REPOSITORIES_WITHIN: Duration = Duration::from_secs(40);
 
+/// How long Jira may take to say whether it has a ticket.
+const PAGE_WITHIN: Duration = Duration::from_secs(30);
+
 /// The trackers whose tickets are the issues of repositories the user listed.
 const REPOSITORIES: [TrackerId; 3] = [TrackerId::Gitlab, TrackerId::Gitea, TrackerId::Github];
 
@@ -215,13 +218,33 @@ impl Service {
         )
     }
 
-    /// The page of the ticket `key`, as far as the settings say where it is.
-    pub(crate) fn page(&self, key: &str) -> Option<String> {
+    /// The page of the ticket `key`, if it is known to be there. Linear's keys
+    /// look like Jira's: where the settings do not list the project, Jira is
+    /// asked for the ticket.
+    pub(crate) async fn page(&self, key: &str) -> Option<String> {
         let (on, key) = self.route(&tracker::key(key).ok()?).ok()?;
-        let site = match on {
-            TrackerId::Jira => self.settings().site?,
-            _ => self.forge(on).site().ok()?,
-        };
+        if on != TrackerId::Jira {
+            return Some(on.page(&self.forge(on).site().ok()?, &key));
+        }
+        let settings = self.settings();
+        let site = settings.site?;
+        let (project, _) = key.rsplit_once('-')?;
+        if !settings.projects.iter().any(|listed| listed == project) {
+            let found = async {
+                let tracker = self.tracker(on).await?;
+                with_tracker!(&tracker, |t| t.find(&key).await)
+            };
+            let found = tokio::time::timeout(PAGE_WITHIN, found).await;
+            match found {
+                Ok(Ok(Some(_))) => {}
+                Ok(Ok(None)) => return None,
+                Ok(Err(error)) => {
+                    tracing::debug!(%key, %error, "Jira could not say whether it has a ticket");
+                    return None;
+                }
+                Err(_) => return None,
+            }
+        }
         Some(on.page(&site, &key))
     }
 

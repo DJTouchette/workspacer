@@ -25,6 +25,11 @@ tickets:
     projects: [PROJ]                          # optional: what #123 tries
 ```
 
+Keys from Linear look like Jira's. So a key you attach to a session, such as
+`PROJ-7`, becomes a link in its chat only if its project is in `projects` or
+Jira says it has the ticket. If Jira cannot be asked, the chat gets no link. Your
+ticket lists and searches show only the projects in `projects`, if you name any.
+
 Then sign in, one of two ways:
 
 - **API token.** Create one in your Atlassian account and save it in the
