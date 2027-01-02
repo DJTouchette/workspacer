@@ -52,9 +52,9 @@ It is an alpha, made by one person. Things break between releases.
 
 You bring the agents: their command-line tools, installed and signed in with
 your own accounts. New sessions start Claude Code, Codex, Antigravity or any
-agent you add that speaks [ACP](docs/acp-agents.md). GitHub Copilot can be
-started by another agent or from the terminal. There is no Workspacer account,
-no telemetry and no server of ours.
+agent you add that speaks [ACP](docs/acp-agents.md). GitHub Copilot,
+OpenCode and Pi can be started by another agent or from the terminal. There is
+no Workspacer account, no telemetry and no server of ours.
 
 [`docs/features.md`](docs/features.md) lists every feature and how finished it
 is.

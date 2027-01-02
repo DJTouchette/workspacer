@@ -509,7 +509,7 @@ async fn uncertain_claim_survives_restart_and_cannot_be_replayed_or_reassigned()
     hub.shutdown().unwrap();
 }
 /// Two hubs: only Claude's and Codex's CLIs can be asked whether they are
-/// signed in, so an installed Copilot or Antigravity is started, and each
+/// signed in, so any other that is installed is started, and each
 /// refusal says what is really wrong.
 #[tokio::test]
 async fn a_linked_machine_starts_every_provider_it_can_and_says_why_not() {
@@ -537,12 +537,12 @@ async fn a_linked_machine_starts_every_provider_it_can_and_says_why_not() {
         ("codex", true, Some(true), ""),
         ("copilot", true, None, ""),
         ("antigravity", true, None, ""),
+        ("pi", true, None, ""),
+        ("opencode", true, None, ""),
         ("claude", true, None, "not signed in on worker"),
         ("codex", true, Some(false), "not signed in on worker"),
         ("copilot", false, Some(false), "not installed on worker"),
         ("acp", true, None, "only on the hub whose config lists it"),
-        ("pi", true, None, "Pi"),
-        ("opencode", true, None, "OpenCode"),
     ] {
         *execution.providers.lock().unwrap() = vec![ready(provider, found, authenticated)];
         let before = execution.starts.load(Ordering::SeqCst);

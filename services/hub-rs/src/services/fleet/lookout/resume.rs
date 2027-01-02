@@ -52,7 +52,7 @@ pub const RESTORE_REASON: &str = "Picked back up at your request";
 
 /// Providers whose rejoin finishes after the launch returns (the agent loads
 /// its earlier session as it starts).
-const LOADS_AFTER_LAUNCH: [&str; 2] = ["antigravity", "acp"];
+const LOADS_AFTER_LAUNCH: [&str; 3] = ["antigravity", "opencode", "acp"];
 
 /// How long a resume (a launch, or the message whose send resumes an
 /// idle-stopped thread) is waited for before it is answered as possibly
@@ -366,9 +366,9 @@ impl Lookout {
             .unwrap_or_default();
         let alternatives = "start a new session for the work with spawn_agent, or continue it in another Provider with respawn_with";
         // Claude's CLI refuses an unknown `--resume` id; for the others the
-        // engine checks its record before the launch and, for an ACP agent,
-        // ends the session rather than start fresh when the agent cannot load
-        // it (`require_resume`).
+        // engine checks its record before the launch or, where only the agent
+        // knows, ends the session rather than start fresh when the agent
+        // cannot load it (`require_resume`).
         if !Provider::from(provider.as_str()).resumable() {
             let named = if provider.is_empty() {
                 "its Provider is unknown".to_owned()

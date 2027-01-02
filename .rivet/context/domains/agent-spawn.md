@@ -72,8 +72,7 @@ policy, `--safe-mode`, an older CLI, a failed `extraRoots/set`). Nothing is
 written into the project or a harness discovery root, so managers never
 discover ordinary skills (or the reverse). Strict mode (used by the dropped
 manager replacement) fails rather than come up without /checkpoint and /handoff. Pi
-gets nothing. Twins: `agentSkillPlugins.ts` and `launch_instructions.rs`
-(the latter reached through `session_facade::prepare`, after facade readiness).
+gets the line that names them, as OpenCode does. See `launch_instructions.rs` (reached through `session_facade::prepare`, after facade readiness).
 
 Migration cleanup removes byte-identical copies older builds wrote into the
 project (`.claude/skills`, `.agents/skills`, `.workspacer/skills/<hash>/`) and,

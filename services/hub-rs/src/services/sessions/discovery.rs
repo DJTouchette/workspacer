@@ -226,7 +226,7 @@ mod tests {
     /// user typed, not by the launch preamble its transcript recorded first;
     /// another session's look-alike text is left alone. Also the contract
     /// between the hub's launch text and claudemon's guarded fallback: every
-    /// launch that writes a skills line (all but Pi's) strips, manager
+    /// launch that writes a skills line strips, manager
     /// doctrine and its blank lines included.
     #[test]
     fn summaries_skip_the_launch_preamble() {
@@ -243,7 +243,7 @@ mod tests {
             .text
         };
         let row = |text: String| json!({"type":"user","message":{"content":text}}).to_string();
-        for provider in ["claude", "codex", "copilot", "opencode"] {
+        for provider in ["claude", "codex", "copilot", "opencode", "pi"] {
             for manager in [false, true] {
                 let text = launch("abc", provider, manager);
                 assert_eq!(
@@ -258,12 +258,6 @@ mod tests {
                 );
             }
         }
-        // Pi writes no skills line: only its header-only launch is placeable.
-        let pi = launch("abc", "pi", false);
-        assert_eq!(
-            summary("abc", row(format!("{pi}\n\nsay hi")).as_bytes()),
-            "say hi"
-        );
         let other = row(format!("{}\n\nsay hi", launch("other", "claude", false)));
         assert!(summary("abc", other.as_bytes()).starts_with("You are running inside"));
     }

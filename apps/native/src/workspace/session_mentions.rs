@@ -43,14 +43,17 @@ impl Offer {
     }
 }
 
-/// Whether the hub gives the agent of `session` its tools. Pi takes none, and
-/// the hub starts no OpenCode. Where the tools must ask, only Claude and Codex
+/// Whether the hub gives the agent of `session` its tools. Where the tools must ask, only Claude and Codex
 /// get them (the hub's `session_facade.rs`). An ACP agent takes them unless it
 /// reads no HTTP servers, which only its engine knows.
 pub fn has_hub_tools(session: &Session) -> bool {
     match session.provider {
         Provider::Claude | Provider::Codex => true,
-        Provider::Copilot | Provider::Antigravity | Provider::Acp => !session.tools_ask,
+        Provider::Copilot
+        | Provider::Antigravity
+        | Provider::OpenCode
+        | Provider::Pi
+        | Provider::Acp => !session.tools_ask,
         _ => false,
     }
 }
@@ -330,8 +333,10 @@ mod tests {
         assert_eq!(ids(&roster, "me", ""), ["later", "claude", "pi", "acp"]);
         for provider in [Provider::Pi, Provider::OpenCode] {
             roster[0].provider = provider;
-            assert!(ids(&roster, "me", "").is_empty(), "no hub tools");
+            assert!(!ids(&roster, "me", "").is_empty());
         }
+        roster[0].provider = Provider::Unknown("gemini".into());
+        assert!(ids(&roster, "me", "").is_empty(), "no hub tools");
         // Tools that must ask reach only the agents known to.
         roster[0].tools_ask = true;
         for (provider, some) in [(Provider::Copilot, false), (Provider::Codex, true)] {

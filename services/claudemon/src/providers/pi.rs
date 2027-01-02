@@ -642,10 +642,11 @@ fn write_extension(
     use std::io::Write;
     let api_base = crate::daemon::API_BASE.get();
     let ask_url = api_base.map(|base| format!("{base}/mcp/ask/{session_id}"));
-    let path = std::env::temp_dir().join(format!("workspacer-pi-{session_id}.ts"));
+    // A name of its own: the driver before this one may still be taking its
+    // file away.
+    let name = format!("workspacer-pi-{session_id}-{}.ts", uuid::Uuid::new_v4());
+    let path = std::env::temp_dir().join(name);
     let source = extension_source(ask_url.as_deref(), facade.mcp_url.as_deref(), !yolo);
-    // One an earlier life of the session left.
-    let _ = std::fs::remove_file(&path);
     let mut options = std::fs::File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -659,19 +660,34 @@ fn write_extension(
 
 // ── Hybrid (TUI + session-file tail) ────────────────────────────────────────
 
-/// Pi's per-project session dir: `~/.pi/agent/sessions/--<encoded-cwd>--/`,
-/// where the encoding strips a leading separator and turns `/ \ :` into `-`
-/// (mirrors `session-manager.ts`'s `safePath`).
-fn pi_session_dir(cwd: &str) -> Option<std::path::PathBuf> {
-    let home = directories::BaseDirs::new()?.home_dir().to_path_buf();
+/// Where Pi may keep the sessions of a project: `agent/sessions/--<cwd>--/` in
+/// `~/.pi`, where the encoding strips a leading separator and turns `/ \ :`
+/// into `-` (mirrors `session-manager.ts`'s `safePath`), or where the user has
+/// it keep them.
+fn pi_session_dirs(cwd: &str) -> Vec<std::path::PathBuf> {
+    let Some(dirs) = directories::BaseDirs::new() else {
+        return Vec::new();
+    };
+    let home = dirs.home_dir();
+    let path = |text: &str| match text.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => std::path::Path::new(cwd).join(text),
+    };
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let agent = set("PI_CODING_AGENT_DIR").map_or_else(|| home.join(".pi/agent"), |dir| path(&dir));
+    let settings = std::fs::read(agent.join("settings.json")).unwrap_or_default();
+    let settings: Value = serde_json::from_slice(&settings).unwrap_or_default();
     let trimmed = cwd.trim_start_matches(['/', '\\']);
     let encoded = format!("--{}--", trimmed.replace(['/', '\\', ':'], "-"));
-    Some(
-        home.join(".pi")
-            .join("agent")
-            .join("sessions")
-            .join(encoded),
-    )
+    [
+        set("PI_CODING_AGENT_SESSION_DIR"),
+        settings["sessionDir"].as_str().map(str::to_owned),
+    ]
+    .iter()
+    .flatten()
+    .map(|dir| path(dir))
+    .chain([agent.join("sessions").join(encoded)])
+    .collect()
 }
 
 /// Find the session JSONL Pi writes for our pinned id: `<ts>_<session_id>.jsonl`
@@ -695,8 +711,10 @@ async fn discover_session_file(
 /// was said in it.
 fn session_file(session_id: &str, cwd: &str) -> Option<std::path::PathBuf> {
     let suffix = format!("_{session_id}.jsonl");
-    std::fs::read_dir(pi_session_dir(cwd)?)
-        .ok()?
+    pi_session_dirs(cwd)
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
         .flatten()
         .find(|entry| {
             entry
@@ -2094,6 +2112,11 @@ async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
         return;
     }
 
+    if ty == "agent_end" {
+        // A stop withdraws what was asked, and Pi does not say so. Left here,
+        // it would keep the next request from being shown.
+        pending_approvals.clear();
+    }
     let updates = translate(value);
     if !updates.is_empty() {
         apply_updates(store, conv, session_id, updates, cur_mode, acc);
@@ -3165,8 +3188,11 @@ mod tests {
 
     #[test]
     fn pi_session_dir_encodes_cwd_like_pi_does() {
-        let dir = pi_session_dir("/home/user/Work/repo").unwrap();
-        assert!(dir.ends_with(".pi/agent/sessions/--home-user-Work-repo--"));
+        let dirs = pi_session_dirs("/home/user/Work/repo");
+        assert!(dirs
+            .last()
+            .unwrap()
+            .ends_with(".pi/agent/sessions/--home-user-Work-repo--"));
     }
 
     #[test]
@@ -3334,6 +3360,44 @@ mod tests {
             ),
             other => panic!("expected an approval card, got {other:?}"),
         }
+    }
+
+    /// A stop withdraws the dialog without a word from Pi. What is asked after
+    /// it has to be shown, or Pi waits for ever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_is_asked_after_a_stop_at_a_card_is_shown() {
+        let (_child, mut stdin) = dev_null_stdin().await;
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        let sid = "pi-dialog-stop";
+        store.register_managed(sid, "/w", "pi");
+        let (mut cur_mode, mut acc) = (SessionMode::Responding, UsageAcc::new());
+        let mut pending = std::collections::VecDeque::new();
+        for event in [
+            dialog(1, "first"),
+            json!({ "type": "agent_end", "messages": [] }),
+            dialog(2, "second"),
+        ] {
+            handle_message(
+                &event,
+                &store,
+                &conv,
+                sid,
+                &mut stdin,
+                &mut cur_mode,
+                &mut acc,
+                &AtomicBool::new(false),
+                &mut pending,
+                &mut None,
+            )
+            .await;
+        }
+        match store.get(sid).unwrap().pending() {
+            Some(Pending::Approval { summary, .. }) => {
+                assert_eq!(summary.as_deref(), Some("second"));
+            }
+            other => panic!("expected an approval card, got {other:?}"),
+        };
     }
 
     /// Answering one of two concurrent dialogs used to clear the card and

@@ -2561,7 +2561,7 @@ fn a_row_with_no_recorded_transport_leaves_it_to_the_config() {
 #[tokio::test]
 async fn a_thread_whose_provider_cannot_resume_is_refused_with_the_alternatives() {
     let (lookout, _, reviver, _) = resumable();
-    for provider in ["opencode", "pi"] {
+    for provider in ["gemini", "cursor"] {
         reviver.record("doc", provider);
         let error = lookout
             .resume(
@@ -3548,11 +3548,16 @@ struct Juno {
 }
 
 fn juno(patch: Value) -> Juno {
+    juno_among(None, patch)
+}
+
+/// [`juno`] on a hub with these session rows.
+fn juno_among(rows: Option<Rows>, patch: Value) -> Juno {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let config = Arc::new(Config::open(dir.path().join("config.yaml")));
     config.save(patch, false).unwrap();
-    let lookout = Lookout::open(None, None, Some(config.clone()), None, None);
+    let lookout = Lookout::open(None, None, Some(config.clone()), None, rows);
     lookout.attach_home(home.path().to_path_buf());
     let launcher = Arc::new(FakeLauncher::default());
     lookout.set_launcher(launcher.clone());
@@ -3829,6 +3834,34 @@ async fn an_idle_reset_comes_past_the_threshold_and_not_before() {
         .unwrap();
     j.set_last_user_at(now_ms() - 100 * HOUR);
     assert_eq!(j.open(false).await["started"], false);
+}
+
+/// OpenCode and the ACP agents say only after the launch that a conversation
+/// is gone; the session ends again at once, and opening it once more would too.
+#[tokio::test]
+async fn an_assistant_that_ends_as_soon_as_it_is_resumed_is_started_anew() {
+    let rows = Rows::default();
+    let j = juno_among(Some(rows.clone()), json!({}));
+    j.open(false).await;
+    let first = j.current();
+    let ended_at = |at: i64| {
+        let at = chrono::DateTime::from_timestamp_millis(at).unwrap();
+        rows.write().unwrap().insert(
+            first.clone().into(),
+            json!({"session_id": first, "mode": "stopped", "status": "ended",
+                "label": "Juno", "updated_at": at.to_rfc3339()}),
+        );
+    };
+    ended_at(now_ms());
+    assert_eq!(j.open(false).await["started"], false);
+    let resumed = j.lookout.recorded().unwrap().resumed_at.unwrap();
+    // It ran for a while: resumed again.
+    ended_at(resumed + 10 * 60_000);
+    assert_eq!(j.open(false).await["started"], false);
+    assert_eq!(j.current(), first);
+    ended_at(j.lookout.recorded().unwrap().resumed_at.unwrap() + 1_000);
+    assert_eq!(j.open(false).await["started"], true);
+    assert_ne!(j.current(), first);
 }
 
 #[tokio::test]
@@ -4273,22 +4306,20 @@ async fn a_failed_launch_leaves_the_old_conversation_as_it_was() {
     assert_eq!(*j.lookout.retiring.lock().unwrap(), None);
     // No wrap-up ran: no model call, however often it was tried.
     assert_eq!(j.source.calls.load(Ordering::SeqCst), 0);
-    // A Pi assistant is refused before anything happens either.
+    // Every built-in provider can be the assistant.
     j.launcher.fail.store(false, Ordering::SeqCst);
-    let refused = j
-        .lookout
-        .open_session(
-            None,
-            Open {
-                provider: Some("pi".into()),
-                ..Open::default()
-            },
-        )
-        .await
-        .unwrap_err();
-    assert!(refused.to_string().contains("Pi"), "{refused}");
-    assert_eq!(j.current(), first);
-    assert!(j.launcher.ended.lock().unwrap().is_empty());
+    let mut last = first;
+    for provider in crate::model_selection::PROVIDERS {
+        let asked = Open {
+            provider: Some((*provider).into()),
+            fresh: true,
+            ..Open::default()
+        };
+        let opened = j.lookout.open_session(None, asked).await;
+        assert_eq!(opened.unwrap()["started"], true, "{provider}");
+        assert_eq!(j.lookout.recorded().unwrap().provider, *provider);
+        assert_ne!(std::mem::replace(&mut last, j.current()), j.current());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

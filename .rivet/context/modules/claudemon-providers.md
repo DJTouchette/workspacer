@@ -151,7 +151,7 @@ The actual registered store channels determine control availability:
   chat rather than get each other's. An older thread is found only when the command says
   `resume`.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
-  interrupt controls. Normal Workspacer Pi launch remains refused.
+  interrupt controls.
 - The rollout reader registers no interactive control channels. Any terminal
   interaction belongs to the surrounding PTY path, not the tailer.
 
@@ -824,11 +824,15 @@ project or the CLI's own config: the facade's URL holds a credential.
 - **OpenCode** (`providers/opencode/config.rs`): `OPENCODE_CONFIG_CONTENT`, merged
   into the user's own value if they set one. OpenCode merges it over its config
   files key by key, a key that is there already keeps its place, and the last
-  permission rule that fits counts. Hence the rules of a session that is to ask are
-  only for what the user's config (`opencode debug config`, read before the launch)
-  says nothing about, and a partial rule of theirs is said again after ours under a
-  name with a `?` in it. JSON objects are kept in the order they were written there:
-  `serde_json::Map` sorts.
+  permission rule that fits counts. Hence ours have a name with a `?` in it, and the
+  user's own rules are said again after them. A session that is to ask reads the
+  config twice first (`opencode debug config`, with and without the project's): a
+  repository does not decide that nobody is asked. `plan` and `explore` get their
+  denial of edits back, since a rule for all agents comes after an agent's built-in
+  ones. JSON objects are kept in the order they were written: `serde_json::Map` sorts.
+- `opencode debug config` cuts its answer off at a full pipe: read it from a file.
+- A stop withdraws an open request in both, and neither says so: the queue of cards
+  is cleared as the turn ends.
 - OpenCode's own `question` tool is denied: only its terminal shows the question, and
   the chat would wait for ever. `workspacer_ask` is there instead.
 - **Pi** (`EXTENSION_TEMPLATE` in `providers/pi.rs`): one `-e` extension, mode 0600.

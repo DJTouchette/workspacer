@@ -304,7 +304,7 @@ impl Host for Native {
             record.provider.as_str(),
             "claude" | "codex" | "antigravity" | "copilot"
         ) {
-            bail!("Sessions of this agent cannot be moved: it is set up on this computer only.");
+            bail!("Sessions of this agent cannot be moved to another machine yet.");
         }
         if !text(&record.metadata["settings"], "launchIntegrationId").is_empty() {
             bail!("A session that a plugin helped to start cannot be moved.");

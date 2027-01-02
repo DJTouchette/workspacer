@@ -862,6 +862,23 @@ fn settle_permission(
     }
 }
 
+/// Drop what the OpenCode session `asker` still asked as its turn ended.
+fn withdraw_permissions(
+    store: &SessionStore,
+    session_id: &str,
+    cur_mode: &mut SessionMode,
+    pending: &mut std::collections::VecDeque<ParkedPermission>,
+    asker: &str,
+) {
+    while let Some(id) = pending
+        .iter()
+        .find(|p| p.session == asker)
+        .map(|p| p.id.clone())
+    {
+        settle_permission(store, session_id, cur_mode, pending, &id);
+    }
+}
+
 /// What the chat says when OpenCode no longer has the conversation it is of.
 const LOST_MEMORY: &str =
     "This is a new OpenCode conversation. The agent does not remember what was said before.";
@@ -1541,6 +1558,13 @@ async fn run_session(
                         if let Some(answered) = answered_permission(&value) {
                             settle_permission(store, session_id, &mut cur_mode, &mut pending_perms, answered);
                         }
+                        // A stop withdraws what was asked, and OpenCode does not
+                        // say so. Left here, it would keep the next from being
+                        // shown.
+                        if value["type"] == "session.idle" {
+                            let asker = value["properties"]["sessionID"].as_str().unwrap_or("");
+                            withdraw_permissions(store, session_id, &mut cur_mode, &mut pending_perms, asker);
+                        }
                         if updates.is_empty() { continue; }
                         // A permission request never reaches apply_updates, which
                         // would clobber the store's single pending slot with
@@ -2140,6 +2164,14 @@ mod tests {
         );
         assert_eq!(cur_mode, SessionMode::Approval);
         assert_eq!(pending[0].session, "ses_child");
+
+        // Another session's turn ends, then its own, as after a stop: OpenCode
+        // says nothing of the request, and the next one has to be shown.
+        withdraw_permissions(&store, sid, &mut cur_mode, &mut pending, "ses_1");
+        assert_eq!(pending.len(), 1);
+        withdraw_permissions(&store, sid, &mut cur_mode, &mut pending, "ses_child");
+        assert!(pending.is_empty());
+        assert!(store.get(sid).unwrap().pending().is_none());
     }
 
     #[test]

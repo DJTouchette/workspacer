@@ -188,8 +188,8 @@ impl PermissionMode {
             .map(|value| value.get_name().to_owned())
             .unwrap_or_default()
     }
-    /// How `launch.spawn` is told. Codex and Copilot lack the middle ones, and
-    /// only Codex has the sandboxed two.
+    /// How `launch.spawn` is told. Codex, Copilot, OpenCode and Pi lack the
+    /// middle ones, and only Codex has the sandboxed two.
     fn apply(self, provider: &str, params: &mut Value) -> Result<()> {
         let sandboxed = matches!(self, Self::ReadOnly | Self::OwnFolder);
         let (has, instead) = match provider {
@@ -197,7 +197,7 @@ impl PermissionMode {
                 sandboxed || matches!(self, Self::Ask | Self::FullAccess),
                 "read-only, own-folder, ask or full-access",
             ),
-            "copilot" => (
+            "copilot" | "opencode" | "pi" => (
                 matches!(self, Self::Ask | Self::FullAccess),
                 "ask or full-access",
             ),
@@ -2047,6 +2047,10 @@ mod tests {
             .apply("codex", &mut params)
             .unwrap_err();
         assert_eq!(code(&refused), exit::USAGE);
+        for provider in ["copilot", "opencode", "pi"] {
+            assert!(PermissionMode::Plan.apply(provider, &mut params).is_err());
+            PermissionMode::Ask.apply(provider, &mut params).unwrap();
+        }
         // Codex's own two, which nothing else has.
         for (mode, wire) in [
             (PermissionMode::ReadOnly, "read-only"),

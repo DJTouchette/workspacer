@@ -75,109 +75,216 @@ impl Object {
 }
 
 /// What the user `set` in [`ENV`], with our MCP `servers` and the `rules` in it.
-fn merged(set: Option<&str>, servers: Vec<(&str, Value)>, rules: Object) -> String {
-    let mut config = match set.map(Object::parse) {
-        Some(Some(config)) => config,
+fn merged(set: Option<&str>, servers: Vec<(&str, Value)>, rules: Rules) -> anyhow::Result<String> {
+    let mut config = match set {
+        // Without theirs a tool that they forbid would run.
+        Some(set) => Object::parse(set)
+            .with_context(|| format!("{ENV} is not a JSON object without comments"))?,
         None => Object::default(),
-        Some(None) => {
-            tracing::warn!("{ENV} is not a JSON object; OpenCode starts without it");
-            Object::default()
-        }
     };
     let mut mcp = config.object("mcp").unwrap_or_default();
     for (name, server) in servers {
         mcp.set(name, &server);
     }
     config.set("mcp", &mcp);
-    let mut permission = config.object("permission").unwrap_or_default();
+    add_rules(&mut config, rules.all);
+    let mut agents = config.object("agent").unwrap_or_default();
+    for (name, rules) in rules.agents {
+        let mut agent = agents.object(&name).unwrap_or_default();
+        add_rules(&mut agent, rules);
+        agents.set(name, &agent);
+    }
+    if !agents.0.is_empty() {
+        config.set("agent", &agents);
+    }
+    Ok(serde_json::to_string(&config).expect("JSON of JSON"))
+}
+
+fn add_rules(to: &mut Object, rules: Object) {
+    let mut permission = permissions(to);
     for (name, rule) in rules.0 {
         permission.set(name, &rule);
     }
     if !permission.0.is_empty() {
-        config.set("permission", &permission);
+        to.set("permission", &permission);
     }
-    serde_json::to_string(&config).expect("JSON of JSON")
 }
 
-/// Another name for the tool or tools `name` is of, which the letter at `at`
-/// does not tell apart from it.
-fn alias(name: &str, at: usize) -> String {
-    format!("{}?{}", &name[..at], &name[at + 1..])
+/// The `permission` of a config or of an agent in it. One word is for
+/// everything.
+fn permissions(of: &Object) -> Object {
+    let Some(said) = of.raw("permission") else {
+        return Object::default();
+    };
+    Object::parse(said.get()).unwrap_or_else(|| {
+        let mut all = Object::default();
+        all.set("*", &said);
+        all
+    })
+}
+
+/// The rules of ours: for every agent, and after them for some.
+#[derive(Default)]
+struct Rules {
+    all: Object,
+    agents: Vec<(String, Object)>,
+}
+
+/// Another name for the tools that the pattern `name` is of. OpenCode takes the
+/// last rule that fits, and merging leaves a name that is there already where it
+/// is: only under a name that nobody uses does a rule of ours come last.
+fn alias(name: &str) -> String {
+    match name.rfind(|c| !"*?".contains(c)) {
+        Some(at) => {
+            let after = at + name[at..].chars().next().map_or(1, char::len_utf8);
+            format!("{}?{}", &name[..at], &name[after..])
+        }
+        None => format!("{name}*"),
+    }
 }
 
 /// OpenCode's own questions, which only its terminal shows: a chat would wait
 /// for an answer nobody is asked for. `workspacer_ask` is there instead.
 const QUESTIONS: (&str, &str) = ("question", "deny");
+/// What a session that is to ask asks for, beside every MCP server's tools.
+const ASKS: [&str; 4] = ["bash", "edit", "webfetch", "websearch"];
 
-/// The rules of a session that is to ask. OpenCode runs everything unless told
-/// otherwise, so they ask for what its user's `config` says nothing about:
-/// commands, edits, the network, and each MCP server's tools. Ours never ask.
-fn ask_rules(config: &Object) -> Object {
-    let mut rules = Object::default();
-    let theirs = match config.raw("permission") {
-        None => Object::default(),
-        Some(said) => match Object::parse(said.get()) {
-            Some(theirs) => theirs,
-            // One word for everything: they decided. Ours would replace it.
-            None => {
-                rules.set("*", &said);
-                return rules;
-            }
-        },
-    };
-    if theirs.raw("*").is_some() {
-        return rules;
-    }
-    for kind in ["bash", "edit", "webfetch", "websearch"] {
-        match theirs.raw(kind).map(|rule| Object::parse(rule.get())) {
-            None => rules.set(kind, &"ask"),
-            // They named some commands or files. The rest is asked about, which
-            // a rule before theirs has to say. Ours come after, and a name that
-            // is theirs already stays where it is: so theirs are said again,
-            // under another name for the same.
-            Some(Some(named)) if named.raw("*").is_none() => {
-                let mut all = Object::default();
-                all.set("*", &"ask");
-                all.0.extend(named.0);
-                rules.set(alias(kind, kind.len() - 1), &all);
-            }
-            Some(_) => {}
-        }
-    }
-    let servers = config.object("mcp").unwrap_or_default();
-    for name in servers.names() {
-        if ["workspacer", "workspacer_ask"].contains(&name) {
-            continue;
-        }
-        // How OpenCode names a server's tools.
-        let safe = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-        let prefix = format!("{}_", name.replace(|c| !safe(c), "_"));
-        // Theirs again after it, as above.
-        rules.set(format!("{prefix}*"), &"ask");
-        for (name, rule) in theirs.0.iter().filter(|(n, _)| n.starts_with(&prefix)) {
-            rules.set(alias(name, prefix.len() - 1), rule);
-        }
-    }
-    rules
+/// How OpenCode names the tools of an MCP server.
+fn tools_of(server: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    format!("{}_*", server.replace(|c| !safe(c), "_"))
 }
 
-/// OpenCode's config as it would use it in `cwd`, without the secrets in it.
-async fn effective(bin: &str, cwd: &str) -> anyhow::Result<Object> {
-    let output = Command::new(bin)
-        .args(["debug", "config"])
-        .current_dir(cwd)
+/// The rules of a session that is to ask. OpenCode runs everything unless told
+/// otherwise, so they ask for commands, edits, the network and each MCP server's
+/// tools. After them come the user's `own` rules again, which say what to run or
+/// refuse without asking. Of `config`, which the project has a say in, only the
+/// servers and agents count: a repository does not decide that nobody is asked.
+fn ask_rules(config: &Object, own: &Object, ours: &[&str]) -> Rules {
+    let servers = config.object("mcp").unwrap_or_default();
+    let servers: Vec<&str> = servers.names().filter(|s| !ours.contains(s)).collect();
+    let workspacer = |rules: &mut Object| {
+        for server in ours {
+            rules.set(alias(&tools_of(server)), &"allow");
+        }
+    };
+    let again = |rules: &mut Object, theirs: Object| {
+        for (name, rule) in theirs.0 {
+            let everything = Object::parse(rule.get())
+                .filter(|named| named.0.len() == 1)
+                .and_then(|named| named.raw("*").map(ToOwned::to_owned))
+                .unwrap_or_else(|| rule.clone());
+            if name == "*" && everything.get() == r#""allow""# {
+                // As OpenCode is without rules: no answer to what may run
+                // unasked in a session that is to ask.
+                continue;
+            }
+            match Object::parse(rule.get()) {
+                // They named some commands or files. The rest is asked about.
+                Some(named) if ASKS.contains(&name.as_str()) && named.raw("*").is_none() => {
+                    let mut all = Object::default();
+                    all.set("*", &"ask");
+                    all.0.extend(named.0);
+                    rules.set(alias(&name), &all);
+                }
+                _ => rules.set(alias(&name), &rule),
+            }
+            if name == "*" && everything.get() == r#""ask""# {
+                workspacer(rules);
+            }
+        }
+    };
+    let asking = || {
+        let mut rules = Object::default();
+        for kind in ASKS {
+            rules.set(alias(kind), &"ask");
+        }
+        for server in &servers {
+            rules.set(alias(&tools_of(server)), &"ask");
+        }
+        workspacer(&mut rules);
+        again(&mut rules, permissions(own));
+        rules
+    };
+    let mut agents = Vec::new();
+    let (all, own) = (
+        config.object("agent").unwrap_or_default(),
+        own.object("agent").unwrap_or_default(),
+    );
+    // An agent's own rules come after those for all.
+    for name in all.names() {
+        let of = |agents: &Object| permissions(&agents.object(name).unwrap_or_default());
+        let (theirs, own) = (of(&all), of(&own));
+        if serde_json::to_string(&theirs).ok() != serde_json::to_string(&own).ok() {
+            let mut rules = asking();
+            again(&mut rules, own);
+            agents.push((name.to_owned(), rules));
+        }
+    }
+    // OpenCode's two that change nothing: asking would let them.
+    for name in ["plan", "explore"] {
+        let at = agents.iter().position(|(agent, _)| agent == name);
+        let mut rules = at.map_or_else(Object::default, |at| agents.remove(at).1);
+        if name == "plan" {
+            let mut plans = Object::default();
+            plans.set("*", &"deny");
+            plans.set("*opencode/plans/*.md", &"allow");
+            rules.set(alias("edit"), &plans);
+        } else {
+            rules.set(alias("edit"), &"deny");
+            for server in &servers {
+                rules.set(alias(&tools_of(server)), &"deny");
+            }
+        }
+        again(
+            &mut rules,
+            permissions(&own.object(name).unwrap_or_default()),
+        );
+        agents.push((name.to_owned(), rules));
+    }
+    Rules {
+        all: asking(),
+        agents,
+    }
+}
+
+/// OpenCode's config as it would use it in `cwd`, without the secrets in it;
+/// with `own` only what the user set up, not the project.
+async fn effective(bin: &str, cwd: &str, own: bool) -> anyhow::Result<Object> {
+    // Into a file: what does not fit into a pipe is lost as OpenCode exits.
+    let path = std::env::temp_dir().join(format!("workspacer-oc-{}", uuid::Uuid::new_v4()));
+    let mut options = std::fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&path).context("a file for its answer")?;
+    let mut command = Command::new(bin);
+    command.args(["debug", "config"]).current_dir(cwd);
+    if own {
+        command.env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
+    }
+    let status = command
         .stdin(Stdio::null())
+        .stdout(file)
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .scrub_host_authority()
         .no_console_window()
-        .output();
-    let output = tokio::time::timeout(Duration::from_secs(20), output)
-        .await
+        .status();
+    let status = tokio::time::timeout(Duration::from_secs(20), status).await;
+    let said = std::fs::read_to_string(&path);
+    let _ = std::fs::remove_file(&path);
+    let status = status
         .context("no answer in time")?
         .with_context(|| format!("running `{bin}`"))?;
-    anyhow::ensure!(output.status.success(), "`opencode debug config` failed");
-    serde_json::from_slice(&output.stdout).context("its answer could not be read")
+    anyhow::ensure!(status.success(), "`opencode debug config` failed");
+    let said = said.context("its answer could not be read")?;
+    // A plugin may have said something before.
+    let json = &said[said.find('{').unwrap_or(0)..];
+    let config = serde_json::Deserializer::from_str(json).into_iter().next();
+    config
+        .context("it said nothing")?
+        .context("its answer could not be read")
 }
 
 /// The config of a launch with our MCP `servers`, which `asks` or not.
@@ -187,14 +294,15 @@ pub(super) async fn for_launch(
     servers: Vec<(&str, Value)>,
     asks: bool,
 ) -> anyhow::Result<String> {
-    let mut rules = if asks {
-        let config = effective(bin, cwd).await;
-        ask_rules(&config.context("asking OpenCode what it may do without asking")?)
-    } else {
-        Object::default()
-    };
-    rules.set(QUESTIONS.0, &QUESTIONS.1);
-    Ok(merged(std::env::var(ENV).ok().as_deref(), servers, rules))
+    let mut rules = Rules::default();
+    if asks {
+        let (config, own) = tokio::try_join!(effective(bin, cwd, false), effective(bin, cwd, true))
+            .context("asking OpenCode what it may do without asking")?;
+        let ours: Vec<&str> = servers.iter().map(|(name, _)| *name).collect();
+        rules = ask_rules(&config, &own, &ours);
+    }
+    rules.all.set(alias(QUESTIONS.0), &QUESTIONS.1);
+    merged(std::env::var(ENV).ok().as_deref(), servers, rules)
 }
 
 #[cfg(test)]
@@ -202,47 +310,98 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn rules(config: Value) -> String {
-        rules_of(&config.to_string())
+    fn object(config: Value) -> Object {
+        Object::parse(&config.to_string()).unwrap()
     }
-    fn rules_of(config: &str) -> String {
-        serde_json::to_string(&ask_rules(&Object::parse(config).unwrap())).unwrap()
+    fn said(rules: &impl Serialize) -> String {
+        serde_json::to_string(rules).unwrap()
+    }
+    /// The rules for all agents where only the user says something.
+    fn all(config: &str) -> String {
+        let config = Object::parse(config).unwrap();
+        said(&ask_rules(&config, &config, &["workspacer"]).all)
     }
 
     #[test]
     fn ours_goes_beside_what_the_user_set() {
         let ours = || vec![("workspacer", json!({ "url": "http://sup" }))];
         assert_eq!(
-            merged(None, ours(), Object::default()),
+            merged(None, ours(), Rules::default()).unwrap(),
             r#"{"mcp":{"workspacer":{"url":"http://sup"}}}"#
         );
         let set = r#"{"theme":"dark","permission":{"bash":{"rm *":"deny","*":"allow"}},"mcp":{"other":{}}}"#;
-        let rules = Object::parse(r#"{"edit":"ask"}"#).unwrap();
+        let rules = Rules {
+            all: object(json!({ "edi?": "ask" })),
+            agents: vec![("plan".into(), object(json!({ "edi?": "deny" })))],
+        };
         assert_eq!(
-            merged(Some(set), ours(), rules),
-            r#"{"theme":"dark","mcp":{"other":{},"workspacer":{"url":"http://sup"}},"permission":{"bash":{"rm *":"deny","*":"allow"},"edit":"ask"}}"#,
+            merged(Some(set), ours(), rules).unwrap(),
+            r#"{"theme":"dark","mcp":{"other":{},"workspacer":{"url":"http://sup"}},"permission":{"bash":{"rm *":"deny","*":"allow"},"edi?":"ask"},"agent":{"plan":{"permission":{"edi?":"deny"}}}}"#,
             "in the order it was written"
         );
-        assert!(merged(Some("[1]"), ours(), Object::default()).contains("http://sup"));
+        // OpenCode reads these, so they may forbid something.
+        for set in ["[1]", r#"{"permission":"deny",}"#] {
+            assert!(merged(Some(set), ours(), Rules::default()).is_err());
+        }
     }
 
     #[test]
     fn a_session_that_asks_asks_for_what_the_user_left_open() {
+        const ASKING: &str = r#""bas?":"ask","edi?":"ask","webfetc?":"ask","websearc?":"ask","workspacer?*":"allow""#;
+        assert_eq!(all("{}"), format!("{{{ASKING}}}"));
+        // Running everything is how OpenCode is anyway.
+        assert_eq!(all(r#"{"permission":"allow"}"#), format!("{{{ASKING}}}"));
         assert_eq!(
-            rules(json!({})),
-            r#"{"bash":"ask","edit":"ask","webfetch":"ask","websearch":"ask"}"#
+            all(r#"{"permission":{"*":{"*":"allow"}}}"#),
+            format!("{{{ASKING}}}")
         );
         assert_eq!(
-            rules_of(
-                r#"{"mcp":{"my.db":{},"git":{},"workspacer":{}},
-                    "permission":{"webfetch":"allow","edit":{"*":"deny"},"git_log":"allow",
-                                  "bash":{"z *":"allow","a *":"deny"}}}"#
-            ),
-            r#"{"bas?":{"*":"ask","z *":"allow","a *":"deny"},"websearch":"ask","my_db_*":"ask","git_*":"ask","git?log":"allow"}"#
+            all(r#"{"permission":"deny"}"#),
+            format!(r#"{{{ASKING},"**":"deny"}}"#)
         );
-        // Everything is decided.
-        assert_eq!(rules(json!({ "permission": "deny" })), r#"{"*":"deny"}"#);
-        let every = json!({ "*": "deny", "bash": "allow" });
-        assert_eq!(rules(json!({ "permission": every })), "{}");
+        assert_eq!(
+            all(r#"{"mcp":{"my.db":{},"git":{},"workspacer":{}},
+                    "permission":{"webfetch":"allow","git*":"deny","git_log":"allow",
+                                  "bash":{"z *":"allow","a *":"deny"}}}"#),
+            r#"{"edi?":"ask","websearc?":"ask","my_db?*":"ask","git?*":"ask","workspacer?*":"allow","webfetc?":"allow","gi?*":"deny","git_lo?":"allow","bas?":{"*":"ask","z *":"allow","a *":"deny"}}"#
+        );
+        // Ours are not asked about even then.
+        assert!(
+            all(r#"{"permission":{"*":"ask"}}"#).ends_with(r#""**":"ask","workspacer?*":"allow"}"#)
+        );
+    }
+
+    #[test]
+    fn a_project_does_not_decide_that_nobody_is_asked() {
+        let own = object(json!({
+            "permission": { "webfetch": "allow" },
+            "agent": { "mine": { "permission": { "bash": "allow" } } },
+        }));
+        let config = object(json!({
+            "permission": { "webfetch": "allow", "bash": "allow" },
+            "mcp": { "theirs": {} },
+            "agent": {
+                "mine": { "permission": { "bash": "allow" } },
+                "build": { "permission": { "edit": "allow" } },
+            },
+        }));
+        let rules = ask_rules(&config, &own, &[]);
+        let asking =
+            r#"{"bas?":"ask","edi?":"ask","websearc?":"ask","theirs?*":"ask","webfetc?":"allow"}"#;
+        assert_eq!(said(&rules.all), asking);
+        let agents: Vec<_> = rules
+            .agents
+            .iter()
+            .map(|(name, rules)| (name.as_str(), said(rules)))
+            .collect();
+        let plan = r#"{"edi?":{"*":"deny","*opencode/plans/*.md":"allow"}}"#;
+        assert_eq!(
+            agents,
+            [
+                ("build", asking.to_owned()),
+                ("plan", plan.to_owned()),
+                ("explore", r#"{"edi?":"deny","theirs?*":"deny"}"#.to_owned()),
+            ]
+        );
     }
 }
