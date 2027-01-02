@@ -14,9 +14,8 @@ use super::pull_requests::remote::Kind;
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+pub(crate) use workspacer_kernel::remote::{KINDS, base, local};
 
-/// The kinds of server a user may run themselves and sign in to by token.
-pub(crate) const KINDS: [Kind; 2] = [Kind::Gitlab, Kind::Gitea];
 
 /// One configured server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,15 +68,6 @@ pub(crate) fn all(config: &Value, home: Option<&Path>) -> Vec<Server> {
         .into_iter()
         .filter_map(|kind| read(config, kind, home).ok().flatten())
         .collect()
-}
-
-/// The address a [`Server::host`] is reached at.
-pub(crate) fn base(host: &str) -> String {
-    if host.contains("://") {
-        host.to_owned()
-    } else {
-        format!("https://{host}")
-    }
 }
 
 /// The variable a server's token may come from instead of its file.
@@ -153,10 +143,6 @@ pub(crate) fn site_url(raw: &str, setting: &str) -> Result<String> {
     }
     site.push_str(url.path().trim_end_matches('/'));
     Ok(site)
-}
-
-pub(crate) fn local(host: &str) -> bool {
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 pub(crate) fn expand(path: &str, home: Option<&Path>) -> PathBuf {
