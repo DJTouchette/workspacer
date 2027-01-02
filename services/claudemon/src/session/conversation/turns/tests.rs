@@ -256,6 +256,27 @@ fn a_message_that_was_being_written_has_its_links_where_it_is_moved_to() {
 }
 
 #[test]
+fn a_result_behind_a_message_that_is_being_written_does_not_end_it() {
+    use crate::session::conversation::beside::tests::result;
+    let m = || said("m", "On o/r#2");
+    let mut heard = vec![vec![sent("u"), tool("a")], vec![m()]];
+    // Only the result is missing.
+    let all = [sent("u"), tool("a"), m(), result("a", "1")];
+    let settled = settled_with_links(heard.clone(), &all);
+    for link in ["@a=1", "@o/r#2"] {
+        assert_eq!(settled.matches(link).count(), 1, "{settled}");
+    }
+    // It was heard, and what the agent did next was not.
+    heard.push(vec![result("a", "1")]);
+    let all = [&all[..], &[tool("b")]].concat();
+    let settled = settled_with_links(heard, &all);
+    for link in ["@a=1", "@o/r#2"] {
+        assert_eq!(settled.matches(link).count(), 1, "{settled}");
+    }
+    assert!(settled.ends_with("!b"), "{settled}");
+}
+
+#[test]
 fn a_call_with_the_id_of_another_has_what_follows_from_it() {
     use crate::session::conversation::beside::tests::result;
     let all = [

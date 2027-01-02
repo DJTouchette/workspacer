@@ -100,7 +100,7 @@ pub(super) fn is_streamed(item: &ConversationItem) -> bool {
 /// Whether the agent says or does something else with `item` than the message
 /// or thought `last`. Others can put something in the middle of one: a note, a
 /// decision, the result of a call that ran beside it.
-fn is_next(last: Option<&ConversationItem>, item: &ConversationItem) -> bool {
+pub(super) fn is_next(last: Option<&ConversationItem>, item: &ConversationItem) -> bool {
     match item {
         ConversationItem::ToolUse { .. } | ConversationItem::AssistantQuestions { .. } => true,
         _ => is_streamed(item) && !last.is_some_and(|last| goes_on(last, item)),
@@ -446,7 +446,8 @@ impl ConversationStore {
         let (mut all, mut all_were) = (Vec::with_capacity(items.len()), Vec::new());
         // What is put behind the message that was being written says it is over.
         let is_before = writing.is_some_and(|id| !were.contains(&id));
-        let last = last_said(before).filter(|last| is_before && is_streamed(last));
+        let mut messages = before.iter().rev().filter(|item| is_streamed(item));
+        let last = messages.next().filter(|_| is_before);
         if last.is_some() && items.iter().any(|item| is_next(last, item)) {
             if let Some(message) = message_in(before.iter().rev()) {
                 let mut links = self.derived(key, &message, [].iter());

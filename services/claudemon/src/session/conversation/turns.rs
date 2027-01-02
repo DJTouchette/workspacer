@@ -401,7 +401,7 @@ impl ConversationStore {
         items.append(&mut later);
         were.append(&mut were_later);
         let before = &since.items[..same];
-        let last = since.items.iter().rposition(|item| item.linked().is_none());
+        let last = since.items.iter().rposition(beside::is_streamed);
         let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
         let writes = last.filter(|_| is_writing).map(|at| since.ids[at]);
         let ends = self.derive_new(key, before, (&mut items, &mut were), ends, writes);
@@ -475,9 +475,13 @@ impl ConversationStore {
             // What an agent writes goes on behind what was last before.
             log.sealed = sealed || !as_was;
             // Nor is it written on if the file has it whole, or something behind.
-            if let Some(last) = items.iter().rposition(|item| item.linked().is_none()) {
-                log.beside.writing &= were[last] != 0 && beside::is_streamed(&items[last]);
-            }
+            let (last, behind) = match items.iter().rposition(beside::is_streamed) {
+                Some(at) => (Some(at), at + 1),
+                None => (None, 0),
+            };
+            let message = last.map(|at| &items[at]);
+            log.beside.writing &= last.is_none_or(|at| were[at] != 0)
+                && !(items[behind..].iter()).any(|item| beside::is_next(message, item));
             self.save_soon(key, &mut log, Some(&items));
             let changed = from.is_some();
             (changed || added > 0).then(|| ConversationDelta {
