@@ -36,6 +36,8 @@
 //!   runs for the phone;
 //! - **search text** ([`search_text`]): what a typed search looks for in a text,
 //!   the same in the engine, the Hub and the app that marks the words;
+//! - **web references** ([`remote`], [`web_refs`]): which pull request or ticket
+//!   an address names, and the ids a chat keeps them under;
 //! - **turn ends** ([`turn`]): how a session's last turn ended, and what a
 //!   provider's failure text says about it;
 //! - **usage** ([`usage`]): which usage window stops an account, until when.
@@ -44,8 +46,8 @@
 //! `.rivet/context/paradigms/ubiquitous-language.md`; the plan behind the
 //! crate is `docs/architecture/domain-model.md` (§2 and §4).
 //!
-//! Rules for this crate: no I/O, no async runtime, `serde` as the only
-//! dependency, edition 2021 so every consumer can take it. Anything that wants
+//! Rules for this crate: no I/O, no async runtime, `serde` and tables
+//! of the standards (`unicode-normalization`, `url`) as the only dependencies, edition 2021 so every consumer can take it. Anything that wants
 //! to live here needs a reason in review.
 
 #![forbid(unsafe_code)]
@@ -68,6 +70,7 @@ mod project;
 mod protocol;
 mod provider;
 pub mod reactions;
+pub mod remote;
 pub mod search_text;
 mod session;
 pub mod sidebar;
@@ -77,6 +80,7 @@ pub mod usage;
 pub mod user_request;
 #[rustfmt::skip]
 pub mod vocabulary;
+pub mod web_refs;
 
 pub use codex_access::CodexAccess;
 pub use ids::{AgentId, HostName, JobId, PendingRequestId, ProfileId, SessionId};
