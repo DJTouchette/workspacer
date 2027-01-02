@@ -441,12 +441,17 @@ pub(super) async fn tail_one(
             format!("transcript path is outside every known transcript root: {path}"),
         ));
     }
+    let state = store.get(session_id);
+    let anothers = state.as_ref().filter(|state| !state.may_be_anothers);
+    let anothers = anothers.and_then(|state| state.anothers_transcript.clone());
+    let anothers = anothers.map(PathBuf::from);
     // Claude writes it with the first thing that is said there.
     let len = tokio::fs::metadata(path).await.map(|file| file.len());
     // Those it is past: read to their end, or not to be read.
     let mut past = Vec::new();
     let mut at_end = None;
-    if let Some((_, mut tail)) = conv.tails.remove(session_id) {
+    let before = conv.tails.remove(session_id);
+    if let Some((_, mut tail)) = before.filter(|(_, tail)| Some(&tail.path) != anothers.as_ref()) {
         if !tail.reading.is_of(file) {
             tail.reading = conv.reads_along(session_id, file);
         }
@@ -493,7 +498,6 @@ pub(super) async fn tail_one(
             return Ok(false);
         }
     }
-    let state = store.get(session_id);
     // Who owns the agent-error marker for this session (see [`ApiErrorMarking`]).
     // A session the store has never heard of defaults to marking: the row's own
     // `isApiErrorMessage` says the turn genuinely failed, so a marker we did not
@@ -502,8 +506,6 @@ pub(super) async fn tail_one(
         Some(state) if state.transport == Transport::Stream => ApiErrorMarking::Driver,
         _ => ApiErrorMarking::Tailer,
     };
-    let left = state.as_ref().filter(|state| !state.may_be_anothers);
-    let anothers = left.and_then(|state| state.anothers_transcript.clone());
     let its = state.iter().flat_map(|state| state.transcripts());
     let its: Vec<_> = its.map(PathBuf::from).collect();
     let opened = state.map(|state| (state.provider.as_str().to_owned(), state.cwd));
@@ -516,7 +518,7 @@ pub(super) async fn tail_one(
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }
         if let Some(path) = anothers {
-            if let Err(err) = owner.leave(&id, Path::new(&path), &its) {
+            if let Err(err) = owner.leave(&id, &path, &its) {
                 tracing::warn!(session = %id, ?err, "a chat keeps what it has of another session");
             }
         }

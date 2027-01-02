@@ -132,6 +132,16 @@ def pi_rpc():
             line({'type': 'agent_start'})
             line({'type': 'message_start', 'message': message('user', [text(prompt)])})
             line({'type': 'message_end', 'message': message('user', [text(prompt)])})
+            if os.path.exists(HOME + '/leaves'):
+                # A long answer, and it is gone behind the last line.
+                parts = ['%d ' % n for n in range(20000)]
+                line({'type': 'message_start', 'message': message('assistant', [])})
+                for part in parts:
+                    line({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'contentIndex': 0, 'delta': part},
+                          'message': message('assistant', [])})
+                line({'type': 'message_end', 'message': message('assistant', [text(''.join(parts))], stopReason='stop')})
+                line({'type': 'agent_end', 'messages': []})
+                os._exit(0)
             call = {'type': 'toolCall', 'id': 'call_%d' % turn, 'name': 'bash', 'arguments': {'command': 'ls'}}
             say(turn, 'a', [call], 'toolUse')
             line({'type': 'tool_execution_start', 'toolCallId': call['id'], 'toolName': 'bash', 'args': call['arguments']})

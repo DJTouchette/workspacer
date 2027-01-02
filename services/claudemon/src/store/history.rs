@@ -498,6 +498,89 @@ impl Db {
         Ok(())
     }
 
+    /// Whether the session `id`, which still runs, went on in the transcript at
+    /// `path` itself: its hooks named that one right after they ended its
+    /// first, and nobody else in that folder ended one then.
+    pub fn went_on_itself(&self, id: &str, path: &str) -> Result<bool> {
+        /// The next one begins at once.
+        const JUST_BEFORE_SECS: i64 = 10;
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let hooks = guard
+            .prepare(
+                "SELECT session_id = ?1, timestamp, event_type = 'SessionEnd',
+                        json_extract(payload_json, '$.transcript_path') AS path
+                   FROM events
+                  WHERE event_type IN ('SessionStart', 'SessionEnd') AND json_valid(payload_json)
+                    AND path <> ''
+                  ORDER BY id",
+            )?
+            .query_map([id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(bool, i64, bool, String)>>>()?;
+        let is_first = |path: &str| transcript_id(path) == Some(id);
+        let folder = |path: &str| Path::new(path).parent().map(Path::to_owned);
+        let mut own = hooks.iter().filter(|hook| hook.0).peekable();
+        let mut left = None;
+        while let Some(hook) = own.next_if(|hook| is_first(&hook.3)) {
+            left = hook.2.then_some(hook.1);
+        }
+        let (Some(left), Some((_, began, _, other))) = (left, own.next()) else {
+            return Ok(false);
+        };
+        let mut others = hooks.iter().filter(|hook| !hook.0 && hook.2);
+        Ok(transcript_id(other) == transcript_id(path)
+            && began - left <= JUST_BEFORE_SECS
+            && !others.any(|(_, at, _, path)| {
+                (began - JUST_BEFORE_SECS..=*began).contains(at) && folder(path) == folder(other)
+            }))
+    }
+
+    /// The transcript of another session that an engine without such a list put
+    /// the session `id` in, now that its hooks told that it never left its
+    /// first. `its` are its own.
+    pub fn was_put_in(&self, id: &str, its: &[String]) -> Result<Option<String>> {
+        let Some(first) = its.first().and_then(|path| transcript_id(path)) else {
+            return Ok(None);
+        };
+        let its: Vec<_> = its.iter().filter_map(|path| transcript_id(path)).collect();
+        let found = {
+            let guard = self.conn.lock().expect("db mutex poisoned");
+            let starts = guard
+                .prepare(
+                    "SELECT id, json_extract(payload_json, '$.transcript_path') FROM events
+                      WHERE session_id = ?1 AND event_type = 'SessionStart'
+                        AND json_valid(payload_json)
+                      ORDER BY id DESC",
+                )?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, Option<String>)>>>()?;
+            // Where it began in a transcript itself, hooks of that one follow.
+            let mut stays = guard.prepare(
+                "SELECT EXISTS (SELECT 1 FROM events
+                  WHERE session_id = ?1 AND id > ?2 AND id < ?3 AND event_type <> 'SessionStart'
+                    AND instr(json_extract(payload_json, '$.transcript_path'), ?4)
+                    AND json_valid(payload_json))",
+            )?;
+            let (mut next, mut found) = (i64::MAX, None);
+            for (at, path) in starts {
+                let path = path.filter(|path| {
+                    transcript_id(path).is_some_and(|conversation| !its.contains(&conversation))
+                });
+                if path.is_some() && stays.query_row(params![id, at, next, first], |r| r.get(0))? {
+                    found = path;
+                    break;
+                }
+                next = at;
+            }
+            found
+        };
+        match found {
+            Some(path) if self.is_anothers(id, &path)? => Ok(Some(path)),
+            _ => Ok(None),
+        }
+    }
+
     /// Whether anything says that the transcript at `path` is of another session
     /// than `id`: it has its id, or its row or a hook of it names the file.
     pub fn is_anothers(&self, id: &str, path: &str) -> Result<bool> {
@@ -2052,6 +2135,67 @@ mod tests {
         assert!(is(("b", "a2"), ("c", "c")));
         assert!(is(("a2", "b"), ("c", "c")));
         assert!(is(("b", "b"), ("c", "a2")));
+    }
+
+    #[test]
+    fn a_session_was_put_in_anothers_if_its_hooks_go_on_in_its_first() {
+        let begins = "SessionStart";
+        let was = |hooks: &[(&str, i64, &str, &str)], its: &[&str]| {
+            let db = mem_with(&[("a", "a", 100, None), ("b", "b2", 100, None)], hooks);
+            let its: Vec<_> = its.iter().map(|id| format!("/p/{id}.jsonl")).collect();
+            db.was_put_in("a", &its).unwrap()
+        };
+        let (first, put) = (("a", 1, begins, "a"), ("a", 2, begins, "b2"));
+        let others = ("a", 3, "Stop", "b2");
+        let own = ("a", 4, "UserPromptSubmit", "a");
+        let left = Some("/p/b2.jsonl".to_owned());
+        assert_eq!(was(&[first, put, others, own], &["a"]), left);
+        assert_eq!(was(&[first, put, others], &["a"]), None);
+        // It was in there itself, and came back.
+        let back = ("a", 3, begins, "a");
+        assert_eq!(was(&[first, put, others, back, own], &["a"]), None);
+        assert_eq!(was(&[first, put, others, own], &["a", "b2"]), None);
+        // Nobody else is known to be in there.
+        let nobodys = ("a", 2, begins, "c");
+        assert_eq!(was(&[first, nobodys, own], &["a"]), None);
+        // It went on in a third one later.
+        let third = ("a", 5, begins, "a3");
+        assert_eq!(was(&[first, put, own, third], &["a", "a3"]), left);
+        assert_eq!(was(&[], &["a"]), None);
+        assert_eq!(was(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_session_went_on_itself_if_it_and_nobody_else_ended_one_just_before() {
+        let (begins, ends) = ("SessionStart", "SessionEnd");
+        let went = |hooks: &[(&str, i64, &str, &str)]| {
+            let db = mem_with(&[("a", "a2", 100, None)], hooks);
+            db.went_on_itself("a", "/p/a2.jsonl").unwrap()
+        };
+        let itself = [
+            ("a", 100, begins, "a"),
+            ("b", 110, ends, "b"),
+            ("a", 150, ends, "a"),
+            ("a", 151, begins, "a2"),
+        ];
+        assert!(went(&itself));
+        let mut elsewhere = itself;
+        elsewhere[3].3 = "a3";
+        assert!(!went(&elsewhere));
+        // Another was cleared.
+        assert!(!went(&[("a", 100, begins, "a"), ("a", 151, begins, "a2")]));
+        let mut both = itself;
+        both[1].1 = 149;
+        assert!(!went(&both));
+        // It was resumed in its first meanwhile.
+        let resumed = [
+            ("a", 150, ends, "a"),
+            ("a", 150, begins, "a"),
+            ("a", 151, begins, "a2"),
+        ];
+        assert!(!went(&resumed));
+        assert!(!went(&[("a", 100, ends, "a"), ("a", 151, begins, "a2")]));
+        assert!(!went(&[]));
     }
 
     #[test]

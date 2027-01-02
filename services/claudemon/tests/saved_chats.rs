@@ -2012,6 +2012,126 @@ async fn a_terminal_that_may_be_in_anothers_transcript_goes_on_in_its_first() {
     engine.kill();
 }
 
+/// An engine that kept no list filed the `/clear` of one under the other that
+/// was opened last in the folder. Both stay open through the update.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_terminal_keeps_its_own_words_and_loses_anothers() {
+    const OTHER: &str = "0a1b2c3d-0000-4000-8000-0000000000c2";
+    for (cleared_itself, cut_off) in [(false, false), (false, true), (true, false)] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        let other = format!("/sessions/{OTHER}/message");
+        let other_says = async |engine: &Engine, text: &str| {
+            engine.post(&other, json!({ "text": text })).await;
+            let reply = text.replace("ask", "said");
+            let replied = async |e: &Engine| {
+                let mut chat = e.chat_of(OTHER).await.into_iter();
+                chat.any(|item| item.1.contains(&reply))
+            };
+            engine.until("the other one replies", replied).await;
+        };
+        engine.open_terminal(OTHER, home, false, "ask 11").await;
+        other_says(&engine, "ask 12").await;
+        engine.launch(TERMINAL, home, false, "ask 1").await;
+        has_asked(&engine, &["ask 1", "said 1"]).await;
+        if cleared_itself {
+            moves_on(&engine, "/clear").await;
+            sends(&engine, "ask 2").await;
+            has_asked(&engine, &["ask 1", "said 1", "ask 2", "said 2"]).await;
+        } else {
+            engine.post(&other, json!({ "text": "/clear" })).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            other_says(&engine, "ask 13").await;
+        }
+        let of = if cleared_itself { SESSION } else { OTHER };
+        let row = engine.get(&format!("/sessions/{of}")).await;
+        let cleared = row["transcript_path"].as_str().unwrap().to_owned();
+        // The hooks are on record a moment later.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        engine.kill();
+        by_an_older_engine(home, &cleared);
+        let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+        db.execute("UPDATE sessions SET earlier_transcripts = NULL", [])
+            .unwrap();
+        if !cleared_itself {
+            let first = cleared.replace(
+                Path::new(&cleared).file_stem().unwrap().to_str().unwrap(),
+                OTHER,
+            );
+            db.execute(
+                "UPDATE sessions SET transcript_path = ?1 WHERE id = ?2",
+                [&first, OTHER],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE events SET session_id = ?1 WHERE event_type = 'SessionStart'
+                    AND json_extract(payload_json, '$.transcript_path') = ?2",
+                [SESSION, &cleared],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let mut engine = Engine::start(home, &shim).await;
+        let mut wanted = vec!["ask 1", "said 1"];
+        wanted.extend(match cleared_itself {
+            true => ["ask 2", "said 2"],
+            false => ["ask 13", "said 13"],
+        });
+        has_asked(&engine, &wanted).await;
+        other_says(&engine, "ask 14").await;
+        // Until it says something itself, it may be in there.
+        if !cleared_itself {
+            wanted.extend(["ask 14", "said 14"]);
+        }
+        has_asked(&engine, &wanted).await;
+        if cut_off {
+            // The engine is gone when the hook is on record that proves whose
+            // those are, and they are still in the chat.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            engine.kill();
+            let db = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+            let first = cleared.replace(
+                Path::new(&cleared).file_stem().unwrap().to_str().unwrap(),
+                SESSION,
+            );
+            db.execute(
+                "UPDATE sessions SET transcript_path = ?1, earlier_transcripts = json_array(?1)
+                  WHERE id = ?2",
+                [&first, SESSION],
+            )
+            .unwrap();
+            let hook = json!({ "transcript_path": first });
+            db.execute(
+                "INSERT INTO events (session_id, event_type, timestamp, payload_json)
+                 VALUES (?1, 'Stop', unixepoch(), ?2)",
+                [SESSION, &hook.to_string()],
+            )
+            .unwrap();
+            drop(db);
+            engine = Engine::start(home, &shim).await;
+            has_asked(&engine, &wanted[..2]).await;
+        }
+        sends(&engine, "ask 3").await;
+        if !cleared_itself {
+            wanted.truncate(2);
+        }
+        wanted.extend(["ask 3", "said 3"]);
+        has_asked(&engine, &wanted).await;
+        engine.stop().await;
+        engine.launch(TERMINAL, home, true, "ask 4").await;
+        wanted.extend(["ask 4", "said 4"]);
+        has_asked(&engine, &wanted).await;
+        engine.stop().await;
+        engine.kill();
+        without_chats(home);
+        let engine = Engine::start(home, &shim).await;
+        has_asked(&engine, &wanted).await;
+        engine.kill();
+    }
+}
+
 /// The conversation a subagent had is kept with its session's, also of one
 /// that worked before a `/clear`.
 async fn subagents_through_a_clear(agent: Agent) {
@@ -2876,6 +2996,25 @@ async fn a_pi_terminal_that_stops_leaves_all_it_said_in_the_saved_chat() {
     free.await.unwrap();
     let engine = Engine::start(home, &shim).await;
     assert_eq!(engine.chat().await, turn_of(("pi", None), 1));
+}
+
+/// It is gone before all it wrote is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pi_that_exits_behind_a_long_answer_leaves_all_of_it() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("leaves"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    let agent = ("pi", Some("Be brief."));
+    engine.launch(agent, home, false, "please 1").await;
+    engine
+        .until("it stops", async |e| e.mode().await == "stopped")
+        .await;
+    let said: String = (0..20_000).map(|n| format!("{n} ")).collect();
+    let chat = engine.chat().await;
+    assert_eq!(chat.len(), 2, "{:?}", brief(&chat));
+    let end = &chat[1].1[chat[1].1.len().saturating_sub(40)..];
+    assert!(chat[1].1 == said, "ends with {end:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

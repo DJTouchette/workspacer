@@ -54,6 +54,16 @@ pub(crate) fn transcript_of(id: &str, rows: &[Value]) -> (Scratch, String) {
     (dir, path.to_string_lossy().into_owned())
 }
 
+/// Two turns in the folder `/work` of the session `id`, which is found there by
+/// its id alone: no other test may have a transcript of that name.
+pub(crate) fn found_by_id(id: &str) -> Scratch {
+    let (dir, path) = transcript_fixture(&two_turn_rows());
+    let named = std::path::Path::new(&path).with_file_name(format!("{id}.jsonl"));
+    std::fs::rename(&path, named).unwrap();
+    crate::session::transcript::allow_root(dir.0.join(".claude/projects"));
+    dir
+}
+
 pub(crate) fn two_turn_rows() -> Vec<Value> {
     vec![
         json!({"type":"user","message":{"role":"user","content":"pick this up later"},"timestamp":"2026-10-07T10:00:00Z"}),
