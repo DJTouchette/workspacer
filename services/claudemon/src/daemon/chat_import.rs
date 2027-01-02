@@ -456,7 +456,7 @@ async fn files_of(
 
 /// The transcripts of the account at `config_root` may be read: who registered
 /// it as it was launched may have been an earlier engine.
-fn allow_account(config_root: Option<&str>) {
+pub(crate) fn allow_account(config_root: Option<&str>) {
     if let Some(root) = config_root.map(str::trim).filter(|root| !root.is_empty()) {
         crate::session::transcript::allow_root(Path::new(root).join("projects"));
     }

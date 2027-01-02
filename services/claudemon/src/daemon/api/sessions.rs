@@ -245,9 +245,10 @@ async fn children_of(
     let mut known = known.ok().and_then(Result::ok).unwrap_or_default();
     let mut state = crate::daemon::chat_import::state_of(row);
     if state.provider.is_claude() && known.iter().all(|sub| sub.workflow_run.is_none()) {
+        crate::daemon::chat_import::allow_account(row.config_root.as_deref());
         state.subagents = known.clone();
-        let found = crate::session::claude_subagents::artifacts(&state).await;
-        let of_runs = found.into_iter().filter(|sub| sub.workflow_run.is_some());
+        let of_runs = crate::session::claude_subagents::run_artifacts(&state).await;
+        known.retain(|sub| of_runs.iter().all(|run| run.id != sub.id));
         known.extend(of_runs);
     }
     known

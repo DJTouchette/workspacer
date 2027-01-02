@@ -1865,7 +1865,9 @@ impl ControllerLoop {
                 }
             }
             Completion::Children(epoch, id, Ok(row)) if epoch == self.epoch => {
-                let Some(session) = self.sessions.get_mut(&id) else {
+                // One that was resumed meanwhile tells of its agents itself.
+                let past = self.sessions.get_mut(&id).filter(|s| s.stopped());
+                let Some(session) = past else {
                     return;
                 };
                 for key in ["subagents", "workflowAgents"] {

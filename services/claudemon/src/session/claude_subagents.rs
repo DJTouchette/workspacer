@@ -826,6 +826,18 @@ async fn read_metadata(transcript_path: &Path, roots: &[PathBuf]) -> Result<Valu
     Ok(value)
 }
 
+/// The agents of the workflow runs of `state` alone.
+pub async fn run_artifacts(state: &SessionState) -> Vec<SubagentInfo> {
+    let mut of_runs = Vec::new();
+    for main in state.transcripts().rev() {
+        if let Ok(confined) = ChildDir::open(main).await {
+            of_runs.extend(children_of_runs(&confined, state).await);
+        }
+    }
+    of_runs.truncate(MAX_CHILDREN);
+    of_runs
+}
+
 /// The children of `state` that have a transcript beside one of its own, and
 /// the agents of its workflow runs, each up to [`MAX_CHILDREN`].
 pub async fn artifacts(state: &SessionState) -> Vec<SubagentInfo> {

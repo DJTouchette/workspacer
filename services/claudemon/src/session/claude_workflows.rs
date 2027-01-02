@@ -81,7 +81,7 @@ impl Run {
             || self.ended.is_some_and(|ended| ended >= said.at)
             || state.mode == SessionMode::Stopped
             || was.0 == SubagentStatus::Complete && !went_on
-            || !may_be_at_work(state, said.at);
+            || !may_be_at_work(state, said);
         if is_over {
             child.status = SubagentStatus::Complete;
             if was.0 != SubagentStatus::Complete || went_on {
@@ -94,15 +94,20 @@ impl Run {
     }
 }
 
-fn may_be_at_work(state: &SessionState, said: SystemTime) -> bool {
+fn may_be_at_work(state: &SessionState, said: &Said) -> bool {
     let mut tasks = state.background_task_list.iter();
     let has_a_run = tasks.any(|task| task.task_type == "local_workflow" && task.is_running());
     let quiet = match state.transport {
-        Transport::Stream if !has_a_run => QUIET_WITHOUT_A_RUN,
+        // Its tasks are not known before its past is read.
+        Transport::Stream if !has_a_run && !state.replaying => QUIET_WITHOUT_A_RUN,
         _ => QUIET,
     };
+    // A copied file is new, and what it says is not.
+    let last = (said.last).and_then(|last| u64::try_from(last).ok());
+    let last = last.map(|last| SystemTime::UNIX_EPOCH + Duration::from_millis(last));
+    let at = last.map_or(said.at, |last| last.min(said.at));
     // A stamp ahead of the clock is not silence.
-    said.elapsed().map_or(true, |silent| silent < quiet)
+    at.elapsed().map_or(true, |silent| silent < quiet)
 }
 
 fn unix_ms(at: SystemTime) -> i64 {
