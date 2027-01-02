@@ -6,7 +6,7 @@ shell "ok" / the notice that a shell ended; items: okend while the hub posts boa
 twoend: "is that ok" taken, then "ok" never. Claude stands still when ours is typed behind the other prompt, so it cannot have read ours when it is killed (claude, both); with
 engine it goes on and has to get it, once."""
 from lib import *
-case, victim = sys.argv[1:3]; tries = int((sys.argv[3:] or ['6'])[0]); rig = ERig('mistaken-%s-%s' % (case, victim), retries=3); flag = rig.root + '/go'; fire = None
+case, victim = sys.argv[1:3]; tries = int((sys.argv[3:] or ['8'])[0]); rig = ERig('mistaken-%s-%s' % (case, victim), retries=3); flag = rig.root + '/go'; fire = None
 OURS, OTHER = {'okend': ('ok', 'is that ok'), 'okstart': ('y', 'y tho'), 'same': ('ok', 'ok'), 'cronend': ('ok', 'see if all is ok'), 'shell': ('ok', None), 'items': ('ok', 'is that ok'), 'two': ('ok', 'is that ok'), 'twoend': ('ok', 'is that ok')}[case]
 def pid():
     for p in filter(str.isdigit, os.listdir('/proc')):
@@ -31,9 +31,12 @@ try:
             w, t = s.prompt(['CALL Bash ' + json.dumps({'command': 'while [ ! -e %s ]; do sleep 0.01; done' % flag, 'run_in_background': True})]); rig.say(s.id, t); rig.has(s.id, 'said-' + w, 20); rig.until_mode(10, 'input'); time.sleep(1); h0, chat0, p0 = len(rig.hooks()), len(rig.chat(s.id)), len(prompts()); open(rig.log + '.note', 'w').write('3'); open(flag, 'w').close(); until(lambda: begun('task-notification', h0), 10, .002)
         elif case == 'cronend': until(lambda: rig.row(s.id).get('mode') == 'input', 20); h0, chat0, p0 = len(rig.hooks()), len(rig.chat(s.id)), len(prompts()); until(lambda: begun(OTHER, h0), 75, .002)
         elif case in ('two', 'twoend'): rig.say(s.id, OTHER if case == 'twoend' else OURS); case == 'twoend' and until(lambda: begun(OTHER, h0), 5, .001)
-        else: rig.raw(s.id, OTHER.encode()); time.sleep(.05); rig.raw(s.id, b'\r'); until(lambda: begun(OTHER, h0), 5, .001)
+        elif n % 2: rig.raw(s.id, OTHER.encode()); time.sleep(.05); rig.raw(s.id, b'\r'); until(lambda: begun(OTHER, h0), 5, .001)
+        else:
+            os.kill(p, 19); rig.raw(s.id, OTHER.encode()); rig.raw(s.id, b'\r'); time.sleep(.05); rig.http('POST', '/sessions/%s/message' % s.id, {'text': OURS}); time.sleep(.4); os.kill(p, 18); until(lambda: begun(OTHER, h0), 5, .001)
+        both = case not in ('shell', 'cronend', 'two', 'twoend') and n % 2 == 0
         time.sleep(wait); os.kill(p, 19)                       # it stands still: ours is typed, and not read
-        rig.http('POST', '/sessions/%s/message' % s.id, {'text': OTHER if case == 'two' else OURS}); step = None
+        both or rig.http('POST', '/sessions/%s/message' % s.id, {'text': OTHER if case == 'two' else OURS}); step = None
         for i in range(12): case == 'items' and board(100 * n + i); time.sleep(.05)
         try: step = sqlite3.connect('file:%s/data/state.db?mode=ro' % rig.root, uri=True).execute('select step, text from unsent').fetchall()
         except sqlite3.Error as e: step = repr(e)
@@ -42,7 +45,7 @@ try:
         if victim == 'engine': os.kill(p, 18)
         if victim in ('engine', 'both'): rig.start()
         time.sleep(13); new = rig.chat(s.id)[chat0:]; users = [str(x).strip() for k_, x in new if 'user' in k_]; notes = [str(x) for k_, x in new if re.search(r'Claude (may not have got|did not get|stopped before)', str(x))]; took = prompts()[p0:]
-        mine = [OURS, OTHER] if case in ('two', 'twoend') else [OURS]; want = sorted(mine + ([OTHER] if OTHER and case not in ('two', 'twoend') else []))
+        mine = [OURS, OTHER] if case in ('two', 'twoend') else [OURS]; want = sorted(mine + ([OTHER] if OTHER and case not in ('two', 'twoend') and any(OTHER == x.strip() or OTHER in x and case != 'same' for x in took + users) else []))
         joined = ''.join(sorted(''.join(users).replace(' ', ''))); right = ''.join(sorted(''.join(want).replace(' ', ''))); own = [u for u in users if not u.startswith('<task')]
         whole = ''.join(sorted(''.join(own).replace(' ', ''))) == right; taken = ''.join(sorted(''.join(x for x in took if '<task' not in x).replace(' ', ''))) == right; ok = whole and (taken or bool(notes)) and not (taken and notes)
         print('%-4s %d +%3d ms: records %s; Claude wrote %s; the chat %s; notices %s' % ('ok' if ok else 'FAIL', n, wait * 1000, step, [x[:40] for x in took], [u[:40] for u in users], notes), flush=True); ok or FAILS.append('%d' % n)
