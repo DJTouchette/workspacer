@@ -471,7 +471,7 @@ struct Conversation {
     message_uuid: Option<String>,
     #[serde(deserialize_with = "lenient")]
     reactions: Option<String>,
-    #[serde(deserialize_with = "lenient")]
+    /// Not lenient: taken for none, it would answer with every kind.
     kinds: Option<Vec<String>>,
 }
 
@@ -567,7 +567,6 @@ struct SubagentConversation {
     #[serde(deserialize_with = "lenient")]
     known: Option<String>,
     /// As in [`Conversation`].
-    #[serde(deserialize_with = "lenient")]
     kinds: Option<Vec<String>>,
 }
 
@@ -2773,6 +2772,12 @@ mod tests {
             let params = parse::<Conversation>(json!({"kinds":odd})).unwrap();
             assert!(params.query().is_err());
         }
+        for odd in [json!("plan"), json!(["plan", 1])] {
+            let params = json!({"sessionId":"s","kinds":odd});
+            assert!(parse::<Conversation>(params.clone()).is_err());
+            assert!(parse::<SubagentConversation>(params).is_err());
+        }
+        assert_eq!(conversation_query(&json!({"kinds":null})), "");
         assert_eq!(conversation_query(&json!({"sinceSeq":4})), "?since=4");
         assert_eq!(conversation_query(&json!({"limit":200})), "?limit=200");
         assert_eq!(

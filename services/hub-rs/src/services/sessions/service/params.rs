@@ -136,15 +136,6 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     {
         bail!("beforeSeq must be a non-negative integer");
     }
-    if matches!(
-        method,
-        "sessions.conversation" | "sessions.subagentConversation"
-    ) && params.get("kinds").is_some_and(|value| {
-        let names = value.as_array();
-        !value.is_null() && !names.is_some_and(|names| names.iter().all(Value::is_string))
-    }) {
-        bail!("kinds must be a list of names");
-    }
     if method == "sessions.conversation"
         && params
             .get("resultChars")
@@ -257,16 +248,6 @@ mod tests {
     use super::validate;
     use serde_json::json;
 
-    #[test]
-    fn kinds_of_another_shape_are_not_taken_for_none() {
-        for method in ["sessions.conversation", "sessions.subagentConversation"] {
-            for odd in [json!("plan"), json!(["plan", 1])] {
-                assert!(validate(method, &mut json!({"sessionId":"s","kinds":odd})).is_err());
-            }
-            let mut params = json!({"sessionId":"s","kinds":["plan"]});
-            assert!(validate(method, &mut params).is_ok());
-        }
-    }
     #[test]
     fn send_message_delivery_is_steer_now_or_absent() {
         for ok in [
