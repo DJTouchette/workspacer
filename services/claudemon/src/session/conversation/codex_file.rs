@@ -622,6 +622,11 @@ impl Others {
         self.lacks_at.is_none_or(|own| own == stamp(path)) && stand(path, &self.ids).0 == self.were
     }
 
+    /// What they are named by.
+    pub(super) fn names(&self) -> &[String] {
+        &self.ids
+    }
+
     /// [`Conversation::is_whole`] of when they were read.
     pub(super) fn were_whole(&self) -> bool {
         self.lacks_at.is_none()

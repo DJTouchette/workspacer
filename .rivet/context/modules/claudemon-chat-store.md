@@ -748,6 +748,11 @@ asked for goes first.
   One that cannot be deleted or trimmed is noted and the others go on; five in a row end the pass,
   unless it is damage. A long chat goes in parts of 8 MB: once one is gone it is never shown
   again, and the writer thread takes out the rest.
+- **Only a whole chat goes** (`chat_import::bring_up_to_let_go`, also before trimming). Its files
+  and its subagents' are read once more, compressed ones and those that moved too. It stays while
+  one is there and gives an error: lookups leave such files out, so each adapter says so
+  (`ProviderAdapter::is_shut`). What is not found is gone and holds nothing up, as Claude deletes
+  its own files after 30 days; so does a whole disk that is not there.
 - **Trimming** rewrites bodies and leaves ids, sequence and `updated_at` alone, so a client, a
   cursor and an import all go on where they were. `trimmed.through` says how far; items after
   it are looked at the next time the chat is old. `trim::keeps` has the calls that are cards:
@@ -759,7 +764,10 @@ asked for goes first.
 - **Backups** are written as `*.partial` (the path is in `retention` too, for a kill), synced,
   read back and compared row by row, and only then renamed. What is in one and not gone yet
   (`Keeper::copies`) goes later without another; a chat that cannot be read is left out, and stays. Rows are copied as they are, so
-  unknown kinds are carried. `history` in the file has what `state.db` says of each session.
+  unknown kinds are carried. `history` in the file has what `state.db` says of each session,
+  with the paths of all its transcripts: by its own id alone a resume would go on before a
+  `/clear`. One that is elsewhere now is found by the conversation's id, and
+  one that is another session's by now is left out (`bring_back_facts`).
 - **Import** writes a chat under an `agent_id` that starts with U+0001 until it is whole. No
   reader and no older engine finds it by its session then. A chat that is here is left as it is.
 

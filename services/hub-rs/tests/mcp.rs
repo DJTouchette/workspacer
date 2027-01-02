@@ -588,6 +588,10 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         .handler("sessions.snapshots", |_,_| async {Ok(json!([{"sessionId":"remote","cwd":"/only-on-worker","hub":"forged-peer","requestedSelection":{"model":"opus","contextWindow":1000000},"resolvedContextWindow":1000000,"statusLine":{"contextWindowSize":200000}}]))})
         .handler("sessions.conversation", |_,params| async move {
             let since = params["sinceSeq"].as_u64();
+            anyhow::ensure!(params["sessionId"] != "unread", "its file could not be read");
+            if params["sessionId"] == "gone" {
+                return Ok(json!({"seq":0,"items":[],"deleted":true}));
+            }
             if params["kinds"].is_array() {
                 anyhow::ensure!(
                     matches!(params["limit"].as_u64(), Some(1 | 50)) && params.as_object().unwrap().len() == 3,
@@ -604,6 +608,12 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         })
         .handler("sessions.snapshot", |_, _| async {
             Ok(json!({"lastTurn":{"outcome":"failed","reason":"It refused.","at":1}}))
+        })
+        .handler("sessions.changedFiles", |_, params| async move {
+            if params["sessionId"] != "remote" {
+                return Ok(json!({"seq":0,"files":[],"more":0}));
+            }
+            Ok(json!({"seq":9,"files":[{"path":"/a","change":"added","via":"tool"}],"more":0,"asked":params}))
         });
     remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
     remote_options.token = "peer-fixture".into();
@@ -735,6 +745,47 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         (
             json!({"sessionId":"remote","kinds":["board"],"textOnly":true}),
             "either kinds",
+        ),
+    ] {
+        let call = json!({"name":"get_conversation","arguments":arguments});
+        let response =
+            result(rpc(&client, &address, "host-fixture", "tools/call", call).await).await;
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(refused), "{text}");
+    }
+    // The files it changed, as its engine says them.
+    let call = json!({"name":"get_conversation","arguments":{"sessionId":"remote","hub":"worker","changedFiles":true,"sinceSeq":2,"limit":5}});
+    let response = result(rpc(&client, &address, "host-fixture", "tools/call", call).await).await;
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!({"seq":9,"files":[{"path":"/a","change":"added","via":"tool"}],"more":0,"asked":{"sessionId":"remote","sinceSeq":2,"limit":5}})
+    );
+    // No chat is not a chat that changed nothing.
+    let call = json!({"name":"get_conversation","arguments":{"sessionId":"gone","hub":"worker","changedFiles":true,"sinceSeq":5}});
+    let response = result(rpc(&client, &address, "host-fixture", "tools/call", call).await).await;
+    let text = response["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!({"seq":0,"files":[],"more":0,"deleted":true})
+    );
+    for (arguments, refused) in [
+        (
+            json!({"sessionId":"remote","hub":"worker","changedFiles":true,"lastMessage":true}),
+            "either changedFiles",
+        ),
+        (
+            json!({"sessionId":"remote","hub":"worker","changedFiles":true,"agentId":"a"}),
+            "give agentId with kinds:[\"tool_use\"",
+        ),
+        (
+            json!({"sessionId":"unread","hub":"worker","changedFiles":true}),
+            "could not be read",
+        ),
+        (
+            json!({"sessionId":"remote","hub":"failing","changedFiles":true}),
+            "older Workspacer",
         ),
     ] {
         let call = json!({"name":"get_conversation","arguments":arguments});
