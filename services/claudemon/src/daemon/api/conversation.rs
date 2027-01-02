@@ -547,7 +547,7 @@ pub(super) fn unreadable(err: &anyhow::Error) -> Response {
 
 /// Why nothing is shown of stopped session `id`, when its chat may well be
 /// saved in a file that cannot be opened now.
-fn withheld(
+pub(super) fn withheld(
     store: &SessionStore,
     conv: &ConversationStore,
     db: &Db,

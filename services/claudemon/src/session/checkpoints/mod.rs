@@ -58,6 +58,11 @@
 //! (`sharedWith`), and so does a restore's preview, for every one that worked
 //! there since the turn began.
 //!
+//! **Files for the chat.** A turn that changed something also tells the chat
+//! which files no tool call named ([`turn_files`]): what commands did. They are
+//! "changed during this turn", by whomever. They are added once for each turn,
+//! after it is recorded, and a failure there costs the turn nothing.
+//!
 //! **Ignored files.** A start snapshot (and a restore's safety snapshot)
 //! records the paths git ignored then ([`git::Untracked`]). The end snapshot
 //! leaves those out even if the turn changed a `.gitignore` so they are no
@@ -97,6 +102,9 @@
 pub(crate) mod git;
 #[cfg(test)]
 mod tests;
+mod turn_files;
+#[cfg(test)]
+mod turn_files_tests;
 mod upstream;
 #[cfg(test)]
 mod upstream_tests;
@@ -327,6 +335,8 @@ enum Phase {
 #[derive(Debug, Clone)]
 struct ActiveTurn {
     turn: u64,
+    /// The session's folder, as the session names it.
+    cwd: String,
     repo: Repo,
     start_ref: String,
     start_tree: String,
@@ -370,6 +380,10 @@ struct SlotState {
     last_ended: Option<i64>,
     /// Captures skipped since the last one that worked.
     in_a_row: u32,
+    /// When the first turn captured this daemon life began.
+    captured_from: Option<i64>,
+    /// The last turn whose files could not be told: when, and why.
+    files_unknown: Option<(i64, String)>,
 }
 
 #[derive(Default)]
@@ -701,6 +715,7 @@ impl Checkpoints {
             .await?;
             Ok::<_, Skip>(ActiveTurn {
                 turn,
+                cwd: cwd.clone(),
                 repo,
                 start_ref,
                 start_tree: snapshot.tree,
@@ -717,7 +732,9 @@ impl Checkpoints {
         match result {
             Ok(active) => {
                 slot.captured();
-                slot.state.lock().unwrap().active = Some(active);
+                let mut state = slot.state.lock().unwrap();
+                state.captured_from.get_or_insert(active.started_at);
+                state.active = Some(active);
             }
             Err(skip) => slot.skip(None, "start", &skip),
         }
@@ -806,10 +823,12 @@ impl Checkpoints {
                 return Ok(None);
             }
             let (files, insertions, deletions) = repo.stats(&carried.tree, &tree, deadline).await?;
+            let before = carried.tree.clone();
             let before_tree = (carried.tree != active.start_tree).then_some(carried.tree);
             let shared_with = self
                 .others_at_work(repo, id, active.started_at, deadline)
                 .await;
+            let shared = !shared_with.is_empty();
             let meta = Meta {
                 session: id.to_owned(),
                 turn: active.turn,
@@ -843,14 +862,21 @@ impl Checkpoints {
                 deadline,
             )
             .await?;
-            Ok::<_, Skip>(Some(()))
+            Ok::<_, Skip>(Some((before, tree, shared)))
         }
         .await;
         if result.is_ok() {
             slot.captured();
         }
         match result {
-            Ok(Some(())) => {
+            Ok(Some((before, after, shared))) => {
+                if let Err(skip) =
+                    turn_files::tell(conv, id, &active, (&before, &after), shared).await
+                {
+                    tracing::debug!(reason = %skip, "the files of a turn are not in its chat");
+                    let unknown = Some((active.started_at, skip.0));
+                    slot.state.lock().unwrap().files_unknown = unknown;
+                }
                 let _ = prune_repo(
                     repo,
                     id,
@@ -866,6 +892,38 @@ impl Checkpoints {
                 slot.skip(Some(active.turn), "end", &skip);
                 drop_start(repo).await;
             }
+        }
+    }
+
+    /// Whether the chat of `id` has the files that commands changed from `from`
+    /// on, and why not; `None` when that is not known. Runs no git.
+    pub fn files_checked(&self, id: &str, from: Option<i64>) -> (Option<bool>, Option<String>) {
+        /// A message is a moment older than the turn it begins.
+        const MOMENT: i64 = 5_000;
+        if !self.settings().enabled {
+            return (Some(false), Some("turn checkpoints are off".into()));
+        }
+        let Some(slot) = self.inner.slots.get(id).map(|slot| slot.clone()) else {
+            return (None, Some("not known for a chat that does not run".into()));
+        };
+        let state = slot.state.lock().unwrap();
+        let from = from.map(|from| from - MOMENT);
+        let skipped = state.skipped.back().map(|skip| (skip.at, &skip.reason));
+        let unknown = state.files_unknown.as_ref().map(|(at, why)| (*at, why));
+        let mut missed = [skipped, unknown].into_iter().flatten();
+        if let Some((_, why)) = missed.find(|(at, _)| from.is_none_or(|from| *at >= from)) {
+            return (Some(false), Some(why.clone()));
+        }
+        if state.phase != Phase::Idle {
+            return (Some(false), Some("the turn is not over".into()));
+        }
+        match (state.captured_from, from) {
+            (Some(_), None) => (Some(true), None),
+            (Some(first), Some(from)) if first <= from + 2 * MOMENT => (Some(true), None),
+            _ => (
+                None,
+                Some("not known for turns before this engine ran".into()),
+            ),
         }
     }
 

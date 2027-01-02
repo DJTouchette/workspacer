@@ -32,23 +32,26 @@ const QUIET: Duration = Duration::from_secs(3);
 #[cfg(test)]
 pub(super) mod tests;
 
-/// What follows from an item that enters the chat `key` (a session's, or one
-/// of its subagents'). Each gives the items complete with their time.
+/// What follows from an item that enters a chat, a session's or one of its
+/// subagents'. Each gives the items complete with their time.
 #[derive(Clone, Copy)]
 pub(super) struct Derive {
     /// From a tool call and its result: once for each call, and of one that
-    /// failed too.
-    pub(super) of_result:
-        fn(key: &str, call: &ConversationItem, result: &ConversationItem) -> Vec<ConversationItem>,
+    /// failed too. `cwd`: the session's folder, where it is known.
+    pub(super) of_result: fn(
+        cwd: Option<&str>,
+        call: &ConversationItem,
+        result: &ConversationItem,
+    ) -> Vec<ConversationItem>,
     /// From a whole message, of the user's or the agent's. An error is none.
     pub(super) of_message: fn(key: &str, message: &ConversationItem) -> Vec<ConversationItem>,
 }
 
-/// Nothing yet.
+/// Of a message, nothing yet.
 impl Default for Derive {
     fn default() -> Self {
         Self {
-            of_result: |_, _, _| Vec::new(),
+            of_result: super::changed_files::of_result,
             of_message: |_, _| Vec::new(),
         }
     }
@@ -350,6 +353,11 @@ impl ConversationStore {
         links
     }
 
+    /// The folder that the session of the chat `key` runs in.
+    fn folder(&self, key: &str) -> Option<String> {
+        self.folders.get(owner(key).0).map(|cwd| cwd.clone())
+    }
+
     /// What follows from `item`, a whole one, with what is `before` it, newest
     /// first.
     fn derived<'a>(
@@ -367,7 +375,8 @@ impl ConversationStore {
                 for earlier in before {
                     match earlier {
                         ConversationItem::ToolUse { id, .. } if id == tool_use_id => {
-                            return (self.derive.of_result)(key, earlier, item);
+                            let cwd = self.folder(key);
+                            return (self.derive.of_result)(cwd.as_deref(), earlier, item);
                         }
                         // It was answered before.
                         ConversationItem::ToolResult {
