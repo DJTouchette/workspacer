@@ -242,3 +242,15 @@ The fixes for K1 and K2 came after that verdict. **Verdict for `e014ec0d0`: merg
 - One of 3 runs of 15 OpenCode stand-ins hung on bfb0f6215; cause not seen. e014ec0d0: 0 of 3; 27cf9aa59: 3 of 5 had an agent stuck or without its whole answer.
 - Codex with an answer of 250,000 pieces stops in the middle, on 27cf9aa59 too.
 - Not tested: an approval answered in the middle of a fast stream, real Copilot and real Pi, release builds.
+
+## Part 5: after the merge of #229
+
+**The verdict "merge" above missed one fault (must-fix), in `e014ec0d0` and the merged `e48c929d7`.** `hidden/rule.py check first-other`: under 27cf9aa59 two terminals are open in a folder, and the first input of one is `/clear`, so its first transcript is never written. After the update it is resumed. Claude finds no conversation and ends at once, and the chat loses its own words; they are then in no session. 2 of 2; 27cf9aa59 keeps them. The file of Claude is still there. Cause: `SessionState::never_left` took the `SessionEnd` of that Claude for proof that the session had never been in the other transcript.
+
+**#235, `af1508059`: merge.** `bcc028906` is the fix, `af1508059` keeps the row's transcript too.
+- first-other: 17 of 17 on `bcc028906`, 15 of 15 on `af1508059`, with kills, restarts, several resumes and a fork.
+- 123 own-word flows on `bcc028906`, one pass: 102 without a remark, 21 with the same known differences as `e014ec0d0`.
+- Normal ends behind `/clear`, `/resume`, `/branch`: 40 of 40; open through the update 16 of 20, the 4 as on 27cf9aa59.
+- Who already lost words gets them back only by opening the outside conversation.
+- Known: a session in doubt, resumed by its own id, lacks words if `chats.db` is removed.
+- Not tested: a row without a path whose first hook heard is its end, when something was said before.

@@ -39,7 +39,7 @@ def decide(body, path):
     if word('RETRY'):
         status, n = word('RETRY')[1].split(); seen[key, after] = seen.get((key, after), 0) + 1
         if seen[key, after] <= int(n): return dict(what, fail=int(status))
-    if word('WAIT') and not what.get('tool'): what['wait'] = float(word('WAIT')[1])
+    if word('WAIT') and not what.get('tool'): what['wait'] = float(re.match(r'[\d.]*', word('WAIT')[1])[0] or 0)
     if word('USED') and (not after or what.get('text')): what['used'] = int(word('USED')[1]) if not after else 200
     if word('BIG') and what.get('text'): what['text'] += ' ' + 'b' * 1000 * int(word('BIG')[1])
     if word('PIECES') and what.get('text'): what['text'] = ' '.join('p%d' % k for k in range(int(word('PIECES')[1]))) + ' ' + what['text']
