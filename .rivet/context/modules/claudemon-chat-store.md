@@ -12,6 +12,8 @@ related_paths:
   - "services/claudemon/src/session/conversation/stored.rs"
   - "services/claudemon/src/session/conversation/beside.rs"
   - "services/claudemon/src/session/conversation/linked.rs"
+  - "services/claudemon/src/session/conversation/links.rs"
+  - "services/claudemon/src/daemon/api/items.rs"
   - "contracts/schemas/chat-item.schema.json"
   - "services/claudemon/src/session/conversation/file.rs"
   - "services/claudemon/src/session/conversation/claude_file.rs"
@@ -45,6 +47,7 @@ its age, which is the same delete (*How long chats are kept* below).
 | `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
 | `conversation/linked.rs` | the items for what an agent made or touched, and the `error` field |
 | `conversation/beside.rs` | when those go into the chat |
+| `conversation/links.rs` | the pull requests and tickets in messages, and that a chat names each thing once |
 | `conversation/file.rs` | what of a provider's file a chat lacks |
 | `conversation/turns.rs` | putting Codex's turns in order that a driver heard only a part of |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
@@ -101,8 +104,12 @@ Tool results, command output and every string in a tool's input are stored up to
 
 Every kind, its fields and its reason is in `contracts/schemas/chat-item.schema.json`, and a
 test fails when it and `ConversationItem` differ. Boards, pull requests, tickets, files and
-started agents (`Linked`) come from the hub (`put_beside`) or from what was said
-(`beside::Derive`). Easy to get wrong:
+started agents (`Linked`) come from the hub (`POST /sessions/:id/items`, which ends in
+`put_beside`) or from what was said (`beside::Derive`). Easy to get wrong:
+
+- A chat names each board, pull request, ticket and agent once, and again only for more: a
+  stronger action, or a newer revision (`links.rs`). So whoever adds one need not look first, and
+  the hub may send it twice. What is only in the store is read for that once, and again after a cut.
 
 - They wait until the message that streams is over (`message_over`, or the next item that ends
   it). One pushed into it would split it for good.
@@ -564,7 +571,9 @@ what was asked for, that is served.
 the questions an agent put with their answers and notes (`search::said`; a `decision` item,
 but not one that says a question was stopped before anyone saw it). Not what tools did,
 notices, reasoning or context the hub adds, and not titles: `sessions.history` with a `query`
-finds those. Nor what Workspacer wrote in the user's place, such as a `[fleet]` report or
+finds those. The boards, pull requests, tickets and agents a chat links to are found by their
+names; one that is only mentioned only by its number (`links::is_told_by_message`), as the message
+itself has the rest. Nor is found what Workspacer wrote in the user's place, such as a `[fleet]` report or
 `[Request interrupted by user]`: `user_request::is_generated` in the kernel. It takes a message
 for that only when all of it is, or when it can tell where that part ends, so what the user wrote
 after it, or about it, is found. A message quotes others, so the last line that ends like one of its
@@ -606,7 +615,8 @@ last try, or after five minutes (`tries_again`). Rules:
   transaction, whichever engine does it. An engine that only adds leaves `chats.seq` ahead of
   `search_chats.seq`, which is how this one sees it.
 - A trigger may only use what an older engine can run: no function of ours.
-- A change of `fold`, of the pieces or of the kinds said needs `FORMAT` counted up. Chats of
+- A change of `fold`, of the pieces or of the kinds said needs `FORMAT` counted up. The triggers name
+  those kinds too, and are renewed when a file has others (`renew_triggers`). Chats of
   another format are indexed anew.
 - The index is derived: a damaged one is made again, the chats stay. `quick_check` of its
   tables tells its damage from that of the chats, so damaged chats never cost a good index.

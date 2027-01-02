@@ -16,11 +16,15 @@
 //! It is over with the next thing the agent says or does ([`is_next`]), or when
 //! the agent rests ([`ConversationStore::message_over`]).
 //!
+//! Each thing is linked once in a chat (`links.rs`).
+//!
 //! An imported chat gains nothing here: it is as old as it is, and its files
 //! are worked out when somebody asks.
 
 use super::reactions::is_error;
-use super::{goes_on, ConversationDelta, ConversationItem, ConversationStore, TailLog};
+use super::{
+    changed_files, goes_on, links, ConversationDelta, ConversationItem, ConversationStore, TailLog,
+};
 use crate::session::{SessionMode, SessionStore};
 use crate::store::chats::owner;
 use std::time::{Duration, Instant};
@@ -32,24 +36,30 @@ const QUIET: Duration = Duration::from_secs(3);
 #[cfg(test)]
 pub(super) mod tests;
 
-/// What follows from an item that enters the chat `key` (a session's, or one
-/// of its subagents'). Each gives the items complete with their time.
+/// What follows from an item that enters a chat, a session's or one of its
+/// subagents'. Each gives the items complete with their time.
 #[derive(Clone, Copy)]
 pub(super) struct Derive {
     /// From a tool call and its result: once for each call, and of one that
-    /// failed too.
-    pub(super) of_result:
-        fn(key: &str, call: &ConversationItem, result: &ConversationItem) -> Vec<ConversationItem>,
-    /// From a whole message, of the user's or the agent's. An error is none.
+    /// failed too. `cwd`: the session's folder, where it is known.
+    pub(super) of_result: fn(
+        cwd: Option<&str>,
+        call: &ConversationItem,
+        result: &ConversationItem,
+    ) -> Vec<ConversationItem>,
+    /// From a whole message, of the user's or the agent's, or a command typed. An error is none.
     pub(super) of_message: fn(key: &str, message: &ConversationItem) -> Vec<ConversationItem>,
 }
 
-/// Nothing yet.
 impl Default for Derive {
     fn default() -> Self {
         Self {
-            of_result: |_, _, _| Vec::new(),
-            of_message: |_, _| Vec::new(),
+            of_result: |cwd, call, result| {
+                let mut all = changed_files::of_result(cwd, call, result);
+                all.append(&mut links::of_result(call, result));
+                all
+            },
+            of_message: links::of_message,
         }
     }
 }
@@ -249,6 +259,7 @@ impl ConversationStore {
         mut items: Vec<ConversationItem>,
     ) -> Option<ConversationDelta> {
         items.append(&mut log.beside.waiting);
+        self.keep_news(session_id, log, &mut items);
         if items.is_empty() {
             return None;
         }
@@ -330,6 +341,7 @@ impl ConversationStore {
             all.push(item);
             all.append(&mut follows);
         }
+        self.keep_news(session_id, log, &mut all);
         *items = all;
     }
 
@@ -350,6 +362,11 @@ impl ConversationStore {
         links
     }
 
+    /// The folder that the session of the chat `key` runs in.
+    fn folder(&self, key: &str) -> Option<String> {
+        self.folders.get(owner(key).0).map(|cwd| cwd.clone())
+    }
+
     /// What follows from `item`, a whole one, with what is `before` it, newest
     /// first.
     fn derived<'a>(
@@ -360,14 +377,15 @@ impl ConversationStore {
     ) -> Vec<ConversationItem> {
         match item {
             ConversationItem::AssistantText { .. } if !is_streamed(item) => Vec::new(),
-            ConversationItem::UserMessage { .. } | ConversationItem::AssistantText { .. } => {
-                (self.derive.of_message)(key, item)
-            }
+            ConversationItem::UserMessage { .. }
+            | ConversationItem::SlashCommand { .. }
+            | ConversationItem::AssistantText { .. } => (self.derive.of_message)(key, item),
             ConversationItem::ToolResult { tool_use_id, .. } => {
                 for earlier in before {
                     match earlier {
                         ConversationItem::ToolUse { id, .. } if id == tool_use_id => {
-                            return (self.derive.of_result)(key, earlier, item);
+                            let cwd = self.folder(key);
+                            return (self.derive.of_result)(cwd.as_deref(), earlier, item);
                         }
                         // It was answered before.
                         ConversationItem::ToolResult {
@@ -422,6 +440,7 @@ impl ConversationStore {
         log.beside.writing = false;
         first.append(&mut log.beside.waiting);
         first.append(&mut self.with_derived(key, &log.items, items));
+        self.keep_news(key, log, &mut first);
         first
     }
 
@@ -429,6 +448,7 @@ impl ConversationStore {
     /// gets one for everything that is added. What of it the chat has already
     /// stays as it is: a result the file tells otherwise, or a message it has
     /// whole, is there instead of the one that was heard, whose links are kept.
+    /// `from`: the chat's items from this id on are in `items` then, or gone.
     /// `writing`: the id of the message that was being written, whose links are
     /// owed if something comes behind it now.
     /// Gives the number of items that the first `ends` are then.
@@ -437,6 +457,7 @@ impl ConversationStore {
         key: &str,
         before: &[ConversationItem],
         (items, were): (&mut Vec<ConversationItem>, &mut Vec<u64>),
+        from: Option<u64>,
         mut ends: usize,
         writing: Option<u64>,
     ) -> usize {
@@ -498,6 +519,6 @@ impl ConversationStore {
             all.append(&mut follows);
         }
         (*items, *were) = (all, all_were);
-        ends
+        self.keep_news_of(key, from, (items, were), ends)
     }
 }

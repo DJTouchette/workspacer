@@ -229,6 +229,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/:id/changed-files",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "get_changed_files"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "the files an agent changed in one session's conversation, by path and how: read from the same items /sessions/:id/conversation serves, never from the folder",
+      "twin": "sessions.changedFiles",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/hooks/stream",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
@@ -490,6 +505,19 @@
       "reason": "builds a cross-provider handoff brief and PERSISTS it under ~/.workspacer/handoffs/. No bus capability writes handoff files; the nearest read (sessions.conversation) is view-tier and read-only, so the write half exists only here",
       "twin": "sessions.conversation",
       "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/:id/items",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_items"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "adds the boards, pull requests, tickets and started agents the hub knows of to the session's saved chat. Shown and searched only: nothing is run, sent to the agent or read from a path. No bus method offers it"
     },
     {
       "server": "claudemon-api",

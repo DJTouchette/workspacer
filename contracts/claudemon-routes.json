@@ -142,6 +142,11 @@
     },
     {
       "method": "GET",
+      "pattern": "/sessions/:id/changed-files",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
       "pattern": "/sessions/:id/checkpoints",
       "server": "claudemon-api"
     },
@@ -213,6 +218,11 @@
     {
       "method": "POST",
       "pattern": "/sessions/:id/input",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/sessions/:id/items",
       "server": "claudemon-api"
     },
     {

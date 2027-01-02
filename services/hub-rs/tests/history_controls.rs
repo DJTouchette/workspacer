@@ -439,6 +439,7 @@ async fn run(root: PathBuf) {
     }
 
     turn_checkpoints(&client, &project, &id).await;
+    files_of_an_old_chat(&client, &root, &project).await;
 
     // A fork is never more permissive than its source.
     // (a) A plan-mode source in a worktree: plan-mode fork, run in the same
@@ -564,6 +565,66 @@ async fn run(root: PathBuf) {
     backend.shutdown().await.unwrap();
 }
 
+/// A chat that Claude alone wrote down has no items for files: its saved tool
+/// calls say what was changed in it.
+async fn files_of_an_old_chat(client: &Client, root: &Path, project: &Path) {
+    let call = async |method: &str, params: Value| client.call(method, params).await.unwrap();
+    let id = "0197a1b2-0000-7000-8000-00000000000a";
+    let path = |name: &str| json!(project.join(name));
+    let used = |id: &str, name: &str, input: Value| {
+        let call = json!({"type":"tool_use","id":id,"name":name,"input":input});
+        json!({"type":"assistant","message":{"id":id,"role":"assistant","content":[call]}})
+    };
+    let gave = |id: &str, text: &str, failed: bool| {
+        let gave = json!({"type":"tool_result","tool_use_id":id,"content":text,"is_error":failed});
+        json!({"type":"user","message":{"role":"user","content":[gave]}})
+    };
+    let edit = json!({"file_path":path("no.md"),"old_string":"a","new_string":"b"});
+    let rows = [
+        json!({"type":"user","message":{"role":"user","content":"write about herons"}}),
+        used(
+            "t1",
+            "Write",
+            json!({"file_path":path("herons.md"),"content":"grey"}),
+        ),
+        gave("t1", "File created successfully", false),
+        used("t2", "Edit", edit),
+        gave("t2", "String to replace not found", true),
+        used("t3", "Read", json!({"file_path":path("read.md")})),
+        gave("t3", "text", false),
+    ];
+    let rows = { rows.into_iter().enumerate() }.map(|(nth, mut row)| {
+        row["uuid"] = json!(format!("row-{nth}"));
+        row["parentUuid"] = json!(nth.checked_sub(1).map(|nth| format!("row-{nth}")));
+        row["sessionId"] = json!(id);
+        row["cwd"] = json!(project);
+        row["timestamp"] = json!(format!("2026-10-07T10:00:0{nth}Z"));
+        format!("{row}\n")
+    });
+    let folder = claudemon::session::transcript::project_dir_name(&project.to_string_lossy());
+    let files = root.join("home/.claude/projects").join(folder.unwrap());
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join(format!("{id}.jsonl")), rows.collect::<String>()).unwrap();
+    let copy = call(
+        "launch.continueOutside",
+        json!({"provider":"claude","id":id}),
+    )
+    .await;
+    until("the old chat's file is listed", async || {
+        let named = json!({"sessionId":copy["sessionId"]});
+        let changed = call("sessions.changedFiles", named).await;
+        let files = changed["files"].as_array().unwrap();
+        if let Some(file) = files.first() {
+            assert_eq!(files.len(), 1, "{changed}");
+            assert_eq!(file["path"], path("herons.md"), "{changed}");
+            assert_eq!(file["change"], "added", "{changed}");
+            assert_eq!(file["via"], "tool", "{changed}");
+        }
+        !files.is_empty()
+    })
+    .await;
+}
+
 /// Turn checkpoints through the bus and the embedded engine: a turn that
 /// writes a file is listed with its count, `sessions.turnDiff` shows it, and
 /// `sessions.restoreCheckpoint` previews by default, applies, and undoes.
@@ -624,6 +685,19 @@ async fn turn_checkpoints(client: &Client, project: &Path, id: &str) {
             .contains("+written by the agent"),
         "{diff}"
     );
+    // No tool call named the file: the folder did.
+    until("the file is in the chat", async || {
+        let changed = client
+            .call("sessions.changedFiles", json!({"sessionId":id}))
+            .await
+            .unwrap();
+        let mut files = changed["files"].as_array().unwrap().iter();
+        files.any(|file| {
+            file["path"] == json!(project.join("notes.txt"))
+                && (&file["change"], &file["via"]) == (&json!("added"), &json!("folder"))
+        })
+    })
+    .await;
     let notes = project.join("notes.txt");
     let preview = client
         .call(
