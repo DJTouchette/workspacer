@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::session::conversation::{Decision, Step};
+use crate::session::SessionStore;
 
 pub(in crate::session::conversation) const LONG: Duration = Duration::from_secs(20);
 
@@ -682,6 +683,47 @@ fn a_message_taken_back_is_taken_back_from_the_store_and_numbers_go_on() {
     assert_eq!(all(&next, "s"), ["user: one", "agent: a", "user: instead"]);
 }
 
+#[tokio::test]
+async fn a_row_counts_what_the_chat_has_also_after_something_was_taken_back() {
+    let path = file();
+    let conv = engine(&path);
+    let used = |store: &SessionStore| {
+        let used = store.session_use("s");
+        (used.prompts, used.tool_calls)
+    };
+    let store = SessionStore::new();
+    store.register_managed("s", "/work", "codex");
+    open(&conv, "s");
+    let with_id = |text: &str| {
+        let mut item = user(text);
+        if let ConversationItem::UserMessage { uuid, .. } = &mut item {
+            *uuid = Some(text.into());
+        }
+        item
+    };
+    let said = vec![with_id("one"), tool("a"), with_id("two"), tool("b")];
+    conv.push("s", said);
+    store.count_use(&conv, "s");
+    assert_eq!(used(&store), (2, 2));
+    assert!(conv.truncate_before_user("s", "two"));
+    assert!(conv.flush_chats(LONG));
+
+    // A row from before it was taken back, in the next engine.
+    let next = engine(&path);
+    store.recount_use(&next, "s");
+    assert_eq!(
+        used(&store),
+        (2, 2),
+        "nothing is known of a chat not opened"
+    );
+    open(&next, "s");
+    store.recount_use(&next, "s");
+    assert_eq!(used(&store), (1, 1));
+    assert!(next.truncate_before_user("s", "one"));
+    store.recount_use(&next, "s");
+    assert_eq!(used(&store), (0, 0));
+}
+
 #[test]
 fn what_was_taken_back_does_not_come_again_with_the_session_before_it_is_written() {
     let conv = engine(&file());
@@ -965,7 +1007,6 @@ fn one_damaged_page_costs_one_chat_and_is_said() {
         assert!(conv.has_saved("b"), "it is there");
         assert!(conv.whole_chat("b").is_err(), "and not empty");
         assert!(conv.read_window("b", None, None, None, None).is_err());
-        assert!(conv.summary_source("b").is_err());
         let problem = conv.chats_problem().unwrap();
         assert!(problem.contains("damaged"), "{problem}");
 

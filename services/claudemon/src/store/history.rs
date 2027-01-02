@@ -186,8 +186,8 @@ pub struct HistoryRow {
 }
 
 impl HistoryRow {
-    /// Whether something says that it was used. Not all that were do: a Codex
-    /// session's prompts are not counted.
+    /// Whether something says that it was used. Not all that were do: older
+    /// versions counted no prompts of a Codex session.
     pub fn was_used(&self) -> bool {
         let named = self.first_prompt.is_some() || self.title.is_some();
         named
@@ -1180,7 +1180,9 @@ pub fn went_on(db: &Db, id: &str) -> bool {
             .optional()?;
         Ok(found.unwrap_or(false))
     };
-    matches!(db.history_row(id), Ok(Some(row)) if row.tool_calls > 0 || row.copy.is_some())
+    // The calls of any other provider count those it was copied with.
+    let called = |row: &HistoryRow| row.tool_calls > 0 && row.provider() == "claude";
+    matches!(db.history_row(id), Ok(Some(row)) if called(&row) || row.copy.is_some())
         || finished().unwrap_or(false)
 }
 

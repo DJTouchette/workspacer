@@ -285,6 +285,20 @@ impl Engine {
         end
     }
 
+    /// How many messages and tool calls its row counts.
+    async fn is_used(&self, prompts: u64, calls: u64) {
+        let used = async |e: &Engine| {
+            let row = e.get(&format!("/sessions/{SESSION}")).await;
+            (row["user_prompts"].clone(), row["tool_calls"].clone())
+        };
+        let wanted = (json!(prompts), json!(calls));
+        let end = Instant::now() + Duration::from_secs(5);
+        while used(self).await != wanted && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(used(self).await, wanted);
+    }
+
     /// Where a reader is that has read everything, and what each item is
     /// known by.
     async fn place(&self) -> (u64, Value) {
@@ -930,6 +944,10 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
     let mut said = said;
     said.extend(turn_of(agent, 5));
     comes_to(&engine, &said).await;
+    // A terminal's hooks go by when no engine is there.
+    if agent != TERMINAL {
+        engine.is_used(5, 5).await;
+    }
 
     engine.stop().await;
     engine.session("/forget", json!({})).await;

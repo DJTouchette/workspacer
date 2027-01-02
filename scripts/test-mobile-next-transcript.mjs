@@ -79,7 +79,7 @@ assert.match(lines(render([user, says('', call('z', 'Read', {})), ...turn.slice(
 // (native turn_work.rs).
 {
   const said = (content, messageId, at) => ({ role: 'user', content, messageId, timestamp: at });
-  const react = call('x', 'mcp__workspacer__react', {}), codex = call('y', 'react', {});
+  const react = call('x', 'mcp__workspacer__react', {});
   const reactions = new Map([['u1', { agent: '👍' }]]);
   const quiet = [said('Thanks!', 'u1', 1000), { ...says('', call('s', 'ToolSearch', {})), timestamp: 1500 }, { ...says('', react), timestamp: 2000 }];
   for (const more of [{}, { working: true }]) {
@@ -87,7 +87,11 @@ assert.match(lines(render([user, says('', call('z', 'Read', {})), ...turn.slice(
     assert.equal(blocks.length, 1, 'only what you said');
     assert.ok(blocks[0].includes('👍'));
   }
-  assert.equal(render([quiet[0], says('', codex)], { reactions }).length, 1, 'Codex names no server');
+  // Codex, Antigravity, Copilot, OpenCode.
+  for (const name of ['react', 'mcp_workspacer_react', 'workspacer-react', 'workspacer_react']) {
+    const note = call('n', name.replace('react', 'lookout_note'), {});
+    assert.equal(render([quiet[0], says('', call('y', name, {}), note)], { reactions }).length, 1, name);
+  }
   assert.ok(render(quiet, { reactions, simple: false }).join('').includes('class="work"'), 'the normal view keeps every call');
   // Words or work bring the line back; the call itself is neither.
   const worded = render([quiet[0], says('', react), { ...says('On it.'), timestamp: 3000 }], { reactions });

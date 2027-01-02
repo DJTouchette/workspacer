@@ -49,6 +49,9 @@ pub(crate) fn tool_line(item: &Value) -> String {
         "filePath",
         "notebook_path",
         "command",
+        // Antigravity's.
+        "Path",
+        "CommandLine",
         "pattern",
         "query",
         "description",
@@ -454,6 +457,26 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         }
         Ok(())
+    }
+
+    /// Antigravity's own keys
+    /// (.rivet/learnings/2026-11-20-antigravity-cli-acp-wire-contract.md).
+    #[test]
+    fn a_call_of_antigravitys_says_its_command_or_file() {
+        for (name, input, line) in [
+            (
+                "run_command",
+                json!({"CommandLine": "cargo test", "toolSummary": "Run"}),
+                "run_command: cargo test",
+            ),
+            (
+                "edit_file",
+                json!({"Path": "a.rs", "Target": "x", "Replacement": "y"}),
+                "edit_file: a.rs",
+            ),
+        ] {
+            assert_eq!(tool_line(&json!({"name": name, "input": input})), line);
+        }
     }
 
     #[tokio::test]

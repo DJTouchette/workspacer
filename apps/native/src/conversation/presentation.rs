@@ -5,8 +5,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub fn tool_name(name: &str) -> &str {
-    // Antigravity, Copilot and OpenCode, in that order.
-    let name = ["mcp_workspacer_", "workspacer-", "workspacer_"]
+    let name = crate::conversation::reactions::SERVERS
         .iter()
         .find_map(|server| name.strip_prefix(server))
         .unwrap_or(name);

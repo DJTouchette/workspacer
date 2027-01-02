@@ -445,6 +445,7 @@ pub(super) fn transcript_committed_lines(
                 Part::Text(text) => {
                     texts.push(((nth, part_nth), out.len()));
                     out.extend(crate::render::markdown_lines(text, t, w));
+                    push_reactions(&mut out, app, Some((nth, part_nth)), &agent_label, w);
                 }
                 Part::Tool {
                     name,
@@ -497,6 +498,7 @@ pub(super) fn transcript_tail_lines(app: &App, width: usize) -> Vec<Line<'static
             push_role_label(&mut out, t, Role::Assistant, None, &agent_label);
         }
         out.extend(crate::render::markdown_lines(partial, t, w));
+        push_reactions(&mut out, app, None, &agent_label, w);
         out.push(Line::raw(""));
     }
 
@@ -545,6 +547,22 @@ pub(super) fn push_role_label(
         label,
         Style::default().fg(color).add_modifier(Modifier::BOLD),
     )));
+}
+
+/// The reactions on a message, under it, each with who left it.
+fn push_reactions(
+    out: &mut Vec<Line<'static>>,
+    app: &App,
+    part: Option<(usize, usize)>,
+    agent: &str,
+    w: usize,
+) {
+    let left = app.reactions_on(part, agent);
+    if !left.is_empty() {
+        let line = crate::render::truncate_width(&format!("  {left}"), w);
+        let dim = Style::default().fg(app.theme.dim);
+        out.push(Line::from(Span::styled(line, dim)));
+    }
 }
 
 /// The dim `⚙ name · summary` line for one tool call.

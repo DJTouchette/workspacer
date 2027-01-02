@@ -120,7 +120,8 @@ pub const TITLE_PROVIDERS: &[&str] = &[
 /// Which harness writes a title, and with which model.
 ///
 /// `agents.autoTitle.provider` names a fixed harness; blank (the default) is
-/// the titled agent's own provider, which is what Electron has always done.
+/// the titled agent's own provider, or the Lookout's where that one (a custom
+/// ACP agent) writes no text for us: the Lookout reads the session anyway.
 /// The model is `autoTitle.models[harness]` — an explicit per-harness choice
 /// that is passed EXACTLY, never swapped for another: if the CLI rejects it the
 /// call fails and the caller records that, rather than a title quietly written
@@ -136,11 +137,16 @@ pub struct TitleTarget {
 }
 pub fn title_target(config: &Value, agent_provider: &str) -> TitleTarget {
     let auto = &config["agents"]["autoTitle"];
+    let writes = |provider: &&str| TITLE_PROVIDERS.contains(provider);
+    let lookout = config["agents"]["lookout"]["provider"].as_str();
+    let own = Some(agent_provider).filter(writes);
     let provider = auto["provider"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(agent_provider)
+        .or(own)
+        .or(lookout.filter(writes))
+        .unwrap_or("claude")
         .to_owned();
     let chosen = auto["models"][provider.as_str()]
         .as_str()

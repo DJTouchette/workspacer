@@ -22,11 +22,12 @@ const SPAWN = new Set(['agent', 'task']);
 const lower = (n) => String(n || '').toLowerCase().replace(/^mcp__[^_]+__/, '');
 const isSpawn = (tc) => SPAWN.has(lower(tc.name)) || /spawn_agent$/.test(String(tc.name || ''));
 /** The hub's own tool of this name (native reactions.rs `hub_tool`): Codex
- *  leaves the server out; another server's tool is none. */
+ *  leaves the server out, others put it before the name in their own way;
+ *  another server's tool is none. */
 function hubTool(name) {
   const n = String(name || '');
   const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(n) || [];
-  return tool === undefined ? n : server.startsWith('workspacer') ? tool : '';
+  return tool === undefined ? n.replace(/^(mcp_workspacer_|workspacer[-_])/, '') : server.startsWith('workspacer') ? tool : '';
 }
 /** The call that left a reaction. One that failed shows as any call does. */
 const isReaction = (tc) => tc.status !== 'failed' && hubTool(tc.name) === 'react';

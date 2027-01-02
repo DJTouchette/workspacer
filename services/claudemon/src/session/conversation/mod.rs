@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+use super::evidence::SessionUse;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
@@ -429,6 +430,8 @@ struct TailLog {
     /// What comes next is from another life of the agent than the last item:
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
+    /// What the whole chat has of the user's messages and of tool calls.
+    used: SessionUse,
     most: Most,
     /// See [`beside`].
     beside: beside::Beside,
@@ -464,6 +467,15 @@ pub(crate) fn says_nothing(input: &serde_json::Value) -> bool {
     fields.is_some_and(|fields| fields.keys().all(|field| field == "cwd"))
 }
 
+/// How many of `items` the user said, and how many are tool calls.
+fn used_in(items: &[ConversationItem]) -> (u64, u64) {
+    let count = |is: fn(&ConversationItem) -> bool| items.iter().filter(|item| is(item)).count();
+    (
+        count(|item| matches!(item, ConversationItem::UserMessage { .. })) as u64,
+        count(|item| matches!(item, ConversationItem::ToolUse { .. })) as u64,
+    )
+}
+
 impl TailLog {
     /// Whether there is a log to read here: one merely opened is not.
     fn begun(&self) -> bool {
@@ -497,6 +509,9 @@ impl TailLog {
     fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, first_of: u64) {
         let before = self.items.len();
         self.items.extend(new);
+        let (prompts, calls) = used_in(&self.items[before..]);
+        self.used.prompts += prompts;
+        self.used.tool_calls += calls;
         for i in 0..(self.items.len() - before) {
             self.item_seqs.push(first_of + i as u64);
             self.item_ids.push(first_of + i as u64);
@@ -788,6 +803,13 @@ impl ConversationStore {
                 ConversationItem::AssistantText { text, .. } if !text.trim().is_empty() => {
                     Some(text.clone())
                 }
+                // A turn may end with questions, which are the answer then.
+                ConversationItem::AssistantQuestions {
+                    text, questions, ..
+                } => match text.trim() {
+                    "" => questions.first().map(|asked| asked.title.clone()),
+                    _ => Some(text.clone()),
+                },
                 _ => None,
             })
     }
@@ -928,6 +950,13 @@ impl ConversationStore {
             }
         };
         let _ = self.tx.send(delta);
+    }
+
+    /// How much was said and done in the chat, as its session's row counts it.
+    /// `None` when there is none.
+    pub(crate) fn used(&self, session_id: &str) -> Option<SessionUse> {
+        let log = self.logs.get(session_id).filter(|log| log.begun());
+        log.map(|log| log.used.clone())
     }
 
     /// The tool call `call` of the agent's present life was put in the chat
@@ -1098,6 +1127,9 @@ impl ConversationStore {
 
     /// Cut the log, its lock held by the caller, after its first `kept` items.
     fn keep_first(&self, session_id: &str, log: &mut TailLog, kept: usize) -> ConversationDelta {
+        let (prompts, calls) = used_in(&log.items[kept..]);
+        log.used.prompts = log.used.prompts.saturating_sub(prompts);
+        log.used.tool_calls = log.used.tool_calls.saturating_sub(calls);
         log.items.truncate(kept);
         if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
             log.item_seqs.truncate(kept);

@@ -1835,6 +1835,7 @@ pub(crate) fn start_native_managed(
         conv.set_decisions(&session_id, db.decisions(&session_id));
         let provider = payload.provider.as_str();
         conv.open_chat(&session_id, provider, Some(&payload.cwd), saved_chat);
+        store.recount_use(conv, &session_id);
         // Queued BEFORE the driver task starts and before the 200 below, so it is
         // waiting when `register_managed_input` drains it. Doing it here rather
         // than leaving it to the caller is the whole point: `register_managed`

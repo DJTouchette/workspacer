@@ -1034,6 +1034,41 @@ impl SessionStore {
         self.publish_soon(session_id);
     }
 
+    /// Count what the chat of `session_id` has. Claude's driver and hooks count
+    /// for themselves.
+    pub(crate) fn count_use(&self, conv: &ConversationStore, session_id: &str) {
+        if let Some(used) = self.used_in_chat(conv, session_id) {
+            self.raise_use(session_id, &used);
+        }
+    }
+
+    /// The same where the chat may have less than was counted: it was opened,
+    /// or something was taken back.
+    pub(crate) fn recount_use(&self, conv: &ConversationStore, session_id: &str) {
+        let Some(used) = self.used_in_chat(conv, session_id) else {
+            return;
+        };
+        let mut less = false;
+        if let Some(mut state) = self.states.get_mut(session_id) {
+            less = state.user_prompts > used.prompts || state.tool_calls > used.tool_calls;
+            state.user_prompts = state.user_prompts.min(used.prompts);
+            state.tool_calls = state.tool_calls.min(used.tool_calls);
+        }
+        if less {
+            self.publish_soon(session_id);
+        }
+        self.raise_use(session_id, &used);
+    }
+
+    fn used_in_chat(
+        &self,
+        conv: &ConversationStore,
+        session_id: &str,
+    ) -> Option<crate::session::evidence::SessionUse> {
+        let is_claude = self.states.get(session_id)?.provider == Provider::Claude;
+        conv.used(session_id).filter(|_| !is_claude)
+    }
+
     /// The CLI of this life of `session_id` exited before it wrote anything
     /// of a new conversation, and why. Said with the row's stop, which the
     /// caller publishes next.

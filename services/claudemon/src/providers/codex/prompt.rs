@@ -610,6 +610,7 @@ pub(super) async fn run_session(
                             if let Some(uuid) = cut {
                                 let cut = store.with_generation(session_id, evidence.generation, || {
                                     conv.truncate_before_user(session_id, &uuid);
+                                    store.recount_use(conv, session_id);
                                 });
                                 if cut.is_none() { break 'driver DriverExit::Superseded; }
                             }

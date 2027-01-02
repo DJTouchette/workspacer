@@ -70,7 +70,6 @@ fn plain(name: &str) -> String {
 /// | tasks and plans (`TodoWrite`, `TaskCreate`…, `update_plan`, `ExitPlanMode`) | all | all | native `decision.rs`, `/m-next`, `workspacer transcript` |
 /// | questions (`AskUserQuestion`, `request_user_input`) | all | the answers | `conversation/decisions.rs` |
 /// | a change to files, by name or by the shape of its input | all (the diff) | - | native `presentation.rs`, `tool_preview.rs`, `/m-next` `editedFiles`, `apps/tui` `types.rs` |
-/// | `report_progress` | the note | - | `session/summary_source.rs` |
 fn keeps(name: &str, input: &Value) -> Keeps {
     let name = plain(name);
     let is = |names: &[&str]| names.contains(&name.as_str());
@@ -112,7 +111,7 @@ fn keeps(name: &str, input: &Value) -> Keeps {
         "applypatch",
         "patch",
     ]);
-    if edits || ends(&["reportprogress"]) || changes_files(input) {
+    if edits || changes_files(input) {
         return INPUT;
     }
     NOTHING
@@ -383,7 +382,6 @@ mod tests {
                 "anything",
                 json!({"input": format!("*** Update File: a\n{long}")}),
             ),
-            ("mcp__workspacer__report_progress", json!({"note": long})),
         ] {
             assert_eq!(input(name, given.clone()), None, "{name}");
             // What the tool answered is only text.
