@@ -16,7 +16,7 @@ class T(Rig):
         self.pid, self.fd = pty.fork()
         if not self.pid:
             env = dict({k: v for k, v in self.env().items() if not k.startswith(('CCR', 'AWS', 'CLOUDSDK', 'GIT_'))}, TERM='xterm-256color', COLORTERM='truecolor'); os.chdir(self.project)
-            exe = '/home/user/rev/cli/node_modules/.bin/claude'; os.execve(exe, [exe, '--dangerously-skip-permissions', *args], env)
+            exe = os.environ.get('TERM_CLAUDE', '/home/user/rev/cli/node_modules/.bin/claude'); os.execve(exe, [exe, '--dangerously-skip-permissions', *args], env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0)); threading.Thread(target=self.read, daemon=True).start(); threading.Thread(target=self.own, daemon=True).start()
         end = time.time() + 40
         while time.time() < end and not any('❯' in l for l in self.lines()): time.sleep(.2)

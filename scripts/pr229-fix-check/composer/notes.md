@@ -20,3 +20,5 @@ After an interrupt the input line holds:
 - interrupted in a tool or in the text: nothing, or the draft.
 - `/compact` canceled, line empty: `/compact ` with its words, and nothing in the transcript. With a draft in it: only the draft, and the transcript gets `/compact` and `<local-command-stdout>Compaction canceled.` (stdout, not stderr).
 It is there 0.1 s after Esc, when `sessions/<pid>.json` says idle.
+
+Versions (`version.py`, npm packages, made-up key): `sessions/<pid>.json` has `statusUpdatedAt` from 2.1.172 (10 June 2026). 2.1.170 writes `status` and `updatedAt`, but no `statusUpdatedAt`. Both put the prompt back after Esc.
