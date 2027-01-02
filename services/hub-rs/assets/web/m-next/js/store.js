@@ -188,7 +188,8 @@ let seededFor = -1;
 // its link comes back: the connection and link each was last read on.
 const linkOf = new Map(), readOn = new Map();
 const opensOf = (hub) => (machineKey(hub) ? linkFor(hub).opens : opens);
-const linked = (name) => `${opensOf(name)}:${linkOf.get(name) || 0}`;
+/** Changes whenever `name` has been out of reach since. */
+export const linked = (name) => `${opensOf(name)}:${linkOf.get(name) || 0}`;
 const linkChanged = (name) => linkOf.set(name, (linkOf.get(name) || 0) + 1);
 // A list that could not be read is asked for again soon: the reconcile may be
 // two minutes off. '' is this hub's own; LINKS, which machines are linked.
@@ -1408,6 +1409,8 @@ async function fetchConv(id) {
     st.at = Date.now();
     const seq = r && typeof r.seq === 'number' ? r.seq : 0;
     const items = r && Array.isArray(r.items) ? r.items : [];
+    // Each one's place in the chat, for what is asked of a part of it.
+    if (r && Array.isArray(r.item_ids) && r.item_ids.length === items.length) items.forEach((it, i) => { it.seq = r.item_ids[i]; });
     const windowFirst = r && typeof r.window_first_seq === 'number' ? r.window_first_seq : 0;
     const first = Math.max(1, r && typeof r.first_seq === 'number' ? r.first_seq : 1);
     // The sequence space `seq` counts in; an older engine names none.
@@ -1536,7 +1539,7 @@ function madeOf(kind, it) {
   let as = [];
   if (kind === 'board') as = [made.revision = count(it.revision) || 1];
   else if (kind === 'file') {
-    Object.assign(made, { path: text(it.path, 4096) || id, oldPath: text(it.old_path, 4096), change: text(it.change), via: text(it.via), shared: it.shared === true, more: count(it.more) });
+    Object.assign(made, { path: text(it.path, 4096) || id, oldPath: text(it.old_path, 4096), change: text(it.change), via: text(it.via), shared: it.shared === true, more: count(it.more), at: tsOf(it) });
     as = [made.change, made.via, call, it.timestamp];
   } else if (kind !== 'agent') as = [made.action = text(it.action)];
   if (kind === 'board') made.summary = text(it.summary);
@@ -1589,7 +1592,7 @@ export function applyItems(st, items, s) {
         if (it.message_id && !reacted(st, echo.messageId)) echo.messageId = it.message_id;
         continue;
       }
-      st.turns.push({ role: 'user', content: text, timestamp: at, messageId: it.message_id || '' });
+      st.turns.push({ role: 'user', content: text, timestamp: at, messageId: it.message_id || '', ...(it.seq && { seq: it.seq }) });
     } else if (kind === 'assistant_text') {
       const text = it.text || '';
       if (!text) continue;
@@ -1637,7 +1640,7 @@ export function applyItems(st, items, s) {
       if (same) same.decision = decision;
       else st.turns.push({ role: 'assistant', content: '', timestamp: at, decision });
     } else if (kind === 'slash_command') {
-      st.turns.push({ role: 'user', content: '', timestamp: at, command: { name: it.name || '', args: it.args || '' } });
+      st.turns.push({ role: 'user', content: '', timestamp: at, ...(it.seq && { seq: it.seq }), command: { name: it.name || '', args: it.args || '' } });
     } else if (kind === 'command_output') {
       for (let i = st.turns.length - 1; i >= 0; i--) {
         const c = st.turns[i].command;

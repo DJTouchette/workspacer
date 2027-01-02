@@ -1,9 +1,10 @@
-// What each turn changed, as the engine recorded it with git (native
-// sessions/checkpoints.rs): every change on disk counts, a shell command's and
-// a committed one included. Only Full control may read these; any other
-// pairing keeps the estimate from the tools a turn used (transcript.js).
+// What each turn changed. The engine records it with git (native
+// sessions/checkpoints.rs), which only Full control may read, and says it in the
+// chat (`file` items, native conversation/changed.rs). Of a turn from before it
+// did, it is asked (`sessions.changedFiles`); where that is refused or not
+// known, there is the estimate from the tools a turn used (transcript.js).
 import { linkFor, can, call } from './bus.js';
-import { qualify, isWorking, isBlocked, online } from './store.js';
+import { qualify, isWorking, isBlocked, online, hubOf, linked } from './store.js';
 
 /** Slack for the engine's clock against the transcript's, for a recorded turn
  *  that names no place in the conversation. */
@@ -18,7 +19,7 @@ const REREAD_MS = 2000;
 export function parseTurns(reply) {
   if (!reply || !Array.isArray(reply.turns)) return null;
   const turns = reply.turns.filter((t) => t && t.complete === true && t.files > 0 && Number.isFinite(t.turn)).sort((a, b) => a.turn - b.turn);
-  return { turns, whole: reply.available === true && reply.enabled !== false && !reply.stalled };
+  return { turns, whole: reply.available === true && reply.enabled !== false && !reply.stalled, root: typeof reply.repo === 'string' ? reply.repo : '' };
 }
 
 /** Which recorded turns go under which turn of the transcript: the index just
@@ -76,4 +77,115 @@ export function followTurns(sessionId, redraw) {
     redraw();
   }
   return it;
+}
+
+// ── what the chat says changed ────────────────────────────────────────────
+/** A file that no tool call names was only different after the turn. */
+export const DURING = 'changed during this turn', BY_OTHERS = ', maybe by another agent';
+export const noteOf = (f) => (!f.during ? '' : DURING + (f.shared ? BY_OTHERS : ''));
+/** Whether any of `files` is one of those, in words. */
+export const duringNote = (files) => (files.some((f) => f.during) ? `“${DURING[0].toUpperCase()}${DURING.slice(1)}”: no tool of the agent’s names the file, so a command may have changed it.` : '');
+/** What became of it; `strip` shortens a path. */
+export const changeWords = (f, strip) => ({ added: 'added', modified: 'modified', deleted: 'deleted', renamed: f.oldPath ? `renamed from ${strip(f.oldPath)}` : 'renamed' }[f.change] || (f.during ? '' : 'changed'));
+
+/** Each file `told` of once, in the order they were last changed (native
+ *  `Turn::add`, and claudemon's changed_files.rs, which answers for older
+ *  chats). `calls`: the calls that changed it, null when something else did
+ *  too. */
+export function eachOnce(told) {
+  const all = new Map();
+  const take = (path) => { const f = all.get(path); all.delete(path); return f; };
+  for (const m of told) {
+    const f = { path: m.path, oldPath: m.oldPath, change: m.change, during: m.via === 'folder', shared: m.shared, calls: m.via === 'tool' && m.call ? [m.call] : null };
+    const before = take(f.path), old = f.change === 'renamed' && f.oldPath ? take(f.oldPath) : undefined;
+    if (f.change === 'renamed') {
+      // It came to be here, or had yet another name.
+      if (old && old.change === 'added') { f.change = before && before.change !== 'added' ? 'modified' : 'added'; f.oldPath = ''; }
+      else if (old && old.change === 'renamed') f.oldPath = old.oldPath;
+      if (f.oldPath === f.path) { f.change = 'modified'; f.oldPath = ''; }
+    } else if (before) {
+      // Its first name is gone too.
+      if (before.change === 'renamed') { f.oldPath = before.oldPath; if (f.change !== 'deleted') f.change = 'renamed'; }
+      else if (f.change === 'deleted') { /* gone, whatever it was */ }
+      else if (before.change === 'deleted') f.change = 'modified';
+      // "Added" can be written over what was there.
+      else if (before.change === 'added' || !['modified', 'deleted'].includes(f.change)) f.change = before.change;
+    }
+    for (const was of [before, old]) if (was) {
+      // The folder may only show what a tool did to it.
+      f.during = f.during && was.during;
+      f.calls = f.calls && was.calls && [...was.calls, ...f.calls];
+    }
+    f.shared = f.shared && f.during;
+    all.set(f.path, f);
+  }
+  return [...all.values()];
+}
+const moreOf = (told) => told.reduce((n, m) => n + (m.more || 0), 0);
+export const filesOf = (told) => ({ files: eachOnce(told), more: moreOf(told) });
+
+/** The `file` items of each turn of the transcript, and of what comes before
+ *  its first message: [{ told, tells }]. What the folder showed may have landed
+ *  behind the next message: it goes by its time. `tells`: an engine that writes
+ *  these was at work by then, so a turn without any changed nothing it knows of. */
+export function toldFiles(transcript) {
+  const turns = [{ sent: 0, told: [], tells: false }];
+  let tells = false;
+  for (const t of transcript) {
+    if (t.role === 'user') turns.push({ sent: t.timestamp || 0, told: [], tells });
+    for (const m of t.made || []) {
+      if (m.kind !== 'file') continue;
+      let to = turns.length - 1;
+      if (m.via === 'folder' && m.at) while (to && turns[to].sent > m.at) to--;
+      turns[to].told.push(m);
+      if (!tells) { tells = true; for (const later of turns.slice(to)) later.tells = true; }
+    }
+  }
+  return turns;
+}
+
+/** A `sessions.changedFiles` reply, or null. */
+export function parseFiles(reply) {
+  if (!reply || !Array.isArray(reply.files)) return null;
+  const text = (v) => (typeof v === 'string' ? v : '');
+  return {
+    more: Number.isSafeInteger(reply.more) && reply.more > 0 ? reply.more : 0,
+    files: reply.files.filter((f) => f && text(f.path)).map((f) => {
+      // A tool of the agent's may have changed it before.
+      const during = f.via === 'folder' && f.edited !== true;
+      // Which calls changed it is not said, only the last one.
+      return { path: f.path, oldPath: text(f.old_path), change: text(f.change), during, shared: during && f.shared === true, calls: f.via === 'folder' ? null : undefined };
+    }),
+  };
+}
+
+const MAX_ASKED = 200;
+/** Ask about older turns while a chat is open: one at a time, newest first,
+ *  each once. Nothing more is asked over a connection that refused or failed
+ *  one, as an older engine does. */
+export function askFiles(sessionId, redraw) {
+  const told = new Map();   // where the message is that a turn began with -> what it changed
+  let space = null, busy = false, refused = '', over = false;
+  return {
+    /** Undefined while nobody has asked, null where there was no answer. */
+    get: (since) => told.get(since),
+    /** `turns`: [{ since, before }], those in view that nothing is known of.
+     *  `at`: the sequence space their numbers count in. */
+    async want(s, at, turns) {
+      if (at !== null && at !== space) { told.clear(); space = at; }
+      const next = turns.at(-1), on = s && linked(hubOf(s));
+      if (!next || busy || refused === on || !online(s) || !linkFor(s).scope.methods.length || !can('sessions.changedFiles', s)) return;
+      busy = true;
+      let got;
+      try { got = parseFiles(await call(qualify(sessionId, 'sessions.changedFiles'), { sessionId, sinceSeq: next.since, ...(next.before && { beforeSeq: next.before }) })); } catch { refused = on; }
+      busy = false;
+      if (over) return;
+      if (got !== undefined && at === space) {
+        if (told.size >= MAX_ASKED) told.delete(told.keys().next().value);
+        told.set(next.since, got);
+      }
+      redraw();
+    },
+    stop() { over = true; },
+  };
 }

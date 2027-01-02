@@ -4,8 +4,8 @@
 // column says nothing, and the diff asks for what git says is there (new,
 // staged, not staged, or both) under the session's folder. The Branch view
 // shows what is committed too, and a turn's card and diffs come from what the
-// engine recorded (js/changes.js), or from an estimate without the calls that
-// changed nothing.
+// engine recorded or the chat says (js/changes.js), or from an estimate without
+// the calls that changed nothing. Older turns are asked about.
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -25,7 +25,7 @@ class FakeSocket {
     if (f.op !== 'call') return;
     calls.push({ method: f.method, params: f.params });
     const fn = replies.get(f.method);
-    setTimeout(() => this.frame({ op: 'result', id: f.id, result: fn ? fn(f.params) : null }), 0);
+    setTimeout(() => { let result; try { result = fn ? fn(f.params) : null; } catch (e) { this.frame({ op: 'error', id: f.id, error: e.message }); return; } this.frame({ op: 'result', id: f.id, result }); }, 0);
   }
   close() { this.readyState = 3; }
 }
@@ -134,6 +134,45 @@ for (const [name, r, words] of [
   ['an engine that does not say', { headMoved: true }, ', a commit or another checkout included'],
 ]) { const said = await saidOf(r); check(`${name}, in words`, said.startsWith(whole) && said.slice(whole.length) === words, JSON.stringify(said)); }
 
+// What the chat says of a recorded turn stands beside its files.
+const one = (path, more) => ({ path, oldPath: '', change: 'modified', during: false, shared: false, ...more });
+replies.set('sessions.turnDiff', () => ({ patch: '', files: [{ path: 'web/a.js', status: 'modified', insertions: 1, deletions: 0 }, { path: 'a.js', status: 'added', insertions: 1, deletions: 0 }] }));
+const rowsSaid = () => [...overlay.innerHTML.matchAll(/<span class="n mono path">([^<]*)<\/span>\s*<span class="m">(.*?)<\/span><\/span>/g)].map((m) => [m[1], m[2].replace(/<[^>]+>/g, '')]);
+await openTurn(s, 1, { root: '/repo', files: [one('/repo/a.js', { during: true })] });
+check('a recorded file is marked by its whole path', same(rowsSaid(), [['web/a.js', '+1 −0'], ['a.js', 'added · changed during this turn · +1 −0']]), JSON.stringify(rowsSaid()));
+check('and the sheet says what that means', /no tool of the agent/.test(overlay.innerHTML));
+
+// What the chat alone says: every change in words, and no lines nobody knows.
+await openChanges(s, { more: 2, files: [one('/repo/web/a.js', { lines: { added: 3, removed: 1 } }), one('/repo/web/new.js', { oldPath: '/repo/web/edited.js', change: 'renamed' }), one('/repo/x', { change: 'unknown' }), one('/repo/web/gone.js', { change: 'deleted', during: true, shared: true })] });
+check('each file, what became of it and its lines', same(rowsSaid(), [['a.js', 'modified · +3 −1'], ['new.js', 'renamed from edited.js'], ['/repo/x', 'changed'], ['gone.js', 'deleted · changed during this turn, maybe by another agent']]), JSON.stringify(rowsSaid()));
+check('those not listed are counted', /2 more files are not listed/.test(overlay.innerHTML));
+buttons[0].onclick(); await settle();
+check('its diff leads back to the list', /data-return/.test(overlay.innerHTML));
+
+// ── older turns are asked about ─────────────────────────────────────────────
+const { askFiles } = await import(pathToFileURL(path.join(JS, 'changes.js')).href);
+const asks = () => calls.filter((c) => c.method === 'sessions.changedFiles').map((c) => c.params);
+replies.set('sessions.changedFiles', () => ({ more: 1, files: [{ path: '/r/a', change: 'modified', via: 'tool' }, { path: '/r/b', change: 'modified', via: 'folder', edited: true, shared: true }, { path: '/r/c', change: 'deleted', via: 'folder', shared: true }, { path: 7 }] }));
+let drew = 0;
+const older = askFiles('s1', () => { drew++; });
+calls.length = 0;
+older.want(s, 1, [{ since: 1, before: 5 }, { since: 5 }]); older.want(s, 1, [{ since: 1, before: 5 }]);
+await settle();
+check('one at a time, the newest first', same(asks(), [{ sessionId: 's1', sinceSeq: 5 }]) && drew === 1, JSON.stringify(asks()));
+check('the answer, as the chat would say it', same(older.get(5).files.map((f) => [f.path, f.during, f.shared]), [['/r/a', false, false], ['/r/b', false, false], ['/r/c', true, true]]) && older.get(5).more === 1, JSON.stringify(older.get(5)));
+older.want(s, 2, []);
+check('a chat counted anew forgets them', older.get(5) === undefined);
+replies.set('sessions.changedFiles', () => { throw new Error('unknown method'); });
+calls.length = 0;
+older.want(s, 2, [{ since: 1 }]); await settle();
+older.want(s, 2, [{ since: 1 }, { since: 5 }]); await settle();
+check('a refusal ends the questions', asks().length === 1 && older.get(1) === undefined && drew === 2, JSON.stringify([asks(), drew]));
+socket.frame({ op: 'hello', scope: 'operator', methods: ['sessions.conversation'] });
+const may = askFiles('s1', () => {});
+calls.length = 0;
+may.want(s, 1, [{ since: 1 }]); await settle();
+check('nor is anything asked that this phone may not', asks().length === 0);
+
 if (failures.length) { console.error(`test-mobile-next-changes: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-changes: ${checks} checks: states in words, the diff each state needs, renames, paths from cards, clean files, cut diffs, the branch, recorded turns and the estimate`);
+console.log(`test-mobile-next-changes: ${checks} checks: states in words, the diff each state needs, renames, paths from cards, clean files, cut diffs, the branch, recorded turns, what the chat says, the questions about older turns and the estimate`);
 process.exit(0);

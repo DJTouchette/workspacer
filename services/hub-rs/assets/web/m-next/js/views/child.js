@@ -11,6 +11,7 @@ import { chatLines, dayOf } from '../lines.js';
 import { simpleChat } from '../simple.js';
 import { stickToBottom, patchBlocks } from '../ui.js';
 import { mountMatch } from './match.js';
+import { openChanges } from './island.js';
 
 export function mount(root, ctx, parentId, agentId, params) {
   root.innerHTML = `<div class="screen chat child">
@@ -28,7 +29,7 @@ export function mount(root, ctx, parentId, agentId, params) {
   const $ = (s) => root.querySelector(s);
   const scroll = $('[data-scroll]');
   const pin = stickToBottom(scroll);
-  const open = new Set();
+  const open = new Set(), editedByKey = new Map();
   const ro = new ResizeObserver(() => { scroll.style.setProperty('--dock-h', $('[data-dock]').offsetHeight + 'px'); pin.after(); });
   ro.observe($('[data-dock]'));
   // A parent in no list is held as its open chat would be, with its machine.
@@ -42,6 +43,8 @@ export function mount(root, ctx, parentId, agentId, params) {
   $('[data-back]').onclick = () => ctx.back();
   $('[data-parent]').onclick = goParent;
   root.addEventListener('click', (e) => {
+    const f = e.target.closest('[data-changes]'), parent = sessions.get(parentId);
+    if (f && parent) { openChanges(parent, editedByKey.get(f.dataset.changes)); return; }
     const t = e.target.closest('[data-toggle]');
     if (t) { open.has(t.dataset.toggle) ? open.delete(t.dataset.toggle) : open.add(t.dataset.toggle); render(); return; }
     const o = e.target.closest('[data-open]');
@@ -63,7 +66,7 @@ export function mount(root, ctx, parentId, agentId, params) {
       ? `<div class="toolcard"><div class="overline">Task from parent</div><div class="quote big">${esc(child.prompt || child.description)}</div></div>` : '<div hidden></div>';
     const shape = { working: child && childActive(child) && st.tone !== 'warning', waiting: st.tone === 'warning', simple: simpleChat() };
     const today = dayOf(Date.now()), marks = [];
-    const body = transcriptBlocks(conv.turns, { ...shape, s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd, hub: parent && parent.hub }, open, marks, said: match.wanted, editedByKey: new Map(), lines: chatLines(chatRows(conv.turns, shape), { today }), today });
+    const body = transcriptBlocks(conv.turns, { ...shape, s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd, hub: parent && parent.hub }, open, marks, said: match.wanted, editedByKey, lines: chatLines(chatRows(conv.turns, shape), { today }), today });
     if (!body.length) body.push(conv.loaded ? `<div class="empty"><p>${esc(conv.error || 'Nothing to show yet.')}</p></div>` : `<div class="empty">${spinner()}<p>Loading…</p></div>`);
     patchBlocks(tx, [crumb, task, ...body]);
     tickWorked(tx);

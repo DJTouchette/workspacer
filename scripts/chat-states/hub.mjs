@@ -30,7 +30,7 @@ function conversation(s, p) {
   if (p.sinceSeq) items = items.filter((x) => x.seq > p.sinceSeq);
   // Small pages where one is to be waited for, so its top is near.
   if (p.limit) items = items.slice(s.older === 'hold' ? -24 : -p.limit);
-  return { seq: s.items.length, first_seq: 1, window_first_seq: items.length ? items[0].seq : 1, items, reactions: { version: JSON.stringify(s.reactions), items: s.reactions }, ...(before ? { before } : {}) };
+  return { seq: s.items.length, first_seq: 1, window_first_seq: items.length ? items[0].seq : 1, items, item_ids: items.map((x) => x.seq), reactions: { version: JSON.stringify(s.reactions), items: s.reactions }, ...(before ? { before } : {}) };
 }
 async function answer(ws, method, p = {}) {
   const s = states.get(p.sessionId);
@@ -44,6 +44,10 @@ async function answer(ws, method, p = {}) {
       if (!s) return { seq: 0, first_seq: 1, window_first_seq: 1, items: [] };
       if (p.beforeSeq && s.older === 'hold') return never();
       return conversation(s, p);
+    // `changed`: what the engine says of an older turn; `recorded`: one it has with git.
+    case 'sessions.changedFiles': return s.changed || { files: [], more: 0 };
+    case 'sessions.checkpoints': return s && s.recorded ? { available: true, enabled: true, repo: '/home/dev/acme/uploader', turns: s.recorded.map((r, i) => ({ turn: i + 1, complete: true, startedAt: now - r.ago * 1000, files: r.files.length, insertions: r.files.reduce((n, f) => n + f.insertions, 0), deletions: r.files.reduce((n, f) => n + f.deletions, 0) })) } : {};
+    case 'sessions.turnDiff': return { files: s.recorded[p.turn - 1].files, patch: '', truncated: false };
     case 'sessions.sendMessage':
       if (s && s.reply === 'hold') return never();
       if (s && s.reply === 'fail') throw new Error('the agent did not take the message');

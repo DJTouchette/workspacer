@@ -23,7 +23,7 @@ import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks, setHtml } from '../ui.js';
 import { openMenu, openModelPicker, openHandoff, openChanges, openTurn, openDiff } from './island.js';
-import { followTurns } from '../changes.js';
+import { followTurns, askFiles } from '../changes.js';
 import { pictures, openFile } from '../files.js';
 import { queueHtml, queueClick, canQueue, enqueue } from './queue.js';
 import { stuckHtml, stuckClick } from './stuck.js';
@@ -166,7 +166,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     if (t.dataset.stuckDo || t.dataset.stuckX) { stuckClick(t, sessionId); return; }
     if (t.hasAttribute('data-plan')) { openPlan(sessionId); return; }
     if (t.hasAttribute('data-retry')) { reconnectNow(); return; }
-    if (t.dataset.turn && s) { openTurn(s, Number(t.dataset.turn)); return; }
+    if (t.dataset.turn && s) { openTurn(s, Number(t.dataset.turn), editedByKey.get(t.dataset.changes)); return; }
     if (t.dataset.changes && s) { openChanges(s, editedByKey.get(t.dataset.changes)); return; }
     if (t.dataset.model !== undefined && s) { openModelPicker(s); return; }
     if (t.hasAttribute('data-tasks') && s) { openTasks(s, { go: ctx.go }); return; }
@@ -394,6 +394,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   // 0 when it was already at it.
   let workingFrom = 0, rested = false;
   const recorded = followTurns(sessionId, () => renderTranscript());
+  const asked = askFiles(sessionId, () => renderTranscript());
   const pics = pictures(scroll, sessionId, () => pin.after());
   // The message whose reactions are being picked from.
   let picking = '';
@@ -469,7 +470,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const turns = turnsOf(s);
     const st = convOf(sessionId);
     editedByKey.clear();
-    const asks = [], marks = [];
+    const asks = [], marks = [], unknown = [];
     const shape = { working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), switched: !!s.continuesFrom };
     const rows = chatRows(turns, shape);
     today = dayOf(Date.now());
@@ -484,7 +485,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       day = last || day;
       return lines;
     }) : [];
-    const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, marks, said: match.wanted, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, partial: st.hasOlder, since: workingFrom,
+    const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, marks, said: match.wanted, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, older: asked, unknown, partial: st.hasOlder, since: workingFrom,
       reactions: byMessage(st.reactions), picking,
       canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react', s) });
     // Sent messages wait here until the transcript acknowledges them.
@@ -520,7 +521,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
         above.asks = [...(above.asks || []), ...said];
         above.push(switchHtml(i + 1 < before.parts.length ? before.parts[i + 1].s : s));
       });
-      for (const a of [...asks, ...marks]) a.block += above.length;
+      for (const a of [...asks, ...marks, ...unknown]) a.block += above.length;
       marks.unshift(...(above.marks || []));
       asks.unshift(...(above.asks || []));
       blocks.unshift(...above);
@@ -530,6 +531,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     if (land && fresh >= 0) shown = Math.max(shown, blocks.length - fresh + STEP);
     if (growOnLoad && !st.loadingOlder) { growOnLoad = false; shown += STEP; }
     hiddenBlocks = Math.max(0, blocks.length - shown);
+    asked.want(s, st.space, unknown.filter((u) => u.block >= hiddenBlocks));
     const visible = blocks.slice(hiddenBlocks);
     total = blocks.length; lead = 0;
     if (hiddenBlocks || st.hasOlder || st.loadingOlder || (before && before.loading)) {
@@ -913,7 +915,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { gone = true; unhear(); clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); match.destroy(); ro.disconnect(); watchConversation(''); },
+    destroy() { gone = true; unhear(); clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); asked.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); match.destroy(); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

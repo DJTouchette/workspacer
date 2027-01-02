@@ -89,6 +89,22 @@ const boardMade = (title, summary, revision = 1, id = '0123456789abcdef012345678
 const pullMade = (number, action, title, repo = 'acme/uploader') => made('pull_request', `github.com/${repo}#${number}`, 'url', `https://github.com/${repo}/pull/${number}`, { repo, number, action, ...(title ? { title } : {}) });
 const ticketMade = (key, title, action = 'attached') => made('ticket', `acme.atlassian.net/${key}`, 'url', `https://acme.atlassian.net/browse/${key}`, { key, action, by: { who: 'user' }, ...(title ? { title } : {}) });
 const agentMade = (id, label, provider) => made('agent', id, 'session', id, { label, provider });
+const fileMade = (file, change, { via = 'tool', shared, more, old, id, after = 0 } = {}) => ({ ...made('file', `${CWD}/${file}`, 'file', `${CWD}/${file}`, { path: `${CWD}/${file}`, change, ...(old ? { old_path: `${CWD}/${old}` } : {}), ...(shared ? { shared } : {}), ...(more ? { more } : {}) }), via, by: { who: 'agent', ...(id ? { tool_use_id: id } : {}) }, after });
+/** A call and, right behind its result, what it changed. */
+const changes = ([use, result], ...files) => [use, result, ...files.map(([file, change, more]) => fileMade(file, change, { ...more, id: use.id }))];
+const edits = () => [
+  changes(call('Edit', { file_path: `${CWD}/src/queue.rs`, old_string: '    self.next = 0;', new_string: '    self.next = self.finished + 1;\n    self.wake.notify_one();' }, 'Updated.'), ['src/queue.rs', 'modified']),
+  call('Edit', { file_path: `${CWD}/src/store.rs`, old_string: 'nope', new_string: 'x' }, 'String to replace not found.', { is_error: true }),
+  changes(call('Write', { file_path: `${CWD}/tests/sleep.rs`, content: '#[test]\nfn carries_on_after_a_sleep() {\n    assert_eq!(queue.next(), 4);\n}\n' }, 'Written.'), ['tests/sleep.rs', 'added']),
+  call('Bash', { command: 'cargo test --test sleep' }, 'test result: ok. 1 passed', { took: 48 }),
+];
+const byCommand = (shared) => fileMade('Cargo.lock', 'modified', { via: 'folder', shared });
+/** Files of tools and of a command; then a turn whose folder was looked at
+ *  only when the next message was there, with other agents at work. */
+const filesTalk = () => talk(20, you('Uploads stop after my laptop sleeps. Can you fix that?'), edits(), says(REPLY), byCommand(false),
+  you('Call it upload_queue, and update the fixtures', { after: 90 }), changes(call('apply_patch', { path: `${CWD}/src/queue.rs`, changes: [{ path: `${CWD}/src/queue.rs`, kind: { type: 'update', move_path: `${CWD}/src/upload_queue.rs` }, diff: '@@ -1 +1 @@\n-mod queue;\n+mod upload_queue;\n\n\nMoved to: src/upload_queue.rs' }] }, 'completed'), ['src/upload_queue.rs', 'renamed', { old: 'src/queue.rs' }]),
+  call('Bash', { command: './scripts/fixtures.sh' }, 'wrote 104 files', { took: 20 }), says('Renamed, and the fixtures are new.'), you('Thanks!', { after: 30 }),
+  fileMade('tests/fixtures/old-format.json', 'deleted', { via: 'folder', shared: true, after: -30 }), fileMade('tests/fixtures/a-long-name-for-the-sleep-and-wake-case-of-the-queue.json', 'added', { via: 'folder', shared: true, more: 101 }), says('You are welcome.', { after: 40 }));
 const errorMade = (message, scope = 'turn') => says(`⚠️ Error: ${message}\n`, { message_id: undefined, error: { id: `e${++n}`, scope, message, by: { who: 'agent' } } });
 const LONG_TITLE = 'Carry uploads over a sleep: remember the last finished chunk in the upload store, and migrate_every_upload_that_was_started_by_an_older_version_first';
 /** One turn with one of each, and a mentioned pull request, which has none. */
@@ -202,6 +218,12 @@ export const STATES = [
     call('mcp__workspacer__spawn_agent', { label: 'Docs pass', prompt: 'Read docs/ and fix what the upload change made wrong.' }, '{"sessionId":"worker-2"}'), agentMade('worker-2', 'Docs pass', 'claude'), says('Three agents are on it.')) },
   { id: 'made-error', group: 'Cards and markers', title: 'Errors that say what they are', items: talk(12, you('Run the suite'), call('Bash', { command: 'cargo test --workspace' }, '412 passed'), errorMade('The server is overloaded. Try again in a moment.'),
     you('Again', { after: 60 }), errorMade('Could not save the settings of this session: /home/dev/acme/uploader/.config/a-very-long-file-name-without-any-place-to-break-it.json is read-only', 'session'), says('The suite passed.')) },
+  ...['dark', 'light'].flatMap((theme) => [['', 'The files turns changed'], ['-list', 'The files of a turn, opened', 0], ['-list-shared', 'The files of a turn with other agents, opened', 1]].map(([id, title, nth]) => (
+    { id: `made-files${id}-${theme}`, group: 'Cards and markers', title: `${title}, ${theme}`, theme, items: filesTalk(), phone: nth === undefined ? {} : { tap: [`.files >> nth=${nth}`] } }))),
+  ...['dark', 'light'].flatMap((theme) => [['', {}], ['-list', { tap: ['.files'] }]].map(([id, phone]) => ({ id: `made-files-recorded${id}-${theme}`, group: 'Cards and markers', title: `The files of a recorded turn, ${theme}`, theme, phone,
+    items: talk(20, you('Uploads stop after my laptop sleeps. Can you fix that?'), edits(), says(REPLY), byCommand(false)), recorded: [{ ago: 1194, files: [['Cargo.lock', 'modified', 4, 2], ['src/queue.rs', 'modified', 2, 1], ['tests/sleep.rs', 'added', 4, 0]].map(([path, status, insertions, deletions]) => ({ path, status, insertions, deletions })) }] }))),
+  { id: 'made-files-older', group: 'Cards and markers', title: 'The files of a turn from before the chat had them', items: talk(12, turn()), phone: { tap: ['.files'] },
+    changed: { more: 0, files: [{ path: `${CWD}/src/queue.rs`, change: 'modified', via: 'tool' }, { path: `${CWD}/tests/sleep.rs`, change: 'added', via: 'tool' }, { path: `${CWD}/Cargo.toml`, change: 'modified', via: 'tool' }] } },
   ...[['dark', 'dark'], ['light', 'light'], ['off', 'Simplified chat off']].map(([id, title]) => ({ id: `made-turn-${id}`, group: 'Cards and markers', title: `A turn with one of each, ${title}`, workers: true, simple: id !== 'off', theme: id === 'light' ? 'light' : 'dark', items: madeTurn(), phone: { height: 1100 } })),
   { id: 'other-switch', group: 'Cards and markers', title: 'Model switch, compaction and a notice', items: talk(40, you('Fix the upload queue'), says(REPLY), { kind: 'model_switch', model: 'claude-opus-5-6', effort: 'high', after: 30 }, you('Now the docs', { after: 40 }), says('Done.'), { kind: 'compaction', trigger: 'auto', pre_tokens: 182000, post_tokens: 24000, after: 60 }, { kind: 'assistant_text', notice: true, text: 'The connection to the model was lost and came back. Nothing was missed.', after: 10 }, you('And the changelog', { after: 60 }), says('Added.')), native: { height: 1000 } },
   { id: 'other-days', group: 'Cards and markers', title: 'Over several days', items: [...talk(2 * 1440 + 60, you('Fix the upload queue'), says(REPLY)), ...talk(1440 + 30, you('Did it hold overnight?'), says('Yes. No upload stopped.')), ...talk(12, you('Ship it'), says('Shipped.'))] },

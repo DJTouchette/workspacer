@@ -7,7 +7,7 @@
 import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName, providerName } from '../util.js';
 import { renderMarkdown, assistantBlocks, namedPictures } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
-import { placeTurns } from '../changes.js';
+import { placeTurns, toldFiles, filesOf, DURING, BY_OTHERS } from '../changes.js';
 import { parseAgentMessage, parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { lineWords } from '../lines.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
@@ -80,30 +80,69 @@ function patchLines(diff) {
   }
   return { added, removed };
 }
-/** The files these calls edited. A call that was refused or failed changed
- *  nothing, and one still running or waiting has not yet. */
+// A newline ends the last line; it does not start another.
+const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
+/** What one call edited: [{ path, added, removed, sure }]. Not `sure` where the
+ *  call does not show every line: a text replaced throughout, or a file written
+ *  over another (`whole`). */
+function callEdits(tc) {
+  const i = tc.input || {};
+  if (Array.isArray(i.changes)) return i.changes.filter((ch) => ch && ch.path).map((ch) => {
+    // A new file or one that is gone comes as its own text.
+    const type = (ch.kind && ch.kind.type) || ch.kind, text = typeof ch.diff === 'string' ? ch.diff : '';
+    const n = ['add', 'delete'].includes(type) && !/^(@@|--- )/m.test(text) ? (text ? lineCount(text) : 0) : -1;
+    return { path: ch.path, ...(n < 0 ? patchLines(text) : type === 'add' ? { added: n, removed: 0 } : { added: 0, removed: n }), sure: typeof ch.diff === 'string' };
+  });
+  const path = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
+  if (!path) return [];
+  if (typeof i.diff === 'string') return [{ path, ...patchLines(i.diff), sure: true }];
+  const list = Array.isArray(i.edits) ? i.edits : [i], e = { path, added: 0, removed: 0, sure: list.length > 0 };
+  for (const one of list) {
+    const from = one && (one.old_string ?? one.oldString ?? one.old_str ?? one.oldText), to = one && (one.new_string ?? one.newString ?? one.new_str ?? one.newText);
+    if (typeof from === 'string' && from) e.removed += lineCount(from);
+    if (typeof to === 'string' && to) e.added += lineCount(to);
+    e.sure = e.sure && typeof from === 'string' && typeof to === 'string' && !one.replace_all && !one.replaceAll;
+  }
+  const whole = i.content ?? i.file_text;
+  if (typeof whole === 'string') { e.whole = true; if (whole) e.added += lineCount(whole); }
+  return [e];
+}
+/** A call that went through. One that was refused or failed changed nothing,
+ *  and one still running or waiting has not yet. */
+const wentThrough = (tc) => !denied(tc.decision) && tc.status !== 'failed' && tc.status !== 'running';
+/** The files these calls edited. */
 export function editedFiles(calls) {
   const out = new Map();
-  // A newline ends the last line; it does not start another.
-  const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
-  const bump = (p, a, r) => { if (!p) return; const e = out.get(p) || { added: 0, removed: 0 }; e.added += a; e.removed += r; out.set(p, e); };
   for (const tc of calls) {
-    if (!EDIT.has(lower(tc.name)) || denied(tc.decision) || tc.status === 'failed' || tc.status === 'running') continue;
-    const i = tc.input || {};
-    if (Array.isArray(i.changes)) { for (const ch of i.changes) { const c = patchLines(ch && ch.diff); bump(ch && ch.path, c.added, c.removed); } continue; }
-    const p = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
-    if (!p) continue;
-    if (typeof i.diff === 'string') { const c = patchLines(i.diff); bump(p, c.added, c.removed); continue; }
-    let added = 0, removed = 0;
-    const edits = Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string, new_string: i.new_string }];
-    for (const e of edits) {
-      if (typeof (e && e.old_string) === 'string' && e.old_string) removed += lineCount(e.old_string);
-      if (typeof (e && e.new_string) === 'string' && e.new_string) added += lineCount(e.new_string);
+    if (!EDIT.has(lower(tc.name)) || !wentThrough(tc)) continue;
+    for (const { path, added, removed } of callEdits(tc)) {
+      const e = out.get(path) || { added: 0, removed: 0 };
+      e.added += added; e.removed += removed; out.set(path, e);
     }
-    if (typeof i.content === 'string' && i.content) added += lineCount(i.content);
-    bump(p, added, removed);
   }
   return out;
+}
+// Other names the engine knows an edit by.
+const ALSO_EDIT = new Set(['create', 'replace', 'str_replace', 'write_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_to_file', 'filechange']);
+/** Whether a call may have changed files, so that its turn is worth a question. */
+const mayEdit = (tc) => wentThrough(tc) && (EDIT.has(lower(tc.name)) || ALSO_EDIT.has(lower(tc.name)) || (SHELL.has(lower(tc.name)) && JSON.stringify(tc.input || '').includes('apply_patch')));
+/** The lines the calls of a turn added to and took from a file (eachOnce,
+ *  parseFiles), or null where they do not say it all. */
+function linesOf(f, calls, cwd) {
+  if (f.calls === null) return null;
+  const base = String(cwd || '').replace(/\/+$/, ''), sum = { added: 0, removed: 0 };
+  let edits = 0, found = 0;
+  for (const tc of calls) {
+    if (f.calls ? !f.calls.includes(tc.id) : !mayEdit(tc)) continue;
+    found++;
+    const all = callEdits(tc), own = all.filter((e) => [f.path, f.oldPath].includes(e.path) || `${base}/${String(e.path).replace(/^\.\//, '')}` === f.path);
+    if (f.calls ? !own.length : !all.length) return null;
+    for (const e of own) {
+      if (e.whole ? f.change !== 'added' || edits : !e.sure) return null;
+      edits++; sum.added += e.added; sum.removed += e.removed;
+    }
+  }
+  return !edits || (f.calls && found < new Set(f.calls).size) || (f.change === 'deleted' && edits > 1) ? null : sum;
 }
 
 /** A sent message without its attachment tags, and the attachments. */
@@ -253,14 +292,13 @@ function toolRow(tc, key, open) {
 }
 
 /** A run of tool calls: one row, "Edited 3 files · 7 tools · 1m 12s ›". */
-function workHtml(calls, key, open) {
-  const edited = editedFiles(calls);
+function workHtml(calls, key, open, edited) {
   const shells = calls.filter((c) => SHELL.has(lower(c.name))).length;
   const reads = calls.filter((c) => READ.has(lower(c.name))).length;
   const refused = calls.filter((c) => denied(c.decision)).length;
   const running = calls.some((c) => c.status === 'running' && !denied(c.decision));
   const failed = calls.some((c) => c.status === 'failed' && !denied(c.decision));
-  const head = running ? 'Working' : edited.size ? `Edited ${edited.size} file${edited.size === 1 ? '' : 's'}`
+  const head = running ? 'Working' : edited ? `Edited ${edited} file${edited === 1 ? '' : 's'}`
     : shells ? `Ran ${shells} command${shells === 1 ? '' : 's'}` : reads ? `Read ${reads} file${reads === 1 ? '' : 's'}`
     : `Used ${calls.length} tool${calls.length === 1 ? '' : 's'}`;
   const start = Math.min(...calls.map((c) => c.startedAt || Infinity));
@@ -464,20 +502,17 @@ function madeHtml(m, s) {
 /** An error that says what it is; one that does not reads as its text. */
 const errorHtml = (e) => `<div class="toolcard errcard"><div class="h">${ic('circle-x', 's14 t-error')}<b>${e.scope === 'turn' ? 'Turn failed' : e.scope === 'session' ? 'Session error' : 'Error'}</b></div><div class="bs">${esc(e.message)}</div></div>`;
 
-function filesHtml(edited, cwd, key) {
-  let added = 0, removed = 0;
-  for (const e of edited.values()) { added += e.added; removed += e.removed; }
-  const strip = (p) => { const c = String(cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : basename(p); };
-  const names = [...edited.keys()].slice(0, 3).map(strip).join(' · ') + (edited.size > 3 ? ` · +${edited.size - 3}` : '');
-  return `<button class="files" data-changes="${esc(key)}"><span class="a">${edited.size} file${edited.size === 1 ? '' : 's'} changed` +
-    `<span class="r"><span class="t-success">+${added}</span><span class="t-error">−${removed}</span><span class="muted cl">${ic('arrow-right', 's12')}Changes</span></span></span>` +
-    `<span class="names muted">${esc(names)}</span></button>`;
-}
-
-/** The same card from what the engine recorded for a turn. */
-function recordedHtml(r) {
-  return `<button class="files" data-turn="${esc(r.turn)}"><span class="a">${r.files} file${r.files === 1 ? '' : 's'} changed` +
-    `<span class="r"><span class="t-success">+${Number(r.insertions) || 0}</span><span class="t-error">−${Number(r.deletions) || 0}</span><span class="muted cl">${ic('arrow-right', 's12')}Changes</span></span></span></button>`;
+/** The card of the files a turn changed. `lines`: {added, removed}, when they
+ *  are known of all; `files`: those there is something to say of, without the
+ *  `more` that the chat only counts. */
+function filesHtml({ attrs, count, more = 0, lines, files, cwd }) {
+  const base = String(cwd || '').replace(/\/+$/, ''), strip = (p) => (base && p.startsWith(base + '/') ? p.slice(base.length + 1) : basename(p));
+  const names = files.slice(0, 3).map((f) => (f.change === 'renamed' && f.oldPath ? `${strip(f.oldPath)} → ${strip(f.path)}` : strip(f.path))).join(' · ') + (files.length && count > 3 ? ` · +${count - Math.min(3, files.length)}` : '');
+  const during = files.filter((f) => f.during);
+  const who = more ? 'Some of them' : during.length === 1 ? basename(during[0].path) : during.length < count ? `${during.length} of them` : 'All';
+  return `<button class="files" ${attrs}><span class="a">${count} file${count === 1 ? '' : 's'} changed` +
+    `<span class="r">${lines ? `<span class="t-success">+${lines.added}</span><span class="t-error">−${lines.removed}</span>` : ''}<span class="muted cl">${ic('arrow-right', 's12')}Changes</span></span></span>` +
+    `${names ? `<span class="names muted">${esc(names)}</span>` : ''}${during.length ? `<span class="during muted">${esc(`${who} ${DURING}${during.some((f) => f.shared) ? BY_OTHERS : ''}`)}</span>` : ''}</button>`;
 }
 
 function traceHtml(r) {
@@ -555,7 +590,9 @@ export function transcriptHtml(turns, ctx) {
  *  text, answer (the last thing said to it) }. `reactions` is what each message
  *  carries (reactions.js `byMessage`), `canReact` whether the reader may react
  *  to the agent's, and `picking` the message whose picker is open. `recorded`
- *  is what the engine recorded of each turn's changes (changes.js), or null.
+ *  is what the engine recorded of each turn's changes (changes.js), or null;
+ *  `older` what it answered of turns the chat does not say (`askFiles`), and
+ *  `unknown` is filled with those to ask about: { since, before, block }.
  *  `switched`: the session carries on another in a new provider. `lines` are
  *  the lines over the turns (lines.js `chatLines` of `chatRows`), `today` the
  *  day they are named from. */
@@ -577,6 +614,10 @@ export function transcriptBlocks(turns, ctx) {
   };
   const recorded = ctx.recorded ? placeTurns(ctx.recorded.turns, turns) : new Map();
   const made = madeIn(turns), anchors = new Map();
+  // What the chat says each turn changed, by `group`; `carried` is of the part
+  // before, when a message was sent into a turn that is recorded as one.
+  const byTurn = toldFiles(turns);
+  let carried = [];
   // This page's own trace of an answer stands in only until the conversation
   // carries it: same questions, answered at that place or after.
   const asked = [];
@@ -597,7 +638,8 @@ export function transcriptBlocks(turns, ctx) {
     const key = `${s.sessionId}:w:${work[0].id || group + '.' + seq}`;
     seq++;
     folds.push({ at: out.length, shows: denials(work) });
-    out.push(workHtml(work, key, open));
+    const { told, tells } = byTurn[group], ids = new Set(work.map((c) => c.id));
+    out.push(workHtml(work, key, open, tells ? new Set(told.filter((m) => m.call && ids.has(m.call)).map((m) => m.path)).size : editedFiles(work).size));
     work = [];
   };
   /** Put the turn's work behind one line; a plain reply gets the line alone. */
@@ -624,6 +666,47 @@ export function transcriptBlocks(turns, ctx) {
     for (let i = out.length - 1; i > gone[0].at; i--) if (!out[i]) out.splice(i, 1);
     return true;
   };
+  /** The card of what the turn changed: one, from the best there is. What was
+   *  recorded, what the chat says, what is answered when asked, an estimate. */
+  const putFiles = (end, last) => {
+    const span = turns.slice(first, end);
+    // Of a turn that none of is held, or only its files.
+    if (!end || (ctx.partial && span.every((t) => t.holder))) return;
+    const { told, tells } = byTurn[group], all = [...carried, ...told], records = recorded.get(end) || [];
+    const over = span.reduce((at, t) => Math.max(at, t.timestamp || 0), 0);
+    const next = records.length ? null : [...recorded].filter(([at]) => at > end).sort((a, b) => a[0] - b[0])[0];
+    if (next && next[1][0].startedAt < over) { carried = all; return; }
+    carried = [];
+    records.forEach((r, n) => {
+      const root = ctx.recorded.root, key = `${s.sessionId}:r:${r.turn}`;
+      const own = filesOf(all.filter((m) => Math.max(0, records.findLastIndex((x) => x.startedAt <= m.at)) === n));
+      ctx.editedByKey.set(key, { ...own, root });
+      out.push(filesHtml({ attrs: `data-turn="${esc(r.turn)}" data-changes="${esc(key)}"`, count: r.files, lines: { added: Number(r.insertions) || 0, removed: Number(r.deletions) || 0 },
+        more: own.more, files: own.files.filter((f) => !root || f.path.startsWith(root + '/')).slice(0, r.files), cwd: s.cwd }));
+    });
+    if (records.length) return;
+    let known = all.length ? filesOf(all) : null, edited = null;
+    if (!known && groupCalls.some(mayEdit)) {
+      const since = (turns[first - 1] || {}).seq, before = (turns[end] || {}).seq;
+      if (ctx.older && since && (last ? !ctx.working && !ctx.waiting : before)) {
+        known = ctx.older.get(since);
+        if (known === undefined && ctx.unknown) ctx.unknown.push({ since, before, block: out.length });
+      }
+      // Where the engine tells or records, nothing said is nothing changed.
+      if (!known && !tells && !(ctx.recorded && ctx.recorded.whole)) edited = editedFiles(groupCalls);
+    }
+    const key = `${s.sessionId}:g:${group}`, attrs = `data-changes="${esc(key)}"`;
+    if (known && known.files.length) {
+      const files = known.files.map((f) => ({ ...f, lines: linesOf(f, groupCalls, s.cwd) })), sum = (of) => files.reduce((n, f) => n + f.lines[of], 0);
+      ctx.editedByKey.set(key, { files, more: known.more });
+      out.push(filesHtml({ attrs, count: files.length + known.more, more: known.more, lines: !known.more && files.every((f) => f.lines) ? { added: sum('added'), removed: sum('removed') } : null, files, cwd: s.cwd }));
+    } else if (edited && edited.size) {
+      const lines = { added: 0, removed: 0 };
+      for (const e of edited.values()) { lines.added += e.added; lines.removed += e.removed; }
+      ctx.editedByKey.set(key, edited);
+      out.push(filesHtml({ attrs, count: edited.size, lines, files: [...edited.keys()].map((path) => ({ path })), cwd: s.cwd }));
+    }
+  };
   const flushGroup = (end) => {
     const last = end === turns.length;
     flushWork();
@@ -635,14 +718,7 @@ export function transcriptBlocks(turns, ctx) {
       const react = (out.at(-1) || '').startsWith('<div class="react">') ? out.pop() : '';
       out.push(`<div class="meta-line">${line}${react}</div>`);
     }
-    const records = recorded.get(end) || [];
-    for (const r of records) out.push(recordedHtml(r));
-    const edited = records.length || (ctx.recorded && ctx.recorded.whole) ? new Map() : editedFiles(groupCalls);
-    if (edited.size) {
-      const key = `${s.sessionId}:g:${group}`;
-      ctx.editedByKey.set(key, edited);
-      out.push(filesHtml(edited, s.cwd, key));
-    }
+    putFiles(end, last);
     groupCalls = []; folds = []; reply = -1; first = end + 1; group++; seq = 0; sawAssistant = false;
   };
   /** What was made by the end of turn `i` stays in view, whatever folds. */
