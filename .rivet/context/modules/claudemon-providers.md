@@ -824,7 +824,7 @@ project or the CLI's own config: the facade's URL holds a credential.
 - **OpenCode** (`providers/opencode/config.rs`): `OPENCODE_CONFIG_CONTENT`, merged
   into the user's own value if they set one. OpenCode merges it over its config
   files key by key, a key that is there already keeps its place, and the last
-  permission rule that fits counts. Hence ours have a name with a `?` in it, and the
+  permission rule that fits counts. Hence ours have a name that no config uses (`bash *`, `git_**`), and the
   user's own rules are said again after them. A session that is to ask reads the
   config twice first (`opencode debug config`, with and without the project's): a
   repository does not decide that nobody is asked. `plan` and `explore` get their

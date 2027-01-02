@@ -43,9 +43,10 @@ impl Offer {
     }
 }
 
-/// Whether the hub gives the agent of `session` its tools. Where the tools must ask, only Claude and Codex
-/// get them (the hub's `session_facade.rs`). An ACP agent takes them unless it
-/// reads no HTTP servers, which only its engine knows.
+/// Whether the hub gives the agent of `session` its tools. Where they
+/// must ask, only Claude and Codex get them (the hub's `session_facade.rs`). An
+/// ACP agent takes them unless it reads no HTTP servers, which only its engine
+/// knows.
 pub fn has_hub_tools(session: &Session) -> bool {
     match session.provider {
         Provider::Claude | Provider::Codex => true,

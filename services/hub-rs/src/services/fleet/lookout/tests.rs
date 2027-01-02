@@ -3839,29 +3839,27 @@ async fn an_idle_reset_comes_past_the_threshold_and_not_before() {
 /// OpenCode and the ACP agents say only after the launch that a conversation
 /// is gone; the session ends again at once, and opening it once more would too.
 #[tokio::test]
-async fn an_assistant_that_ends_as_soon_as_it_is_resumed_is_started_anew() {
+async fn an_assistant_whose_conversation_is_gone_is_started_anew() {
     let rows = Rows::default();
     let j = juno_among(Some(rows.clone()), json!({}));
     j.open(false).await;
     let first = j.current();
-    let ended_at = |at: i64| {
-        let at = chrono::DateTime::from_timestamp_millis(at).unwrap();
+    for refused in [false, true] {
         rows.write().unwrap().insert(
             first.clone().into(),
             json!({"session_id": first, "mode": "stopped", "status": "ended",
-                "label": "Juno", "updated_at": at.to_rfc3339()}),
+                "label": "Juno", "resumeRefused": refused}),
         );
-    };
-    ended_at(now_ms());
-    assert_eq!(j.open(false).await["started"], false);
-    let resumed = j.lookout.recorded().unwrap().resumed_at.unwrap();
-    // It ran for a while: resumed again.
-    ended_at(resumed + 10 * 60_000);
-    assert_eq!(j.open(false).await["started"], false);
-    assert_eq!(j.current(), first);
-    ended_at(j.lookout.recorded().unwrap().resumed_at.unwrap() + 1_000);
-    assert_eq!(j.open(false).await["started"], true);
-    assert_ne!(j.current(), first);
+        // Whatever else ended it, it is resumed, however often.
+        for _ in 0..2 {
+            assert_eq!(j.open(false).await["started"], refused);
+            if refused {
+                assert_ne!(j.current(), first);
+                return;
+            }
+            assert_eq!(j.current(), first);
+        }
+    }
 }
 
 #[tokio::test]

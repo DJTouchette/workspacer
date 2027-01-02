@@ -906,11 +906,13 @@ impl<P: Preset> Driver<P> {
                 .await
             }
             (Some(_), None) if run.require_resume => {
+                self.store.note_resume_refused(&self.session_id);
                 anyhow::bail!(
                     "{label} cannot resume an earlier session, and this one had to continue its conversation; it was not started fresh"
                 )
             }
             (None, _) if run.require_resume => {
+                self.store.note_resume_refused(&self.session_id);
                 anyhow::bail!(
                     "no earlier {label} session was recorded for this one, and it had to continue its conversation; it was not started fresh"
                 )
@@ -1338,6 +1340,7 @@ impl<P: Preset> Driver<P> {
                 self.loading = None;
                 match err {
                     Some(err) if self.preset.run().require_resume => {
+                        self.store.note_resume_refused(&self.session_id);
                         anyhow::bail!(
                             "{label} could not resume the earlier session ({err}), and this one had to continue its conversation; it was not started fresh"
                         );

@@ -999,6 +999,11 @@ struct Joined {
     events: reqwest::Response,
 }
 
+/// OpenCode no longer has the conversation to rejoin.
+#[derive(Debug, thiserror::Error)]
+#[error("it no longer has this conversation, so it cannot be resumed; no new one was started")]
+struct Gone;
+
 /// Wait for the server, and find the session `earlier`, which OpenCode keeps
 /// on disk, or make one. `running`: this server has that session.
 async fn join(
@@ -1015,10 +1020,7 @@ async fn join(
         None => None,
     };
     let is_new = earlier.is_none();
-    anyhow::ensure!(
-        !(is_new && require_resume),
-        "it no longer has this conversation, so it cannot be resumed; no new one was started"
-    );
+    anyhow::ensure!(!(is_new && require_resume), Gone);
     let oc_id = match earlier {
         Some(oc_id) => oc_id,
         None => {
@@ -1314,6 +1316,9 @@ async fn run_session(
             held.show(conv, session_id);
             if let Err(error) = &ended {
                 super::unless_leaving().await;
+                if error.is::<Gone>() {
+                    store.note_resume_refused(session_id);
+                }
                 let why = AgentUpdate::Error(format!("OpenCode did not start: {error:#}"));
                 apply_updates(store, conv, session_id, vec![why], &mut cur_mode, &mut acc);
             }

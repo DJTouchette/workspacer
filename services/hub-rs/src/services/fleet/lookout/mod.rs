@@ -246,10 +246,6 @@ pub struct Record {
     /// carry the memory blocks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,
-    /// When `lookout.open` last resumed it. Some agents find out only as
-    /// they start that the conversation is gone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resumed_at: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -2856,28 +2852,14 @@ impl Lookout {
         if !launcher.has_record(&record.session_id) {
             bail!("this hub has no launch record for it");
         }
-        // Resumed before, and it ended again at once without a turn: resuming
-        // it once more would end the same way.
-        if let Some(resumed) = record.resumed_at
-            && record.last_turn_at.is_none_or(|turn| turn < resumed)
-            && row
-                .as_ref()
-                .and_then(|row| millis(&row["updated_at"]))
-                .is_some_and(|ended| (resumed..resumed + JUST_LAUNCHED_MS).contains(&ended))
-        {
-            bail!("it ended as soon as it was resumed");
+        // Some agents find out only as they start.
+        if row.is_some_and(|row| row["resumeRefused"] == true) {
+            bail!("its agent no longer has the conversation");
         }
         launcher
             .spawn(json!({"resumeSessionId": record.session_id, "label": name}))
-            .await?;
-        let mut state = self.state.lock().unwrap();
-        if let Some(current) = &mut state.record
-            && current.session_id == record.session_id
-        {
-            current.resumed_at = Some(now_ms());
-            let _ = self.save_record(&state);
-        }
-        Ok(())
+            .await
+            .map(|_| ())
     }
 
     /// Label the live Lookout session `name` (best effort), the way a user
