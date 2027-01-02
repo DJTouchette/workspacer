@@ -120,11 +120,8 @@ impl Workspace {
             && self
                 .child_ui
                 .agents
-                .by_tool
-                .values()
-                .flatten()
+                .of_provider()
                 .chain(self.child_ui.agents.carded.values())
-                .chain(self.child_ui.agents.unanchored.iter())
                 .any(ChildAgent::running);
         if !ticking {
             self.child_ui.clock = None;
@@ -187,7 +184,7 @@ impl Workspace {
                 .map(|id| self.view.sessions.roster.iter().any(|s| &s.id == id))
                 .unwrap_or_else(|| {
                     self.selected_session()
-                        .is_some_and(|s| s.subagents.iter().any(|s| s.is(&child.id)))
+                        .is_some_and(|s| s.provider_agent(&child.id).is_some())
                 });
             let enabled = self.view.shell.connected && known;
             let color = if !self.view.shell.connected
@@ -654,10 +651,9 @@ impl Workspace {
         let projected =
             wks_native::sessions::child_agents::project(&parent, &[], std::iter::empty());
         let child = projected
-            .unanchored
-            .into_iter()
-            .chain(projected.by_tool.into_values().flatten())
-            .find(|c| c.id == target.agent);
+            .of_provider()
+            .find(|c| c.id == target.agent)
+            .cloned();
         Some((parent, child))
     }
 
@@ -971,6 +967,15 @@ impl Workspace {
                     })),
             )
             .when(open, |d| {
+                let whole = format!("overview:{session}:{first}:all");
+                let all = self.chat.open.get(&whole).copied().unwrap_or(false);
+                let few = (total > SHOWN && !all).then(|| shown_first(children));
+                let shown = few.as_deref().unwrap_or(children);
+                let label = if all {
+                    "Show fewer".to_owned()
+                } else {
+                    format!("Show all {total}")
+                };
                 d.child(
                     div()
                         .px_3()
@@ -978,10 +983,32 @@ impl Workspace {
                         .pb_3()
                         .border_t_1()
                         .border_color(rgb(p.border))
-                        .child(self.render_children(session, &key, children, window, cx)),
+                        .child(self.render_children(session, &key, shown, window, cx))
+                        .when(total > SHOWN, |d| {
+                            let id = SharedString::from(format!("{whole}-toggle"));
+                            d.child(
+                                div().pt_2().child(
+                                    self.button(id, label, true)
+                                        .debug_selector(|| "subagent-overview-all".into())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_open(whole.clone(), false, cx)
+                                        })),
+                                ),
+                            )
+                        }),
                 )
             })
     }
+}
+
+/// How many of many agents a card shows before it is asked for all.
+const SHOWN: usize = 12;
+
+/// Those of `children` shown first: at work, and then the latest.
+fn shown_first(children: &[ChildAgent]) -> Vec<ChildAgent> {
+    let (at_work, over): (Vec<_>, Vec<_>) = children.iter().partition(|c| !c.settled());
+    let latest = at_work.into_iter().chain(over.into_iter().rev());
+    latest.take(SHOWN).cloned().collect()
 }
 
 /// Where the shown subagent transcript's read stands, copied out of the view.

@@ -456,7 +456,7 @@ async fn files_of(
 
 /// The transcripts of the account at `config_root` may be read: who registered
 /// it as it was launched may have been an earlier engine.
-fn allow_account(config_root: Option<&str>) {
+pub(crate) fn allow_account(config_root: Option<&str>) {
     if let Some(root) = config_root.map(str::trim).filter(|root| !root.is_empty()) {
         crate::session::transcript::allow_root(Path::new(root).join("projects"));
     }
@@ -480,7 +480,7 @@ pub(crate) fn find_again(state: &SessionState, path: &str) -> Option<String> {
 }
 
 /// The stopped session that `row` of History is about.
-fn state_of(row: &HistoryRow) -> SessionState {
+pub(crate) fn state_of(row: &HistoryRow) -> SessionState {
     let cwd = (!row.cwd.is_empty()).then(|| row.cwd.clone());
     let mut state = SessionState::new(row.id.clone(), cwd);
     state.provider = Provider::from(row.provider());

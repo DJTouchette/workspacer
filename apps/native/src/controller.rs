@@ -7,7 +7,7 @@ use futures_util::{
     future::{AbortHandle, Abortable, BoxFuture},
     stream::FuturesUnordered,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -264,6 +264,8 @@ pub(crate) enum Completion {
     Installed(u64, Result<Value>),
     Child(u64, u64, Result<Value>),
     Conversation(u64, u64, Result<Value>),
+    /// (epoch, a session opened from History, its `sessions.snapshot`).
+    Children(u64, SessionId, Result<Value>),
     Action(u64, SessionId, Action, Result<Value>),
     /// (epoch, resume, its session's conversation after it ended).
     ResumeRead(u64, u64, Result<Value>),
@@ -690,7 +692,10 @@ impl ControllerLoop {
             Command::Select(id) if self.sessions.contains_key(&id) => self.select(Some(id)).await,
             Command::OpenRecent(session) => {
                 let id = session.id.clone();
-                self.sessions.entry(id.clone()).or_insert(*session);
+                if !self.sessions.contains_key(&id) {
+                    self.sessions.insert(id.clone(), *session);
+                    self.read_children(id.clone());
+                }
                 self.fleet_dirty = true;
                 self.select(Some(id)).await;
             }
@@ -827,6 +832,19 @@ impl ControllerLoop {
     /// connect handler awaits a subscribe and terminal attaches first, which
     /// held the first fleet and usage reads back. Dropping `in_flight` (a
     /// disconnect, the loop ending) still cancels it.
+    /// History does not say which agents a session had: its row does.
+    fn read_children(&mut self, id: SessionId) {
+        if !self.view.shell.connected || !self.view.may_call(methods::SESSIONS_SNAPSHOT) {
+            return;
+        }
+        let params = json!({ "sessionId": &id });
+        let (backend, epoch) = (self.backend.clone(), self.epoch);
+        self.push_in_flight(Box::pin(async move {
+            let row = backend.call(methods::SESSIONS_SNAPSHOT, params).await;
+            Completion::Children(epoch, id, row)
+        }));
+    }
+
     pub(crate) fn push_in_flight(&mut self, call: BoxFuture<'static, Completion>) {
         struct AbortOnDrop(tokio::task::AbortHandle);
         impl Drop for AbortOnDrop {
@@ -1134,12 +1152,10 @@ impl ControllerLoop {
         if let ContextRequest::Conversation(ConversationRequest::SubagentHistory { session, agent }) =
             &request
             && (self.view.sessions.selected.as_ref() != Some(session)
-                || !self.sessions.get(session).is_some_and(|parent| {
-                    parent
-                        .subagents
-                        .iter()
-                        .any(|child| child.is(agent.as_str()))
-                }))
+                || !self
+                    .sessions
+                    .get(session)
+                    .is_some_and(|parent| parent.provider_agent(agent.as_str()).is_some()))
         {
             return;
         }
@@ -1847,6 +1863,19 @@ impl ControllerLoop {
                 if !self.fleet_read(result).await {
                     return;
                 }
+            }
+            Completion::Children(epoch, id, Ok(row)) if epoch == self.epoch => {
+                // One that was resumed meanwhile tells of its agents itself.
+                let past = self.sessions.get_mut(&id).filter(|s| s.stopped());
+                let Some(session) = past else {
+                    return;
+                };
+                for key in ["subagents", "workflowAgents"] {
+                    if let Some(children) = row.get(key) {
+                        session.merge(&json!({ key: children }));
+                    }
+                }
+                self.fleet_dirty = true;
             }
             Completion::Peers(epoch, news, result) if epoch == self.epoch => {
                 if !self.peers_read(result) {

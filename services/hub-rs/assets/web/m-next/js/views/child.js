@@ -3,7 +3,7 @@
 // sessions.subagentConversation, the task its parent gave it, and a dock that
 // says subagents take instructions from the parent.
 import { linkFor } from '../bus.js';
-import { sessions, childrenOf, childStatus, childActive, childConvOf, fetchChild, titleOf, providerOf, watchConversation } from '../store.js';
+import { sessions, childOf, childStatus, childActive, childConvOf, fetchChild, titleOf, providerOf, watchConversation } from '../store.js';
 import { chatHash, childHash } from '../search.js';
 import { esc, ic, mark, spinner, fmtElapsed, modelName } from '../util.js';
 import { chatRows, transcriptBlocks, tickWorked } from './transcript.js';
@@ -55,7 +55,7 @@ export function mount(root, ctx, parentId, agentId, params) {
 
   function render() {
     const parent = sessions.get(parentId);
-    const child = parent && childrenOf(parent).find((c) => c.id === agentId);
+    const child = parent && childOf(parent, agentId);
     const conv = childConvOf(parentId, agentId);
     const st = child ? childStatus(child) : { label: conv.turns.length ? 'Ended' : 'Unavailable', tone: 'muted' };
     const name = (child && (child.description || child.type)) || 'Subagent';
@@ -83,7 +83,7 @@ export function mount(root, ctx, parentId, agentId, params) {
     await fetchChild(parentId, agentId);
     if (dead) return;
     const parent = sessions.get(parentId);
-    const child = parent && childrenOf(parent).find((c) => c.id === agentId);
+    const child = parent && childOf(parent, agentId);
     timer = setTimeout(poll, child && childActive(child) ? 1500 : 10000);
   };
   const tick = setInterval(() => tickWorked(tx), 1000);

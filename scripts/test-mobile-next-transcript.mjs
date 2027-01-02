@@ -42,6 +42,26 @@ assert.ok(fromJuno.includes('#b-juno') && !fromJuno.includes('the user'), fromJu
 assert.ok(sentBy('Juno').includes('From Juno') && !sentBy('Juno').includes('#b-juno'));
 assert.equal(asked.length, 0);
 
+// A workflow's card has its run's agents, each of which opens; with many, those
+// at work first and the rest when asked for.
+const agentsOf = (n, run = 'wf_1') => Array.from({ length: n }, (_, k) => ({ id: `${run}-${k}`, workflowRun: run, workflowPhase: 'Review', description: `look ${k}`, startedAt: 1000 + k, status: k === 0 ? 'running' : 'complete' }));
+const flow = { ...call('w', 'Workflow', { script: 'x' }), output: 'Workflow launched in background.\nRun ID: wf_1\nMore' };
+const flowCard = (workflowAgents, tc = flow, open = new Set()) =>
+  render([user, says('', tc)], { simple: false, open, s: { sessionId: 's', cwd: '/p', workflowAgents } }).find((b) => b.includes('data-child-open')) || '';
+const few = flowCard([...agentsOf(2), ...agentsOf(1, 'wf_2')]);
+assert.deepEqual([...few.matchAll(/data-agent="([^"]*)"/g)].map((m) => m[1]), ['wf_1-0', 'wf_1-1']);
+assert.ok(few.includes('1 of 2 working') && few.includes('Review · look 1') && !few.includes('data-toggle'), few);
+const many = flowCard(agentsOf(9));
+assert.deepEqual([...many.matchAll(/data-agent="([^"]*)"/g)].map((m) => m[1]), ['wf_1-0', 'wf_1-8', 'wf_1-7', 'wf_1-6', 'wf_1-5', 'wf_1-4']);
+assert.ok(many.includes('Show all 9'));
+const key = /data-toggle="([^"]*)"/.exec(many)[1];
+assert.equal([...flowCard(agentsOf(9), flow, new Set([key])).matchAll(/data-agent=/g)].length, 9);
+assert.equal(flowCard(agentsOf(2), { ...flow, output: 'it failed' }), '');
+assert.equal(flowCard([]), '');
+// Resumed, it is on the last of its calls alone.
+const again = render([user, says('', flow), says('', { ...flow, id: 'w2' })], { simple: false, s: { sessionId: 's', cwd: '/p', workflowAgents: agentsOf(1) } });
+assert.equal(again.filter((b) => b.includes('data-child-open')).length, 1);
+
 // One line for the turn, then its reply.
 const turn = [user, says('I will look first.', read), says('Now the edit.', edit), says('Now the tests.', bash), says('All done.')];
 let out = render(turn);

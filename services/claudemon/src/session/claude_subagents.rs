@@ -1,5 +1,6 @@
 //! Claude children are provider artifacts, never independently adopted sessions.
 use super::{
+    claude_workflows::{is_run, Run, Said},
     state::{HookEvent, SessionState, SubagentInfo, SubagentStatus},
     transcript,
 };
@@ -15,7 +16,13 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 /// calls. Reads stream line by line and skip attachment rows unparsed, so
 /// memory follows the conversation, not the file.
 pub const MAX_CHILD_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_CHILDREN: usize = 128;
+pub(super) const MAX_CHILDREN: usize = 128;
+/// Whether `state` lists as many as it may, its workflow runs' agents aside:
+/// those have as much room of their own.
+pub(super) fn is_full(state: &SessionState) -> bool {
+    let own = state.subagents.iter().filter(|s| s.workflow_run.is_none());
+    own.count() >= MAX_CHILDREN
+}
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
@@ -62,24 +69,14 @@ pub fn hook(state: &mut SessionState, event: &HookEvent) -> bool {
         return false;
     }
     if position.is_none() {
-        if state.subagents.len() >= MAX_CHILDREN {
+        if is_full(state) {
             return false;
         }
-        state.subagents.push(SubagentInfo {
-            id: id.into(),
-            agent_type: text(payload["agent_type"].as_str().unwrap_or("Agent"), 256),
-            status: SubagentStatus::Running,
-            started_at: now(),
-            completed_at: None,
-            description: None,
-            tool_use_id: None,
-            model: None,
-            last_tool_name: None,
-            last_tool_summary: None,
-            tokens: None,
-            cost_usd: None,
-            tool_calls: None,
-        });
+        state.subagents.push(SubagentInfo::new(
+            id,
+            &text(payload["agent_type"].as_str().unwrap_or("Agent"), 256),
+            now(),
+        ));
     }
     let child = state.subagents.iter_mut().find(|s| s.id == id).unwrap();
     let previous = child.clone();
@@ -143,27 +140,12 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
     if position.is_none() {
         // Only an agent's start opens a row: shells and workflows are tasks,
         // not children, and a late frame for an unknown id carries no type.
-        if subtype != "task_started"
-            || frame["task_type"] != "local_agent"
-            || state.subagents.len() >= MAX_CHILDREN
-        {
+        if subtype != "task_started" || frame["task_type"] != "local_agent" || is_full(state) {
             return false;
         }
-        state.subagents.push(SubagentInfo {
-            id: id.into(),
-            agent_type: "Agent".into(),
-            status: SubagentStatus::Running,
-            started_at,
-            completed_at: None,
-            description: None,
-            tool_use_id: None,
-            model: None,
-            last_tool_name: None,
-            last_tool_summary: None,
-            tokens: None,
-            cost_usd: None,
-            tool_calls: None,
-        });
+        state
+            .subagents
+            .push(SubagentInfo::new(id, "Agent", started_at));
     }
     let child = state.subagents.iter_mut().find(|s| s.id == id).unwrap();
     let previous = child.clone();
@@ -348,6 +330,44 @@ impl ChildDir {
         Ok(Self { directory, roots })
     }
 
+    /// The folders of the session's workflow runs, whose agents are children as
+    /// well, by the runs' ids.
+    async fn runs(&self) -> Vec<(String, Self)> {
+        let all = self.directory.join("workflows");
+        let is_itself = tokio::fs::canonicalize(&all).await;
+        let Ok(mut entries) = tokio::fs::read_dir(&all).await else {
+            return Vec::new();
+        };
+        if is_itself.ok().as_ref() != Some(&all) {
+            return Vec::new();
+        }
+        let mut runs = Vec::new();
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            // Of a link this is no folder.
+            let is_folder = entry.file_type().await.is_ok_and(|kind| kind.is_dir());
+            let Some(run) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if is_folder && is_run(&run) {
+                let (directory, roots) = (all.join(&run), self.roots.clone());
+                runs.push((run, Self { directory, roots }));
+            }
+        }
+        runs
+    }
+
+    /// The ids of the transcripts in it.
+    async fn ids(&self) -> Vec<String> {
+        let Ok(mut entries) = tokio::fs::read_dir(&self.directory).await else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            ids.extend(entry.file_name().to_str().and_then(child_id));
+        }
+        ids
+    }
+
     async fn child(&self, id: &str) -> Result<PathBuf> {
         if !valid_id(id) {
             bail!("invalid child id");
@@ -361,39 +381,55 @@ impl ChildDir {
     }
 }
 
+/// Whose transcript a file named `name` is.
+fn child_id(name: &str) -> Option<String> {
+    let id = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+    Some(id.to_owned())
+}
+
 /// Whether one of `mains` has subagents whose transcripts cannot be read now,
 /// which [`child_files`] leaves out (blocking).
 pub(crate) fn is_a_child_shut(mains: &[PathBuf]) -> bool {
-    mains.iter().any(|main| {
-        let folder = main.with_extension("").join("subagents");
-        if transcript::cannot_be_read(&folder) {
+    /// `deeper`: how many folders down a run's agents are.
+    fn is_shut(folder: &Path, deeper: usize) -> bool {
+        if transcript::cannot_be_read(folder) {
             return true;
         }
-        let Ok(mut all) = std::fs::read_dir(&folder) else {
+        let Ok(mut all) = std::fs::read_dir(folder) else {
             return false;
         };
-        all.any(|one| one.map_or(true, |one| transcript::cannot_be_read(&one.path())))
-    })
+        all.any(|one| {
+            let Ok(one) = one else { return true };
+            let (path, name) = (one.path(), one.file_name());
+            let holds_runs = match deeper {
+                2 => name == "workflows",
+                1 => name.to_str().is_some_and(is_run),
+                _ => false,
+            };
+            match holds_runs && one.file_type().is_ok_and(|kind| kind.is_dir()) {
+                true => is_shut(&path, deeper - 1),
+                false => transcript::cannot_be_read(&path),
+            }
+        })
+    }
+    let folder = |main: &PathBuf| main.with_extension("").join("subagents");
+    mains.iter().any(|main| is_shut(&folder(main), 2))
 }
 
 /// The transcripts of the children of the session whose own is `main`, by their
-/// ids.
+/// ids, with those of the agents of its workflow runs.
 pub async fn child_files(main: &Path) -> Vec<(String, PathBuf)> {
     let Ok(confined) = ChildDir::open(&main.to_string_lossy()).await else {
         return Vec::new();
     };
-    let Ok(mut directory) = tokio::fs::read_dir(&confined.directory).await else {
-        return Vec::new();
-    };
+    let mut folders = confined.runs().await;
+    folders.insert(0, (String::new(), confined));
     let mut found = Vec::new();
-    while let Ok(Some(entry)) = directory.next_entry().await {
-        let name = entry.file_name();
-        let id = name
-            .to_str()
-            .and_then(|name| name.strip_prefix("agent-")?.strip_suffix(".jsonl"));
-        let Some(id) = id else { continue };
-        if let Ok(path) = confined.child(id).await {
-            found.push((id.to_owned(), path));
+    for (_, folder) in folders {
+        for id in folder.ids().await {
+            if let Ok(path) = folder.child(&id).await {
+                found.push((id, path));
+            }
         }
     }
     found
@@ -509,6 +545,7 @@ struct RowSummary {
     tokens: Option<u64>,
     cost_usd: Option<f64>,
     tool_calls: u64,
+    last_at: Option<i64>,
     /// Present when the final row is an explicit end_turn, with its stamp.
     completed: Option<Option<i64>>,
 }
@@ -537,6 +574,7 @@ impl RowFold {
             }) {
                 let stamp = milliseconds(stamp);
                 summary.started_at = Some(summary.started_at.map_or(stamp, |s| s.min(stamp)));
+                summary.last_at = summary.last_at.max(Some(stamp));
             }
             if let Some(model) = row.pointer("/message/model").and_then(Value::as_str) {
                 summary.model = Some(text(model, 256));
@@ -691,8 +729,9 @@ type SummaryCache = std::collections::HashMap<PathBuf, ChildSummary>;
 static SUMMARIES: std::sync::LazyLock<std::sync::Mutex<SummaryCache>> =
     std::sync::LazyLock::new(Default::default);
 /// Each entry carries its fold's dedup sets, so this is lower than a cache of
-/// bare summaries would need; a parent has at most [`MAX_CHILDREN`].
-const MAX_CACHED_SUMMARIES: usize = 1024;
+/// bare summaries would need; a parent has at most [`MAX_CHILDREN`], and as
+/// many of its workflow runs.
+const MAX_CACHED_SUMMARIES: usize = 2048;
 
 async fn read_summary(path: &Path) -> Result<std::sync::Arc<RowSummary>> {
     let metadata = tokio::fs::metadata(path).await?;
@@ -751,7 +790,9 @@ async fn read_summary(path: &Path) -> Result<std::sync::Arc<RowSummary>> {
     let summary = entry.summary.clone();
     let mut cache = SUMMARIES.lock().unwrap();
     if cache.len() >= MAX_CACHED_SUMMARIES {
-        cache.clear();
+        // Any one of them: with all gone, the next look would read all again.
+        let one = cache.keys().next().cloned();
+        one.and_then(|one| cache.remove(&one));
     }
     cache.insert(path.to_owned(), entry);
     Ok(summary)
@@ -785,86 +826,134 @@ async fn read_metadata(transcript_path: &Path, roots: &[PathBuf]) -> Result<Valu
     Ok(value)
 }
 
-/// The children of `state` that have a transcript beside one of its own.
-pub async fn artifacts(state: &SessionState) -> Vec<SubagentInfo> {
-    let mut children = Vec::new();
+/// The agents of the workflow runs of `state` alone.
+pub async fn run_artifacts(state: &SessionState) -> Vec<SubagentInfo> {
+    let mut of_runs = Vec::new();
     for main in state.transcripts().rev() {
-        children.extend(children_beside(main, state).await.unwrap_or_default());
+        if let Ok(confined) = ChildDir::open(main).await {
+            of_runs.extend(children_of_runs(&confined, state).await);
+        }
+    }
+    of_runs.truncate(MAX_CHILDREN);
+    of_runs
+}
+
+/// The children of `state` that have a transcript beside one of its own, and
+/// the agents of its workflow runs, each up to [`MAX_CHILDREN`].
+pub async fn artifacts(state: &SessionState) -> Vec<SubagentInfo> {
+    let (mut children, mut of_runs) = (Vec::new(), Vec::new());
+    for main in state.transcripts().rev() {
+        let Ok(confined) = ChildDir::open(main).await else {
+            continue;
+        };
+        children.extend(children_in(&confined, state).await);
+        of_runs.extend(children_of_runs(&confined, state).await);
     }
     children.truncate(MAX_CHILDREN);
+    of_runs.truncate(MAX_CHILDREN);
+    children.extend(of_runs);
     children
 }
 
-async fn children_beside(main: &str, state: &SessionState) -> Result<Vec<SubagentInfo>> {
-    let main = tokio::fs::canonicalize(main).await?;
-    let roots = trusted_roots();
-    if !trusted(&main, &roots) {
-        bail!("untrusted parent transcript");
-    }
-    let mut directory = tokio::fs::read_dir(main.with_extension("").join("subagents")).await?;
-    // Confined once for every child below; a parent that fails it exposes none.
-    let Ok(confined) = ChildDir::confine(main, roots).await else {
-        return Ok(vec![]);
-    };
+async fn children_in(folder: &ChildDir, state: &SessionState) -> Vec<SubagentInfo> {
     let mut children = Vec::new();
-    let mut examined = 0usize;
-    while children.len() < MAX_CHILDREN && examined < MAX_CHILDREN * 2 {
-        let Some(entry) = directory.next_entry().await? else {
+    for id in folder.ids().await.iter().take(MAX_CHILDREN * 2) {
+        if children.len() == MAX_CHILDREN {
             break;
-        };
-        examined += 1;
-        let filename = entry.file_name();
-        let Some(id) = filename
-            .to_str()
-            .and_then(|s| s.strip_prefix("agent-"))
-            .and_then(|s| s.strip_suffix(".jsonl"))
-        else {
-            continue;
-        };
-        let Ok(path) = confined.child(id).await else {
-            continue;
-        };
-        let Ok(summary) = read_summary(&path).await else {
-            continue;
-        };
-        let mut child = state
-            .subagents
-            .iter()
-            .find(|s| s.id == id)
-            .cloned()
-            .unwrap_or(SubagentInfo {
-                id: id.into(),
-                agent_type: "Agent".into(),
-                status: SubagentStatus::Running,
-                started_at: 0,
-                completed_at: None,
-                description: None,
-                tool_use_id: None,
-                model: None,
-                last_tool_name: None,
-                last_tool_summary: None,
-                tokens: None,
-                cost_usd: None,
-                tool_calls: None,
-            });
-        if let Ok(metadata) = read_metadata(&path, &confined.roots).await {
-            if let Some(kind) = metadata["agentType"].as_str() {
-                child.agent_type = text(kind, 256);
-            }
-            if let Some(description) = metadata["description"].as_str() {
-                child.description = Some(text(description, 180));
-            }
-            if let Some(anchor) = metadata["toolUseId"].as_str().filter(|s| {
-                !s.is_empty() && s.len() <= 512 && s.bytes().all(|b| b.is_ascii_graphic())
-            }) {
-                child.tool_use_id = Some(anchor.into());
-            }
-            // A requested model in metadata is not runtime model evidence.
         }
-        summary.apply(&mut child);
+        children.extend(child_in(folder, id, state).await.map(|(child, _)| child));
+    }
+    children
+}
+
+/// The agents of the workflow runs: those at work, and then those that wrote
+/// last.
+async fn children_of_runs(folder: &ChildDir, state: &SessionState) -> Vec<SubagentInfo> {
+    let Some(base) = folder.directory.parent() else {
+        return Vec::new();
+    };
+    let (mut runs, mut all) = (Vec::new(), Vec::new());
+    for (run, folder) in folder.runs().await {
+        for id in folder.ids().await {
+            let path = folder.directory.join(format!("agent-{id}.jsonl"));
+            let meta = tokio::fs::metadata(path).await;
+            if let Ok(said) = meta.and_then(|meta| meta.modified()) {
+                all.push((said, runs.len(), id));
+            }
+        }
+        runs.push((run, folder));
+    }
+    let at_work: std::collections::HashSet<_> = (state.subagents.iter())
+        .filter(|sub| sub.status == SubagentStatus::Running)
+        .map(|sub| sub.id.as_str())
+        .collect();
+    all.sort_by_cached_key(|(said, run, id)| {
+        std::cmp::Reverse((at_work.contains(id.as_str()), *said, *run, id.clone()))
+    });
+    all.truncate(MAX_CHILDREN);
+    let used: std::collections::BTreeSet<_> = all.iter().map(|(_, run, _)| *run).collect();
+    let mut read = std::collections::HashMap::new();
+    for ix in used {
+        let (id, folder) = (runs[ix].0.clone(), runs[ix].1.directory.clone());
+        let base = base.to_owned();
+        let run = tokio::task::spawn_blocking(move || Run::read(&id, &folder, &base));
+        if let Ok(run) = run.await {
+            read.insert(ix, run);
+        }
+    }
+    let mut children = Vec::new();
+    for (said, ix, id) in all {
+        let Some(run) = read.get(&ix) else { continue };
+        let Some((mut child, summary)) = child_in(&runs[ix].1, &id, state).await else {
+            continue;
+        };
+        // What was known: whether it ended since is the run's to say.
+        let known = state.subagents.iter().find(|s| s.id == id);
+        (child.status, child.completed_at) = known
+            .map_or((SubagentStatus::Running, None), |known| {
+                (known.status, known.completed_at)
+            });
+        let said = Said {
+            at: said,
+            last: summary.last_at,
+            is_done: summary.completed.is_some(),
+        };
+        run.settle(&mut child, state, &said);
         children.push(child);
     }
-    Ok(children)
+    children
+}
+
+/// The child `id` as its files and `state` have it, and its transcript in short.
+async fn child_in(
+    folder: &ChildDir,
+    id: &str,
+    state: &SessionState,
+) -> Option<(SubagentInfo, std::sync::Arc<RowSummary>)> {
+    let path = folder.child(id).await.ok()?;
+    let summary = read_summary(&path).await.ok()?;
+    let known = state.subagents.iter().find(|s| s.id == id).cloned();
+    let mut child = known.unwrap_or_else(|| SubagentInfo::new(id, "Agent", 0));
+    if let Ok(metadata) = read_metadata(&path, &folder.roots).await {
+        if let Some(kind) = metadata["agentType"].as_str() {
+            child.agent_type = text(kind, 256);
+        }
+        if let Some(description) = metadata["description"].as_str() {
+            child.description = Some(text(description, 180));
+        }
+        if let Some(phase) = metadata["workflowPhase"].as_str() {
+            child.workflow_phase = Some(text(phase, 180));
+        }
+        if let Some(anchor) = metadata["toolUseId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 512 && s.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            child.tool_use_id = Some(anchor.into());
+        }
+        // A requested model in metadata is not runtime model evidence.
+    }
+    summary.apply(&mut child);
+    Some((child, summary))
 }
 
 #[cfg(test)]

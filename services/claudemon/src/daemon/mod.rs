@@ -787,6 +787,10 @@ async fn reattach_shims(
         match reattached {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, %transport, "reattaching to a running agent");
+                // A terminal is only once it is attached.
+                if provider != crate::daemon::spawn::NATIVE_PTY_PROVIDER {
+                    store.is_still_running(&session_id);
+                }
                 replays.push((limit, replaying(replayed, replay)));
             }
             None => tracing::warn!(

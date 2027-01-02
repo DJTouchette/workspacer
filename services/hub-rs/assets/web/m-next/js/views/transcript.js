@@ -11,7 +11,7 @@ import { placeTurns, toldFiles, filesOf, DURING, BY_OTHERS, within } from '../ch
 import { parseAgentMessage, parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { lineWords } from '../lines.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
-import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf, hubOf } from '../store.js';
+import { sessions, childrenOf, runAgentsOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf, hubOf } from '../store.js';
 
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
 const READ = new Set(['read', 'read_file', 'view']);
@@ -374,6 +374,37 @@ function spawnShows(tc, s) {
   const { child, spawned } = spawnedBy(tc, s);
   return child ? childStatus(child).tone === 'warning' : !!spawned && needsYou(spawned);
 }
+/** The card's row of a provider's own agent, which opens its chat. */
+function childRow(s, child, name) {
+  const st = childStatus(child);
+  return `<button class="childrow" data-child-open="${esc(s.sessionId)}" data-agent="${esc(child.id)}">
+      <span class="a">${mark(providerOf(s))}${childActive(child) && st.label === 'Working' ? spinner() : ''}<span>${esc(name)}</span><span class="st t-${st.tone}">${esc(st.label)} ${ic('arrow-right', 's12')}</span></span>
+      <span class="b">${esc([child.model && modelName(child.model), child.tokens && `${Math.round(child.tokens / 100) / 10}k tokens`, child.lastToolName && `${child.lastToolName}${child.lastToolSummary ? ' · ' + child.lastToolSummary : ''}`].filter(Boolean).join(' · '))}</span></button>`;
+}
+/** The run a Workflow call started (native presentation.rs `workflow_run_id`);
+ *  '' when its receipt names none. */
+export function workflowRun(tc) {
+  if (!/workflow/.test(lower(tc.name))) return '';
+  const m = /^\s*Run ID:\s*(wf_[\w-]+)/m.exec(tc.output || '') || /"run_?[iI]d"\s*:\s*"([^"\\]+)"/.exec(tc.output || '');
+  return m ? m[1] : '';
+}
+/** The call that shows a run's agents: the last, where it was resumed. */
+const runCalls = (turns) => new Map(turns.flatMap((t) => t.toolCalls || []).map((tc) => [workflowRun(tc), tc]));
+/** A run's agents that are shown without asking for all. */
+const RUN_SHOWS = 6;
+/** Workflow: its run's agents, those at work first when there are many; ''
+ *  while it has none, or the phone knows of none. */
+function runHtml(tc, s, key, open, calls) {
+  const run = workflowRun(tc), agents = run && calls.get(run) === tc ? runAgentsOf(s).filter((c) => c.workflowRun === run) : [];
+  if (!agents.length) return '';
+  const working = agents.filter(childActive), all = open.has(key) || agents.length <= RUN_SHOWS;
+  const shown = all ? agents : [...working, ...agents.filter((c) => !childActive(c)).reverse()].slice(0, RUN_SHOWS);
+  const badge = working.length ? `<span class="badge busy">${working.length} of ${agents.length} working</span>`
+    : `<span class="badge success">${ic('check', 's12')}${agents.length} done</span>`;
+  return `<div class="toolcard"><div class="h">${ic('gallery-vertical-end', 's14 t-accent')}<b>Workflow</b><span class="tg">${esc(toolInfo(tc).arg)}</span>${decisionChip(tc.decision)}${badge}</div>` +
+    shown.map((c) => childRow(s, c, [c.workflowPhase, c.description].filter(Boolean).join(' · ') || 'Agent')).join('') +
+    (agents.length > RUN_SHOWS ? `<button class="btn sm" data-toggle="${esc(key)}" aria-expanded="${all}">${all ? 'Show fewer' : `Show all ${agents.length}`}</button>` : '') + '</div>';
+}
 /** Spawn agent: the native tool card with its live child row. */
 function spawnHtml(tc, s, made) {
   const i = tc.input || {};
@@ -386,10 +417,7 @@ function spawnHtml(tc, s, made) {
     : `<span class="badge success">${ic('check', 's12')}Dispatched</span>`;
   let row = '';
   if (child) {
-    const st = childStatus(child);
-    row = `<button class="childrow" data-child-open="${esc(s.sessionId)}" data-agent="${esc(child.id)}">
-      <span class="a">${mark(providerOf(s))}${childActive(child) && st.label === 'Working' ? spinner() : ''}<span>${esc(child.description || target || 'Subagent')}</span><span class="st t-${st.tone}">${esc(st.label)} ${ic('arrow-right', 's12')}</span></span>
-      <span class="b">${esc([child.model && modelName(child.model), child.tokens && `${Math.round(child.tokens / 100) / 10}k tokens`, child.lastToolName && `${child.lastToolName}${child.lastToolSummary ? ' · ' + child.lastToolSummary : ''}`].filter(Boolean).join(' · '))}</span></button>`;
+    row = childRow(s, child, child.description || target || 'Subagent');
   } else if (spawned) {
     const st = status(spawned);
     row = `<button class="childrow" data-open="${esc(spawned.sessionId)}"><span class="a">${mark(providerOf(spawned))}<span>${esc(titleOf(spawned))}</span><span class="st t-${st.tone}">${esc(st.label)} ${ic('arrow-right', 's12')}</span></span></button>`;
@@ -581,7 +609,7 @@ export function transcriptBlocks(turns, ctx) {
     return onlyReacted(turns.slice(at, next < 0 ? turns.length : next));
   };
   const recorded = ctx.recorded ? placeTurns(ctx.recorded.turns, turns) : new Map();
-  const made = madeIn(turns), anchors = new Map();
+  const made = madeIn(turns), runs = runCalls(turns), anchors = new Map();
   // What the chat says each turn changed, by `group`; `carried` is of the part
   // before, when a message was sent into a turn that is recorded as one.
   const byTurn = toldFiles(turns);
@@ -767,6 +795,13 @@ export function transcriptBlocks(turns, ctx) {
         const agent = made.at.get(tc), html = spawnHtml(tc, s, agent);
         folds.push({ at: out.length, shows: spawnShows(tc, s) || (agent && tc.status === 'failed') ? html : agent ? madeHtml(agent, s) : denials([tc]) });
         out.push(html);
+        continue;
+      }
+      const run = runHtml(tc, s, `${s.sessionId}:run:${tc.id || i}`, open, runs);
+      if (run) {
+        flushWork();
+        folds.push({ at: out.length, shows: denials([tc]) });
+        out.push(run);
         continue;
       }
       const board = boardOf(tc);

@@ -336,6 +336,11 @@ pub struct SessionState {
     /// What is known so far of how the running turn will end.
     #[serde(skip)]
     pub turn: TurnFacts,
+    /// The workflow runs' agents that were at work when the engine before this
+    /// one went, and when this one began (Unix ms). They still are if the
+    /// session's process is there, or if they write again.
+    #[serde(skip)]
+    pub cut_off_agents: (Vec<String>, i64),
     /// Live background tasks visible on the WIRE — any type: async subagents,
     /// `run_in_background` shells (a dev server, a poll loop), workflows. Fed
     /// by the stream driver's `background_tasks_changed` frames
@@ -537,6 +542,7 @@ impl SessionState {
             collaboration_mode: None,
             slash_commands: Vec::new(),
             live_subagents: 0,
+            cut_off_agents: (Vec::new(), 0),
             parent_turn_ended: false,
             heard_at: 0,
             requested_model: None,

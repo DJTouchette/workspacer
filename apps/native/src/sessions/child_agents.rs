@@ -201,6 +201,9 @@ pub struct Subagent {
     pub agent_type: Option<String>,
     pub status: Option<String>,
     pub model: Option<String>,
+    /// The Claude workflow run it is an agent of, and the phase of that.
+    pub workflow_run: Option<String>,
+    pub workflow_phase: Option<String>,
     pub telemetry: Telemetry,
     /// The bounded row the hub reported (truncated text, numbers and
     /// nulls), which the next sparse report is folded over.
@@ -284,6 +287,23 @@ pub struct ChildAgents {
     /// Sessions with a card in the chat, by their id.
     pub carded: BTreeMap<String, ChildAgent>,
     pub unanchored: Vec<ChildAgent>,
+    /// The agents of the session's workflow runs, by the run.
+    pub by_run: BTreeMap<String, Vec<ChildAgent>>,
+    /// The Workflow call that shows them, by the run: the last one in view,
+    /// where it was resumed.
+    pub run_calls: BTreeMap<String, String>,
+}
+impl ChildAgents {
+    /// The agents that the card of the Workflow call `tool` of `run` shows.
+    pub fn of_run(&self, run: &str, tool: &str) -> Option<&Vec<ChildAgent>> {
+        let shows = self.run_calls.get(run).is_some_and(|call| call == tool);
+        self.by_run.get(run).filter(|_| shows)
+    }
+    /// The provider's own: each with a chat that opens by its id.
+    pub fn of_provider(&self) -> impl Iterator<Item = &ChildAgent> {
+        let by_call = self.by_tool.values().chain(self.by_run.values());
+        by_call.flatten().chain(&self.unanchored)
+    }
 }
 fn from_session(s: &Session) -> ChildAgent {
     ChildAgent {
@@ -364,6 +384,28 @@ pub fn project<'a>(
         };
         native.push((field(&sub.tool_use_id), child));
     }
+    for sub in parent.workflow_agents.iter() {
+        let (id, description) = (field(&sub.id), field(&sub.description));
+        let (run, phase) = (field(&sub.workflow_run), field(&sub.workflow_phase));
+        if id.is_empty() || !native_ids.insert(id.clone()) {
+            continue;
+        }
+        let child = ChildAgent {
+            id,
+            label: if phase.is_empty() {
+                description.clone()
+            } else {
+                phase
+            },
+            description,
+            agent_type: field(&sub.agent_type),
+            status: field(&sub.status),
+            model: field(&sub.model),
+            telemetry: sub.telemetry.clone(),
+            ..Default::default()
+        };
+        out.by_run.entry(run).or_default().push(child);
+    }
     let mut claimed_native = BTreeSet::new();
     for row in &rows {
         if let Some(made) = row.made.as_deref()
@@ -379,6 +421,12 @@ pub fn project<'a>(
         };
         if tool.id.is_empty() {
             continue;
+        }
+        if tool.category() == "Workflow"
+            && let Some(run) = tool.workflow_run_id()
+            && out.by_run.contains_key(&run)
+        {
+            out.run_calls.insert(run, tool.id.clone());
         }
         if tool.category() != "Subagent" {
             continue;

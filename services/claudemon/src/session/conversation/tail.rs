@@ -287,6 +287,39 @@ async fn tail_session(
         .insert(state.session_id, std::time::Instant::now());
 }
 
+/// Somebody opens the session `state`. At rest it has no tail passes, so what
+/// Claude wrote of its children since it was last looked at (the engine was
+/// killed, or did not know them) is listed now, once, behind the reader's back.
+pub(crate) fn list_children(
+    sessions: &SessionStore,
+    conv: &ConversationStore,
+    state: SessionState,
+) {
+    if state.mode != SessionMode::Stopped || !state.provider.is_claude() {
+        return;
+    }
+    let Some(path) = state.transcript_path.clone() else {
+        return;
+    };
+    let id = state.session_id.clone();
+    let stamp = std::fs::metadata(&path).and_then(|meta| Ok((meta.len(), meta.modified()?)));
+    // One that cannot be read now may be later, or went on elsewhere.
+    let Ok(stamp) = stamp else { return };
+    if conv.children_listed.insert(id, stamp) == Some(stamp) {
+        return;
+    }
+    let sessions = sessions.clone();
+    let root = state.config_root.as_deref().map(str::trim);
+    if let Some(root) = root.filter(|root| !root.is_empty()) {
+        // Who registered it may have been an earlier engine.
+        crate::session::transcript::allow_root(Path::new(root).join("projects"));
+    }
+    tokio::spawn(async move {
+        let children = crate::session::claude_subagents::artifacts(&state).await;
+        sessions.enrich_claude_artifacts(&state, &path, children);
+    });
+}
+
 /// One tail pass for a session, continued while it is behind.
 ///
 /// Each read stays bounded ([`MAX_TAIL_READ_BYTES`]), but a session that is

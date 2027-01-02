@@ -447,6 +447,10 @@ impl ControllerLoop {
                 newer.subagents =
                     Some(crate::wire::dto::session::inventory_row(&session.subagents));
             }
+            if SessionPatch::carries(data, "workflowAgents") {
+                let agents = crate::wire::dto::session::inventory_row(&session.workflow_agents);
+                newer.workflow_agents = Some(agents);
+            }
             if SessionPatch::carries(data, "workflows") {
                 newer.workflows =
                     Some(crate::wire::dto::session::workflow_rows(&session.workflows));

@@ -90,6 +90,8 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("prompt_suggestion", "promptSuggestion"),
         // Stopped and proven never used: nothing to resume.
         ("never_written", "neverWritten"),
+        // The agents of its workflow runs (`{…subagent, workflowRun}`).
+        ("workflow_agents", "workflowAgents"),
     ] {
         if let Some(value) = object.remove(from).filter(|v| !v.is_null()) {
             object.insert(to.into(), value);

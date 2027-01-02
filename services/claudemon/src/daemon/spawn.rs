@@ -736,6 +736,7 @@ pub fn reattach_native_pty(
         {
             return;
         }
+        store.is_still_running(&session_id);
         store.restore_hook_state(&session_id, &hooks);
         if runs_kept_agent(&payload) {
             let way = store.unsent().of(&session_id);

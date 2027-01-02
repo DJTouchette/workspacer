@@ -116,6 +116,22 @@ impl SessionStore {
         }
     }
 
+    /// The agent of a hydrated session still runs. Nobody will say again that
+    /// the agents of its workflow runs do; should one have ended meanwhile, its
+    /// files tell.
+    pub fn is_still_running(&self, session_id: &str) {
+        let Some(mut state) = self.states.get_mut(session_id) else {
+            return;
+        };
+        let (cut_off, _) = std::mem::take(&mut state.cut_off_agents);
+        for sub in &mut state.subagents {
+            if cut_off.contains(&sub.id) {
+                sub.status = SubagentStatus::Running;
+                sub.completed_at = None;
+            }
+        }
+    }
+
     pub fn hydrate(&self, sessions: Vec<crate::store::RestoredSession>) {
         for s in sessions {
             self.states.entry(s.id.clone()).or_insert_with(|| {
@@ -126,6 +142,11 @@ impl SessionStore {
                 st.conversation_on_record = s.conversation_on_record;
                 st.last_turn = s.last_turn.clone();
                 st.subagents = s.subagents.clone();
+                let cut_off = { st.subagents.iter() }
+                    .filter(|sub| sub.workflow_run.is_some())
+                    .filter(|sub| sub.status == SubagentStatus::Running)
+                    .map(|sub| sub.id.clone());
+                st.cut_off_agents = (cut_off.collect(), now_millis());
                 // Of one whose agent still works its driver says so again.
                 st.close_subagents(s.last_event_at.saturating_mul(1000));
                 // The context-window signals. `hydrate` used to drop BOTH of these on

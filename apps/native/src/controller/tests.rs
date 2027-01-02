@@ -550,6 +550,32 @@ mod republish_tests {
         );
     }
 
+    /// History's rows say nothing of them, so the session's own is asked for.
+    #[tokio::test]
+    async fn a_session_opened_from_history_has_its_agents() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let past = Session {
+            id: "past".into(),
+            mode: Some("stopped".into()),
+            label: "Mine".into(),
+            ..Default::default()
+        };
+        ctl.handle_command(Command::OpenRecent(Box::new(past)))
+            .await;
+        let row = json!({"sessionId":"past","mode":"stopped","label":"Other",
+            "subagents":[{"id":"own","status":"complete"}],
+            "workflowAgents":[{"id":"ran","status":"complete","workflowRun":"wf_1"}]});
+        let old = Completion::Children(ctl.epoch + 1, "past".into(), Ok(row.clone()));
+        ctl.complete(old).await;
+        assert!(ctl.sessions["past"].provider_agent("ran").is_none());
+        let read = Completion::Children(ctl.epoch, "past".into(), Ok(row));
+        ctl.complete(read).await;
+        let past = &ctl.sessions["past"];
+        assert!(past.provider_agent("ran").is_some() && past.provider_agent("own").is_some());
+        assert_eq!((past.subagents.len(), past.label.as_str()), (1, "Mine"));
+    }
+
     /// A message far up is read back to in pages a connection can carry, past
     /// the budget of a chat read at its end. One whose top was dropped starts
     /// over at its end, and a read that keeps failing ends.

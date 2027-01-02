@@ -461,10 +461,7 @@ impl Workspace {
             Some(target) => {
                 let agents = &self.child_ui.agents;
                 agents
-                    .by_tool
-                    .values()
-                    .flatten()
-                    .chain(&agents.unanchored)
+                    .of_provider()
                     .find(|child| child.id == target.agent.as_str())
                     .map_or((false, false), |child| {
                         (child.running() || child.needs_you(), child.running())

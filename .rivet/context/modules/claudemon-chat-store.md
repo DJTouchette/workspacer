@@ -446,6 +446,29 @@ its own with `agent_id`, and goes with its parent when that is deleted. Where th
 a file of it, it is brought up from that when it is read, and with its parent. Which ones a session had is in its History
 row (`sessions.subagents`), so they are listed after a restart.
 
+**Agents of a Claude workflow run** (`session/claude_workflows.rs`; seen with 2.1.358) have their
+files in `<session>/subagents/workflows/wf_<run>/` and no tool call of their own: `agent-*.meta.json`
+has the label and the phase, `journal.jsonl` says `started` and `result` of each, and
+`<session>/workflows/wf_<run>.json` comes when the run ends. Their chats are saved as those of any
+subagent, all of them, and go with the session. They are in `state.subagents` with `workflow_run`,
+but the snapshot has them apart, in `workflow_agents` (`workflowAgents` to clients), so that the
+sidebar and an older client do not take them for subagents. Only 128 are listed, beside the 128
+of its own: those at work, then those that wrote last. The chat of another still opens by its id.
+- An agent is done by its `result`, by an `end_turn` or by its run's end. One that failed or was
+  skipped has none of these, so silence ends it too: 12 minutes, or 30 seconds in a stream that
+  has no `local_workflow` task at work. One that writes after all is at work again.
+- A resume of a run keeps the run's id, its folder and the id of an agent that was cut off, which
+  then writes again: its last row is later than its end, so it is opened again.
+- After an engine restart beside a live process, those that were at work are again
+  (`cut_off_agents`, `is_still_running`).
+- A stopped session's folders are looked through when its chat is opened (`list_children`), and
+  again only if its transcript changed. Of a session that only History has, `GET /sessions/:id`
+  gives both lists (`children_of`); the apps ask for them when it is opened from History.
+- A resumed run has two Workflow calls in the chat. Its agents are on the last one's card.
+- Such an agent has neither the Agent nor the Workflow tool, so it has no agents of its own.
+- Their tokens are in no usage figure: `usage_inputs` and the hub's analytics read only
+  `subagents/*.jsonl`.
+
 **What transcripts are still for:** resuming and forking (`claude --resume` and Codex read
 their own files), the import, usage, subagent status, and listing outside conversations. Our
 copies in `transcripts/` stay for the same reason: Claude deletes its files after 30 days, a

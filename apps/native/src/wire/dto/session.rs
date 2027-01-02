@@ -42,7 +42,7 @@ pub fn merge_session_row(session: &mut Session, row: &Value) {
 /// kept across the read would leave it the children it had before.
 pub fn whole_row(mut row: Value) -> Value {
     if let Some(fields) = row.as_object_mut() {
-        for list in ["subagents", "workflows"] {
+        for list in ["subagents", "workflows", "workflowAgents"] {
             fields.entry(list).or_insert_with(|| Value::Array(vec![]));
         }
     }
@@ -581,6 +581,8 @@ pub struct SessionPatch {
     pub subagents: Option<Value>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Value>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub workflow_agents: Option<Value>,
     /// Whether its latest life was refused a resume, as folded: a roster
     /// read may still say so of the life before.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -612,7 +614,7 @@ impl SessionPatch {
             .any(|key| row.get(*key).is_some())
     }
 
-    /// Whether the row carried `key` (`subagents`, `workflows`).
+    /// Whether the row carried `key` (`subagents`, `workflows`, `workflowAgents`).
     pub fn carries(row: &Value, key: &str) -> bool {
         row.get(key).is_some()
     }
@@ -653,6 +655,7 @@ impl SessionPatch {
             tool_calls,
             subagents,
             workflows,
+            workflow_agents,
             resume_refused,
             start_failed
         );
@@ -900,6 +903,9 @@ impl Session {
         }
         if let Some(list) = value.get("background_task_list") {
             self.tasks = crate::sessions::background_tasks::parse(list);
+        }
+        if let Some(items) = value.get("workflowAgents") {
+            replace_shared(&mut self.workflow_agents, workflow_agents(items));
         }
         if let Some(items) = value.get("workflows") {
             replace_shared(&mut self.workflows, workflows(items));
@@ -1154,7 +1160,11 @@ const SUBAGENT_FIELDS: &[&str] = &[
     "tokenCount",
     "totalCostUsd",
     "durationMs",
+    "workflowRun",
+    "workflowPhase",
 ];
+/// The engine lists no more of them.
+const MAX_WORKFLOW_AGENTS: usize = 128;
 
 /// A subagent inventory as the rows it was read from (bounded), for folding
 /// the next report over it or carrying it in a [`SessionPatch`].
@@ -1171,6 +1181,14 @@ pub fn inventory_row(subagents: &[Subagent]) -> Value {
 /// a previous inventory to fold over): fixtures and tests.
 pub fn subagent_inventory(items: &Value) -> Arc<Vec<Subagent>> {
     Arc::new(typed_subagents(bounded_inventory(items, SUBAGENT_FIELDS)))
+}
+
+/// A raw `workflowAgents` array, in the order they began.
+fn workflow_agents(items: &Value) -> Vec<Subagent> {
+    let rows = inventory_from(items, 0, MAX_WORKFLOW_AGENTS, SUBAGENT_FIELDS);
+    let mut agents = typed_subagents(rows);
+    agents.sort_by_key(|agent| (agent.telemetry.started_at_ms, agent.id.clone()));
+    agents
 }
 
 /// Bounded inventory rows read into [`Subagent`]s.
@@ -1190,6 +1208,10 @@ fn typed_subagents(projected: Value) -> Vec<Subagent> {
         status: Option<String>,
         #[serde(default, deserialize_with = "lenient")]
         model: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        workflow_run: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        workflow_phase: Option<String>,
     }
     let Value::Array(rows) = projected else {
         return Vec::new();
@@ -1206,6 +1228,8 @@ fn typed_subagents(projected: Value) -> Vec<Subagent> {
                 agent_type: fields.agent_type,
                 status: fields.status,
                 model: fields.model,
+                workflow_run: fields.workflow_run,
+                workflow_phase: fields.workflow_phase,
                 telemetry,
                 row: match row {
                     Value::Object(row) => row,
@@ -1254,17 +1278,17 @@ fn replace_shared<T: PartialEq>(field: &mut Arc<T>, value: T) {
 }
 
 fn bounded_inventory(value: &Value, fields: &[&str]) -> Value {
-    inventory_from(value, 0, fields)
+    inventory_from(value, 0, 32, fields)
 }
 
-fn inventory_from(value: &Value, skip: usize, fields: &[&str]) -> Value {
+fn inventory_from(value: &Value, skip: usize, most: usize, fields: &[&str]) -> Value {
     Value::Array(
         value
             .as_array()
             .into_iter()
             .flatten()
             .skip(skip)
-            .take(32)
+            .take(most)
             .map(|item| {
                 let mut projected = serde_json::Map::new();
                 for field in fields {

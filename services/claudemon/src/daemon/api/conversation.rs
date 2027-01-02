@@ -719,6 +719,9 @@ pub(super) async fn get_conversation(
     // A page or a first read: a log may name a message otherwise than the one
     // it was reacted to in.
     if q.since.is_none() {
+        if let Some(state) = store.get(&id) {
+            crate::session::conversation::list_children(&store, &conv, state);
+        }
         settle_reactions(&conv, &db, &id).await;
     }
     let limit = q.limit.filter(|limit| *limit > 0);
@@ -856,9 +859,11 @@ pub(super) async fn get_subagent_conversation(
         (StatusCode::NOT_FOUND, Json(error)).into_response()
     };
     let state = store.get(&id);
-    let listed = state
-        .as_ref()
-        .is_some_and(|state| state.subagents.iter().any(|sub| sub.id == agent_id));
+    // Not every agent of a workflow run is listed: one can have many.
+    let listed = state.as_ref().is_some_and(|state| {
+        let mut children = state.subagents.iter();
+        children.any(|sub| sub.id == agent_id || sub.workflow_run.is_some())
+    });
     let mut problem = None;
     if let Some(state) = &state {
         // Without a file the driver puts what the child says into its chat.

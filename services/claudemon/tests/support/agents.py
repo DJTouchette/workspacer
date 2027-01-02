@@ -413,8 +413,9 @@ class Claude:
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
 
     def ask(self, prompt, id=None, frame=lambda value: None, delta=lambda of, word: None):
-        """A short turn, which says what it knows of. One with `kid` is done by a subagent, one with `calls`
-        makes two at once and has the result of the first when it works."""
+        """A short turn, which says what it knows of. One with `kid` is done by a subagent, one with `flow`
+        starts the workflow run of its number (`reflow <number>`: that one goes on), one with `calls` makes two at
+        once and has the result of the first when it works."""
         frame({'type': 'system', 'subtype': 'init', 'session_id': self.session, 'cwd': os.getcwd(), 'tools': [],
                'model': 'claude-opus-5-6', 'permissionMode': 'default', 'claude_code_version': '2.1.358'})
         knows = [said.split()[1] for _, said in self.said if said.startswith('ask ')]
@@ -426,6 +427,13 @@ class Claude:
                                                          'input': {'description': said, 'prompt': said}}))
             self.child(said)
             frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'it did', 'is_error': False}]))
+        if 'flow' in prompt:
+            run = Run(self, prompt.split('reflow ')[1] if 'reflow' in prompt else said, frame)
+            call = 'toolu_' + uuid.uuid4().hex[:12]
+            frame(self.block('msg_' + uuid.uuid4().hex, {'type': 'tool_use', 'id': call, 'name': 'Workflow', 'input': {'script': 'x'}}))
+            frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'is_error': False, 'content':
+                              'Workflow launched in background.\nTranscript dir: %s\nRun ID: %s' % (run.folder, run.id)}]))
+            threading.Thread(target=run.goes, args=(call,), daemon=True).start()
         if 'calls' in prompt:
             of, calls = 'msg_' + uuid.uuid4().hex, ['toolu_%s_%s' % (said, part) for part in 'ab']
             for call in calls:
@@ -512,6 +520,66 @@ class Claude:
         """Back to before the message `to`. Its rows stay in the file."""
         at = max(n for n, (_, said) in enumerate(self.said) if said == to)
         self.tip, self.said = self.said[at][0], self.said[:at]
+
+
+class Run:
+    """The run `wf_<of>-run` of a workflow: its agent `f<of>a` is done at once and ends with its result as a call, its
+    agent `f<of>b` does `work`. Which of them is done is in the journal. What a run that goes on finds there is not
+    done again."""
+    def __init__(self, chat, of, frame):
+        self.chat, self.of, self.frame, self.id = chat, of, frame, 'wf_%s-run' % of
+        self.base = chat.path[:-len('.jsonl')]
+        self.folder = '%s/subagents/workflows/%s' % (self.base, self.id)
+        os.makedirs(self.folder, exist_ok=True)
+
+    def journal(self, kind, agent, **more):
+        with open(self.folder + '/journal.jsonl', 'a') as file:
+            file.write(json.dumps({'type': kind, 'agentId': agent, **more}) + '\n')
+
+    def is_done(self, agent):
+        with open(self.folder + '/journal.jsonl') as file:
+            return any(row['type'] == 'result' and row['agentId'] == agent for row in map(json.loads, file))
+
+    def says(self, agent, *messages):
+        with open('%s/agent-%s.jsonl' % (self.folder, agent), 'a') as file:
+            for role, content in messages:
+                message = {'role': role, 'content': content}
+                if role == 'assistant':
+                    message.update(id='msg_' + uuid.uuid4().hex, model='claude-opus-5-6', usage={})
+                file.write(json.dumps({
+                    'parentUuid': None, 'isSidechain': True, 'agentId': agent, 'type': role, 'uuid': str(uuid.uuid4()),
+                    'timestamp': now(), 'sessionId': self.chat.session, 'cwd': os.getcwd(), 'version': '2.1.358', 'message': message}) + '\n')
+
+    def begins(self, agent):
+        """Whether it is a new one."""
+        with open('%s/agent-%s.meta.json' % (self.folder, agent), 'w') as file:
+            json.dump({'agentType': 'workflow-subagent', 'description': 'look:' + agent[-1], 'workflowPhase': 'Look',
+                       'spawnDepth': 1, 'inWorkflowRun': True}, file)
+        is_new = not os.path.exists('%s/agent-%s.jsonl' % (self.folder, agent))
+        if is_new or not self.is_done(agent):
+            self.journal('started', agent, label='look:' + agent[-1], phase='Look')
+        return is_new
+
+    def goes(self, call):
+        a, b, task = 'f%sa' % self.of, 'f%sb' % self.of, 'w' + uuid.uuid4().hex[:8]
+        self.frame({'type': 'system', 'subtype': 'task_started', 'task_id': task, 'tool_use_id': call, 'task_type': 'local_workflow',
+                    'workflow_name': 'looks', 'description': 'looks', 'session_id': self.chat.session, 'uuid': str(uuid.uuid4())})
+        if self.begins(a):
+            self.says(a, ('user', 'look a'), ('assistant', [{'type': 'tool_use', 'id': 'toolu_' + a, 'name': 'StructuredOutput', 'input': {'saw': 'a'}}]))
+            self.journal('result', a, result={'saw': 'a'})
+        if self.begins(b):
+            self.says(b, ('user', 'look b'), ('assistant', [{'type': 'text', 'text': 'first b'}]))
+        elif not self.is_done(b):
+            self.says(b, ('user', 'go on'))
+        work()
+        if not self.is_done(b):
+            self.says(b, ('assistant', [{'type': 'text', 'text': 'then b'}]))
+            self.journal('result', b, result='then b')
+        os.makedirs(self.base + '/workflows', exist_ok=True)
+        with open('%s/workflows/%s.json' % (self.base, self.id), 'w') as file:
+            json.dump({'runId': self.id, 'status': 'completed', 'workflowProgress': []}, file)
+        self.frame({'type': 'system', 'subtype': 'task_notification', 'task_id': task, 'tool_use_id': call, 'status': 'completed',
+                    'summary': 'done', 'session_id': self.chat.session, 'uuid': str(uuid.uuid4())})
 
 
 def claude_chat():

@@ -638,6 +638,12 @@ export function childrenOf(s) {
   const rows = ((s && s.subagents) || []).filter((c) => c && c.id).slice(-32);
   return rows;
 }
+/** The agents of its Claude workflow runs, in the order they began. They are
+ *  none of its subagents, and open as those do. */
+export const runAgentsOf = (s) => ((s && s.workflowAgents) || []).filter((c) => c && c.id)
+  .sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0) || (a.id < b.id ? -1 : 1));
+/** The provider's own agent `id`: a subagent, or one of a run. */
+export const childOf = (s, id) => childrenOf(s).find((c) => c.id === id) || runAgentsOf(s).find((c) => c.id === id);
 const CHILD_ACTIVE = new Set(['running', 'responding', 'streaming', 'working', 'thinking', 'background', 'approval', 'question', 'waiting_approval', 'waiting_input']);
 export const childActive = (c) => CHILD_ACTIVE.has(c.status || 'running');
 export function childStatus(c) {
@@ -1341,8 +1347,18 @@ async function findPast() {
   else {
     sessions.set(id, { sessionId: id, ...(hub ? { hub } : {}), past: true, mode: 'stopped', cwd: r.cwd, provider: r.provider || 'claude', transport: r.transport,
       name: r.title || r.name, model: r.model, lastActivity: r.updatedAt || r.startedAt, parentSessionId: r.parentSessionId });
+    childrenOfPast(id, hub);
     settleConversation();
   }
+  changed(id);
+}
+/** The history row does not say which subagents it had. */
+async function childrenOfPast(id, hub) {
+  let row;
+  try { row = await call(`${hub ? `hub:${hub}/` : ''}sessions.snapshot`, { sessionId: id }); } catch { return; /* an older hub */ }
+  const held = sessions.get(id);
+  if (!row || !held || !held.past) return;
+  sessions.set(id, { ...held, subagents: row.subagents, workflowAgents: row.workflowAgents });
   changed(id);
 }
 /** The next poll of the open chat. `soon`: something moved (its snapshot
