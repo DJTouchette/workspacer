@@ -66,6 +66,21 @@ pub(crate) fn two_turn_rows() -> Vec<Value> {
     ]
 }
 
+/// How long this thread has worked so far. The time that passes meanwhile tells
+/// as much of the tests that run beside it: 7 seconds of work took 35.
+pub(crate) fn worked() -> std::time::Duration {
+    #[cfg(unix)]
+    {
+        let clock = nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID;
+        clock.now().unwrap().into()
+    }
+    #[cfg(not(unix))]
+    {
+        static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        BEGAN.get_or_init(std::time::Instant::now).elapsed()
+    }
+}
+
 /// What a transcript says, as an import reads it.
 pub(crate) fn chat_in(path: &str) -> Vec<ConversationItem> {
     let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
