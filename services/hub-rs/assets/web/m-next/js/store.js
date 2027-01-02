@@ -1313,6 +1313,15 @@ export function watchConversation(id, hub = '') {
 }
 /** What a chat that was deleted says in place of its messages. */
 export const DELETED = 'This session is not in History any more: it was deleted.';
+/** What the empty chat of a stopped session says, '' where there is nothing to
+ *  add (the kernel's `Provider::empty_chat`, in the same words). Only of one
+ *  that was read. */
+export function emptyChat(s) {
+  const provider = providerOf(s), st = conv.get(s.sessionId);
+  const recites = provider === 'antigravity' || provider === 'acp';
+  if (isLive(s) || isDeleted(s) || !st || !st.loaded || st.error || !(recites || ['copilot', 'pi', 'opencode'].includes(provider))) return '';
+  return 'This chat is empty, or from before Workspacer saved chats of this agent.' + (recites ? ' Resuming it may bring it back.' : '');
+}
 /** The open chat's id, when no list and no history has it. */
 export let pastMissing = '';
 /** The open chat is of a session in no list: it stopped long since. The

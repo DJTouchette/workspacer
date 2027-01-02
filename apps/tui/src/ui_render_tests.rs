@@ -1417,6 +1417,46 @@ async fn a_waiting_plan_can_be_read_to_its_last_line() {
     assert!(read.contains("Tidy up"));
 }
 
+/// Read and empty, a stopped session of an agent whose chats are only in
+/// Workspacer may be from before it saved them.
+#[test]
+fn an_empty_chat_from_before_chats_were_saved_says_so() {
+    let mut app = test_app();
+    app.workspaces.insert(
+        "p".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "chat".into(),
+                session_id: "p".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "p".into() };
+    let shows = |app: &mut App, mode: &str, provider: &str| {
+        let mut row = agent("p", mode);
+        row.provider = provider.into();
+        app.all_agents = vec![row.clone()];
+        app.agents = vec![row];
+        let drawn = joined(app);
+        (
+            drawn.contains("or from before Workspacer saved chats"),
+            drawn.contains("no messages yet"),
+        )
+    };
+    assert_eq!(shows(&mut app, "stopped", "copilot"), (false, true));
+    app.apply_msg(crate::app::AppMsg::Transcript {
+        session_id: "p".into(),
+        snapshot: Box::new(serde_json::json!({"items": [], "seq": 0, "first_seq": 0})),
+        limit: 400,
+    });
+    assert_eq!(shows(&mut app, "stopped", "copilot"), (true, false));
+    assert_eq!(shows(&mut app, "input", "copilot"), (false, true));
+    assert_eq!(shows(&mut app, "stopped", "claude"), (false, true));
+}
+
 /// The box grows with the message up to a third of the pane, wraps it, shows
 /// where the cursor is, and says how much is out of sight.
 #[test]

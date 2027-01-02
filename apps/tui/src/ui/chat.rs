@@ -148,10 +148,15 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     if let Some(lines) = failed {
         visible = lines;
     } else if total == 0 {
-        visible.push(Line::from(Span::styled(
-            "no messages yet",
-            Style::default().fg(app.theme.dim),
-        )));
+        // Of a stopped session only once its chat was read.
+        let words = agent
+            .as_ref()
+            .filter(|a| a.is_stopped() && app.read_limits.contains_key(a.session_id.as_str()))
+            .and_then(|a| a.provider.empty_chat())
+            .unwrap_or("no messages yet");
+        let dim = Style::default().fg(app.theme.dim);
+        let lines = wrap(words, inner_w).into_iter();
+        visible.extend(lines.map(|line| Line::from(Span::styled(line, dim))));
     }
     app.chat_scroll = scroll;
     let working = agent.as_ref().is_some_and(|a| a.is_busy());
