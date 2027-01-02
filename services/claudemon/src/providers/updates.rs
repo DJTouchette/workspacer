@@ -287,6 +287,7 @@ pub(crate) fn conversation_item_at(
             text: text.clone(),
             message_id: None,
             timestamp: now,
+            error: None,
         }),
         AgentUpdate::AssistantQuestions {
             text,
@@ -654,6 +655,7 @@ fn apply_updates_current(
                     text: format!("⚠️ Error: {msg}\n"),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 });
             }
             AgentUpdate::Blocked { decision, holds } => {
@@ -768,6 +770,9 @@ fn apply_updates_current(
         store.apply_subagent_update(session_id, subagent);
     }
     if let Some((mode, write)) = new_mode {
+        if mode == SessionMode::Input {
+            conv.message_over(session_id);
+        }
         // Approval always re-applies: its `pending` payload can change even
         // when the mode doesn't (a second parked request replacing the card).
         if mode != *cur_mode || mode == SessionMode::Approval {

@@ -44,7 +44,9 @@ use super::file::{
 };
 use super::import::{History, PART_BYTES};
 use super::stored::{self, source_of};
-use super::{reactions, ConversationDelta, ConversationItem, ConversationStore, LogEpoch, TailLog};
+use super::{
+    beside, reactions, ConversationDelta, ConversationItem, ConversationStore, LogEpoch, TailLog,
+};
 use crate::session::launch_preamble::SEPARATOR;
 use crate::store::chats::{owner, Select};
 
@@ -395,13 +397,19 @@ impl ConversationStore {
                 were_later.insert(at, 0);
             }
         }
+        let ends = items.len();
+        items.append(&mut later);
+        were.append(&mut were_later);
+        let before = &since.items[..same];
+        let last = since.items.iter().rposition(beside::is_streamed);
+        let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
+        let writes = last.filter(|_| is_writing).map(|at| since.ids[at]);
+        let ends = self.derive_new(key, before, (&mut items, &mut were), ends, writes);
         let over = match over {
             0 => None,
             over if over <= same => Some(since.ids[over - 1]),
-            _ => Some(since.seq + items.len() as u64),
+            _ => Some(since.seq + ends as u64),
         };
-        items.append(&mut later);
-        were.append(&mut were_later);
         Changes {
             from: since.ids.get(same).copied(),
             items,
@@ -466,6 +474,14 @@ impl ConversationStore {
             log.extend_bounded(items.iter().cloned(), first_of);
             // What an agent writes goes on behind what was last before.
             log.sealed = sealed || !as_was;
+            // Nor is it written on if the file has it whole, or something behind.
+            let (last, behind) = match items.iter().rposition(beside::is_streamed) {
+                Some(at) => (Some(at), at + 1),
+                None => (None, 0),
+            };
+            let message = last.map(|at| &items[at]);
+            log.beside.writing &= last.is_none_or(|at| were[at] != 0)
+                && !(items[behind..].iter()).any(|item| beside::is_next(message, item));
             self.save_soon(key, &mut log, Some(&items));
             let changed = from.is_some();
             (changed || added > 0).then(|| ConversationDelta {
@@ -1305,6 +1321,7 @@ fn in_order(
     held(&mut all, None, Spot::Last);
     let writing = all.iter().rev().find_map(|entry| match entry {
         Entry::Held(at) if matches!(chat[*at], ConversationItem::UserMessage { .. }) => None,
+        Entry::Held(at) if chat[*at].linked().is_some() => None,
         Entry::Held(at) => Some(*at),
         Entry::New(_) => Some(usize::MAX),
     });

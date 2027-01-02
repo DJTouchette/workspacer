@@ -852,6 +852,7 @@ async fn superseded_startup_cleans_its_child_before_registering_channels() {
             text: "successor".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     let mut events = store.subscribe();
@@ -945,6 +946,7 @@ async fn generation_registration_race_preserves_successor() {
                         text: "successor history".into(),
                         message_id: None,
                         timestamp: None,
+                        error: None,
                     }],
                 );
             });

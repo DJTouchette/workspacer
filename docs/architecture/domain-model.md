@@ -90,6 +90,7 @@ dedicated rename PRs listed in §7.
 | **Message** / **Message queue** | Text sent to a Session. The Hub holds the per-Session **Message queue** until the turn ends. | bare `queue` |
 | **Turn** | One user message plus the agent's response, up to stop. | |
 | **Conversation** | The Session's item timeline as the engine captures it (`ConversationItem`). | `transcript` for the timeline |
+| **Linked item** | What an agent made or touched, as an item of the Conversation: `board`, `pull_request`, `ticket`, `file` or `agent`. Has an `id`, a `link` that opens it, `by` (who) and `via` (how the engine knows). Stands beside what was said: it never ends or splits a message. `Linked` in the engine, `contracts/schemas/chat-item.schema.json`. | `artifact`, `card` for the item, `mention` (that is one action of a pull request or ticket) |
 | **Transcript** | The provider's own on-disk log (Claude JSONL) that the engine reads. In native, the bounded rendered list stays `Transcript`, inside `conversation/`. | |
 | **Plan** | The agent's to-do list; made of **Steps**. | `task list`, `tasks` |
 | **Background task** | Work the provider reports running beside a turn (shell, async agent, teammate). | |

@@ -198,7 +198,8 @@ fn exchange_block(item: &ConversationItem, cap: usize) -> Option<String> {
         },
         // Successful results and local command output add bulk, not signal.
         // Reasoning is the source model's private working, not the exchange;
-        // a compaction boundary or model switch is bookkeeping.
+        // a compaction boundary or model switch is bookkeeping. What an agent
+        // made or touched is in the calls and messages it came from.
         ConversationItem::ToolResult { .. }
         | ConversationItem::CommandOutput { .. }
         | ConversationItem::AssistantNotice { .. }
@@ -206,7 +207,12 @@ fn exchange_block(item: &ConversationItem, cap: usize) -> Option<String> {
         | ConversationItem::Compaction { .. }
         | ConversationItem::ModelSwitch { .. }
         | ConversationItem::Decision(_)
-        | ConversationItem::Plan { .. } => return None,
+        | ConversationItem::Plan { .. }
+        | ConversationItem::Board { .. }
+        | ConversationItem::PullRequest { .. }
+        | ConversationItem::Ticket { .. }
+        | ConversationItem::File { .. }
+        | ConversationItem::Agent { .. } => return None,
     })
 }
 
@@ -534,6 +540,7 @@ mod tests {
             text: text.into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }
     }
     fn tool(name: &str, input: Value) -> ConversationItem {
