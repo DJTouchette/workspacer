@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::super::saving::tests::{engine, file, open, refuse_writes, tool};
 use super::super::tests::Scratch;
-use super::super::{child_chat, ApiErrorMarking, ClaudeFile, Outcome, Step, Subject};
+use super::super::{child_chat, ApiErrorMarking, ClaudeFile, ErrorScope, Outcome, Step, Subject};
 use super::*;
 
 /// A transcript as the CLI (2.1.358) writes it, row by row.
@@ -386,11 +386,17 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
         transcript.fails(&format!("a{turn}"), why);
         whole.extend(["> go on".to_owned(), format!("⚠️ Error: {why}\n")]);
     }
-    for (heard, told) in [
-        (false, ""),
-        (true, ""),
-        (true, "⚠️ Error: API Error: 400 no\n"),
-        (true, "⚠️ Error: API Error: 400 {\"message\": \"no\"}\n"),
+    // `old`: by an engine that did not write `error` yet.
+    for (heard, told, old) in [
+        (false, "", true),
+        (true, "", false),
+        (true, "⚠️ Error: API Error: 400 no\n", true),
+        (true, "⚠️ Error: API Error: 400 no\n", false),
+        (
+            true,
+            "⚠️ Error: API Error: 400 {\"message\": \"no\"}\n",
+            false,
+        ),
     ] {
         let conv = chat();
         open(&conv, "s");
@@ -414,15 +420,13 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
                 life.heard(&format!("a{turn}"));
             }
             if !text.is_empty() {
-                let text = text.into();
-                let (message_id, timestamp) = (None, None);
-                let error = ConversationItem::AssistantText {
-                    text,
-                    message_id,
-                    timestamp,
-                    error: None,
-                };
-                life.push("s", vec![error]);
+                let message = text.strip_prefix("⚠️ Error: ").unwrap().trim_end();
+                let id = format!("live {turn}");
+                let mut item = ConversationItem::agent_error(id, ErrorScope::Turn, message, None);
+                if let (true, ConversationItem::AssistantText { error, .. }) = (old, &mut item) {
+                    *error = None;
+                }
+                life.push("s", vec![item]);
             }
             life.end();
         }
@@ -435,6 +439,40 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
         transcript.import(&conv, "s");
         assert_eq!(said(&conv, "s"), chat);
     }
+}
+
+/// They were one item before they had `error`.
+#[test]
+fn two_errors_that_an_older_engine_made_one_of_are_not_added_again() {
+    let (first, second) = ("You've hit your limit", "Please run /login");
+    let mut transcript = Transcript::new();
+    transcript.says("u0", "go on");
+    transcript.fails("a0", first);
+    transcript.fails("a1", second);
+    let conv = chat();
+    open(&conv, "s");
+    let life = conv.from_source("s", "life");
+    life.begin(Step::Said);
+    life.heard("u0");
+    let sent = ConversationItem::UserMessage {
+        text: "go on".into(),
+        uuid: Some("u0".into()),
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: None,
+    };
+    let text = format!("⚠️ Error: {first}\n⚠️ Error: {second}\n");
+    let errors = ConversationItem::AssistantText {
+        text: text.clone(),
+        message_id: None,
+        timestamp: None,
+        error: None,
+    };
+    life.push("s", vec![sent, errors]);
+    life.end();
+    conv.end_saved("s");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), ["> go on".to_owned(), text]);
 }
 
 /// Two background agents came back, and each time the API refused.

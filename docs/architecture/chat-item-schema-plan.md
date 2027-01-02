@@ -1,7 +1,7 @@
 # Chat item schema: build plan
 
-Status: pull request 1 is built: the schema, the tests that hold it and the two hooks. The
-other six are not. Written 2027-01-01 from reading main at `37098d4`.
+Status: pull request 1 is built: the schema, the tests that hold it and the two hooks. Of the
+others, the table in section 6 says which are. Written 2027-01-01 from reading main at `37098d4`.
 
 **[CC]** marks what depended on the pull request that saves Claude and Codex chats (#229). It
 merged on 2027-01-02, and each of those parts was checked again: what changed is said there.
@@ -169,7 +169,7 @@ from the cases file; their changed-files part needs 2 to finish.
 | 1 | Schema, cases, enum variants, tolerant readers, the two hooks below | `conversation/{mod,stored,decisions}.rs`, `handoff.rs`, the three hub readers, `tui/src/types.rs` |
 | 2 | Section 4, with Juno and handoff using it | `changed_files.rs`, `checkpoints/mod.rs`, ACP and Codex translators, `lookout/reading.rs`, `handoff.rs` |
 | 3 | Items the hub writes, links in messages, search | `boards/`, `pull_requests/`, `session_references.rs`, `agent_spawn.rs`, `search.rs` |
-| 4 | The `error` field | `providers/updates.rs`, `rows.rs`; `agent-error-marker-cases.json` keeps passing |
+| 4 | Built: the `error` field | `providers/updates.rs`, `rows.rs`; `agent-error-marker-cases.json` keeps passing |
 | 5 | Section 3 | The MCP files |
 | 6 | Desktop cards; drop its own parsers | `native/src/conversation/{boards,presentation}.rs`, `sessions/child_agents.rs` |
 | 7 | `/m-next` cards; the terminal app's line and Changes pane; the timeline plugin's file list. Not `/m` or `/remote`. | `m-next/js/views/transcript.js` and the bundle, `tui/src/types.rs`, `transcript-timeline/ui/index.html` |

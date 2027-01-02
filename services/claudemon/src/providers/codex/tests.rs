@@ -2538,6 +2538,8 @@ fn error_responses_to_our_requests_are_surfaced() {
     assert!(d
         .conversation_text()
         .contains("codex thread/settings/update failed: unknown model"));
+    // The turn is none the worse for it.
+    assert!(d.conversation_text().contains(r#""scope":"session""#));
 
     // A success is consumed quietly.
     let mut d = Driver::new(false);
