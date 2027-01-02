@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use super::history::HistoryFacts;
 use super::{CachedStatements, Db};
 use crate::session::conversation::Reaction;
-use crate::session::state::{Provider, SessionState, SubagentInfo};
+use crate::session::state::{transcript_id, Provider, SessionState, SubagentInfo};
 use crate::session::windows::{restore_persisted_model_selection, PersistedModelSelection};
 
 /// The row of a session in History, as a backup has it: JSON.
@@ -65,6 +65,18 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The subagents that the session `id` had.
+    pub fn subagents_of(&self, id: &str) -> Result<Vec<SubagentInfo>> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let of = "SELECT subagents FROM sessions WHERE id = ?1";
+        let json: Option<Option<String>> =
+            guard.query_row_cached(of, [id], |r| r.get(0)).optional()?;
+        let json = json.flatten();
+        Ok(json
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default())
+    }
+
     /// What a backup says about `id`. `None` when History has no row of it.
     pub fn facts_to_keep(&self, id: &str) -> Result<Option<String>> {
         let Some(row) = self.history_row(id)? else {
@@ -108,8 +120,8 @@ impl Db {
 
     /// Have `id`, whose chat came back from a backup, in History as `facts`
     /// says, unless there is a row that says more than that it exists. Its
-    /// reactions, when it was done. `find`: a file that is not where it was,
-    /// for a session as it is told.
+    /// reactions, when it was done. `find`: where a file of it is now, for a
+    /// session as it is told.
     pub fn bring_back_facts(
         &self,
         id: &str,
@@ -135,14 +147,21 @@ impl Db {
         let mut state = SessionState::new(id.to_owned(), Some(facts.cwd.clone()));
         state.provider = Provider::from(provider.as_str());
         state.config_root = config_root.clone();
-        // One that is gone may come back; one of somebody else's home is none.
-        let may_be = |path: &String| std::path::Path::new(path).try_exists();
-        let transcripts = facts.transcripts.into_iter().filter_map(|path| {
-            let there = may_be(&path);
-            if matches!(there, Ok(true)) {
-                return Some(path);
+        let mut transcripts = Vec::new();
+        for path in facts.transcripts {
+            // Somebody went on with that conversation in a session of its own.
+            if transcript_id(&path) == Some(id) || !self.is_anothers(id, &path)? {
+                transcripts.push((find(&state, &path), path));
             }
-            find(&state, &path).or_else(|| there.is_ok().then_some(path))
+        }
+        // Where none is found, it is looked for whenever it is needed.
+        if transcripts.iter().all(|(now, _)| now.is_none()) {
+            transcripts.clear();
+        }
+        // One that is gone may come back; one of somebody else's home is none.
+        let transcripts = transcripts.into_iter().filter_map(|(now, was)| {
+            let is_gone = matches!(std::path::Path::new(&was).try_exists(), Ok(false));
+            now.or_else(|| is_gone.then_some(was))
         });
         let transcripts: Vec<String> = transcripts.collect();
         let back = HistoryFacts {

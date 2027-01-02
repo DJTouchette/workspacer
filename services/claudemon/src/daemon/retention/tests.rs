@@ -926,19 +926,9 @@ async fn a_chat_stays_while_its_file_cannot_be_read() {
         // Root may read whatever has no rights for others.
         std::os::unix::fs::symlink(&shut, &shut).unwrap();
     }
-    // One that went on without what its files say.
-    engine.chat("part", Provider::Codex, 99);
-    let conv = &engine.me.conv;
-    let chat = conv.load_chat("part");
-    conv.open_chat("part", "codex", None, chat);
-    conv.lacks_some("part");
-    assert!(conv.flush_chats(LONG));
-    conv.forget("part");
-    engine.set_back("part", 99);
-
     engine.agree(keep(30)).await;
     let _ = engine.me.pass(true).await;
-    assert_eq!(engine.saved(), ["child", "part", "shut"]);
+    assert_eq!(engine.saved(), ["child", "shut"]);
 
     // Once it can be, what it has more is read, and that is not old yet.
     let folder = engine.dir.path().join("shut/.claude/projects/-work");
@@ -955,5 +945,174 @@ async fn a_chat_stays_while_its_file_cannot_be_read() {
     assert!(engine.text("shut").contains("words 2"));
     engine.set_back("shut", 99);
     let _ = engine.me.pass(true).await;
-    assert_eq!(engine.saved(), ["child", "part"]);
+    assert_eq!(engine.saved(), ["child"]);
+}
+
+/// A Codex thread that was read from its rollout, and is old. Its words are in
+/// `folder` by the thread's id.
+fn codex_thread(engine: &Engine, id: &str, thread: &str, turns: &[&str]) {
+    let path = rollout(engine, thread);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, codex_rows(thread, turns)).unwrap();
+    let mut state = SessionState::new(id.into(), Some("/work".into()));
+    state.mode = SessionMode::Stopped;
+    state.provider = Provider::Codex;
+    state.transcript_path = Some(path.display().to_string());
+    let facts = crate::store::history::HistoryFacts::from_state(&state);
+    engine.me.db.record_history(&[(facts, true)]).unwrap();
+}
+
+fn rollout(engine: &Engine, thread: &str) -> PathBuf {
+    let name = format!("sessions/2026/01/01/rollout-2026-01-01T00-00-00-{thread}.jsonl");
+    engine.dir.path().join(name)
+}
+
+fn codex_rows(thread: &str, turns: &[&str]) -> String {
+    let row = |kind: &str, payload: Value| {
+        let row = json!({"timestamp": "2026-01-01T00:00:00Z", "type": kind, "payload": payload});
+        format!("{row}\n")
+    };
+    let mut rows = row("session_meta", json!({"id": thread}));
+    for turn in turns {
+        let item = json!({"type": "UserMessage", "id": format!("said-{turn}"),
+            "content": [{"type": "text", "text": turn}]});
+        rows += &row(
+            "event_msg",
+            json!({"type": "task_started", "turn_id": turn}),
+        );
+        rows += &row("event_msg", json!({"type": "item_completed", "item": item}));
+        rows += &row(
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": turn}),
+        );
+    }
+    rows
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_codex_chat_stays_while_something_of_it_cannot_be_read() {
+    let engine = Engine::new();
+    let _codex = crate::providers::codex_rollout::HomeInUse::new(engine.dir.path());
+    let thread = |n: usize| format!("01a2cc97-58bf-7bd1-854f-00000000000{n}");
+    let ids = ["cut", "packed", "parent"];
+    for (n, id) in ids.iter().enumerate() {
+        codex_thread(&engine, id, &thread(n), &["one"]);
+    }
+    // Codex was killed as it wrote, and nobody can read more of that.
+    let cut = rollout(&engine, &thread(0));
+    let mut rows = codex_rows(&thread(0), &["one"]);
+    rows += "{\"timestamp\": ";
+    std::fs::write(&cut, rows).unwrap();
+    let parent = rollout(&engine, &thread(2));
+    let starts = json!({"timestamp": "2026-01-01T00:00:00Z", "type": "response_item",
+        "payload": {"type": "function_call_output", "call_id": "c1",
+            "output": json!({"agent_id": thread(7)}).to_string()}});
+    let rows = codex_rows(&thread(2), &["one"]) + &format!("{starts}\n");
+    std::fs::write(&parent, rows).unwrap();
+    for id in ids {
+        assert!(engine.me.is_up_to_date(id).await, "{id}");
+        assert!(engine.text(id).contains("one"), "{id}");
+        engine.set_back(id, 99);
+    }
+
+    // It went on in Codex, which compressed the rollout after that.
+    use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+    let plain = rollout(&engine, &thread(1));
+    let rows = codex_rows(&thread(1), &["one", "two"]);
+    let packed = compress_to_vec(rows.as_bytes(), CompressionLevel::Fastest);
+    std::fs::write(plain.with_extension("jsonl.zst"), packed).unwrap();
+    std::fs::remove_file(&plain).unwrap();
+    let child = rollout(&engine, &thread(7));
+    std::os::unix::fs::symlink(&child, &child).unwrap();
+
+    assert!(engine.me.is_up_to_date("packed").await);
+    assert!(engine.text("packed").contains("two"));
+    assert!(!engine.me.is_up_to_date("parent").await);
+    engine.set_back("packed", 99);
+    engine.agree(keep(30)).await;
+    let _ = engine.me.pass(true).await;
+    assert_eq!(engine.saved(), ["parent"]);
+
+    // Nor while the folder of all cannot be.
+    std::fs::remove_file(&child).unwrap();
+    let sessions = engine.dir.path().join("sessions");
+    std::fs::rename(&sessions, engine.dir.path().join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(&sessions, &sessions).unwrap();
+    assert!(!engine.me.is_up_to_date("parent").await);
+    std::fs::remove_file(&sessions).unwrap();
+    assert!(engine.me.is_up_to_date("parent").await, "it is gone");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_finds_the_files_of_a_session_and_takes_nobody_elses() {
+    let engine = Engine::new();
+    let account = engine.dir.path().join("account");
+    let projects = account.join("projects");
+    let at = |folder: &str, id: &str| projects.join(folder).join(format!("{id}.jsonl"));
+    for folder in ["-work", "-moved"] {
+        std::fs::create_dir_all(projects.join(folder)).unwrap();
+    }
+    let record = |id: &str, files: &[&str]| {
+        let paths = files.iter().map(|file| {
+            let path = at("-work", file);
+            std::fs::write(&path, row(file, 1, LONG_AGO)).unwrap();
+            path.display().to_string()
+        });
+        let paths: Vec<String> = paths.collect();
+        let mut state = SessionState::new(id.into(), Some("/work".into()));
+        state.mode = SessionMode::Stopped;
+        state.user_prompts = 1;
+        state.thread_name = Some(id.into());
+        state.config_root = Some(account.display().to_string());
+        state.transcript_path = paths.last().cloned();
+        state.earlier_transcripts = paths;
+        let facts = crate::store::history::HistoryFacts::from_state(&state);
+        engine.me.db.record_history(&[(facts, true)]).unwrap();
+    };
+    let all: [(&str, &[&str]); 3] = [
+        ("moved", &["moved", "cleared"]),
+        ("taken", &["taken", "others"]),
+        ("lost", &["lost"]),
+    ];
+    for (id, files) in all {
+        record(id, files);
+        assert!(engine.me.is_up_to_date(id).await);
+    }
+    let folder = engine.dir.path().join("backups");
+    std::fs::create_dir(&folder).unwrap();
+    let made = engine.backed_up(&folder).await;
+    assert_eq!((made.chats, made.problem), (3, None));
+    for (id, _) in all {
+        assert!(engine.me.forget(id).await.unwrap());
+    }
+    std::fs::rename(at("-work", "cleared"), at("-moved", "cleared")).unwrap();
+    std::fs::remove_file(at("-work", "lost")).unwrap();
+    // Somebody resumed that one from the list of outside conversations.
+    record("others", &["others"]);
+
+    let engine = engine.again();
+    assert_eq!(engine.imported(&made.path).await.added, 3);
+    let of = |id: &str| {
+        let row = engine.me.db.history_row(id).unwrap().unwrap();
+        (row.transcript_path, row.earlier_transcripts)
+    };
+    let path = |folder: &str, id: &str| at(folder, id).display().to_string();
+    assert_eq!(
+        of("moved"),
+        (
+            Some(path("-moved", "cleared")),
+            vec![path("-work", "moved")]
+        )
+    );
+    assert_eq!(of("taken"), (Some(path("-work", "taken")), vec![]));
+    assert_eq!(of("lost"), (None, vec![]));
+
+    // One that moves while it is here is found as well before it goes.
+    std::fs::rename(at("-moved", "cleared"), at("-work", "cleared")).unwrap();
+    let more = row("cleared", 1, LONG_AGO) + &row("cleared", 2, LONG_AGO);
+    std::fs::write(at("-work", "cleared"), more).unwrap();
+    assert!(engine.me.is_up_to_date("moved").await);
+    assert!(engine.text("moved").contains("words 2"));
 }

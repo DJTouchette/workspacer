@@ -270,8 +270,15 @@ pub(crate) fn child_rollouts(main: &Path) -> Vec<(String, PathBuf)> {
 }
 
 /// The threads other than its own that the rollout at `path` names as agents,
-/// with their rollouts. What was read of a file is kept: it only grows.
+/// with their rollouts.
 fn agents_named_in(path: &Path) -> Vec<(String, PathBuf)> {
+    let rollout = |thread: String| rollout_for_thread(&thread).map(|path| (thread, path));
+    let threads = threads_named_in(path).into_iter();
+    threads.filter_map(rollout).collect()
+}
+
+/// Those threads. What was read of a file is kept: it only grows.
+fn threads_named_in(path: &Path) -> Vec<String> {
     use std::io::{BufRead, Seek, SeekFrom};
     /// A rollout, how much of it was read, and the agents there.
     type Read = (PathBuf, u64, Vec<String>);
@@ -313,8 +320,7 @@ fn agents_named_in(path: &Path) -> Vec<(String, PathBuf)> {
     }
     kept.push((path.to_owned(), end, threads.clone()));
     drop(kept);
-    let rollout = |thread: String| rollout_for_thread(&thread).map(|path| (thread, path));
-    threads.into_iter().filter_map(rollout).collect()
+    threads
 }
 
 /// The agents a line's call started: `{"agent_id": …}` is its output, and
@@ -475,6 +481,48 @@ pub fn rollout_for_session(session_id: &str) -> Option<PathBuf> {
 /// the one whose rollout was `recorded` for it.
 pub fn rollout_of(session_id: &str, recorded: Option<&Path>) -> Option<PathBuf> {
     rollout_for_session(session_id).or_else(|| rollout_for_thread(&thread_in(recorded?)?))
+}
+
+/// The thread of a session, whose rollout was last known to be `recorded`.
+pub(crate) fn thread_of(session_id: &str, recorded: Option<&Path>) -> Option<String> {
+    thread_for(session_id).or_else(|| thread_in(recorded?))
+}
+
+/// Whether a folder of rollouts cannot be read now, or a rollout that has one
+/// of `threads` in its name, or an agent that one of `mains` names (blocking).
+/// All who look for a rollout leave those out.
+pub(crate) fn is_shut(mains: &[PathBuf], mut threads: Vec<String>) -> bool {
+    for main in mains {
+        threads.extend(threads_named_in(main));
+    }
+    threads.retain(|thread| !thread.is_empty());
+    let is_gone = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    let homes = codex_homes().into_iter();
+    let mut folders: Vec<PathBuf> = homes
+        .flat_map(|home| ROLLOUT_DIRS.map(|dir| home.join(dir)))
+        .collect();
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(err) if is_gone(&err) => continue,
+            Err(_) => return true,
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { return true };
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(entry.path());
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if threads.iter().any(|thread| name.contains(thread.as_str()))
+                && crate::session::transcript::cannot_be_read(&entry.path())
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Every session here that is recorded on a thread, with that.
@@ -650,7 +698,7 @@ impl Unpacking {
     /// Why the rollout of `session_id`, last known to be `recorded`, could not
     /// be unpacked.
     pub(crate) fn problem(&self, session_id: &str, recorded: Option<&Path>) -> Option<String> {
-        not_unpacked(&thread_for(session_id).or_else(|| thread_in(recorded?))?)
+        not_unpacked(&thread_of(session_id, recorded)?)
     }
 
     fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {

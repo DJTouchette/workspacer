@@ -86,12 +86,13 @@ struct Want {
 }
 
 /// What came of it.
-#[derive(Clone, Copy)]
 struct Brought {
     /// Its files were found, or somebody has them open.
     is_found: bool,
     /// The chat has all that its files say, or said before they were gone.
     is_whole: bool,
+    /// Those that were read, if all were looked at.
+    files: Vec<PathBuf>,
 }
 
 /// Bring the chat of `id` up to its provider's file, with those of its
@@ -138,13 +139,42 @@ pub(crate) async fn bring_up_to_let_go(
         lets_go: true,
         ..Want::default()
     };
-    let brought = bring_up_or_hold(conv, db, id, state, want).await;
-    if !brought.is_ok_and(|brought| brought.is_whole) {
+    // Compressed files are looked at too, also those of its subagents.
+    let _unpacks = codex_rollout::Unpacking::into(&unpacked_dir(db));
+    let brought = bring_up_or_hold(conv, db, id, state.clone(), want).await;
+    let Ok(Brought {
+        is_whole: true,
+        files,
+        ..
+    }) = brought
+    else {
         return false;
-    }
+    };
+    let told = match state {
+        Some(state) => state,
+        None => {
+            let Some(row) = history_row(db, id).await else {
+                return true;
+            };
+            let (db, mut state) = (db.clone(), state_of(&row));
+            let id = id.to_owned();
+            let subagents = tokio::task::spawn_blocking(move || db.subagents_of(&id));
+            let Ok(Ok(subagents)) = subagents.await else {
+                return false;
+            };
+            state.subagents = subagents;
+            state
+        }
+    };
+    let adapter = session_adapter(&told);
+    let children = adapter.children_of(&told).await;
     let (conv, id) = (conv.clone(), id.to_owned());
-    let lacks = tokio::task::spawn_blocking(move || conv.may_lack(&id));
-    matches!(lacks.await, Ok(false))
+    let is_whole = tokio::task::spawn_blocking(move || {
+        let others = conv.is_also_from(&id);
+        import_children(&conv, adapter, &id, told.cwd.clone(), children, false).is_ok()
+            && !adapter.is_shut(&told, &files, &others)
+    });
+    is_whole.await.unwrap_or(false)
 }
 
 /// [`bring_up_whole`] for a session that is being resumed. What of its chat
@@ -201,6 +231,7 @@ async fn bring_up_or_hold(
     let somebodys = Brought {
         is_found: true,
         is_whole: false,
+        files: Vec::new(),
     };
     if want.hold {
         conv.keeper().touch(id);
@@ -243,27 +274,32 @@ async fn bring_up_or_hold(
             return Ok(Brought {
                 is_found: true,
                 is_whole: true,
+                files: Vec::new(),
             });
         }
     }
     let row = history_row(db, id).await;
     // A look through every project folder is for the one chance to get it.
-    let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
-    let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
+    let is_new = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
+    let everywhere = is_new || want.lets_go;
+    let into = unpack_into(conv, db, id).or_else(|| want.lets_go.then(|| unpacked_dir(db)));
+    let Some(files) = files_of(id, state, row, everywhere, into).await else {
         return Ok(Brought {
             is_found: false,
             is_whole: true,
+            files: Vec::new(),
         });
     };
-    let (is_found, is_shut) = (!files.all.is_empty(), files.is_shut);
+    let (is_shut, all) = (files.is_shut, files.all.clone());
     let is_read = import(conv, db, id, files, (false, want)).await?;
     // Who reads it along may have opened it meanwhile.
     if conv.is_driven(id) && !wait.is_zero() {
         conv.until_read(id, wait).await;
     }
     Ok(Brought {
-        is_found,
+        is_found: !all.is_empty(),
         is_whole: is_read && !is_shut,
+        files: all,
     })
 }
 
@@ -322,10 +358,23 @@ async fn files_of(
     let mut earlier = std::mem::take(&mut probe.earlier_transcripts);
     earlier.extend(row.iter().flat_map(|row| row.earlier_transcripts.clone()));
     let was_at = recorded.iter().flatten().next().map(PathBuf::from);
-    let mut is_shut = false;
-    for path in recorded.iter().flatten().chain(&earlier) {
-        is_shut |= cannot_be_read(Path::new(path)).await;
-    }
+    allow_account(probe.config_root.as_deref());
+    let known: Vec<String> = recorded.iter().flatten().chain(&earlier).cloned().collect();
+    let is_claude = probe.provider.is_claude();
+    let looks = tokio::task::spawn_blocking(move || {
+        let mut is_shut = false;
+        // Newest last, each conversation once.
+        let mut moved = crate::session::state::all_but(known, None);
+        moved.retain(|path| {
+            let path = Path::new(path);
+            let is_there = path.is_file();
+            is_shut |= crate::session::transcript::cannot_be_read(path)
+                || is_claude && is_there && !crate::session::transcript::path_is_allowed(path);
+            is_claude && !is_there
+        });
+        (is_shut, moved)
+    });
+    let (is_shut, moved) = looks.await.ok()?;
     let mut main = None;
     for path in recorded.into_iter().flatten() {
         probe.transcript_path = Some(path);
@@ -345,6 +394,23 @@ async fn files_of(
             all.push(path);
         }
     }
+    if everywhere {
+        // Each by its conversation, as a session may have had several.
+        let id = probe.session_id.clone();
+        probe.transcript_path = None;
+        for path in &moved {
+            let Some(conversation) = transcript_id(path) else {
+                continue;
+            };
+            let has_it = |path: &PathBuf| path.file_stem().is_some_and(|it| it == conversation);
+            if all.iter().chain(&main).any(has_it) {
+                continue;
+            }
+            probe.session_id = conversation.to_owned();
+            all.extend(adapter.find_transcript(&probe, true).await);
+        }
+        probe.session_id = id;
+    }
     if main.is_none() && all.is_empty() {
         // Not recorded, or moved: with its folder, or to another account's.
         probe.transcript_path = None;
@@ -354,6 +420,9 @@ async fn files_of(
     if main.is_none() {
         let unpacks = unpacks.as_ref();
         problem = unpacks.and_then(|unpacks| unpacks.problem(id, was_at.as_deref()));
+        // That conversation's own file may have been found elsewhere.
+        let is_of = |path: &PathBuf, copy: &str| path.file_stem() == Path::new(copy).file_stem();
+        let copy = copy.filter(|copy| !all.iter().any(|path| is_of(path, &copy.original)));
         let copy = copy.map(|copy| PathBuf::from(&copy.copy));
         main = match copy {
             Some(copy) if is_file(&copy).await => Some(copy),
@@ -380,34 +449,11 @@ async fn files_of(
     })
 }
 
-/// Whether there is a file or folder at `path` that nobody gets at now: a disk
-/// that does not answer, or no rights. Not so for one that is gone.
-async fn cannot_be_read(path: &Path) -> bool {
-    let opened = match tokio::fs::metadata(path).await {
-        Ok(meta) if meta.is_file() => tokio::fs::File::open(path).await.map(|_| ()),
-        Ok(meta) if meta.is_dir() => tokio::fs::read_dir(path).await.map(|_| ()),
-        other => other.map(|_| ()),
-    };
-    opened.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
-}
-
-/// The same of what a Claude session's subagents said, which is beside its own
-/// file `main`. One that cannot be read is in no list of them.
-async fn is_a_child_shut(main: &Path) -> bool {
-    let folder = main.with_extension("").join("subagents");
-    if cannot_be_read(&folder).await {
-        return true;
-    }
-    let Ok(mut all) = tokio::fs::read_dir(&folder).await else {
-        return false;
-    };
-    loop {
-        match all.next_entry().await {
-            Ok(Some(one)) if cannot_be_read(&one.path()).await => return true,
-            Ok(Some(_)) => {}
-            Ok(None) => return false,
-            Err(_) => return true,
-        }
+/// The transcripts of the account at `config_root` may be read: who registered
+/// it as it was launched may have been an earlier engine.
+pub(crate) fn allow_account(config_root: Option<&str>) {
+    if let Some(root) = config_root.map(str::trim).filter(|root| !root.is_empty()) {
+        crate::session::transcript::allow_root(Path::new(root).join("projects"));
     }
 }
 
@@ -447,9 +493,8 @@ async fn import(
         }
         return Ok(true);
     }
-    let (mut children, mut is_shut) = (Vec::new(), false);
+    let mut children = Vec::new();
     for path in &files.all {
-        is_shut |= want.lets_go && is_a_child_shut(path).await;
         children.extend(files.adapter.child_chat_files(path).await);
     }
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
@@ -489,7 +534,7 @@ async fn import(
             let empty = is_empty.then_some(ImportNote::Empty);
             // Its own chat is saved all the same.
             let noted = children.err().map(ImportNote::ChildFailed);
-            let is_whole = all_done && noted.is_none() && !is_shut;
+            let is_whole = all_done && noted.is_none();
             note(conv, id, noted.or(empty)).await;
             Ok(is_whole)
         }
