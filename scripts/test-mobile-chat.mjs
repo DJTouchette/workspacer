@@ -231,6 +231,20 @@ try {
   check(rebuilt.cards >= 1 && rebuilt.open === 0, `a card in the rebuilt log does not inherit an old one's state: ${JSON.stringify(rebuilt)}`);
   await keyed.context().close();
 
+  // ── what a call did is what the engine says, for any provider's tool ───────
+  const made = await open('http://hub.test/m?agent=s1', () => {
+    window.__fleet = [window.__row('s1')];
+    window.__push({ kind: 'user_message', text: 'go' });
+    window.__push({ kind: 'tool_use', id: 'e', name: 'edit_file', input: { Path: '/w/a.rs' }, call: { kind: 'edit', files: [{ path: '/w/a.rs', added: 12, removed: 3 }] } });
+    window.__push({ kind: 'tool_use', id: 'c', name: 'run_command', input: { CommandLine: 'ls -la' }, call: { kind: 'command', command: 'ls -la' } });
+    window.__say('made it');
+  });
+  await made.getByText('made it', { exact: true }).waitFor();
+  await made.locator('#main [data-work]').first().click();
+  const did = await made.locator('#main').innerText();
+  for (const part of ['a.rs', '+12', 'ls -la']) check(did.includes(part), `${part} is shown: ${did}`);
+  await made.context().close();
+
   // ── a failed wider read gives the control back; a tap during a poll waits ─
   const flaky = await open('http://hub.test/m?agent=s1', () => {
     window.__fleet = [window.__row('s1')];

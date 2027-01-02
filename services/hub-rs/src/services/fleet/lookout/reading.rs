@@ -6,9 +6,11 @@
 //! any of it is rendered for a model or shown.
 use super::{SUMMARY_MESSAGE, clip};
 use crate::{client::Client, services::sessions::live_controls::summary::redact};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use workspacer_kernel::methods;
+use workspacer_kernel::tool_call::{ToolKind, tool_call};
 pub use workspacer_kernel::user_request::is_user_request;
 
 /// Files one member's reading lists at most; the rest are counted.
@@ -96,10 +98,7 @@ pub struct Read {
     pub whole: bool,
 }
 
-/// The files one `tool_use` item edits: Claude's Edit, Write, MultiEdit and
-/// NotebookEdit (their path argument), and Codex's `apply_patch` (its
-/// paths, changes, or the patch's own file headers). Anything else edits
-/// nothing as far as the hub can tell.
+/// The files one `tool_use` item edits, whichever provider's it is.
 pub fn files_of(item: &Value) -> Vec<String> {
     // A slimmed item (see [`slim`]) carries its files already.
     if let Some(files) = item["files"].as_array() {
@@ -123,64 +122,22 @@ pub fn cap_path(path: &str) -> String {
     format!("…{tail}")
 }
 
-/// The paths one `tool_use` item edits, whole.
+/// The paths one `tool_use` item edits, whole: as the engine read them off the
+/// whole input (`call`), or off what is here of it.
 fn edited(item: &Value) -> Vec<String> {
-    let name = item["name"].as_str().unwrap_or("").to_ascii_lowercase();
-    let input = &item["input"];
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(str::to_owned)
-    };
-    match name.as_str() {
-        "edit" | "write" | "multiedit" | "notebookedit" => {
-            ["file_path", "filePath", "notebook_path", "path"]
-                .iter()
-                .find_map(|key| text(&input[*key]))
-                .into_iter()
-                .collect()
-        }
-        "apply_patch" => {
-            let mut paths: Vec<String> = input["paths"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(text)
-                .collect();
-            paths.extend(
-                input["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|change| text(&change["path"])),
-            );
-            if paths.is_empty() {
-                let patch = input["diff"]
-                    .as_str()
-                    .or_else(|| input["input"].as_str())
-                    .or_else(|| input["patch"].as_str())
-                    .or_else(|| input.as_str())
-                    .unwrap_or("");
-                for line in patch.lines() {
-                    for header in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
-                        if let Some(path) = line.strip_prefix(header).map(str::trim)
-                            && !path.is_empty()
-                        {
-                            paths.push(path.to_owned());
-                        }
-                    }
-                }
-            }
-            if paths.is_empty()
-                && let Some(path) = text(&input["path"])
-            {
-                paths.push(path);
-            }
-            paths
-        }
-        _ => Vec::new(),
+    let name = item["name"].as_str().unwrap_or("");
+    let here = tool_call(name, &item["input"]);
+    let told = &item["call"];
+    let kind = ToolKind::deserialize(&told["kind"]).unwrap_or(here.kind);
+    if !kind.changes_files() {
+        return Vec::new();
+    }
+    match told["files"].as_array() {
+        Some(files) => files
+            .iter()
+            .filter_map(|file| Some(file["path"].as_str()?.to_owned()))
+            .collect(),
+        None => here.files.iter().map(|file| file.path.to_owned()).collect(),
     }
 }
 
@@ -621,6 +578,41 @@ mod tests {
             "/elsewhere/a.rs"
         );
         assert_eq!(relative("src/d.rs", None), "src/d.rs");
+    }
+
+    /// Input shapes: workspacer-kernel/tests/tool_calls.rs says where each is
+    /// from. `call` is what the engine adds to what it serves.
+    #[test]
+    fn files_written_by_any_provider_are_edited_and_what_the_engine_read_goes_first() {
+        let acp =
+            json!({"kind": "edit", "diffs": [{"path": "acp.rs", "oldText": null, "newText": "a"}]});
+        let mut codex = tool("apply_patch", json!({"diff": "*** Begin Patch\n*** Upd"}));
+        codex["call"] = json!({"kind": "edit", "files": [{"path": "a.rs"}, {"path": "b.rs"}]});
+        let mut read = tool("view", json!({"path": "not.rs"}));
+        read["call"] = json!({"kind": "read", "files": [{"path": "not.rs"}]});
+        let items = [
+            tool("create", json!({"path": "copilot.rs", "file_text": "a"})),
+            tool(
+                "edit_file",
+                json!({"Path": "antigravity.rs", "Target": "a"}),
+            ),
+            tool("Writing acp.rs", json!({"acp": acp})),
+            tool("edit", json!({"filePath": "opencode.rs", "oldString": "a"})),
+            tool("edit", json!({"path": "pi.rs", "edits": []})),
+            tool("mcp__other__create", json!({"path": "not.rs"})),
+            codex,
+            read,
+        ];
+        let files = [
+            "copilot.rs",
+            "antigravity.rs",
+            "acp.rs",
+            "opencode.rs",
+            "pi.rs",
+            "a.rs",
+            "b.rs",
+        ];
+        assert_eq!(reading(&items, 1, 1).files, files);
     }
 
     #[test]

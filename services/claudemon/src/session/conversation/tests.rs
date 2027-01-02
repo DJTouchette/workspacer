@@ -410,37 +410,6 @@ async fn child_usage_alone_is_no_conversation() {
 }
 
 #[test]
-fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
-    let conv = ConversationStore::new();
-    for _ in 0..5 {
-        conv.push(
-            "stream",
-            vec![ConversationItem::AssistantText {
-                text: "chunk".into(),
-                message_id: None,
-                timestamp: None,
-            }],
-        );
-    }
-    let source = serde_json::to_value(conv.summary_source("stream").unwrap()).unwrap();
-    assert_eq!(source["headTruncated"], false);
-    conv.push(
-        "retained",
-        (0..MAX_CONVERSATION_ITEMS + 1)
-            .map(|_| ConversationItem::UserMessage {
-                text: "task".into(),
-                uuid: None,
-                receipt_uuid: None,
-                message_id: None,
-                timestamp: None,
-            })
-            .collect(),
-    );
-    let source = serde_json::to_value(conv.summary_source("retained").unwrap()).unwrap();
-    assert_eq!(source["headTruncated"], true);
-}
-
-#[test]
 fn push_then_forget_reclaims_the_log() {
     let conv = ConversationStore::new();
     conv.push(

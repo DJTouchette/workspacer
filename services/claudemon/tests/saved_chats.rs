@@ -282,6 +282,20 @@ impl Engine {
         end
     }
 
+    /// How many messages and tool calls its row counts.
+    async fn is_used(&self, prompts: u64, calls: u64) {
+        let used = async |e: &Engine| {
+            let row = e.get(&format!("/sessions/{SESSION}")).await;
+            (row["user_prompts"].clone(), row["tool_calls"].clone())
+        };
+        let wanted = (json!(prompts), json!(calls));
+        let end = Instant::now() + Duration::from_secs(5);
+        while used(self).await != wanted && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(used(self).await, wanted);
+    }
+
     /// Where a reader is that has read everything, and what each item is
     /// known by.
     async fn place(&self) -> (u64, Value) {
@@ -927,6 +941,10 @@ async fn a_whole_life_in(agent: Agent, shim: &Path, home: &Path) {
     let mut said = said;
     said.extend(turn_of(agent, 5));
     comes_to(&engine, &said).await;
+    // A terminal's hooks go by when no engine is there.
+    if agent != TERMINAL {
+        engine.is_used(5, 5).await;
+    }
 
     engine.stop().await;
     engine.session("/forget", json!({})).await;
@@ -3107,5 +3125,90 @@ async fn a_call_shows_while_it_runs_and_gets_its_input_from_the_next_engine() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         engine.kill();
         engine = Engine::start(home, &shim).await;
+    }
+}
+
+/// Writes a file, as Antigravity does it (seen live:
+/// .rivet/learnings/2026-11-20-antigravity-cli-acp-wire-contract.md) or as an
+/// ACP agent may whose tools nobody knows (agentclientprotocol.com,
+/// docs/protocol/v1/tool-calls.mdx).
+const WRITER: &str = r#"#!/bin/sh
+up() {
+  printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":%s}}\n' "$1"
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      if [ -e known ]; then
+        up '{"sessionUpdate":"tool_call","toolCallId":"c","title":"write_file","status":"in_progress","rawInput":{"Path":"/w/a.rs","Content":"one\ntwo"}}'
+        up '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed"}'
+      else
+        up '{"sessionUpdate":"tool_call","toolCallId":"c","title":"Writing a file","kind":"edit","status":"in_progress"}'
+        up '{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","content":[{"type":"diff","path":"/w/a.rs","oldText":null,"newText":"one\ntwo"}]}'
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// Whoever reads a chat is told what each call did, and by the next engine
+/// too; the brief for another agent names the file, and the row counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_an_agent_wrote_is_known_for_every_provider() {
+    let Some((shim, _)) = agents() else { return };
+    for provider in ["copilot", "antigravity", "acp"] {
+        let script = if provider == "copilot" {
+            AGENTS
+        } else {
+            WRITER
+        };
+        let tmp = home_with(script);
+        let home = tmp.path();
+        std::fs::write(home.join("writes"), "").unwrap();
+        if provider == "antigravity" {
+            std::fs::write(home.join("known"), "").unwrap();
+        }
+        let mut engine = Engine::start(home, &shim).await;
+        match provider {
+            "acp" => engine.spawn(home, false, Some("please 1")).await,
+            _ => {
+                let agent = (provider, None);
+                engine.launch(agent, home, false, "please 1").await;
+            }
+        }
+        shows(&engine, "call_1 ").await;
+        engine.at_its_prompt().await;
+        for _ in 0..2 {
+            let path = format!("/sessions/{SESSION}/conversation");
+            let chat = engine.get(&path).await;
+            let items = chat["items"].as_array().unwrap();
+            let call = items.iter().find(|item| item["kind"] == "tool_use");
+            let call = &call.unwrap()["call"];
+            assert!(call["kind"] == "write" || provider == "acp" && call["kind"] == "edit");
+            let files = json!([{ "path": "/w/a.rs", "added": 2, "removed": 0 }]);
+            assert_eq!(call["files"], files, "{provider}");
+            engine.is_used(1, 1).await;
+            let body = json!({ "no_persist": true });
+            let handoff = format!("/sessions/{SESSION}/handoff");
+            let (_, brief) = engine.post(&handoff, body).await;
+            let brief: Value = serde_json::from_str(&brief).unwrap();
+            let brief = brief["markdown"].as_str().unwrap();
+            assert!(brief.contains("Tool calls made: 1\n"), "{brief}");
+            assert!(
+                brief.contains("## Files modified\n\n- `/w/a.rs`\n"),
+                "{brief}"
+            );
+            // It is not saved: an engine from before this one has it as it was.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!in_the_files(home, r#""call":"#));
+            engine.kill();
+            engine = Engine::start(home, &shim).await;
+        }
+        engine.stop().await;
     }
 }

@@ -8,6 +8,7 @@
 // "fail" refuses); `native`/`phone` are capture steps and options (native.py,
 // phone.mjs), or `false` to leave that client out. `seen` is how long ago (in
 // seconds) the chat was last looked at, for the unseen line; unset, never.
+import { toldCall } from '../told-call.mjs';
 
 const CWD = '/home/dev/acme/uploader';
 let clock = 0;
@@ -27,7 +28,7 @@ const call = (name, input, content = 'ok', more = {}) => {
   const id = `t${++n}`;
   const { decision, running, after = 3, took = 4, ...use } = more;
   return [
-    { kind: 'tool_use', id, name, input, after, ...use },
+    { kind: 'tool_use', id, name, input, ...toldCall(name, input), after, ...use },
     ...(decision ? [{ kind: 'decision', tool_use_id: id, tool: name, after: 1, ...decision }] : []),
     ...(running ? [] : [{ kind: 'tool_result', tool_use_id: id, content, after: took, ...(more.is_error || (decision && decision.outcome === 'denied') ? { is_error: true } : {}) }]),
   ];

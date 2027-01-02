@@ -37,7 +37,9 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
+use workspacer_kernel::tool_call::tool_call;
 
+use super::evidence::SessionUse;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
@@ -280,6 +282,41 @@ pub struct AsyncQuestion {
     pub options: Vec<String>,
 }
 
+/// An item as clients get it: a tool call says as `call` what it does
+/// (`ToolCall::for_clients`), so that no client needs a list of every
+/// provider's tools. That is never stored.
+#[derive(Serialize)]
+pub(crate) struct Served<'a> {
+    #[serde(flatten)]
+    item: &'a ConversationItem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<Value>,
+}
+
+impl<'a> Served<'a> {
+    pub(crate) fn all(
+        items: &'a [ConversationItem],
+        calls: impl IntoIterator<Item = Option<Value>>,
+    ) -> Vec<Self> {
+        let items = items.iter().zip(calls);
+        items.map(|(item, call)| Self { item, call }).collect()
+    }
+}
+
+impl ConversationItem {
+    /// What the tool call does, in the words for clients.
+    pub(crate) fn call(&self) -> Option<Value> {
+        match self {
+            Self::ToolUse { name, input, .. } => tool_call(name, input).for_clients(name),
+            _ => None,
+        }
+    }
+}
+
+fn served<S: serde::Serializer>(items: &[ConversationItem], to: S) -> Result<S::Ok, S::Error> {
+    Served::all(items, items.iter().map(ConversationItem::call)).serialize(to)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConversationDelta {
     pub session_id: String,
@@ -292,6 +329,7 @@ pub struct ConversationDelta {
     /// True when the log was rebuilt from scratch (transcript replaced or
     /// truncated). Clients must discard prior state and adopt `items` wholesale.
     pub reset: bool,
+    #[serde(serialize_with = "served")]
     pub items: Vec<ConversationItem>,
     /// The session's reactions, when this delta tells of a change to them: it
     /// then carries no items and `seq` stands where it stood.
@@ -362,6 +400,8 @@ struct TailLog {
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
     most: Most,
+    /// What the whole chat has of the user's messages and of tool calls.
+    used: SessionUse,
 }
 
 /// How many items a log holds: [`MAX_CONVERSATION_ITEMS`], but in tests.
@@ -388,10 +428,23 @@ impl Most {
 }
 
 /// Whether a tool call's `input` does not say yet what it does. OpenCode says
-/// where a command will run before what it is.
+/// where a command will run before what it is, and an ACP agent may say what
+/// changes in a file after which one it is (`tool_call::acp_facts`).
 pub(crate) fn says_nothing(input: &serde_json::Value) -> bool {
-    let fields = input.as_object();
-    fields.is_some_and(|fields| fields.keys().all(|field| field == "cwd"))
+    let acp = &input["acp"];
+    let Some(fields) = input.as_object().filter(|_| acp["diffs"].is_null()) else {
+        return false;
+    };
+    acp["kind"] == "edit" || fields.keys().all(|field| field == "cwd" || field == "acp")
+}
+
+/// How many of `items` the user said, and how many are tool calls.
+fn used_in(items: &[ConversationItem]) -> (u64, u64) {
+    let count = |is: fn(&ConversationItem) -> bool| items.iter().filter(|item| is(item)).count();
+    (
+        count(|item| matches!(item, ConversationItem::UserMessage { .. })) as u64,
+        count(|item| matches!(item, ConversationItem::ToolUse { .. })) as u64,
+    )
 }
 
 impl TailLog {
@@ -422,6 +475,9 @@ impl TailLog {
     fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, first_of: u64) {
         let before = self.items.len();
         self.items.extend(new);
+        let (prompts, calls) = used_in(&self.items[before..]);
+        self.used.prompts += prompts;
+        self.used.tool_calls += calls;
         for i in 0..(self.items.len() - before) {
             self.item_seqs.push(first_of + i as u64);
             self.item_ids.push(first_of + i as u64);
@@ -702,6 +758,13 @@ impl ConversationStore {
                 ConversationItem::AssistantText { text, .. } if !text.trim().is_empty() => {
                     Some(text.clone())
                 }
+                // A turn may end with questions, which are the answer then.
+                ConversationItem::AssistantQuestions {
+                    text, questions, ..
+                } => match text.trim() {
+                    "" => questions.first().map(|asked| asked.title.clone()),
+                    _ => Some(text.clone()),
+                },
                 _ => None,
             })
     }
@@ -837,6 +900,12 @@ impl ConversationStore {
             }
         };
         let _ = self.tx.send(delta);
+    }
+
+    /// How much was said and done in the chat, as its session's row counts it.
+    pub(crate) fn used(&self, session_id: &str) -> SessionUse {
+        let log = self.logs.get(session_id);
+        log.map(|log| log.used.clone()).unwrap_or_default()
     }
 
     /// The tool call `call` of the agent's present life was put in the chat
@@ -1001,6 +1070,9 @@ impl ConversationStore {
 
     /// Cut the log, its lock held by the caller, after its first `kept` items.
     fn keep_first(&self, session_id: &str, log: &mut TailLog, kept: usize) -> ConversationDelta {
+        let (prompts, calls) = used_in(&log.items[kept..]);
+        log.used.prompts = log.used.prompts.saturating_sub(prompts);
+        log.used.tool_calls = log.used.tool_calls.saturating_sub(calls);
         log.items.truncate(kept);
         if let Some(&cut) = log.item_ids.get(kept).filter(|_| log.saved.is_some()) {
             log.item_seqs.truncate(kept);

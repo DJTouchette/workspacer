@@ -64,6 +64,13 @@ Add a README row, two cross-language loaders when applicable, a complete
 `vocabulary.blocks` registry, fixture-count updates/exemptions and non-zero case
 floors in each loader. Platform skips must remain visible.
 
+## A provider's tool
+
+A tool that reads, edits, writes or deletes files, or runs commands, goes into
+`crates/workspacer-kernel/src/tool_call.rs` (its name, and the keys of its input),
+with a real call in `tests/tool_calls.rs`. Nothing else has a list of tools: see
+[saved chats](../modules/claudemon-chat-store.md), "What a tool call did".
+
 ## Plugin surface
 
 Enabled plugins are trusted local extensions. Manifest capabilities, paths and

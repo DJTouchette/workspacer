@@ -189,8 +189,8 @@ module proposed below and is the only code allowed to touch
 
 `crates/workspacer-kernel` is its own crate, a path dependency of claudemon,
 hub-rs, native and the TUI. There is no root Cargo workspace today, and none
-is needed for this. It has no I/O, depends only on serde and uses edition
-2021, so claudemon (2021) and the rest (2024) can both take it.
+is needed for this. It has no I/O, depends only on serde (and serde_json, for
+what a tool call does) and uses edition 2021, so claudemon (2021) and the rest (2024) can both take it.
 
 Why its own crate rather than inside hub-rs: claudemon sits *below* hub-rs,
 and the TUI must not link hub-rs. A kernel inside hub-rs would make the

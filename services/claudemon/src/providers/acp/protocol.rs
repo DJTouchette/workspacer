@@ -16,6 +16,7 @@ use crate::providers::{AgentUpdate, ModelInfo};
 use crate::session::slash_commands::{from_acp_commands, SlashCommand};
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::store::{ManagedDecision, ManagedPrompt};
+use workspacer_kernel::tool_call::{acp_facts, tool_call, ToolKind};
 
 /// The one ACP protocol version this client speaks.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -156,12 +157,53 @@ pub struct TranslateState {
     pub(crate) active_thought_id: Option<String>,
     pub(crate) turn: u64,
     pub(crate) calls: HashMap<String, Call>,
-    /// Calls the agent announced before it had their input, id and name. Most
-    /// follow with it at once, so the chat gets them then, or with whatever
-    /// comes first (see [`Self::show_held`]).
-    pub(crate) held: Vec<(String, String)>,
-    /// Calls that were shown without their input, id and name.
-    pub(crate) bare: Vec<(String, String)>,
+    /// Calls the agent announced before it had their input. Most follow with
+    /// it at once, so the chat gets them then, or with whatever comes first
+    /// (see [`Self::show_held`]).
+    pub(crate) held: Vec<Waiting>,
+    /// Calls that were shown without their input.
+    pub(crate) bare: Vec<Waiting>,
+}
+
+/// A call whose input is not known yet.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Waiting {
+    id: String,
+    name: String,
+    /// What the agent said so far: the call's input, and what it says beside
+    /// it (`tool_call::acp_facts`).
+    input: Value,
+    facts: Value,
+}
+
+impl Waiting {
+    fn hears(&mut self, update: &Value) {
+        let input = extract_tool_input(update);
+        if !crate::session::conversation::says_nothing(&input) {
+            self.input = input;
+        } else if self.input.is_null() {
+            self.input = json!({});
+        }
+        let facts = acp_facts(update).unwrap_or_default();
+        for (key, value) in facts.as_object().into_iter().flatten() {
+            self.facts[key] = value.clone();
+        }
+    }
+
+    /// The call's input, with the agent's word on what the call does where
+    /// that is not in its name or the input itself.
+    fn input(&self) -> Value {
+        let mut input = self.input.clone();
+        if self.facts.is_null() || !input.is_object() || tool_call(&self.name, &input).is_told() {
+            return input;
+        }
+        input["acp"] = self.facts.clone();
+        match tool_call(&self.name, &input) {
+            call if call.kind == ToolKind::Read && call.files.is_empty() => self.input.clone(),
+            call if call.kind == ToolKind::Other => self.input.clone(),
+            _ => input,
+        }
+    }
 }
 
 /// The latest tool call under one of the agent's `toolCallId`s. Some agents
@@ -215,18 +257,26 @@ impl TranslateState {
         self.turn += 1;
     }
 
-    /// Show the call the chat knows as `id` with `input`, if the chat lacks
-    /// either. `runs`: also without a known input.
-    fn show_call(&mut self, id: &str, input: Value, runs: bool) -> Option<AgentUpdate> {
-        let known = !crate::session::conversation::says_nothing(&input);
-        let waits = |calls: &[(String, String)]| calls.iter().position(|(call, _)| call == id);
-        let (id, name) = if let Some(at) = waits(&self.held).filter(|_| known || runs) {
-            self.held.remove(at)
-        } else {
-            self.bare.remove(waits(&self.bare).filter(|_| known)?)
+    /// Show the call the chat knows as `id` as `update` has it, if the chat
+    /// lacks the call or its input. `runs`: also without a known input.
+    fn show_call(&mut self, id: &str, update: &Value, runs: bool) -> Option<AgentUpdate> {
+        let held = self.held.iter().position(|call| call.id == id);
+        let bare = self.bare.iter().position(|call| call.id == id);
+        let call = match (held, bare) {
+            (Some(at), _) => &mut self.held[at],
+            (None, at) => &mut self.bare[at?],
         };
+        call.hears(update);
+        let input = call.input();
+        let known = !crate::session::conversation::says_nothing(&input);
+        let call = match held {
+            Some(at) if known || runs => self.held.remove(at),
+            None if known => self.bare.remove(bare?),
+            _ => return None,
+        };
+        let (id, name) = (call.id.clone(), call.name.clone());
         if !known {
-            self.bare.push((id.clone(), name.clone()));
+            self.bare.push(call);
         }
         Some(AgentUpdate::ToolUse { id, name, input })
     }
@@ -234,7 +284,7 @@ impl TranslateState {
     /// The agent asks about `tool_call`: the call it means is shown first.
     pub fn show_asking(&mut self, tool_call: &Value) -> Option<AgentUpdate> {
         let id = self.call_asking(tool_call.get("toolCallId")?.as_str()?);
-        self.show_call(&id, extract_tool_input(tool_call), true)
+        self.show_call(&id, tool_call, true)
     }
 
     /// Show the calls that still wait for their input as they are: something
@@ -243,10 +293,10 @@ impl TranslateState {
         let held = std::mem::take(&mut self.held);
         self.bare.extend(held.iter().cloned());
         held.into_iter()
-            .map(|(id, name)| AgentUpdate::ToolUse {
-                id,
-                name,
-                input: json!({}),
+            .map(|call| AgentUpdate::ToolUse {
+                input: call.input(),
+                id: call.id,
+                name: call.name,
             })
             .collect()
     }
@@ -439,10 +489,14 @@ pub fn translate_update(
                     if name.eq_ignore_ascii_case("invoke_subagent") {
                         state.subagent_tool_ids.push(id.clone());
                     }
-                    state.held.push((id.clone(), name));
+                    state.held.push(Waiting {
+                        id: id.clone(),
+                        name,
+                        ..Waiting::default()
+                    });
                 }
                 let runs = !matches!(status, "" | "pending");
-                out.extend(state.show_call(&id, extract_tool_input(update), runs));
+                out.extend(state.show_call(&id, update, runs));
                 if ends {
                     out.push(AgentUpdate::ToolResult {
                         tool_use_id: id,
@@ -1455,6 +1509,50 @@ mod tests {
             say(call("tool_call_update", json!({ "path": "x" }))),
             [r#"call {"path":"x"}"#]
         );
+    }
+
+    /// What the agent says beside a call's input reaches the chat where the
+    /// name and the input do not say it, whichever update it comes with.
+    /// Shapes: agentclientprotocol.com, docs/protocol/v1/tool-calls.mdx.
+    #[test]
+    fn a_call_keeps_what_the_agent_says_it_does() {
+        let mut st = TranslateState::default();
+        let mut say = |kind: &str, mut update: Value| {
+            update["sessionUpdate"] = json!(kind);
+            let (updates, _) = translate_update(&update, &mut st, false);
+            let inputs = updates.into_iter().filter_map(|update| match update {
+                AgentUpdate::ToolUse { input, .. } => Some(input),
+                _ => None,
+            });
+            inputs.collect::<Vec<_>>()
+        };
+        let (new, more) = ("tool_call", "tool_call_update");
+        let diff = json!({ "type": "diff", "path": "/w/a", "oldText": "x", "newText": "y" });
+        let told = json!([{ "path": "/w/a", "oldText": "x", "newText": "y" }]);
+        let at = json!([{ "path": "/w/a", "line": 3 }]);
+
+        // The diff comes last, as it does where the agent asks first.
+        let call = json!({ "toolCallId": "e", "title": "Editing a", "kind": "edit", "status": "pending", "locations": at });
+        assert!(say(new, call).is_empty());
+        let runs =
+            json!({ "toolCallId": "e", "status": "in_progress", "rawInput": { "target": "a" } });
+        let acp = json!({ "kind": "edit", "locations": ["/w/a"] });
+        assert_eq!(say(more, runs), [json!({ "target": "a", "acp": acp })]);
+        let done = json!({ "toolCallId": "e", "status": "completed", "content": [diff] });
+        let acp = json!({ "kind": "edit", "locations": ["/w/a"], "diffs": told });
+        assert_eq!(say(more, done), [json!({ "target": "a", "acp": acp })]);
+
+        // Without an input at all.
+        let read = json!({ "toolCallId": "r", "title": "Reading a", "kind": "read", "status": "completed", "locations": at });
+        let acp = json!({ "kind": "read", "locations": ["/w/a"] });
+        assert_eq!(say(new, read), [json!({ "acp": acp })]);
+
+        // Nothing is added to one that says it itself, or does neither.
+        let input = json!({ "path": "/w/a", "old_str": "x", "new_str": "y" });
+        let edit = json!({ "toolCallId": "k", "title": "edit", "kind": "edit", "status": "in_progress", "rawInput": input, "content": [diff] });
+        assert_eq!(say(new, edit), [input]);
+        let find = json!({ "toolCallId": "s", "title": "Looking", "kind": "search", "status": "completed", "locations": at });
+        assert_eq!(say(new, find), [json!({})]);
     }
 
     #[test]

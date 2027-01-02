@@ -1,5 +1,6 @@
 //! A session's conversation as lines of text for a terminal or a pipe.
 use serde_json::Value;
+use workspacer_kernel::tool_call::tool_call;
 
 /// Text an agent (or the web page it read) wrote, safe to print: without the
 /// control characters that move the cursor, set the title or fake a prompt.
@@ -34,6 +35,7 @@ pub(super) fn tool(name: &str, input: &Value) -> String {
             .unwrap_or_default();
         return format!("Plan: {}", line(title.trim_start_matches('#'), 160));
     }
+    // For what is no tool of a provider, such as a permission Codex asks for.
     const TELLING: &[&str] = &[
         "command",
         "file_path",
@@ -45,9 +47,11 @@ pub(super) fn tool(name: &str, input: &Value) -> String {
         "prompt",
         "plan",
     ];
-    let detail = TELLING
-        .iter()
-        .find_map(|key| input[*key].as_str().filter(|text| !text.is_empty()));
+    let call = tool_call(name, input);
+    let text = |key: &&str| input[*key].as_str().filter(|text| !text.is_empty());
+    let detail = (call.command.as_deref())
+        .or_else(|| call.files.first().map(|file| file.path))
+        .or_else(|| TELLING.iter().find_map(text));
     match detail {
         Some(detail) => format!("{}: {}", line(name, 60), line(detail, 160)),
         None => line(name, 60),
@@ -224,6 +228,15 @@ mod tests {
         assert_eq!(
             tool("Bash", &json!({"command":"rm \u{1b}[2K-rf x"})),
             "Bash: rm [2K-rf x"
+        );
+        // Antigravity's and Copilot's.
+        assert_eq!(
+            tool("run_command", &json!({"CommandLine":"ls"})),
+            "run_command: ls"
+        );
+        assert_eq!(
+            tool("create", &json!({"path":"a.rs","file_text":"x"})),
+            "create: a.rs"
         );
     }
     #[test]

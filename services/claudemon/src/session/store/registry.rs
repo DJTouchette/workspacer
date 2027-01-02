@@ -1034,6 +1034,18 @@ impl SessionStore {
         self.publish_soon(session_id);
     }
 
+    /// Count what the chat of `session_id` has. Claude's driver and hooks count
+    /// for themselves.
+    pub(crate) fn count_use(&self, conv: &ConversationStore, session_id: &str) {
+        let provider = self
+            .states
+            .get(session_id)
+            .map(|state| state.provider.clone());
+        if provider.is_some_and(|provider| provider != Provider::Claude) {
+            self.raise_use(session_id, &conv.used(session_id));
+        }
+    }
+
     /// The CLI of this life of `session_id` exited before it wrote anything
     /// of a new conversation, and why. Said with the row's stop, which the
     /// caller publishes next.

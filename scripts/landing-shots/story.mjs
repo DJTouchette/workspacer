@@ -5,6 +5,7 @@
 // Conversation items are `sessions.conversation` items (see
 // ../chat-states/states.mjs, which also stamps them). Paths, names, numbers
 // and codes are invented.
+import { toldCall } from '../told-call.mjs';
 
 export const now = Date.now();
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -29,7 +30,7 @@ const you = (text, more = {}) => ({ kind: 'user_message', text, message_id: `u${
 const says = (text, more = {}) => ({ kind: 'assistant_text', text, message_id: `m${++n}`, ...more });
 const call = (name, input, content = 'ok', { after = 3, took = 4 } = {}) => {
   const id = `t${++n}`;
-  return [{ kind: 'tool_use', id, name, input, after }, { kind: 'tool_result', tool_use_id: id, content, after: took }];
+  return [{ kind: 'tool_use', id, name, input, ...toldCall(name, input), after }, { kind: 'tool_result', tool_use_id: id, content, after: took }];
 };
 
 const TEST = `#[test]

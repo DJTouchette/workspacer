@@ -3,6 +3,7 @@
 // calls and progress notes are one line, and nothing worth reading is folded
 // into it.
 import assert from 'node:assert/strict';
+import { toldCall } from './told-call.mjs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -20,7 +21,7 @@ const { transcriptBlocks, isAside, workedLabel, spawnedId, boardOf, switchHtml }
   pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/views/transcript.js')).href
 );
 
-const call = (id, name, input, status = 'completed') => ({ id, name, input, status, startedAt: 1000, completedAt: 3000 });
+const call = (id, name, input, status = 'completed') => ({ id, name, input, ...toldCall(name, input), status, startedAt: 1000, completedAt: 3000 });
 const says = (content, ...toolCalls) => ({ role: 'assistant', content, toolCalls });
 const user = { role: 'user', content: 'Fix it', timestamp: 1000 };
 const read = call('r', 'Read', { file_path: '/p/a.rs' });
@@ -174,6 +175,16 @@ for (const simple of [true, false]) {
   const opened = render(fold([use, settledBy({ outcome: 'allowed_always', rule: 'git push' })]), { simple, open }).join('');
   assert.match(opened, /class="dchip" title="git push">.*Allowed this session/s);
 }
+// What a call did is what the engine says, whichever provider's tool it was
+// (Antigravity's, Copilot's, one of an ACP agent that only gives a title).
+{
+  const did = (name, call, id) => [{ kind: 'tool_use', id, name, input: { any: 'shape' }, call, timestamp: stamp(1) }, { kind: 'tool_result', tool_use_id: id, content: 'ok', timestamp: stamp(2) }];
+  const file = (path, added, removed) => ({ kind: 'edit', files: [{ path, added, removed }] });
+  const items = [...did('edit_file', file('/p/one.rs', 21, 3), 'a'), ...did('create', { ...file('/p/two.rs', 32, 0), kind: 'write' }, 'b'),
+    ...did('Editing three', file('/p/three.rs', 43, 5), 'c'), ...did('run_command', { kind: 'command', command: 'ls -la' }, 'd'), ...did('view', { kind: 'read', files: [{ path: '/p/four.rs' }] }, 'e')];
+  const shown = render(fold(items, 'acp'), { simple: false, open: new Set(['s:w:a']) }).join('');
+  for (const part of ['Edited 3 files', 'one.rs', 'two.rs', 'three.rs', '>Write<', '>Command<', 'ls -la', '>Read<', 'four.rs', '+96']) assert.ok(shown.includes(part), `${part} in ${shown}`);
+}
 // No call names it: a line of its own, once, and no reply runs into it.
 let turns = fold([settledBy({ tool_use_id: undefined, tool: 'Bash', summary: 'ls' }), settledBy({ tool_use_id: undefined, tool: 'Bash', summary: 'ls' }), { kind: 'assistant_text', text: 'Done.' }]);
 assert.equal(turns.length, 2);
@@ -247,7 +258,8 @@ for (const no of ['', '#here', 'javascript:alert(1)', 'data:text/html,x', 'vscod
     assert.equal(spawnedId(spawn(output)), 'w1', output);
   }
   assert.equal(spawnedId(spawn(text, { name: 'workspacer-spawn_agent' })), 'w1', 'as Copilot names it');
-  for (const no of [spawn(text, { status: 'error' }), spawn(JSON.stringify({ isError: true, sessionId: 'w1' })), spawn('no room for it'), spawn(''), spawn(text, { name: 'Bash' })]) assert.equal(spawnedId(no), '');
+  assert.equal(spawnedId(spawn(text, { name: 'spawn_agent', call: undefined })), 'w1', 'as Codex names it');
+  for (const no of [spawn(text, { status: 'error' }), spawn(JSON.stringify({ isError: true, sessionId: 'w1' })), spawn('no room for it'), spawn(''), spawn(text, { name: 'Bash', call: { kind: 'command' } })]) assert.equal(spawnedId(no), '');
   const { sessions } = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/store.js')).href);
   sessions.set('w1', { sessionId: 'w1', label: 'Another name', cwd: '/p', status: 'active' });
   sessions.set('w2', { sessionId: 'w2', label: 'Worker', cwd: '/p', status: 'active' });
@@ -267,7 +279,7 @@ for (const no of ['', '#here', 'javascript:alert(1)', 'data:text/html,x', 'vscod
   assert.deepEqual(boardOf(publish(said)), { title: 'Where the button goes <x>', summary: 'Two layouts.', version: 2 });
   assert.equal(boardOf(publish(JSON.stringify([{ type: 'text', text: said }]))).version, 2);
   assert.equal(boardOf(publish(`Wall time: 1 s\nOutput:\n${said}`)).title, 'Where the button goes <x>');
-  for (const no of [publish('published\nid: ../../x\ntitle: t'), publish('could not publish'), publish(said, { status: 'error' }), publish(said, { name: 'Bash' })]) assert.equal(boardOf(no), null);
+  for (const no of [publish('published\nid: ../../x\ntitle: t'), publish('could not publish'), publish(said, { status: 'error' }), publish(said, { name: 'Bash', call: { kind: 'command' } })]) assert.equal(boardOf(no), null);
   const blocks = render([user, says('', read), says('', publish(said)), says('See the board.')]);
   const card = blocks.find((b) => b.includes('board'));
   assert.ok(lines(blocks).length === 1 && card && card.includes('Where the button goes &lt;x&gt;') && card.includes('Open it on your computer') && !card.includes('<x>'), blocks.join(''));

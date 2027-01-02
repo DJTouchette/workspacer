@@ -1,6 +1,7 @@
 //! Pure, bounded presentation of recorded tool arguments. Never reads live files.
 use serde_json::Value;
 use std::ops::Range;
+use workspacer_kernel::tool_call::{ToolKind, own_name, tool_call};
 
 #[derive(Debug, PartialEq)]
 pub struct CodePreview {
@@ -161,57 +162,17 @@ impl ToolPreview {
             });
         }
     }
-
-    fn diff(&mut self, path: &str, text: &str) {
-        self.added += text
-            .lines()
-            .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
-            .count();
-        self.removed += text
-            .lines()
-            .filter(|l| l.starts_with('-') && !l.starts_with("---"))
-            .count();
-        self.block(if path.is_empty() { "Patch" } else { path }, "diff", text);
-    }
-
-    fn patch(&mut self, fallback_path: &str, patch: &str) {
-        // Use the same file boundaries as History and the changed-files footer,
-        // including unified deletions whose new path is /dev/null.
-        let tool = crate::conversation::presentation::Tool {
-            name: "apply_patch".into(),
-            input: serde_json::json!({"file_path":fallback_path,"diff":patch}).to_string(),
-            ..Default::default()
-        };
-        let changes = tool.changes();
-        if changes.is_empty() {
-            self.diff(fallback_path, patch);
-            return;
-        }
-        for change in changes {
-            if self.target.is_empty() {
-                self.target = change.path.clone();
-            }
-            self.diff(&change.path, &change.diff);
-        }
-    }
 }
 
 pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
     let input: Value = serde_json::from_str(raw).unwrap_or(Value::String(raw.into()));
-    let short = super::presentation::tool_name(name);
+    let short = own_name(name);
     let normalized = short.to_ascii_lowercase();
-    let path = field(
-        &input,
-        &[
-            "file_path",
-            "filePath",
-            "path",
-            "Path",
-            "filename",
-            "TargetFile",
-            "AbsolutePath",
-        ],
-    );
+    let call = tool_call(name, &input);
+    let path = match call.files.first() {
+        Some(file) => file.path,
+        None => field(&input, &["path", "Path"]),
+    };
     let mut preview = ToolPreview {
         title: short.into(),
         description: field(&input, &["description", "toolSummary", "title", "summary"])
@@ -221,70 +182,39 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
         working_directory: field(&input, &["workdir", "cwd", "working_directory"]).into(),
         ..Default::default()
     };
-    match normalized.as_str() {
-        "edit" | "edit_file" | "multiedit" | "str_replace_editor" => {
-            preview.title = "Edit file".into();
+    match call.kind {
+        ToolKind::Edit | ToolKind::Write | ToolKind::Delete => {
+            let many = call.files.len() > 1;
             preview.file_edit = true;
-            let edits = input.get("edits").and_then(Value::as_array);
-            for edit in edits
-                .map(|v| v.as_slice())
-                .unwrap_or(std::slice::from_ref(&input))
-            {
-                let old = field(
-                    edit,
-                    &["old_string", "oldString", "old_str", "oldText", "Target"],
-                );
-                let new = field(
-                    edit,
-                    &[
-                        "new_string",
-                        "newString",
-                        "new_str",
-                        "newText",
-                        "Replacement",
-                    ],
-                );
-                preview.removed += old.lines().count();
-                preview.added += new.lines().count();
-                preview.block("Before", language(path), old);
-                preview.block("After", language(path), new);
+            preview.title = match call.kind {
+                ToolKind::Write => "Write file",
+                ToolKind::Delete => "Delete file",
+                _ if many => "Edit files",
+                _ => "Edit file",
             }
-        }
-        "publish_board" => preview.title = "Publish board".into(),
-        "write" | "write_file" | "create_file" => {
-            preview.title = "Write file".into();
-            preview.file_edit = true;
-            let content = field(&input, &["content", "Content", "text", "file_text"]);
-            preview.block(path, language(path), content);
-        }
-        // Codex Persistent mode waiting between checks (no tokens spent).
-        "sleep" => {
-            preview.title = "Resting".into();
-            if let Some(ms) = input.get("durationMs").and_then(Value::as_i64) {
-                preview.target = format!(
-                    "Waited up to {}",
-                    crate::conversation::timing::duration_label(ms)
-                );
-            }
-        }
-        "apply_patch" | "patch" => {
-            preview.title = "Edit files".into();
-            preview.file_edit = true;
-            if let Some(changes) = input.get("changes").and_then(Value::as_array) {
-                for change in changes {
-                    preview.diff(
-                        field(change, &["path", "file_path"]),
-                        field(change, &["diff", "patch"]),
-                    );
+            .into();
+            for file in &call.files {
+                preview.added += file.added();
+                preview.removed += file.removed();
+                if many || file.texts.is_empty() {
+                    preview.block(file.path, "diff", &file.diff());
+                    continue;
                 }
-            } else {
-                let patch = input
-                    .as_str()
-                    .unwrap_or_else(|| field(&input, &["patch", "diff", "input"]));
-                preview.patch(path, patch);
+                let (before, after) = match call.kind {
+                    ToolKind::Write => (path, path),
+                    _ => ("Before", "After"),
+                };
+                for (old, new) in &file.texts {
+                    preview.block(before, language(path), old);
+                    preview.block(after, language(path), new);
+                }
+            }
+            // A patch that names no file, or was cut short.
+            if call.files.is_empty() {
+                preview.block("Patch", "diff", input.as_str().unwrap_or_default());
             }
         }
-        "read" | "read_file" => {
+        ToolKind::Read => {
             preview.title = "Read file".into();
             if let Some(output) = output {
                 // Claude's cat -n style prefixes aren't part of the source language.
@@ -308,7 +238,7 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
                 preview.block(path, language(path), &text);
             }
         }
-        "bash" | "shell" | "exec_command" | "run_command" | "terminal" => {
+        ToolKind::Command => {
             let command = command_text(&input);
             preview.title = command_title(&command);
             preview.target = command
@@ -317,6 +247,20 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
                 .collect::<Vec<_>>()
                 .join(" ↵ ");
             preview.block("Command", "bash", &command);
+        }
+        ToolKind::Hub | ToolKind::Other => {}
+    }
+    match normalized.as_str() {
+        "publish_board" => preview.title = "Publish board".into(),
+        // Codex Persistent mode waiting between checks (no tokens spent).
+        "sleep" => {
+            preview.title = "Resting".into();
+            if let Some(ms) = input.get("durationMs").and_then(Value::as_i64) {
+                preview.target = format!(
+                    "Waited up to {}",
+                    crate::conversation::timing::duration_label(ms)
+                );
+            }
         }
         // Claude Code's Code Mode: one JavaScript script that makes the real
         // tool calls (each also arrives as a card of its own on the stream).
@@ -374,7 +318,7 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
         let pretty = serde_json::to_string_pretty(&input).unwrap_or_else(|_| raw.into());
         preview.block("Arguments", "json", &pretty);
     }
-    if !matches!(normalized.as_str(), "read" | "read_file")
+    if call.kind != ToolKind::Read
         && let Some(output) = output.filter(|o| !o.is_empty())
     {
         let lang = if serde_json::from_str::<Value>(output).is_ok() {

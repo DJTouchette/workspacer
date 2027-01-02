@@ -48,7 +48,7 @@ function fakeBus({ source, scope, methods }) {
     row('site', 'Compare the docs', { ambientState: 'responding', mode: 'responding', compacting: false, browserAsk: { id: 'q-1', site: 'https://docs.example.com', at: now } }),
     row('busy', 'Long build', { ambientState: 'thinking', mode: 'thinking', queuedMessages: [], queuePaused: false }),
   ];
-  const edit = (seq, id, file, over = {}) => [{ seq, kind: 'tool_use', id, name: 'Edit', input: { file_path: '/w/app/' + file, old_string: 'a', new_string: 'b' }, timestamp: iso(300 - seq) },
+  const edit = (seq, id, file, over = {}) => [{ seq, kind: 'tool_use', id, name: 'Edit', input: { file_path: '/w/app/' + file, old_string: 'a', new_string: 'b' }, call: { kind: 'edit', files: [{ path: '/w/app/' + file, added: 1, removed: 1 }] }, timestamp: iso(300 - seq) },
     ...(over.open ? [] : [{ seq: seq + 1, kind: 'tool_result', tool_use_id: id, content: 'ok', is_error: !!over.failed, timestamp: iso(299 - seq) }])];
   const talk = {
     live: [{ seq: 1, kind: 'user_message', text: 'Fix the retry and commit it', timestamp: iso(300) },
@@ -57,7 +57,7 @@ function fakeBus({ source, scope, methods }) {
       { seq: 7, kind: 'tool_result', tool_use_id: 't3', content: 'ok', timestamp: iso(289) },
       { seq: 8, kind: 'assistant_text', message_id: 'm1', text: 'Fixed and committed.', timestamp: iso(288) }],
   };
-  const use = (seq, id, name, input, content) => [{ seq, kind: 'tool_use', id, name, input, timestamp: iso(200) }, { seq: seq + 1, kind: 'tool_result', tool_use_id: id, content, timestamp: iso(199) }];
+  const use = (seq, id, name, input, content) => [{ seq, kind: 'tool_use', id, name, input, call: { kind: 'hub', tool: name.split('__').pop() }, timestamp: iso(200) }, { seq: seq + 1, kind: 'tool_result', tool_use_id: id, content, timestamp: iso(199) }];
   talk.juno = [{ seq: 1, kind: 'user_message', text: 'Start one on dark mode', timestamp: iso(210) },
     ...use(2, 'sp', 'mcp__workspacer__spawn_agent', { cwd: '/w/app', label: 'Something else', prompt: 'Add dark mode' }, JSON.stringify({ sessionId: 'worker', cwd: '/w/app' })),
     { seq: 4, kind: 'assistant_text', message_id: 'j', text: 'It is on it.', timestamp: iso(198) }];

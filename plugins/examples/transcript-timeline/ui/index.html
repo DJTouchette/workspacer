@@ -274,9 +274,11 @@
       return out;
     }
 
-    const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-    const isEditTool = (it) => it.kind === 'tool_use' && EDIT_TOOLS.has(it.name);
-    const isBash = (it) => it.kind === 'tool_use' && it.name === 'Bash';
+    // What a call did, for any provider's tools, as the engine says it in
+    // `call`: { kind, files: [{ path, added, removed }], command }.
+    const kindOf = (it) => (it.kind === 'tool_use' && it.call && it.call.kind) || '';
+    const isEditTool = (it) => ['edit', 'write', 'delete'].includes(kindOf(it));
+    const isBash = (it) => kindOf(it) === 'command';
 
     // ── session picker ────────────────────────────────────────────────────────
     async function loadSessions() {
@@ -439,7 +441,7 @@
       const tools = upto.filter((i) => i.kind === 'tool_use').length;
       const cmds = upto.filter(isBash).length;
       const edits = upto.filter(isEditTool);
-      const filesTouched = new Set(edits.map((e) => e.input && e.input.file_path).filter(Boolean)).size;
+      const filesTouched = new Set(edits.flatMap((e) => (e.call.files || []).map((f) => f.path))).size;
       const errs = upto.filter((i) => i.kind === 'tool_result' && i.is_error).length;
       statsEl.innerHTML =
         `<span>prompts <b>${msgs}</b></span><span>tool calls <b>${tools}</b></span>` +
@@ -450,8 +452,9 @@
 
     function toolSummary(it) {
       const inp = it.input || {};
-      if (it.name === 'Bash') return inp.command || '';
-      if (inp.file_path) return inp.file_path;
+      const { command, files } = it.call || {};
+      if (command) return command;
+      if (files) return files.map((f) => f.path).join(', ');
       if (inp.path) return inp.path;
       if (inp.pattern) return inp.pattern;
       if (inp.url) return inp.url;
@@ -516,43 +519,42 @@
     // point; edit-only files show their diff stack (the base was never in the
     // transcript).
     function fileOpsUpTo(n) {
-      const ops = new Map(); // path -> [{name, input, i}]
+      const ops = new Map(); // path -> [{name, kind, input, file, i}]
       for (let i = 0; i < n; i++) {
         const it = items[i];
         if (!isEditTool(it)) continue;
-        const p = it.input && (it.input.file_path || it.input.notebook_path);
-        if (!p) continue;
-        if (!ops.has(p)) ops.set(p, []);
-        ops.get(p).push({ name: it.name, input: it.input, i });
+        for (const file of it.call.files || []) {
+          if (!ops.has(file.path)) ops.set(file.path, []);
+          ops.get(file.path).push({ name: it.name, kind: it.call.kind, input: it.input || {}, file, i });
+        }
       }
       return ops;
     }
 
+    // The [old, new] texts of one change, for the tools that say them this way;
+    // null for the others, whose input is shown as it is.
+    function textsOf({ kind, input }) {
+      if (kind === 'write' && typeof input.content === 'string') return [['', input.content]];
+      const edits = Array.isArray(input.edits) ? input.edits : [input];
+      const known = edits.length && edits.every((e) => e && typeof e.new_string === 'string');
+      return known ? edits.map((e) => [String(e.old_string ?? ''), e.new_string, e.replace_all]) : null;
+    }
+
     function reconstruct(opList) {
       // Returns { content, lastChange } if the file can be rebuilt (first op is
-      // a Write), else null. lastChange is the most recent new_string/content,
-      // used to highlight what the latest scrub step added.
-      if (!opList.length || opList[0].name !== 'Write') return null;
-      let content = String(opList[0].input.content ?? '');
-      let lastChange = content;
-      for (let k = 1; k < opList.length; k++) {
-        const op = opList[k];
-        if (op.name === 'Write') {
-          content = String(op.input.content ?? '');
-          lastChange = content;
-        } else if (op.name === 'Edit') {
-          const oldS = String(op.input.old_string ?? '');
-          const newS = String(op.input.new_string ?? '');
-          if (!oldS) continue;
-          content = op.input.replace_all ? content.split(oldS).join(newS) : content.replace(oldS, newS);
+      // a whole file, and all after it say what they changed), else null.
+      // lastChange is the most recent text, used to highlight what the latest
+      // scrub step added.
+      if (!opList.length || opList[0].kind !== 'write') return null;
+      let content = '', lastChange = '';
+      for (const op of opList) {
+        const texts = textsOf(op);
+        if (!texts) return null;
+        for (const [oldS, newS, all] of texts) {
+          if (op.kind === 'write') content = newS;
+          else if (!oldS) continue;
+          else content = all ? content.split(oldS).join(newS) : content.replace(oldS, () => newS);
           lastChange = newS;
-        } else if (op.name === 'MultiEdit' && Array.isArray(op.input.edits)) {
-          for (const e of op.input.edits) {
-            const oldS = String(e.old_string ?? ''), newS = String(e.new_string ?? '');
-            if (!oldS) continue;
-            content = e.replace_all ? content.split(oldS).join(newS) : content.replace(oldS, newS);
-            lastChange = newS;
-          }
         }
       }
       return { content, lastChange };
@@ -584,15 +586,11 @@
       } else {
         // No full base in the transcript — show the diff stack instead.
         for (const op of opList) {
-          parts.push(`<div class="ophead">${esc(op.name)} · event ${op.i + 1}</div>`);
-          if (op.name === 'Write') {
-            parts.push(`<pre><span class="diff-new">${esc(op.input.content ?? '')}</span></pre>`);
-          } else if (op.name === 'MultiEdit' && Array.isArray(op.input.edits)) {
-            for (const e of op.input.edits) {
-              parts.push(`<pre><span class="diff-old">${esc(e.old_string ?? '')}</span><span class="diff-new">${esc(e.new_string ?? '')}</span></pre>`);
-            }
-          } else {
-            parts.push(`<pre><span class="diff-old">${esc(op.input.old_string ?? '')}</span><span class="diff-new">${esc(op.input.new_string ?? '')}</span></pre>`);
+          parts.push(`<div class="ophead">${esc(op.name)} · event ${op.i + 1} · +${op.file.added} −${op.file.removed}</div>`);
+          const texts = textsOf(op);
+          if (!texts) parts.push(`<pre>${esc(typeof op.input === 'string' ? op.input : JSON.stringify(op.input, null, 2).replace(/\\n/g, '\n'))}</pre>`);
+          for (const [oldS, newS] of texts || []) {
+            parts.push(`<pre><span class="diff-old">${esc(oldS)}</span><span class="diff-new">${esc(newS)}</span></pre>`);
           }
         }
       }

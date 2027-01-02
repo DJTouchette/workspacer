@@ -117,7 +117,7 @@ check('one from before what is loaded goes nowhere', placeTurns([turn(0, { start
 const files = [{ path: 'a.js' }, { path: 'b.js' }], both = 'diff --git a/a.js b/a.js\n+one\ndiff --git a/b.js b/b.js\n+two\n';
 check("a file's own part of the patch", /two/.test(filePatch(files, both, 1)) && !/one/.test(filePatch(files, both, 1)));
 check('none when the patch was cut before it', filePatch(files, 'diff --git a/a.js b/a.js\n+one\n', 1) === '');
-const edit = (file, status, over) => ({ name: 'Edit', status, input: { file_path: file, old_string: 'a', new_string: 'b' }, ...over });
+const edit = (file, status, over) => ({ name: 'Edit', status, call: { kind: 'edit', files: [{ path: file, added: 1, removed: 1 }] }, ...over });
 const guessed = [...editedFiles([edit('/r/kept.js', 'complete'), edit('/r/denied.js', 'complete', { decision: { outcome: 'denied' } }), edit('/r/failed.js', 'failed'), edit('/r/waiting.js', 'running')]).keys()];
 check('the estimate leaves out calls that were denied, failed or wait', same(guessed, ['/r/kept.js']), JSON.stringify(guessed));
 

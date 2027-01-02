@@ -515,8 +515,8 @@ settle the rest.
 
 ## Reading
 
-`snapshot_window` (a page), `whole_chat` (search, hand-off, reactions) and
-`summary_source` read the log and go on into the store where it ends. They may block;
+`snapshot_window` (a page) and `whole_chat` (search, hand-off, reactions) read the log and go
+on into the store where it ends. They may block;
 `window_in_memory` never does and says what is missing. `retained_conversation` in
 `daemon/api/conversation.rs` brings a chat nobody runs up to its file first.
 
@@ -525,9 +525,31 @@ importing, usage, what goes on in a running session), is listed in
 `services/claudemon/tests/provider_files.rs`, which fails for a file that is not on the list,
 over the engine, the hub and both apps.
 
-A chat that is there and cannot be read is an error (`read_window`, `whole_chat`,
-`summary_source`; 500 over HTTP), never an empty chat. Where the live log has some of
+A chat that is there and cannot be read is an error (`read_window`, `whole_chat`; 500 over
+HTTP), never an empty chat. Where the live log has some of
 what was asked for, that is served.
+
+### What a tool call did
+
+A call is saved under its provider's own tool name and with its own input. What it did (its
+kind, the files with their old and new text or their part of a patch, the command) is read
+from those by `workspacer_kernel::tool_call::tool_call`, by everybody: the hand-off brief, the
+hub's Lookout and summaries, native and the terminal app. No reader has a list of tools.
+`crates/workspacer-kernel/tests/tool_calls.rs` has a real call of each provider and kind, and
+says where its shape is from.
+
+Clients that are not Rust (the phone pages, plugins) get it with each `tool_use` item as
+`call`: `{kind, tool?, files?: [{path, added, removed}], command?}`. `Served` adds it when
+items are sent, over HTTP and in a `ConversationDelta`. It is never stored, and it is worked
+out before `inputChars` cuts the input. An ACP agent may name a call only by a title; what it
+says beside the input (`kind`, `locations`, diffs) is then kept in the input as `acp`.
+
+### How much was asked and done
+
+`user_prompts` and `tool_calls` of a session's row are counted from its chat: what the
+database has when the log opens, and each item after it (`ConversationStore::used`). The
+row takes the higher number (`SessionStore::count_use`), so nothing is counted twice after a
+restart or a replay. Claude's are counted by its hooks and its stream, not here.
 
 ## Searching
 

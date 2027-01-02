@@ -28,6 +28,7 @@ use time::OffsetDateTime;
 
 use super::conversation::ConversationItem;
 use super::state::{PlanStatus, PlanStep, SessionState};
+use workspacer_kernel::tool_call::{tool_call, ToolKind};
 use workspacer_kernel::TAKEOVER_LEAD;
 
 /// Per-message caps (chars). The final assistant message gets the big one.
@@ -49,44 +50,20 @@ fn clip(s: &str, cap: usize) -> String {
     format!("{cut}… [truncated]")
 }
 
-/// Pull a file path out of a tool input, across harness vocabularies
-/// (claude `file_path`, codex/opencode `path`/`filePath`).
-fn tool_path(input: &Value) -> Option<String> {
-    ["file_path", "path", "filePath", "notebook_path"]
-        .iter()
-        .find_map(|k| input.get(*k).and_then(Value::as_str))
-        .map(str::to_owned)
-}
-
 /// One compact line for a tool call: `Bash: cargo test` / `Edit: src/main.rs`.
 fn tool_line(name: &str, input: &Value) -> String {
-    let detail = tool_path(input)
-        .or_else(|| {
-            input
-                .get("command")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .or_else(|| {
-            input
-                .get("pattern")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .or_else(|| {
-            input
-                .get("query")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| {
-            let s = input.to_string();
-            if s == "null" || s == "{}" {
-                String::new()
-            } else {
-                s
-            }
-        });
+    let call = tool_call(name, input);
+    let files: Vec<&str> = call.files.iter().map(|file| file.path).collect();
+    let detail = match call.command {
+        Some(command) => command.into_owned(),
+        None if !files.is_empty() => files.join(", "),
+        None => ["pattern", "query"]
+            .iter()
+            .find_map(|key| input[*key].as_str().map(str::to_owned))
+            .or_else(|| (!input.is_null()).then(|| input.to_string()))
+            .filter(|input| input != "{}")
+            .unwrap_or_default(),
+    };
     if detail.is_empty() {
         name.to_string()
     } else {
@@ -243,8 +220,12 @@ pub fn build_brief(
         {
             out.push_str(&format!("- Source agent model: {model}\n"));
         }
-        out.push_str(&format!("- Tool calls made: {}\n", s.tool_calls));
     }
+    let calls = items.iter().filter_map(|item| match item {
+        ConversationItem::ToolUse { name, input, .. } => Some((name, input)),
+        _ => None,
+    });
+    out.push_str(&format!("- Tool calls made: {}\n", calls.clone().count()));
     if parts.len() > 1 {
         let earlier: Vec<String> = parts[..parts.len() - 1]
             .iter()
@@ -295,25 +276,18 @@ pub fn build_brief(
         }
     }
 
-    // ── Files touched (edit-shaped tools first, then anything with a path) ──
-    let mut edited: Vec<String> = Vec::new();
-    let mut read_only: Vec<String> = Vec::new();
-    for item in &items {
-        if let ConversationItem::ToolUse { name, input, .. } = item {
-            if let Some(p) = tool_path(input) {
-                let lower = name.to_ascii_lowercase();
-                let bucket = if lower.contains("edit")
-                    || lower.contains("write")
-                    || lower.contains("patch")
-                    || lower.contains("filechange")
-                {
-                    &mut edited
-                } else {
-                    &mut read_only
-                };
-                if !bucket.contains(&p) {
-                    bucket.push(p);
-                }
+    // ── Files touched ──
+    let mut edited: Vec<&str> = Vec::new();
+    let mut read_only: Vec<&str> = Vec::new();
+    for (name, input) in calls {
+        let call = tool_call(name, input);
+        let bucket = match call.kind {
+            ToolKind::Read => &mut read_only,
+            _ => &mut edited,
+        };
+        for file in call.files {
+            if !bucket.contains(&file.path) {
+                bucket.push(file.path);
             }
         }
     }
@@ -709,7 +683,9 @@ mod tests {
 
     #[test]
     fn edit_shaped_codex_tools_count_as_modified() {
-        let items = vec![tool("fileChange", json!({ "path": "lib/a.ts" }))];
+        let changes =
+            json!([{ "path": "lib/a.ts", "kind": { "type": "update" }, "diff": "@@\n-a\n+b" }]);
+        let items = vec![tool("apply_patch", json!({ "changes": changes }))];
         let brief = build_brief("s", None, &items);
         assert!(brief.contains("Files modified"));
         assert!(brief.contains("`lib/a.ts`"));

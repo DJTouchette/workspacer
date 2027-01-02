@@ -1887,18 +1887,6 @@
   // Ported from the renderer's formatToolSummary (components/claude-shared.tsx)
   // so a tool line reads the same on the phone as on the desktop.
   const fp = (p) => String(p || '').split(/[/\\]/).pop() || '';
-  function patchLineCounts(diff) {
-    let added = 0, removed = 0;
-    const lines = String(diff || '').split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      const l = lines[i];
-      if (l.startsWith('***') || l.startsWith('@@')) continue;
-      if (l.startsWith('--- ') && lines[i + 1] && lines[i + 1].startsWith('+++ ')) { i++; continue; }
-      if (l.startsWith('+')) added++;
-      else if (l.startsWith('-')) removed++;
-    }
-    return { added, removed };
-  }
   function firstStringValue(input) {
     if (!input || typeof input !== 'object') return typeof input === 'string' ? input : '';
     for (const v of Object.values(input)) if (typeof v === 'string' && v) return v;
@@ -1906,17 +1894,13 @@
   }
   function toolSummary(tc) {
     const name = tc.name || 'tool', i = tc.input || {};
+    // What the engine says the call did, for any provider's tools.
+    const { kind, files, command } = tc.call || {};
+    if (kind === 'command') return { verb: 'shell', arg: oneLine(command || '', 60) };
+    if (['read', 'edit', 'write', 'delete'].includes(kind)) {
+      return { verb: kind, arg: !files ? 'patch' : files.length > 1 ? `${files.length} files` : fp(files[0].path) };
+    }
     switch (name) {
-      case 'Read': return { verb: 'read', arg: fp(i.file_path) };
-      case 'Edit': case 'MultiEdit': return { verb: 'edit', arg: fp(i.file_path) };
-      case 'Write': return { verb: 'write', arg: fp(i.file_path) };
-      case 'NotebookEdit': return { verb: 'edit', arg: fp(i.notebook_path || i.file_path) };
-      case 'apply_patch': case 'patch': return { verb: 'edit', arg: fp(i.file_path || i.path) || 'patch' };
-      case 'Bash': case 'shell': case 'exec_command': {
-        const raw = i.command ?? i.cmd;
-        const cmd = Array.isArray(raw) ? raw.join(' ') : String(raw ?? '');
-        return { verb: name === 'Bash' ? 'bash' : 'shell', arg: oneLine(cmd, 60) };
-      }
       case 'Grep': case 'Glob': return { verb: 'grep', arg: String(i.pattern ?? '') };
       case 'WebSearch': case 'web_search': return { verb: 'search', arg: String(i.query ?? '') };
       case 'WebFetch': return { verb: 'fetch', arg: String(i.url ?? '') };
@@ -1956,42 +1940,17 @@
   }
 
   // ══ edited-file accounting ════════════════════════════════════════════════
-  // Ported from lib/turnChanges.ts. Estimates from tool input alone — the
-  // desktop refines these with git numstat, which needs `git.*` (operator +
-  // desktop-provider only), so the phone shows the estimate. Same numbers the
-  // desktop shows for restored history.
-  const EDIT_TOOLS = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch']);
+  // Estimates from tool input alone, as the engine reads it (`call` on the
+  // item).
   function collectEditedFiles(calls) {
     const out = new Map();
-    const bump = (path, added, removed) => {
-      if (!path) return;
-      const e = out.get(path) || { added: 0, removed: 0 };
-      e.added += added; e.removed += removed; out.set(path, e);
-    };
     for (const tc of calls || []) {
-      const name = String(tc.name || '').toLowerCase();
-      if (!EDIT_TOOLS.has(name)) continue;
-      const i = tc.input || {};
-      if (Array.isArray(i.changes)) {                     // codex multi-file form
-        for (const ch of i.changes) {
-          const c = patchLineCounts(ch && ch.diff);
-          bump(ch && ch.path, c.added, c.removed);
-        }
-        continue;
+      if (!tc.call || !['edit', 'write', 'delete'].includes(tc.call.kind)) continue;
+      for (const f of tc.call.files || []) {
+        const e = out.get(f.path) || { added: 0, removed: 0 };
+        e.added += f.added; e.removed += f.removed;
+        out.set(f.path, e);
       }
-      const path = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
-      if (!path) continue;
-      if (typeof i.diff === 'string') { const c = patchLineCounts(i.diff); bump(path, c.added, c.removed); continue; }
-      let added = 0, removed = 0;
-      const edits = Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string, new_string: i.new_string }];
-      for (const e of edits) {
-        const oldS = typeof (e && e.old_string) === 'string' ? e.old_string : '';
-        const newS = typeof (e && e.new_string) === 'string' ? e.new_string : '';
-        if (oldS) removed += oldS.split('\n').length;
-        if (newS) added += newS.split('\n').length;
-      }
-      if (typeof i.content === 'string' && i.content) added += i.content.split('\n').length;
-      bump(path, added, removed);
     }
     return out;
   }
@@ -2414,7 +2373,7 @@
         if (tid) st.toolIds.add(tid);
         st.turns.push({
           role: 'assistant', content: '', timestamp: it.ts || 0, key,
-          toolCalls: [{ id: tid, name: it.name || 'tool', input: it.input, status: 'complete' }],
+          toolCalls: [{ id: tid, name: it.name || 'tool', input: it.input, call: it.call, status: 'complete' }],
         });
       } else if (kind === 'tool_result' && it.tool_use_id) {
         for (let i = st.turns.length - 1; i >= 0; i--) {

@@ -11,6 +11,7 @@
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{future::Future, path::Path, sync::OnceLock, time::Duration};
+use workspacer_kernel::tool_call::tool_call;
 
 /// Digest share of the prompt, in chars (the digest's own budget is ~10 KB
 /// of recent exchange plus its request spine and file lists).
@@ -43,22 +44,20 @@ fn clip(text: &str, max: usize) -> String {
 pub(crate) fn tool_line(item: &Value) -> String {
     let name = item["name"].as_str().unwrap_or("tool");
     let input = &item["input"];
-    let detail = [
-        "file_path",
-        "path",
-        "filePath",
-        "notebook_path",
-        "command",
-        "pattern",
-        "query",
-        "description",
-    ]
-    .iter()
-    .find_map(|key| input[*key].as_str().filter(|s| !s.trim().is_empty()));
+    let call = tool_call(name, input);
+    let files: Vec<&str> = call.files.iter().map(|file| file.path).collect();
+    let detail = match call.command {
+        Some(command) => Some(command.into_owned()),
+        None if !files.is_empty() => Some(files.join(", ")),
+        None => ["path", "pattern", "query", "description"]
+            .iter()
+            .find_map(|key| input[*key].as_str().map(str::to_owned)),
+    };
+    let detail = detail.filter(|detail| !detail.trim().is_empty());
     match detail {
         Some(detail) => format!(
             "{name}: {}",
-            clip(&redact(detail).replace('\n', " "), TOOL_CHARS)
+            clip(&redact(&detail).replace('\n', " "), TOOL_CHARS)
         ),
         None => name.to_owned(),
     }
@@ -454,6 +453,43 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         }
         Ok(())
+    }
+
+    /// Input shapes: workspacer-kernel/tests/tool_calls.rs says where each is
+    /// from.
+    #[test]
+    fn a_call_says_what_it_was_about_for_every_provider() {
+        for (name, input, line) in [
+            (
+                "run_command",
+                json!({"CommandLine": "cargo test", "toolSummary": "Run"}),
+                "run_command: cargo test",
+            ),
+            (
+                "edit_file",
+                json!({"Path": "a.rs", "Target": "x"}),
+                "edit_file: a.rs",
+            ),
+            (
+                "create",
+                json!({"path": "b.rs", "file_text": "x"}),
+                "create: b.rs",
+            ),
+            (
+                "Writing",
+                json!({"acp": {"kind": "edit", "locations": ["c.rs"]}}),
+                "Writing: c.rs",
+            ),
+            ("Grep", json!({"pattern": "TODO"}), "Grep: TODO"),
+            (
+                "bash",
+                json!({"command": "K=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}),
+                "bash: K=[redacted]",
+            ),
+            ("TodoWrite", json!({"todos": []}), "TodoWrite"),
+        ] {
+            assert_eq!(tool_line(&json!({"name": name, "input": input})), line);
+        }
     }
 
     #[tokio::test]

@@ -12,10 +12,7 @@ pub enum ChildKind {
 pub fn tool_kind(tool: &crate::conversation::presentation::Tool) -> Option<ChildKind> {
     let name = tool.name.to_ascii_lowercase();
     if tool.spawned_session_id().is_some()
-        || (name.starts_with("mcp__workspacer__")
-            || name.starts_with("mcp_workspacer_")
-            || name.starts_with("workspacer:")
-            || name.starts_with("workspacer__"))
+        || workspacer_kernel::tool_call::hub_tool(&tool.name).is_some()
             && tool.category() == "Subagent"
     {
         Some(ChildKind::Workspacer)

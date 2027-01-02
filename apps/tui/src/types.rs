@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use workspacer_kernel::tool_call::{tool_call, ToolCall, ToolKind};
 use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
 use workspacer_kernel::CodexAccess;
 pub use workspacer_kernel::{
@@ -891,9 +892,9 @@ pub enum Part {
         summary: String,
         result: Option<String>,
         edits: Vec<(String, String)>,
-        /// The file this call changed, when it changed one — what feeds the
-        /// per-turn changed-files view.
-        changed: Option<ChangedFile>,
+        /// The files this call changed: what feeds the per-turn changed-files
+        /// view.
+        changed: Vec<ChangedFile>,
     },
 }
 
@@ -1039,14 +1040,27 @@ pub struct ConvFold {
     epoch: Option<u64>,
     /// First sequence of the window last adopted.
     window_first: Option<u64>,
+    /// Where each message is, by its id.
+    messages: HashMap<String, (usize, usize)>,
+    /// The ids of the messages in `pending`.
+    pending_messages: Vec<String>,
+    reactions: Vec<Reaction>,
+}
+
+/// One reaction on a message, left by the `user` or the `agent`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Reaction {
+    message_id: String,
+    by: String,
+    emoji: String,
 }
 
 impl Turn {
     /// Files this turn changed, one entry per file with the edits summed.
     pub fn changes(&self) -> Vec<ChangedFile> {
-        merge_changes(self.parts.iter().filter_map(|p| match p {
+        merge_changes(self.parts.iter().flat_map(|p| match p {
             Part::Tool { changed, .. } => changed.clone(),
-            _ => None,
+            _ => Vec::new(),
         }))
     }
 }
@@ -1065,7 +1079,32 @@ impl ConvFold {
             older: false,
             epoch: None,
             window_first: None,
+            messages: HashMap::new(),
+            pending_messages: Vec::new(),
+            reactions: Vec::new(),
         }
+    }
+
+    /// Take the session's reactions (`{version, items}`), all there are.
+    pub fn set_reactions(&mut self, list: &Value) {
+        let reactions = Vec::deserialize(&list["items"]).unwrap_or_default();
+        if reactions != self.reactions {
+            self.reactions = reactions;
+            self.commits += 1;
+        }
+    }
+
+    /// The reactions on the message in this part of a turn, or on the open
+    /// assistant text, each with who left it.
+    pub fn reactions_on(&self, part: Option<(usize, usize)>, agent: &str) -> String {
+        let is_on = |id: &String| match part {
+            Some(part) => self.messages.get(id) == Some(&part),
+            None => self.pending_messages.contains(id),
+        };
+        let on = self.reactions.iter().filter(|left| is_on(&left.message_id));
+        let who = |by: &str| if by == "user" { "you" } else { agent }.to_owned();
+        let named = on.map(|left| format!("{} {}", left.emoji, who(&left.by)));
+        named.collect::<Vec<_>>().join("  ")
     }
 
     /// Whether `snapshot` holds exactly what this fold already does: the same
@@ -1164,6 +1203,7 @@ impl ConvFold {
         if let Some(items) = items {
             self.apply_items(items);
         }
+        self.set_reactions(&v["reactions"]);
         // Take the snapshot's own `seq`. The item count is NOT it: the daemon
         // folds streamed assistant-text fragments into one retained item while
         // `seq` keeps counting every fragment, so on any stream session the two
@@ -1243,6 +1283,8 @@ impl ConvFold {
         self.pending.clear();
         self.tool_loc.clear();
         self.seen_tool_ids.clear();
+        self.messages.clear();
+        self.pending_messages.clear();
         self.seq = 0;
         // The plan deliberately survives a reset: it is last-write-wins session
         // state that happens to ride the conversation, not a transcript row, and
@@ -1275,9 +1317,11 @@ impl ConvFold {
             return;
         }
         let text = std::mem::take(&mut self.pending);
+        let ids = std::mem::take(&mut self.pending_messages);
         let text = text.trim();
         if !text.is_empty() {
-            self.push(Role::Assistant, Part::Text(text.to_string()));
+            let at = self.push(Role::Assistant, Part::Text(text.to_string()));
+            self.messages.extend(ids.into_iter().map(|id| (id, at)));
         }
     }
 
@@ -1292,7 +1336,7 @@ impl ConvFold {
                     if text.is_empty() || is_meta_noise(text) {
                         continue;
                     }
-                    match workspacer_kernel::agent_message::agent_message(text) {
+                    let at = match workspacer_kernel::agent_message::agent_message(text) {
                         Some(message) => self.push_from(
                             Role::User,
                             Some(message.sender()),
@@ -1300,9 +1344,16 @@ impl ConvFold {
                         ),
                         None => self.push(Role::User, Part::Text(text.to_string())),
                     };
+                    if let Some(id) = item["message_id"].as_str() {
+                        self.messages.insert(id.to_owned(), at);
+                    }
                 }
                 "assistant_text" => {
                     let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    let id = item["message_id"].as_str().unwrap_or_default();
+                    if !id.is_empty() && self.pending_messages.iter().all(|held| held != id) {
+                        self.pending_messages.push(id.to_owned());
+                    }
                     if self.stream {
                         // Never trim or drop a fragment — whitespace-only tokens
                         // are the joining glue between words.
@@ -1336,9 +1387,11 @@ impl ConvFold {
                         .and_then(|n| n.as_str())
                         .unwrap_or("tool")
                         .to_string();
-                    let summary = tool_summary(item.get("input"));
-                    let edits = edit_pairs(item.get("input"));
-                    let changed = changed_file(item.get("input"));
+                    let input = &item["input"];
+                    let call = tool_call(&name, input);
+                    let summary = tool_summary(&call, input);
+                    let edits = edit_pairs(&call);
+                    let changed = changed_files(&call);
                     let loc = self.push(
                         Role::Assistant,
                         Part::Tool {
@@ -1470,7 +1523,7 @@ impl ConvFold {
                                 snippet
                             }),
                             edits: Vec::new(),
-                            changed: None,
+                            changed: Vec::new(),
                         },
                     );
                 }
@@ -1484,11 +1537,6 @@ impl ConvFold {
     }
 }
 
-/// The `(old_string, new_string)` pairs of an edit-tool input, if any:
-/// a top-level `old_string`/`new_string` pair (Claude Edit), plus every entry
-/// of an `edits` array (MultiEdit); or, for managed providers whose edits
-/// arrive as a unified patch (Codex `apply_patch` carries `diff`), the
-/// removed/added line groups of that patch. Empty for every other tool shape.
 /// A file a tool call changed, with the size of the change.
 ///
 /// Derived from the call's input rather than from git: this is what the *agent*
@@ -1527,123 +1575,26 @@ pub fn merge_changes(changes: impl IntoIterator<Item = ChangedFile>) -> Vec<Chan
     out
 }
 
-/// The file an edit-shaped tool call changed, and by how much.
-///
-/// `None` for a call that changes nothing (a read, a search) or whose target we
-/// can't name — a count with no path to attach it to is worse than nothing.
-fn changed_file(input: Option<&Value>) -> Option<ChangedFile> {
-    let obj = input?.as_object()?;
-    let path = ["file_path", "notebook_path", "path"]
-        .iter()
-        .find_map(|k| obj.get(*k).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|p| !p.is_empty())?;
-
-    // Write replaces a whole file: every line is added, and there is no old text
-    // to diff against, so the edit-pair path below would report nothing.
-    if let Some(content) = obj.get("content").and_then(Value::as_str) {
-        if !obj.contains_key("old_string") {
-            return Some(ChangedFile {
-                path: path.to_string(),
-                added: line_count(content),
-                removed: 0,
-            });
-        }
-    }
-
-    let pairs = edit_pairs(input);
-    if pairs.is_empty() {
-        return None;
-    }
-    let (mut added, mut removed) = (0, 0);
-    for (old, new) in &pairs {
-        removed += line_count(old);
-        added += line_count(new);
-    }
-    Some(ChangedFile {
-        path: path.to_string(),
-        added,
-        removed,
-    })
-}
-
-/// Lines in a chunk of text. Empty text is zero lines, not one — an empty
-/// `old_string` means "inserted here", with nothing removed.
-fn line_count(s: &str) -> usize {
-    if s.is_empty() {
-        return 0;
-    }
-    s.lines().count()
-}
-
-fn edit_pairs(input: Option<&Value>) -> Vec<(String, String)> {
-    let Some(obj) = input.and_then(|v| v.as_object()) else {
+/// The files an edit-shaped tool call changed, and by how much.
+fn changed_files(call: &ToolCall) -> Vec<ChangedFile> {
+    if !call.kind.changes_files() {
         return Vec::new();
-    };
-    let pair_of = |o: &serde_json::Map<String, Value>| -> Option<(String, String)> {
-        let old = o.get("old_string").and_then(|v| v.as_str())?;
-        let new = o.get("new_string").and_then(|v| v.as_str())?;
-        (!old.is_empty() || !new.is_empty()).then(|| (old.to_string(), new.to_string()))
-    };
-    let mut out = Vec::new();
-    if let Some(p) = pair_of(obj) {
-        out.push(p);
     }
-    if let Some(edits) = obj.get("edits").and_then(|e| e.as_array()) {
-        out.extend(
-            edits
-                .iter()
-                .filter_map(|e| e.as_object())
-                .filter_map(pair_of),
-        );
-    }
-    if out.is_empty() {
-        if let Some(diff) = obj.get("diff").and_then(|v| v.as_str()) {
-            out = unified_diff_pairs(diff);
-        }
-    }
-    out
+    let files = call.files.iter().map(|file| ChangedFile {
+        path: file.path.to_string(),
+        added: file.added(),
+        removed: file.removed(),
+    });
+    files.collect()
 }
 
-/// Fold a unified patch into `(removed, added)` line groups, one pair per
-/// contiguous `-`/`+` run, so it renders through the same colored-diff path as
-/// Claude's Edit pairs. Headers (`diff`/`index`/`---`/`+++`/`@@`) and context
-/// lines act as group separators and are dropped.
-fn unified_diff_pairs(diff: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let (mut old, mut new) = (String::new(), String::new());
-    let flush = |old: &mut String, new: &mut String, out: &mut Vec<(String, String)>| {
-        if !old.is_empty() || !new.is_empty() {
-            out.push((std::mem::take(old), std::mem::take(new)));
-        }
-    };
-    for line in diff.lines() {
-        if line.starts_with("+++")
-            || line.starts_with("---")
-            || line.starts_with("diff ")
-            || line.starts_with("index ")
-            || line.starts_with("@@")
-            || line.starts_with("*** ")
-        {
-            flush(&mut old, &mut new, &mut out);
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('-') {
-            // A `-` after `+` starts a new change group, keeping hunk order.
-            if !new.is_empty() {
-                flush(&mut old, &mut new, &mut out);
-            }
-            old.push_str(rest);
-            old.push('\n');
-        } else if let Some(rest) = line.strip_prefix('+') {
-            new.push_str(rest);
-            new.push('\n');
-        } else {
-            flush(&mut old, &mut new, &mut out);
-        }
+/// The `(old, new)` text of every place an edit changes. A whole file that is
+/// written is only counted.
+fn edit_pairs(call: &ToolCall) -> Vec<(String, String)> {
+    match call.kind {
+        ToolKind::Edit => call.files.iter().flat_map(|file| file.edits()).collect(),
+        _ => Vec::new(),
     }
-    flush(&mut old, &mut new, &mut out);
-    out
 }
 
 /// Slash-command echoes, injected reminders, and background-task notifications
@@ -1659,14 +1610,10 @@ fn is_meta_noise(text: &str) -> bool {
     TAGS.iter().any(|t| text.starts_with(t))
 }
 
-/// A one-line gist of a tool call, drawn from whichever well-known field is
-/// present.
-fn tool_summary(input: Option<&Value>) -> String {
-    let Some(obj) = input.and_then(|v| v.as_object()) else {
-        return String::new();
-    };
-    const KEYS: [&str; 8] = [
-        "file_path",
+/// A one-line gist of a tool call: its command or files, or else whichever
+/// well-known field is present.
+fn tool_summary(call: &ToolCall, input: &Value) -> String {
+    const KEYS: [&str; 7] = [
         "path",
         "command",
         "pattern",
@@ -1675,25 +1622,24 @@ fn tool_summary(input: Option<&Value>) -> String {
         "prompt",
         "description",
     ];
-    for k in KEYS {
-        match obj.get(k) {
-            Some(Value::String(s)) if !s.is_empty() => return truncate(s, 64),
-            // Codex's `shell`/`exec_command` sends the command as an argv
-            // array rather than a string.
-            Some(Value::Array(parts)) => {
-                let joined = parts
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !joined.is_empty() {
-                    return truncate(&joined, 64);
-                }
-            }
-            _ => {}
-        }
+    if let Some(command) = &call.command {
+        return truncate(command, 64);
     }
-    String::new()
+    if let Some(file) = call.files.first() {
+        let more = match call.files.len() - 1 {
+            0 => String::new(),
+            more => format!(" +{more} more"),
+        };
+        return truncate(file.path, 64) + &more;
+    }
+    let texts = KEYS.iter().filter_map(|key| input[*key].as_str());
+    truncate(
+        texts
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .unwrap_or_default(),
+        64,
+    )
 }
 
 pub fn truncate(s: &str, max: usize) -> String {
@@ -1851,43 +1797,109 @@ mod tests {
         assert_eq!(session[0].path, "/repo/second.rs");
     }
 
+    /// Input shapes: workspacer-kernel/tests/tool_calls.rs says where each is
+    /// from.
     #[test]
-    fn edit_pairs_reads_codex_unified_patch() {
-        // Codex `apply_patch` ToolUse input: no old_string/new_string, the
-        // change arrives as a unified `diff` (concatenated per-file patches).
-        let input = serde_json::json!({
-            "path": "src/a.rs",
-            "diff": "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n context\n-let x = 1;\n+let x = 2;\n context\n@@ -9,2 +9,3 @@\n+let added = true;\n",
-            "changes": [{ "path": "src/a.rs", "kind": "update" }]
-        });
-        let pairs = edit_pairs(Some(&input));
-        assert_eq!(
-            pairs,
-            vec![
-                ("let x = 1;\n".to_string(), "let x = 2;\n".to_string()),
-                (String::new(), "let added = true;\n".to_string()),
-            ]
-        );
+    fn a_change_is_known_whichever_providers_tool_made_it() {
+        let acp = serde_json::json!({"kind": "edit", "diffs": [{"path": "a.rs", "oldText": "x", "newText": "y\nz"}]});
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-x\n+y\n+z\n*** Add File: b.rs\n+b\n*** End Patch";
+        for (name, input) in [
+            (
+                "edit",
+                serde_json::json!({"path": "a.rs", "old_str": "x", "new_str": "y\nz"}),
+            ),
+            (
+                "edit_file",
+                serde_json::json!({"Path": "a.rs", "Target": "x", "Replacement": "y\nz"}),
+            ),
+            ("Editing a.rs", serde_json::json!({ "acp": acp })),
+            (
+                "edit",
+                serde_json::json!({"filePath": "a.rs", "oldString": "x", "newString": "y\nz"}),
+            ),
+            (
+                "edit",
+                serde_json::json!({"path": "a.rs", "edits": [{"oldText": "x", "newText": "y\nz"}]}),
+            ),
+            ("apply_patch", serde_json::json!({ "patchText": patch })),
+        ] {
+            let mut f = ConvFold::new(true);
+            f.apply_delta(
+                1,
+                false,
+                &[serde_json::json!({ "kind": "tool_use", "id": "t", "name": name, "input": input })],
+            );
+            let Part::Tool {
+                summary,
+                edits,
+                changed,
+                ..
+            } = &f.turns()[0].parts[0]
+            else {
+                panic!("{name}");
+            };
+            let a = ChangedFile {
+                path: "a.rs".into(),
+                added: 2,
+                removed: 1,
+            };
+            assert_eq!(changed[0], a, "{name}");
+            let text = |text: &str| text.trim_end().to_string();
+            assert_eq!(
+                (text(&edits[0].0), text(&edits[0].1)),
+                ("x".into(), "y\nz".into())
+            );
+            let more = name == "apply_patch";
+            assert_eq!(summary, if more { "a.rs +1 more" } else { "a.rs" });
+            assert_eq!(changed.len(), if more { 2 } else { 1 });
+        }
     }
 
     #[test]
-    fn edit_pairs_prefers_claude_shape_over_diff() {
-        let input = serde_json::json!({
-            "old_string": "a",
-            "new_string": "b",
-            "diff": "-x\n+y\n"
-        });
-        assert_eq!(
-            edit_pairs(Some(&input)),
-            vec![("a".to_string(), "b".to_string())]
-        );
+    fn a_command_is_named_whichever_providers_tool_runs_it() {
+        for (name, input) in [
+            ("shell", serde_json::json!({ "command": ["ls", "-la"] })),
+            (
+                "run_command",
+                serde_json::json!({ "CommandLine": "ls -la" }),
+            ),
+            ("bash", serde_json::json!({ "command": "ls -la" })),
+        ] {
+            assert_eq!(tool_summary(&tool_call(name, &input), &input), "ls -la");
+        }
     }
 
     #[test]
-    fn tool_summary_joins_argv_arrays() {
-        // Codex `shell` sends the command as argv, not a string.
-        let input = serde_json::json!({ "command": ["bash", "-c", "ls -la"] });
-        assert_eq!(tool_summary(Some(&input)), "bash -c ls -la");
+    fn a_reaction_is_on_the_message_it_names() {
+        let mut f = ConvFold::new(true);
+        f.adopt_snapshot(&serde_json::json!({
+            "seq": 3,
+            "items": [
+                { "kind": "user_message", "text": "hi", "message_id": "u1" },
+                { "kind": "assistant_text", "text": "hel", "message_id": "m1" },
+                { "kind": "assistant_text", "text": "lo", "message_id": "m1" },
+            ],
+            "reactions": { "version": "1", "items": [
+                { "message_id": "u1", "by": "agent", "emoji": "👍" },
+                { "message_id": "gone", "by": "user", "emoji": "👎" },
+            ]},
+        }));
+        assert_eq!(f.reactions_on(Some((0, 0)), "codex"), "👍 codex");
+        assert_eq!(f.reactions_on(None, "codex"), "");
+        // On the answer that is still the end of the chat, then under it.
+        let commits = f.commits();
+        let list =
+            serde_json::json!({ "items": [{ "message_id": "m1", "by": "user", "emoji": "🎉" }] });
+        f.set_reactions(&list);
+        assert!(f.commits() > commits, "what is drawn is drawn again");
+        assert_eq!(f.reactions_on(Some((0, 0)), "codex"), "");
+        assert_eq!(f.reactions_on(None, "codex"), "🎉 you");
+        f.apply_delta(
+            4,
+            false,
+            &[serde_json::json!({ "kind": "user_message", "text": "more" })],
+        );
+        assert_eq!(f.reactions_on(Some((1, 0)), "codex"), "🎉 you");
     }
 
     fn frag(text: &str) -> Value {
@@ -2123,44 +2135,12 @@ mod tests {
     }
 
     #[test]
-    fn unified_diff_pairs_starts_new_group_when_minus_follows_plus() {
-        // An add-then-remove hunk must stay two ordered pairs — the `-` line
-        // after a `+` run starts a new group instead of merging into one
-        // ("removed", "added") pair, which would invert the diff's hunk order.
-        let input = serde_json::json!({ "diff": "+added\n-removed\n" });
-        assert_eq!(
-            edit_pairs(Some(&input)),
-            vec![
-                (String::new(), "added\n".to_string()),
-                ("removed\n".to_string(), String::new()),
-            ]
-        );
-    }
-
-    #[test]
-    fn unified_diff_pairs_keeps_deletion_only_groups() {
-        // Pure deletions produce pairs with an empty new-side and must not be
-        // dropped; a patch ending in `-` lines relies on the trailing flush.
-        assert_eq!(
-            unified_diff_pairs("@@\n-gone1\n ctx\n-gone2\n"),
-            vec![
-                ("gone1\n".to_string(), String::new()),
-                ("gone2\n".to_string(), String::new()),
-            ]
-        );
-    }
-
-    #[test]
-    fn tool_summary_falls_through_when_argv_join_is_empty() {
-        // An empty argv array yields an empty join — the scan must continue to
-        // a later usable key rather than returning the blank summary.
+    fn a_call_with_an_empty_command_is_named_by_what_else_it_says() {
         let input = serde_json::json!({ "command": [], "description": "list files" });
-        assert_eq!(tool_summary(Some(&input)), "list files");
-
-        // Same for an argv of non-strings (`query` comes after `command` in
-        // the KEYS scan, so this only passes if the empty join falls through).
-        let input = serde_json::json!({ "command": [1, 2], "query": "/a" });
-        assert_eq!(tool_summary(Some(&input)), "/a");
+        assert_eq!(
+            tool_summary(&tool_call("shell", &input), &input),
+            "list files"
+        );
     }
 
     #[test]
@@ -2679,14 +2659,15 @@ mod tests {
     #[test]
     fn codex_conversation_folds_to_tool_parts_with_edits_and_argv_summary() {
         // Pins the claudemon→TUI wire contract for codex stream-transport tool
-        // calls: arguments ride under `input`, `apply_patch` carries a string
-        // `diff` (not just per-file `changes[]`), and `shell` sends argv.
+        // calls: arguments ride under `input`, `apply_patch` carries each
+        // file's diff in `changes[]`, and `shell` sends argv.
         let v = serde_json::json!({ "items": [
             { "kind": "tool_use", "id": "c1", "name": "apply_patch",
               "input": {
                   "path": "src/a.rs",
                   "diff": "@@ -1,2 +1,2 @@\n-let x = 1;\n+let x = 2;\n",
-                  "changes": [{ "path": "src/a.rs", "kind": "update" }]
+                  "changes": [{ "path": "src/a.rs", "kind": "update",
+                                "diff": "@@ -1,2 +1,2 @@\n-let x = 1;\n+let x = 2;\n" }]
               } },
             { "kind": "tool_use", "id": "c2", "name": "shell",
               "input": { "command": ["bash", "-c", "ls"] } },
@@ -2709,7 +2690,7 @@ mod tests {
                 assert_eq!(
                     edits,
                     &vec![("let x = 1;\n".to_string(), "let x = 2;\n".to_string())],
-                    "the unified `diff` folds into colored-diff pairs"
+                    "the diff folds into colored-diff pairs"
                 );
                 assert!(result.is_none(), "the result belongs to the shell call");
             }

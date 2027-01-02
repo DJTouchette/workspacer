@@ -13,28 +13,28 @@ import { lineWords } from '../lines.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
 import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf } from '../store.js';
 
-const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
-const READ = new Set(['read', 'read_file', 'view']);
-const SHELL = new Set(['bash', 'shell', 'exec_command', 'run_command', 'terminal', 'local_shell']);
+// The engine says what a call did (`call` on its item, workspacer-kernel's
+// tool_call.rs): no list of each provider's tools here.
+const EDIT = new Set(['edit', 'write', 'delete']);
+const kindOf = (tc) => (tc.call && tc.call.kind) || '';
 const SEARCH = new Set(['grep', 'glob', 'search', 'find', 'ls']);
 const SPAWN = new Set(['agent', 'task']);
 
 const lower = (n) => String(n || '').toLowerCase().replace(/^mcp__[^_]+__/, '');
-const isSpawn = (tc) => SPAWN.has(lower(tc.name)) || /spawn_agent$/.test(String(tc.name || ''));
-/** The hub's own tool of this name (native reactions.rs `hub_tool`): Codex
- *  leaves the server out; another server's tool is none. */
-function hubTool(name) {
-  const n = String(name || '');
-  const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(n) || [];
-  return tool === undefined ? n : server.startsWith('workspacer') ? tool : '';
+const isSpawn = (tc) => SPAWN.has(lower(tc.name)) || hubTool(tc) === 'spawn_agent';
+/** The hub's own tool this call is; another server's tool is none. Codex
+ *  leaves the server out, so the engine cannot tell there. */
+function hubTool(tc) {
+  const n = String(tc.name || '');
+  return (tc.call && tc.call.tool) || (n.startsWith('mcp__') ? '' : n);
 }
 /** The call that left a reaction. One that failed shows as any call does. */
-const isReaction = (tc) => tc.status !== 'failed' && hubTool(tc.name) === 'react';
+const isReaction = (tc) => tc.status !== 'failed' && hubTool(tc) === 'react';
 /** The turn's whole answer was a reaction: no words, and no work anyone would
  *  look for. It leaves nothing but the reaction (native turn_work.rs
  *  `only_reacted`). */
 function onlyReacted(turns) {
-  const quiet = (tc) => isReaction(tc) || (tc.status !== 'failed' && ['ToolSearch', 'lookout_note'].includes(hubTool(tc.name)));
+  const quiet = (tc) => isReaction(tc) || (tc.status !== 'failed' && ['ToolSearch', 'lookout_note'].includes(hubTool(tc)));
   const calls = turns.flatMap((t) => t.toolCalls || []);
   return calls.some(isReaction) && calls.every((c) => quiet(c) && !c.decision) && turns.every((t) => !t.decision && !String(t.content || '').trim());
 }
@@ -46,14 +46,11 @@ function firstString(input) {
 const firstLine = (code) => String(code ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '';
 /** The icon, verb and target a tool row shows (native transcript.rs names). */
 export function toolInfo(tc) {
-  const n = lower(tc.name), i = tc.input || {};
-  const file = basename(i.file_path || i.path || i.filePath || i.notebook_path || '');
-  if (EDIT.has(n)) return { icon: 'pencil', verb: n === 'write' || n === 'create_file' ? 'Write' : 'Edit', arg: file || (Array.isArray(i.changes) ? `${i.changes.length} files` : 'patch') };
-  if (READ.has(n)) return { icon: 'file', verb: 'Read', arg: file };
-  if (SHELL.has(n)) {
-    const raw = i.command ?? i.cmd;
-    return { icon: 'square-terminal', verb: 'Command', arg: oneLine(Array.isArray(raw) ? raw.join(' ') : String(raw ?? ''), 120) };
-  }
+  const n = lower(tc.name), i = tc.input || {}, kind = kindOf(tc), files = (tc.call && tc.call.files) || [];
+  const file = basename((files[0] && files[0].path) || '');
+  if (EDIT.has(kind)) return { icon: 'pencil', verb: kind[0].toUpperCase() + kind.slice(1), arg: files.length > 1 ? `${files.length} files` : file || 'patch' };
+  if (kind === 'read') return { icon: 'file', verb: 'Read', arg: file };
+  if (kind === 'command') return { icon: 'square-terminal', verb: 'Command', arg: oneLine(tc.call.command || '', 120) };
   if (SEARCH.has(n)) return { icon: 'search', verb: n === 'glob' ? 'Glob' : 'Search', arg: String(i.pattern ?? i.query ?? '') };
   if (n === 'webfetch' || n === 'web_fetch') return { icon: 'globe', verb: 'Fetch', arg: String(i.url ?? '') };
   if (n === 'websearch' || n === 'web_search') return { icon: 'globe', verb: 'Web search', arg: String(i.query ?? '') };
@@ -68,40 +65,18 @@ export function toolInfo(tc) {
   return { icon: 'settings', verb: String(tc.name || 'Tool').replace(/^mcp__/, '').replace(/__/g, ' · '), arg: oneLine(firstString(i), 80) };
 }
 
-// ── edited-file accounting (lib/turnChanges.ts): estimates from tool input ─
-function patchLines(diff) {
-  let added = 0, removed = 0;
-  const lines = String(diff || '').split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
-    if (l.startsWith('***') || l.startsWith('@@')) continue;
-    if (l.startsWith('--- ') && lines[i + 1] && lines[i + 1].startsWith('+++ ')) { i++; continue; }
-    if (l.startsWith('+')) added++; else if (l.startsWith('-')) removed++;
-  }
-  return { added, removed };
-}
-/** The files these calls edited. A call that was refused or failed changed
- *  nothing, and one still running or waiting has not yet. */
+/** The files these calls edited, as far as their input tells. A call that was
+ *  refused or failed changed nothing, and one still running or waiting has not
+ *  yet. */
 export function editedFiles(calls) {
   const out = new Map();
-  // A newline ends the last line; it does not start another.
-  const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
-  const bump = (p, a, r) => { if (!p) return; const e = out.get(p) || { added: 0, removed: 0 }; e.added += a; e.removed += r; out.set(p, e); };
   for (const tc of calls) {
-    if (!EDIT.has(lower(tc.name)) || denied(tc.decision) || tc.status === 'failed' || tc.status === 'running') continue;
-    const i = tc.input || {};
-    if (Array.isArray(i.changes)) { for (const ch of i.changes) { const c = patchLines(ch && ch.diff); bump(ch && ch.path, c.added, c.removed); } continue; }
-    const p = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
-    if (!p) continue;
-    if (typeof i.diff === 'string') { const c = patchLines(i.diff); bump(p, c.added, c.removed); continue; }
-    let added = 0, removed = 0;
-    const edits = Array.isArray(i.edits) ? i.edits : [{ old_string: i.old_string, new_string: i.new_string }];
-    for (const e of edits) {
-      if (typeof (e && e.old_string) === 'string' && e.old_string) removed += lineCount(e.old_string);
-      if (typeof (e && e.new_string) === 'string' && e.new_string) added += lineCount(e.new_string);
+    if (!EDIT.has(kindOf(tc)) || denied(tc.decision) || tc.status === 'failed' || tc.status === 'running') continue;
+    for (const f of tc.call.files || []) {
+      const e = out.get(f.path) || { added: 0, removed: 0 };
+      e.added += f.added; e.removed += f.removed;
+      out.set(f.path, e);
     }
-    if (typeof i.content === 'string' && i.content) added += lineCount(i.content);
-    bump(p, added, removed);
   }
   return out;
 }
@@ -255,8 +230,8 @@ function toolRow(tc, key, open) {
 /** A run of tool calls: one row, "Edited 3 files · 7 tools · 1m 12s ›". */
 function workHtml(calls, key, open) {
   const edited = editedFiles(calls);
-  const shells = calls.filter((c) => SHELL.has(lower(c.name))).length;
-  const reads = calls.filter((c) => READ.has(lower(c.name))).length;
+  const shells = calls.filter((c) => kindOf(c) === 'command').length;
+  const reads = calls.filter((c) => kindOf(c) === 'read').length;
   const refused = calls.filter((c) => denied(c.decision)).length;
   const running = calls.some((c) => c.status === 'running' && !denied(c.decision));
   const failed = calls.some((c) => c.status === 'failed' && !denied(c.decision));
@@ -331,7 +306,7 @@ export function tickWorked(root) {
 /** The session a finished `spawn_agent` call started, from its receipt (native
  *  presentation.rs `spawned_session_id`); '' when it names none. */
 export function spawnedId(tc) {
-  if (hubTool(tc.name).replace(/^.*[-_]spawn_agent$/, 'spawn_agent') !== 'spawn_agent' || tc.status !== 'complete' || !tc.output) return '';
+  if (hubTool(tc) !== 'spawn_agent' || tc.status !== 'complete' || !tc.output) return '';
   const idOf = (v) => (v && typeof v === 'object' && typeof v.sessionId === 'string' && /^[^\s]{1,512}$/.test(v.sessionId) ? v.sessionId : '');
   const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
   const value = parse(tc.output);
@@ -395,7 +370,7 @@ function spawnHtml(tc, s) {
 /** The board a finished `publish_board` call made (native
  *  conversation/boards.rs), or null. */
 export function boardOf(tc) {
-  if (!/(^|[-_])publish_board$/.test(hubTool(tc.name)) || tc.status !== 'complete') return null;
+  if (hubTool(tc) !== 'publish_board' || tc.status !== 'complete') return null;
   let out = String(tc.output || '');
   if (out.startsWith('Wall time:') && out.includes('\nOutput:\n')) out = out.slice(out.indexOf('\nOutput:\n') + 9);
   const texts = [out];

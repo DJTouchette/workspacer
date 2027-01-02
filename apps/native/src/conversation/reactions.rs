@@ -54,15 +54,13 @@ impl ReactionList {
     }
 }
 
-/// The hub tool a call named `name` is: `mcp__workspacer__react` from Claude,
-/// and the bare `react` from Codex, which leaves the server out. Another
-/// server's tool is none.
+/// The hub tool a call named `name` is. Codex leaves the server out of the
+/// name; another server's tool is none.
 pub fn hub_tool(name: &str) -> Option<&str> {
-    let Some(rest) = name.strip_prefix("mcp__") else {
-        return Some(name);
-    };
-    let (server, tool) = rest.split_once("__")?;
-    server.starts_with("workspacer").then_some(tool)
+    match workspacer_kernel::tool_call::hub_tool(name) {
+        None if !name.starts_with("mcp__") => Some(name),
+        tool => tool,
+    }
 }
 
 #[cfg(test)]
@@ -124,6 +122,7 @@ mod tests {
     fn a_hub_tool_is_named_with_or_without_its_server() {
         assert_eq!(hub_tool("mcp__workspacer__react"), Some("react"));
         assert_eq!(hub_tool("react"), Some("react"));
+        assert_eq!(hub_tool("workspacer-react"), Some("react"));
         assert_eq!(hub_tool("mcp__other__react"), None);
     }
 }

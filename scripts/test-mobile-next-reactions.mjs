@@ -31,12 +31,12 @@ function fakeBus() {
   add(900, { kind: 'user_message', text: 'How did the upload fix go?', message_id: 'u1' });
   add(894, { kind: 'assistant_text', text: 'Merged. Failed uploads now retry up to four times, and all checks passed.', message_id: 'm1' });
   add(800, { kind: 'user_message', text: 'Great, thanks!', message_id: 'u2' });
-  add(798, { kind: 'tool_use', id: 't1', name: 'mcp__workspacer__react', input: {} });
+  add(798, { kind: 'tool_use', id: 't1', name: 'mcp__workspacer__react', input: {}, call: { kind: 'hub', tool: 'react' } });
   add(797, { kind: 'tool_result', tool_use_id: 't1', content: '{"ok":true}' });
   add(300, { kind: 'user_message', text: 'What else needs me today?', message_id: 'u3' });
   add(290, { kind: 'assistant_text', text: 'Two things:\n\n- The **billing export** is ready to review.\n- The release notes need a title.', message_id: 'm2' });
   add(120, { kind: 'user_message', text: 'FYI, I will do both after lunch.', message_id: 'u4' });
-  add(118, { kind: 'tool_use', id: 't2', name: 'mcp__workspacer__react', input: {} });
+  add(118, { kind: 'tool_use', id: 't2', name: 'mcp__workspacer__react', input: {}, call: { kind: 'hub', tool: 'react' } });
   add(117, { kind: 'tool_result', tool_use_id: 't2', content: '{"ok":true}' });
   let reactions = [{ message_id: 'u2', by: 'agent', emoji: '👍' }, { message_id: 'u4', by: 'agent', emoji: '👍' }];
   let version = 1;

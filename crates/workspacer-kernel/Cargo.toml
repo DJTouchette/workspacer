@@ -14,8 +14,7 @@ path = "src/lib.rs"
 # reason in review (see docs/architecture/domain-model.md §4).
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# What a tool call does is read off its input, which is JSON (`tool_call`).
+serde_json = "1"
 # Which letter an accented one is, for `search_text`: a table of the standard.
 unicode-normalization = "0.1"
-
-[dev-dependencies]
-serde_json = "1"

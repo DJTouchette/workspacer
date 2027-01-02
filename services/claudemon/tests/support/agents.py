@@ -86,11 +86,13 @@ def copilot():
         event('assistant.message', {'messageId': id, 'content': whole(turn, part), 'toolRequests': tools})
 
     call = 'call_%d' % turn
-    request = {'command': 'ls'}
+    tool, request = 'bash', {'command': 'ls'}
+    if os.path.exists('writes'):
+        tool, request = 'create', {'path': '/w/a.rs', 'file_text': 'one\ntwo'}
     event('session.start', {'sessionId': option('--session-id')})
     event('user.message', {'content': option('-p'), 'messageId': str(uuid.uuid4())})
-    message('m%da' % turn, 'a', [{'toolCallId': call, 'name': 'bash', 'arguments': request}])
-    event('tool.execution_start', {'toolCallId': call, 'toolName': 'bash', 'arguments': request})
+    message('m%da' % turn, 'a', [{'toolCallId': call, 'name': tool, 'arguments': request}])
+    event('tool.execution_start', {'toolCallId': call, 'toolName': tool, 'arguments': request})
     work()
     event('tool.execution_complete', {'toolCallId': call, 'success': True, 'result': {'content': 'out-%d' % turn}})
     message('m%db' % turn, 'b', [])

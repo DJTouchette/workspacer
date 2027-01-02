@@ -867,7 +867,6 @@ fn one_damaged_page_costs_one_chat_and_is_said() {
         assert!(conv.has_saved("b"), "it is there");
         assert!(conv.whole_chat("b").is_err(), "and not empty");
         assert!(conv.read_window("b", None, None, None).is_err());
-        assert!(conv.summary_source("b").is_err());
         let problem = conv.chats_problem().unwrap();
         assert!(problem.contains("damaged"), "{problem}");
 

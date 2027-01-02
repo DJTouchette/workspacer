@@ -1579,7 +1579,7 @@ export function applyItems(st, items, s) {
     } else if (kind === 'tool_use') {
       const tid = it.id || '';
       if (tid && st.tools.has(tid)) continue;
-      const tc = { id: tid, name: it.name || 'tool', input: it.input, status: 'running', startedAt: at };
+      const tc = { id: tid, name: it.name || 'tool', input: it.input, call: it.call, status: 'running', startedAt: at };
       if (tid) st.tools.set(tid, tc);
       // A terminal agent writes a call down only after it was allowed.
       const early = tid ? st.turns.findLastIndex((t) => t.decision && t.decision.toolUseId === tid) : -1;

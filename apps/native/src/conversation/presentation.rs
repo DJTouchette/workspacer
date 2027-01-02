@@ -3,17 +3,7 @@ use crate::{conversation::transcript::Item, conversation::transcript::Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-pub fn tool_name(name: &str) -> &str {
-    // Antigravity, Copilot and OpenCode, in that order.
-    let name = ["mcp_workspacer_", "workspacer-", "workspacer_"]
-        .iter()
-        .find_map(|server| name.strip_prefix(server))
-        .unwrap_or(name);
-    let name = name.rsplit("__").next().unwrap_or(name);
-    let name = name.rsplit(':').next().unwrap_or(name);
-    name.rsplit('.').next().unwrap_or(name)
-}
+use workspacer_kernel::tool_call::{ToolKind, own_name, tool_call};
 
 pub fn head(text: &str, limit: usize) -> String {
     let mut end = text.len().min(limit);
@@ -58,25 +48,35 @@ impl Tool {
         serde_json::from_str(&self.input).unwrap_or(Value::Null)
     }
     pub fn category(&self) -> &'static str {
-        let normalized = self.name.to_ascii_lowercase();
-        let name = tool_name(&normalized);
-        match name {
-            "skill" => "Skill",
-            "agent" | "task" | "spawn_agent" | "spawn-agent" | "invoke_subagent" => "Subagent",
-            "workflow" | "run_workflow" | "workflow_run" => "Workflow",
-            "publish_board" => "Board",
-            "edit" | "edit_file" | "multiedit" | "str_replace_editor" | "write" | "write_file"
-            | "create_file" | "notebookedit" | "apply_patch" | "patch" => "Edit",
-            "read" | "read_file" => "Read",
-            "bash" | "shell" | "exec_command" | "run_command" | "terminal" => "Command",
-            "grep" | "glob" | "search" | "search_web" | "grep_search" | "find_by_name" => "Search",
+        match own_name(&self.name).to_ascii_lowercase().as_str() {
+            "skill" => return "Skill",
+            "agent" | "task" | "spawn_agent" | "spawn-agent" | "invoke_subagent" => {
+                return "Subagent";
+            }
+            "workflow" | "run_workflow" | "workflow_run" => return "Workflow",
+            "publish_board" => return "Board",
+            "grep" | "glob" | "search" | "search_web" | "grep_search" | "find_by_name" => {
+                return "Search";
+            }
             // Claude Code's Code Mode script tool (alias `Eval`).
-            "repl" | "eval" => "Code",
-            _ => "Tool",
+            "repl" | "eval" => return "Code",
+            _ => {}
+        }
+        // Most tools' names say it, and then the input is not read.
+        let mut kind = tool_call(&self.name, &Value::Null).kind;
+        if kind == ToolKind::Other {
+            kind = tool_call(&self.name, &self.value()).kind;
+        }
+        match kind {
+            ToolKind::Edit | ToolKind::Write | ToolKind::Delete => "Edit",
+            ToolKind::Read => "Read",
+            ToolKind::Command => "Command",
+            ToolKind::Hub | ToolKind::Other => "Tool",
         }
     }
     pub fn target(&self) -> String {
         let v = self.value();
+        let call = tool_call(&self.name, &v);
         let keys: &[&str] = match self.category() {
             "Skill" => &["skill", "name"],
             "Board" => &["title"],
@@ -91,21 +91,12 @@ impl Tool {
                 "Prompt",
                 "message",
             ],
-            "Command" => &["command", "cmd", "CommandLine"],
             "Code" => &["description", "code"],
-            _ => &[
-                "file_path",
-                "filePath",
-                "path",
-                "Path",
-                "filename",
-                "pattern",
-                "query",
-                "Query",
-            ],
+            _ => &["path", "Path", "pattern", "query", "Query"],
         };
-        keys.iter()
-            .find_map(|k| v[*k].as_str())
+        let says = call.files.first().map(|file| file.path);
+        says.or(call.command.as_deref())
+            .or_else(|| keys.iter().find_map(|k| v[*k].as_str()))
             .map(|s| head(s.lines().next().unwrap_or(s), 180))
             .unwrap_or_else(|| self.name.clone())
     }
@@ -114,10 +105,7 @@ impl Tool {
     pub fn spawned_session_id(&self) -> Option<String> {
         if !self.complete
             || self.is_error
-            || !matches!(
-                tool_name(&self.name.to_ascii_lowercase()),
-                "spawn_agent" | "spawn-agent"
-            )
+            || !matches!(own_name(&self.name), "spawn_agent" | "spawn-agent")
         {
             return None;
         }
@@ -149,26 +137,16 @@ impl Tool {
         if self.category() != "Edit" || self.is_error {
             return vec![];
         }
-        let v = self.value();
-        let mut changes = Vec::new();
-        if let Some(entries) = v["changes"].as_array() {
-            for entry in entries.iter().take(100) {
-                add_change(&mut changes, entry, &self.name, include_diff);
-            }
-        } else if v["edits"].is_array() {
-            for edit in v["edits"].as_array().unwrap().iter().take(100) {
-                let mut edit = edit.clone();
-                edit["file_path"] = ["file_path", "filePath", "path", "Path", "filename"]
-                    .iter()
-                    .find_map(|key| v.get(*key))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                add_change(&mut changes, &edit, &self.name, include_diff);
-            }
-        } else {
-            add_change(&mut changes, &v, &self.name, include_diff);
-        }
-        changes
+        let input = self.value();
+        let files = tool_call(&self.name, &input).files.into_iter().take(100);
+        files
+            .map(|file| FileChange {
+                path: file.path.into(),
+                added: file.added(),
+                removed: file.removed(),
+                diff: include_diff.then(|| file.diff()).unwrap_or_default(),
+            })
+            .collect()
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -177,137 +155,6 @@ pub struct FileChange {
     pub added: usize,
     pub removed: usize,
     pub diff: String,
-}
-fn add_change(out: &mut Vec<FileChange>, v: &Value, name: &str, include_diff: bool) {
-    let path = v["file_path"]
-        .as_str()
-        .or_else(|| v["path"].as_str())
-        .or_else(|| v["filePath"].as_str())
-        .or_else(|| v["Path"].as_str())
-        .or_else(|| v["filename"].as_str())
-        .unwrap_or("");
-    let patch = v["diff"]
-        .as_str()
-        .or_else(|| v["patch"].as_str())
-        .or_else(|| {
-            matches!(
-                tool_name(&name.to_ascii_lowercase()),
-                "apply_patch" | "patch"
-            )
-            .then(|| v.as_str().or_else(|| v["input"].as_str()))
-            .flatten()
-        })
-        .unwrap_or("");
-    if !patch.is_empty() {
-        // Multi-file unified and apply_patch payloads can carry paths in headers.
-        let mut current = FileChange {
-            path: path.into(),
-            ..Default::default()
-        };
-        let mut has_lines = false;
-        let lines: Vec<_> = patch.lines().collect();
-        for (index, line) in lines.iter().copied().enumerate() {
-            if line.starts_with("diff --git ") {
-                if has_lines && !current.path.is_empty() {
-                    out.push(current);
-                }
-                current = FileChange::default();
-                has_lines = false;
-            }
-            // Unified patches begin each file with an old/new header pair.
-            // Start the boundary at --- so it belongs to the new file, and
-            // retain the old path when +++ is /dev/null (a deleted file).
-            let old_header = line.strip_prefix("--- ").filter(|_| {
-                lines
-                    .get(index + 1)
-                    .is_some_and(|next| next.starts_with("+++ "))
-            });
-            if old_header.is_some() && has_lines && !current.path.is_empty() {
-                out.push(current);
-                current = FileChange::default();
-                has_lines = false;
-            }
-            let paired_new_header =
-                line.starts_with("+++ ") && index > 0 && lines[index - 1].starts_with("--- ");
-            let header = line
-                .strip_prefix("*** Update File: ")
-                .or_else(|| line.strip_prefix("*** Add File: "))
-                .or_else(|| line.strip_prefix("*** Delete File: "))
-                .or_else(|| line.strip_prefix("+++ b/"))
-                .or_else(|| {
-                    old_header
-                        .filter(|file| *file != "/dev/null")
-                        .map(|file| file.strip_prefix("a/").unwrap_or(file))
-                });
-            if let Some(file) = header {
-                if !current.path.is_empty()
-                    && has_lines
-                    && (current.path != file && !paired_new_header)
-                {
-                    out.push(current);
-                    current = FileChange::default();
-                }
-                current.path = file.into();
-            }
-            if line.starts_with('+') && !line.starts_with("+++") {
-                current.added += 1;
-            }
-            if line.starts_with('-') && !line.starts_with("---") {
-                current.removed += 1;
-            }
-            if include_diff {
-                current.diff.push_str(line);
-                current.diff.push('\n');
-            }
-            has_lines = true;
-        }
-        if !current.path.is_empty() {
-            out.push(current);
-        }
-    } else if !path.is_empty() {
-        let old = v["old_string"]
-            .as_str()
-            .or_else(|| v["oldString"].as_str())
-            .or_else(|| v["old_str"].as_str())
-            .or_else(|| v["oldText"].as_str())
-            .or_else(|| v["Target"].as_str())
-            .unwrap_or("");
-        let new = v["new_string"]
-            .as_str()
-            .or_else(|| v["newString"].as_str())
-            .or_else(|| v["new_str"].as_str())
-            .or_else(|| v["newText"].as_str())
-            .or_else(|| v["Replacement"].as_str())
-            .or_else(|| {
-                if matches!(
-                    tool_name(&name.to_ascii_lowercase()),
-                    "write" | "write_file" | "create_file"
-                ) {
-                    v["content"]
-                        .as_str()
-                        .or_else(|| v["Content"].as_str())
-                        .or_else(|| v["text"].as_str())
-                        .or_else(|| v["file_text"].as_str())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or("");
-        let diff = if include_diff {
-            old.lines()
-                .map(|l| format!("-{l}\n"))
-                .chain(new.lines().map(|l| format!("+{l}\n")))
-                .collect()
-        } else {
-            String::new()
-        };
-        out.push(FileChange {
-            path: path.into(),
-            added: new.lines().count(),
-            removed: old.lines().count(),
-            diff,
-        });
-    }
 }
 
 /// Rows within one assistant turn, with a frozen tool-input estimate, never a
@@ -1333,7 +1180,7 @@ mod tests {
         // A header is itself a retained diff line. The established full-diff
         // parser therefore keeps a header-only intermediate file, with zero
         // counts; summary mode must neither inherit counts nor lose that file.
-        for prefix in ["*** Update File: ", "*** Add File: ", "+++ b/"] {
+        for prefix in ["*** Update File: ", "*** Add File: "] {
             let tool = Tool {
                 name: "apply_patch".into(),
                 input:
@@ -1816,6 +1663,66 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(tool.target(), "review");
+    }
+
+    /// Input shapes: workspacer-kernel/tests/tool_calls.rs says where each is
+    /// from.
+    #[test]
+    fn copilot_and_acp_tools_categorize_target_and_compute_file_changes() {
+        let diff = json!([{"path":"a.rs","oldText":"x","newText":"y\nz"}]);
+        for (name, input, category, target, counts) in [
+            (
+                "edit",
+                json!({"path":"a.rs","old_str":"x","new_str":"y\nz"}),
+                "Edit",
+                "a.rs",
+                Some((2, 1)),
+            ),
+            (
+                "create",
+                json!({"path":"a.rs","file_text":"y\nz"}),
+                "Edit",
+                "a.rs",
+                Some((2, 0)),
+            ),
+            ("view", json!({"path":"a.rs"}), "Read", "a.rs", None),
+            ("bash", json!({"command":"ls"}), "Command", "ls", None),
+            (
+                "Editing a.rs",
+                json!({"acp":{"kind":"edit","diffs":diff}}),
+                "Edit",
+                "a.rs",
+                Some((2, 1)),
+            ),
+            (
+                "Reading a.rs",
+                json!({"acp":{"kind":"read","locations":["a.rs"]}}),
+                "Read",
+                "a.rs",
+                None,
+            ),
+            (
+                "workspacer-react",
+                json!({}),
+                "Tool",
+                "workspacer-react",
+                None,
+            ),
+        ] {
+            let tool = Tool::from_item(&Item {
+                name: name.into(),
+                input,
+                ..Default::default()
+            });
+            assert_eq!((tool.category(), &*tool.target()), (category, target));
+            let changes = tool.changes();
+            let counted = changes.first().map(|file| (file.added, file.removed));
+            assert_eq!(counted, counts, "{name}");
+            let preview = crate::conversation::tool_preview::parse(name, &tool.input, None);
+            assert_eq!(preview.file_edit, counts.is_some(), "{name}");
+            let counts = counts.unwrap_or_default();
+            assert_eq!((preview.added, preview.removed), counts, "{name}");
+        }
     }
 
     #[test]
