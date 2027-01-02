@@ -1093,15 +1093,17 @@ pub(super) async fn run_session(
     };
     crate::providers::unless_leaving().await;
     evidence.reason = reason;
-    let is_dropped = matches!(
-        reason,
-        DriverExit::WebsocketClose
-            | DriverExit::WebsocketEof
-            | DriverExit::WebsocketReadFailed
-            | DriverExit::WebsocketWriteFailed
-    ) && tokio::time::timeout(EXITS_WITHIN, child.exited())
-        .await
-        .is_err();
+    let is_dropped = !needs_fallback
+        && matches!(
+            reason,
+            DriverExit::WebsocketClose
+                | DriverExit::WebsocketEof
+                | DriverExit::WebsocketReadFailed
+                | DriverExit::WebsocketWriteFailed
+        )
+        && tokio::time::timeout(EXITS_WITHIN, child.exited())
+            .await
+            .is_err();
     // It would wait for an answer that it cannot get any more.
     let goes_on = is_dropped && requests.queue.is_empty();
     if let Some(turn) = input.turns.active.clone().filter(|_| goes_on) {
