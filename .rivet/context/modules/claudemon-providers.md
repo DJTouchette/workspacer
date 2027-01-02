@@ -830,9 +830,12 @@ event reports only reset time. Monthly overage is a distinct bucket, not five-ho
 usage. Context-health samples have stricter runtime provenance than display
 percentages; generation/model boundaries invalidate stale samples.
 
-`AgentUpdate::Error` becomes assistant text with the shared error marker and a
-trailing newline. Consecutive assistant text can coalesce, so dropping that
-separator can glue a later reply onto a failure reason. Keep
+`AgentUpdate::Error` (the turn failed) and `SideError` (something beside it did)
+become assistant text with the shared error marker, a trailing newline and an
+`error` field: `ConversationItem::agent_error` is the only place that words one.
+Text with `error` never coalesces, but apps and engines from before the field
+still join it with what follows, so the newline stays. Chats saved earlier have
+only the marker: a reader of errors needs both. Keep
 `contracts/agent-error-marker-cases.json` and the fleet parser in agreement.
 
 ## Validation

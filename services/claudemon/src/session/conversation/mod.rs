@@ -1017,13 +1017,15 @@ impl ConversationStore {
         })
     }
 
-    /// Whether the log ends in the error `why`, as a driver reports one.
+    /// Whether the log ends in the error `why`, as a driver reports one of a
+    /// turn.
     pub fn ends_in_error(&self, session_id: &str, why: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
                 beside::last_said(&log.items),
-                Some(ConversationItem::AssistantText { text, message_id: None, .. })
+                Some(ConversationItem::AssistantText { text, message_id: None, error, .. })
                     if text.ends_with(&format!("{why}\n"))
+                        && error.as_ref().is_none_or(|e| e.scope == ErrorScope::Turn)
             )
         })
     }
