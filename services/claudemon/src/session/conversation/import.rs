@@ -427,6 +427,8 @@ impl ConversationStore {
         // Whatever came of it: the log is not to stay.
         let step = self.all_imports.step();
         if self.is_importing(key) {
+            // What the Hub said before there was a chat goes behind it.
+            self.end_message(key, false);
             self.end_saved(key);
         }
         drop(step);
