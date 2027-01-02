@@ -179,6 +179,9 @@ pub struct Watch {
     /// this hub does not have (yet) is not a session that is gone.
     #[serde(skip)]
     restored: bool,
+    /// It was armed by an earlier run of the hub.
+    #[serde(skip)]
+    saved: bool,
     /// The watched session ran in this hub's lifetime.
     #[serde(skip)]
     seen: bool,
@@ -217,6 +220,7 @@ impl From<SavedWatch> for Watch {
             blocked_since: saved.blocked_since,
             busy: saved.busy,
             restored: true,
+            saved: true,
             ..saved.watch
         }
     }
@@ -243,6 +247,10 @@ impl Watch {
             return None;
         }
         let prompts = row["user_prompts"].as_u64().unwrap_or(0);
+        // What an earlier run saved may be from before that was counted.
+        if self.saved && !SessionRow::new(row).provider().counts_from(self.prompts) {
+            self.prompts = prompts;
+        }
         self.worked |= working(row) || prompts > self.prompts;
         // A restarted engine counts again from the start.
         self.prompts = self.prompts.min(prompts);
@@ -639,6 +647,7 @@ impl Thresholds {
             blocked_since: None,
             busy: !matches!(text(&target, "ambientState"), "" | "idle"),
             restored: false,
+            saved: false,
             seen: true,
             on,
         };
@@ -1486,6 +1495,30 @@ mod tests {
         rows.lock().unwrap().get_mut("worker").unwrap()["user_prompts"] = json!(1);
         service.sweep(now()).await;
         assert_eq!(sent.lock().unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn a_count_that_only_now_began_is_no_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet-watches.json");
+        let (service, ..) = restarted(&path, two("idle"), "");
+        armed(&service);
+        service.save();
+        let (service, rows, sent) = restarted(&path, two("idle"), "");
+        let count = |prompts: u64| {
+            let mut rows = rows.lock().unwrap();
+            let row = rows.get_mut("worker").unwrap();
+            row["provider"] = "codex".into();
+            row["ambientState"] = "idle".into();
+            row["user_prompts"] = prompts.into();
+        };
+        for prompts in [0, 4] {
+            count(prompts);
+            service.sweep(now()).await;
+            assert!(sent.lock().unwrap().is_empty(), "{prompts}");
+        }
+        count(5);
+        service.sweep(now()).await;
+        assert!(!sent.lock().unwrap().is_empty());
     }
     #[tokio::test]
     async fn a_watch_on_a_session_that_ends_is_reported_unless_its_parent_is_told_anyway() {

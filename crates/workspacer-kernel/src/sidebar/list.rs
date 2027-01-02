@@ -27,7 +27,7 @@ pub fn listable(
 pub fn session_cleared(session: &impl Row, mark: Option<&ClearMark>) -> bool {
     !session.parent().is_empty()
         && super::session_finished(session)
-        && mark.is_some_and(|mark| mark.covers(&ClearMark::of_session(session, 0)))
+        && mark.is_some_and(|mark| mark.covers_session(session))
 }
 
 /// Since when a session that is not busy needs you (ms): a finished turn

@@ -478,6 +478,9 @@ impl sidebar::Row for Session {
     fn parent(&self) -> &str {
         &self.parent
     }
+    fn provider(&self) -> Provider {
+        self.provider.clone()
+    }
     fn continues_from(&self) -> &str {
         &self.continues_from
     }

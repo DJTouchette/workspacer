@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 struct Fake {
     id: &'static str,
     parent: &'static str,
+    provider: Provider,
     continues: &'static str,
     mode: SessionMode,
     approval: bool,
@@ -31,6 +32,7 @@ fn row(id: &'static str, parent: &'static str, mode: SessionMode, made: i64) -> 
     Fake {
         id,
         parent,
+        provider: Provider::Claude,
         continues: "",
         mode,
         approval: false,
@@ -49,6 +51,9 @@ impl Row for Fake {
     }
     fn parent(&self) -> &str {
         self.parent
+    }
+    fn provider(&self) -> Provider {
+        self.provider.clone()
     }
     fn continues_from(&self) -> &str {
         self.continues
@@ -167,6 +172,28 @@ fn a_clear_lasts_until_the_child_works_again() {
     }
     assert_eq!(marks.len(), MAX_CLEARED);
     assert!(!marks.contains_key("0"), "the oldest goes first");
+}
+
+#[test]
+fn a_count_that_only_now_began_brings_no_cleared_child_back() {
+    for (provider, cleared_with, comes_back) in [
+        (Provider::Codex, 0, false),
+        (Provider::Codex, 3, true),
+        (Provider::Claude, 0, true),
+    ] {
+        let mut child = row("child", "lead", SessionMode::Input, 1);
+        (child.provider, child.tools) = (provider, cleared_with);
+        let mark = ClearMark::of_session(&child, 10);
+        child.tools = 7;
+        assert_eq!(list::session_cleared(&child, Some(&mark)), !comes_back);
+        assert_eq!(clear_lifted(&child, false, &mark), comes_back);
+    }
+    // At work it comes back whatever was counted.
+    let mut child = row("child", "lead", SessionMode::Input, 1);
+    (child.provider, child.tools) = (Provider::Codex, 0);
+    let mark = ClearMark::of_session(&child, 10);
+    child.mode = SessionMode::Responding;
+    assert!(clear_lifted(&child, false, &mark));
 }
 
 #[test]

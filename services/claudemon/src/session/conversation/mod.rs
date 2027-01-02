@@ -432,8 +432,10 @@ struct TailLog {
     /// What comes next is from another life of the agent than the last item:
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
-    /// What the whole chat has of the user's messages and of tool calls.
+    /// What the chat has of the user's messages and of tool calls; all of it
+    /// where `used_is_whole`, else at least this.
     used: SessionUse,
+    used_is_whole: bool,
     most: Most,
     /// See [`beside`].
     beside: beside::Beside,
@@ -961,10 +963,10 @@ impl ConversationStore {
     }
 
     /// How much was said and done in the chat, as its session's row counts it.
-    /// `None` when there is none.
-    pub(crate) fn used(&self, session_id: &str) -> Option<SessionUse> {
+    /// `None` when there is none. And whether that is all of it.
+    pub(crate) fn used(&self, session_id: &str) -> Option<(SessionUse, bool)> {
         let log = self.logs.get(session_id).filter(|log| log.begun());
-        log.map(|log| log.used.clone())
+        log.map(|log| (log.used.clone(), log.used_is_whole))
     }
 
     /// The tool call `call` of the agent's present life was put in the chat

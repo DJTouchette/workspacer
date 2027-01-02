@@ -268,6 +268,7 @@ mod tests {
             "card_opened",
             "turn",
             "first_prompt",
+            "counts_are_whole",
             "earlier_transcripts",
             "may_be_anothers",
             "anothers_transcript",

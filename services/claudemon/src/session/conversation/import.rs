@@ -417,7 +417,7 @@ impl ConversationStore {
         self.drop_replayed(key, |one| there.contains(&one.id))?;
         let step = self.all_imports.step();
         let fresh = saver.head(key).is_none_or(|head| head.first_seq.is_none());
-        let end = self.load_end(key, super::file::LAST_WORDS);
+        let end = self.load_end(key, super::file::LAST_WORDS, false);
         if self.is_driven(key) || self.is_deleting(owner(key).0) {
             return Ok(Imported::Not);
         }

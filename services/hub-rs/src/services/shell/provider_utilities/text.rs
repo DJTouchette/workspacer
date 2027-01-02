@@ -121,8 +121,8 @@ pub const TITLE_PROVIDERS: &[&str] = &[
 ///
 /// `agents.autoTitle.provider` names a fixed harness; blank (the default) is
 /// the titled agent's own provider, or the one the user set for the Lookout
-/// where that one (a custom ACP agent) writes no text for us: the Lookout reads
-/// the session anyway. With none set nothing is written: no chat goes to a
+/// where that one (a custom ACP agent) writes no text for us, its summaries'
+/// before its own: the Lookout reads the session anyway. With none set nothing is written: no chat goes to a
 /// provider that nobody chose for it.
 /// The model is `autoTitle.models[harness]` — an explicit per-harness choice
 /// that is passed EXACTLY, never swapped for another: if the CLI rejects it the
@@ -140,14 +140,15 @@ pub struct TitleTarget {
 pub fn title_target(config: &Value, agent_provider: &str) -> TitleTarget {
     let auto = &config["agents"]["autoTitle"];
     let writes = |provider: &&str| TITLE_PROVIDERS.contains(provider);
-    let lookout = config["agents"]["lookout"]["provider"].as_str();
+    let lookout = &config["agents"]["lookout"];
+    let of_lookout = |key: &str| lookout[key].as_str().map(str::trim).filter(writes);
     let own = Some(agent_provider).filter(writes);
     let provider = auto["provider"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or(own)
-        .or(lookout.filter(writes))
+        .or_else(|| of_lookout("summaryProvider").or_else(|| of_lookout("provider")))
         .unwrap_or(agent_provider)
         .to_owned();
     let chosen = auto["models"][provider.as_str()]

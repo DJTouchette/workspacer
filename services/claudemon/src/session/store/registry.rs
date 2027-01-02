@@ -1037,19 +1037,21 @@ impl SessionStore {
     /// Count what the chat of `session_id` has. Claude's driver and hooks count
     /// for themselves.
     pub(crate) fn count_use(&self, conv: &ConversationStore, session_id: &str) {
-        if let Some(used) = self.used_in_chat(conv, session_id) {
+        if let Some((used, _)) = self.used_in_chat(conv, session_id) {
             self.raise_use(session_id, &used);
         }
     }
 
     /// The same where the chat may have less than was counted: it was opened,
-    /// or something was taken back.
+    /// or something was taken back. Where it is not known how much the whole
+    /// chat has, nothing is lowered.
     pub(crate) fn recount_use(&self, conv: &ConversationStore, session_id: &str) {
-        let Some(used) = self.used_in_chat(conv, session_id) else {
+        let Some((used, whole)) = self.used_in_chat(conv, session_id) else {
             return;
         };
         let mut less = false;
-        if let Some(mut state) = self.states.get_mut(session_id) {
+        if let Some(mut state) = self.states.get_mut(session_id).filter(|_| whole) {
+            state.counts_are_whole = true;
             less = state.user_prompts > used.prompts || state.tool_calls > used.tool_calls;
             state.user_prompts = state.user_prompts.min(used.prompts);
             state.tool_calls = state.tool_calls.min(used.tool_calls);
@@ -1064,7 +1066,7 @@ impl SessionStore {
         &self,
         conv: &ConversationStore,
         session_id: &str,
-    ) -> Option<crate::session::evidence::SessionUse> {
+    ) -> Option<(crate::session::evidence::SessionUse, bool)> {
         let is_claude = self.states.get(session_id)?.provider == Provider::Claude;
         conv.used(session_id).filter(|_| !is_claude)
     }

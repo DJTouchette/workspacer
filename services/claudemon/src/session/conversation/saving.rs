@@ -902,8 +902,9 @@ pub struct SavedChat {
     cursor: Option<Cursor>,
     messages: bool,
     messages_before_life: bool,
-    /// How much the user said, and how many tool calls there are.
-    used: (u64, u64),
+    /// How much the user said, and how many tool calls there are, where that
+    /// was asked for and could be read.
+    used: Option<(u64, u64)>,
 }
 
 impl SavedChat {
@@ -1088,20 +1089,26 @@ impl ConversationStore {
     /// Read the end of `session_id`'s saved chat for [`Self::open_chat`]
     /// (blocking). `None` when it has none.
     pub fn load_chat(&self, session_id: &str) -> Option<SavedChat> {
-        self.load_end(session_id, self.most.0)
+        self.load_end(session_id, self.most.0, true)
     }
 
-    /// The same with only the last `limit` items.
-    pub(super) fn load_end(&self, session_id: &str, limit: usize) -> Option<SavedChat> {
+    /// The same with only the last `limit` items. `counts`: also what was said
+    /// and done in all of it, for the session's row.
+    pub(super) fn load_end(
+        &self,
+        session_id: &str,
+        limit: usize,
+        counts: bool,
+    ) -> Option<SavedChat> {
         let saver = self.saver()?;
         if let Err(err) = saver.db.writer().refresh(session_id) {
             tracing::error!(session = %session_id, ?err, "a saved chat could not be looked up");
             saver.note_damage(&err);
         }
-        self.read_end(session_id, limit)
+        self.read_end(session_id, limit, counts)
     }
 
-    fn read_end(&self, session_id: &str, limit: usize) -> Option<SavedChat> {
+    fn read_end(&self, session_id: &str, limit: usize, counts: bool) -> Option<SavedChat> {
         let saver = self.saver()?;
         saver.head(session_id)?;
         let select = Select {
@@ -1121,12 +1128,15 @@ impl ConversationStore {
                 cursor,
                 saver.db.has_messages(session_id, u64::MAX)?,
                 saver.db.has_messages(session_id, from)?,
-                saver.db.used(session_id, agent_id)?,
+                match counts {
+                    true => saver.db.used(session_id, agent_id)?,
+                    false => None,
+                },
             ))
         };
         let (cursor, messages, messages_before_life, used) = facts()
             .inspect_err(|err| tracing::error!(session = %session_id, ?err, "a saved chat's place could not be read"))
-            .unwrap_or_else(|_| (None, true, true, used_in(&end.items)));
+            .unwrap_or((None, true, true, None));
         Some(SavedChat {
             head,
             end,
@@ -1221,13 +1231,27 @@ impl ConversationStore {
             // an import.
             let loaded = chat.as_ref().map(|chat| chat.head);
             let chat = if saver.head(session_id) != loaded {
-                self.read_end(session_id, saved.keeps(log.most))
+                self.read_end(session_id, saved.keeps(log.most), !importing)
             } else {
                 chat
             };
+            // A log of the life before has counted on.
+            if !(held && log.used_is_whole) {
+                let used = match &chat {
+                    Some(chat) => chat.used,
+                    // One that cannot be read has more than nothing.
+                    None => saver.head(session_id).is_none().then_some((0, 0)),
+                };
+                log.used_is_whole = used.is_some();
+                if let Some((prompts, calls)) = used {
+                    let stored = chat.as_ref().map_or(0, SavedChat::last_seq);
+                    let unwritten = log.item_ids.partition_point(|id| *id <= stored);
+                    let more = used_in(&log.items[unwritten..]);
+                    log.used.prompts = prompts + more.0;
+                    log.used.tool_calls = calls + more.1;
+                }
+            }
             if let Some(chat) = chat {
-                log.used.prompts = log.used.prompts.max(chat.used.0);
-                log.used.tool_calls = log.used.tool_calls.max(chat.used.1);
                 if !held {
                     saved.cursor = chat.cursor;
                     saved.messages = chat.messages;

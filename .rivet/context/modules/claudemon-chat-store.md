@@ -568,7 +568,15 @@ what was asked for, that is served.
 `user_prompts` and `tool_calls` of a session's row are counted from its chat: what the database
 has when the log opens, and each item after it (`ConversationStore::used`). The row takes the
 higher number (`SessionStore::count_use`), and a lower one only when the chat is opened or a
-rewind took something back (`recount_use`). Claude's are counted by its hooks and its stream.
+rewind took something back (`recount_use`), and only when the log counts the whole chat
+(`TailLog::used_is_whole`: not where the count could not be read, nor without `chats.db`).
+`SessionState::counts_are_whole` then lets the history row be lowered too; any other record
+keeps the higher number, since a row made anew has not seen its chat yet. Claude's are counted
+by its hooks and its stream.
+
+Older engines left both at 0 for other providers, so there a 0 that was written down (a
+saved fleet watch, a cleared child) says nothing, and a rise from it is no work:
+`Provider::counts_from` in the kernel. Ask it wherever a saved count is compared.
 
 ## Searching
 

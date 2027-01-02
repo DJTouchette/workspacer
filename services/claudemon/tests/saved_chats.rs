@@ -1362,6 +1362,41 @@ async fn a_codex_that_is_only_a_terminal_has_its_chat_saved_from_its_rollout() {
     engine.kill();
 }
 
+/// Whether Workspacer or its terminal takes a message back, the session counts
+/// one less from then on, in History too.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_codex_takes_back_is_not_counted_any_more() {
+    for agent in [CODEX, CODEX_TERMINAL] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let engine = Engine::start(home, &shim).await;
+        engine.launch(agent, home, false, "please 1").await;
+        let first = turn_of(agent, 1);
+        comes_to(&engine, &first).await;
+        engine.at_its_prompt().await;
+        sends(&engine, "please 2").await;
+        comes_to(&engine, &[first.clone(), turn_of(agent, 2)].concat()).await;
+        engine.is_used(2, 2).await;
+        engine.at_its_prompt().await;
+        if agent == CODEX {
+            let second = message_id(&engine, "please 2").await;
+            let revert = json!({ "user_message_id": second });
+            engine.session("/revert", revert).await;
+        } else {
+            let typed = json!({ "text": "\u{1b}[200~/revert\u{1b}[201~\r", "newline": false });
+            engine.session("/input", typed).await;
+        }
+        comes_to(&engine, &first).await;
+        engine.is_used(1, 1).await;
+        engine.stop().await;
+        engine.kill();
+        // Nobody opens the chat of a stopped one: this is what its row says.
+        let engine = Engine::start(home, &shim).await;
+        engine.is_used(1, 1).await;
+        engine.kill();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_codex_chat_went_back_on_is_gone_and_a_compaction_takes_nothing() {
     let Some((shim, tmp)) = agents() else { return };

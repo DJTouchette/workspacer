@@ -565,6 +565,16 @@ async fn an_agent_that_writes_no_text_for_us_is_titled_and_summed_up_by_the_look
         (json!({}), "pi", "pi"),
         (json!({}), "acp", "acp"),
         (json!({"provider": "codex"}), "acp", "codex"),
+        (
+            json!({"provider": "codex", "summaryProvider": "claude"}),
+            "acp",
+            "claude",
+        ),
+        (
+            json!({"provider": "codex", "summaryProvider": " "}),
+            "acp",
+            "codex",
+        ),
     ] {
         let config = json!({"agents": {"lookout": lookout}});
         let (_root, service, _) = titled(config, Ok("Build the shed".into()));

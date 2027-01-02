@@ -693,6 +693,9 @@ pub(super) async fn run_session(
                         if joined || own && method == "thread/reverted" {
                             settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
                             is_behind = false;
+                            if store.with_generation(session_id, evidence.generation, || {
+                                store.recount_use(conv, session_id);
+                            }).is_none() { break 'driver DriverExit::Superseded; }
                         }
                         let answer = value["result"].is_object() && value["id"] == 2;
                         if answer && std::mem::take(&mut asks_of_turn) {
