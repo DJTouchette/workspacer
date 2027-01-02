@@ -16,7 +16,7 @@ pub(crate) use send::resume_params;
 mod sidebar_fill;
 mod ticket_decisions;
 mod ticket_watch;
-mod titles;
+pub(crate) mod titles;
 mod unstick;
 mod usage_fill;
 mod watch;

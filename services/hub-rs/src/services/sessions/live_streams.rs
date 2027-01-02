@@ -581,6 +581,7 @@ mod tests {
                 text: text.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
             reactions: None,
         }
@@ -879,11 +880,13 @@ mod tests {
                     text: "a".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
                 ConversationItem::AssistantText {
                     text: "b".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
             reactions: None,
@@ -1124,6 +1127,7 @@ mod tests {
             text: text.into(),
             message_id: None,
             timestamp: None,
+            error: None,
         };
         let _ = source.delta.send(ConversationDelta {
             session_id: "s1".into(),

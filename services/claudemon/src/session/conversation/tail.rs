@@ -97,6 +97,7 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
             )
             .await;
             rotation = rotation.wrapping_add(1);
+            conv.end_what_rests(&sessions);
             if started.elapsed() > TAIL_INTERVAL {
                 tracing::warn!(
                     duration_ms = started.elapsed().as_millis(),

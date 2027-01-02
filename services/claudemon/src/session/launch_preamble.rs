@@ -227,6 +227,7 @@ mod tests {
                 text: "hi".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
             // A resumed life prepends to its own first prompt again.
             user(&format!("{preamble}\n\nand again\n\nwith a gap")),

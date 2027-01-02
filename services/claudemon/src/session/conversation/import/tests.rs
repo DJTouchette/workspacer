@@ -107,12 +107,12 @@ impl Transcript {
         );
     }
 
-    fn calls(&mut self, id: &str) {
+    pub(in crate::session::conversation) fn calls(&mut self, id: &str) {
         let block = json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
         self.block(&format!("c-{id}"), block);
     }
 
-    fn answers(&mut self, id: &str) {
+    pub(in crate::session::conversation) fn answers(&mut self, id: &str) {
         self.row(
             &format!("r-{id}"),
             json!({"type": "user", "message": {"role": "user", "content": [
@@ -288,6 +288,7 @@ fn hears_conversation(conv: &ConversationStore) {
         text: text.into(),
         message_id: Some(format!("msg_{uuid}")),
         timestamp: None,
+        error: None,
     };
     frame("u1", vec![said("u1", "one")]);
     frame("a1", vec![replied("a1", "first")]);
@@ -340,6 +341,7 @@ fn a_reply_cut_short_by_the_engine_is_completed_from_the_transcript() {
                 text: heard.into(),
                 message_id: Some("msg_a1".into()),
                 timestamp: None,
+                error: None,
             }],
         );
         life.end();
@@ -418,6 +420,7 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
                     text,
                     message_id,
                     timestamp,
+                    error: None,
                 };
                 life.push("s", vec![error]);
             }
@@ -523,6 +526,7 @@ fn a_result_learned_late_goes_behind_its_call() {
             text: text.into(),
             message_id: Some(format!("msg_{uuid}")),
             timestamp: None,
+            error: None,
         };
         let out = |id: &str| ConversationItem::ToolResult {
             tool_use_id: id.into(),
@@ -653,6 +657,7 @@ fn what_an_older_engine_added_to_the_chat_again_is_taken_out() {
         text: text.into(),
         message_id: Some(id.into()),
         timestamp: None,
+        error: None,
     };
     transcript.replies("a3", "the third");
     conv.push(

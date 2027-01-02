@@ -10,6 +10,9 @@ related_paths:
   - "services/claudemon/src/session/conversation/saving.rs"
   - "services/claudemon/src/session/conversation/source.rs"
   - "services/claudemon/src/session/conversation/stored.rs"
+  - "services/claudemon/src/session/conversation/beside.rs"
+  - "services/claudemon/src/session/conversation/linked.rs"
+  - "contracts/schemas/chat-item.schema.json"
   - "services/claudemon/src/session/conversation/file.rs"
   - "services/claudemon/src/session/conversation/claude_file.rs"
   - "services/claudemon/src/session/conversation/codex_file.rs"
@@ -24,7 +27,7 @@ related_paths:
   - "services/claudemon/src/providers/codex/messages.rs"
   - "services/claudemon/src/providers/codex_rollout.rs"
 owner: Damien Touchette
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-02
 ---
 
 # Saved chats
@@ -40,6 +43,8 @@ its age, which is the same delete (*How long chats are kept* below).
 | `conversation/stored.rs` | how an item is a row: kind, body, size cap |
 | `conversation/saving.rs` | who writes when; open, forget, delete, every read |
 | `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
+| `conversation/linked.rs` | the items for what an agent made or touched, and the `error` field |
+| `conversation/beside.rs` | when those go into the chat |
 | `conversation/file.rs` | what of a provider's file a chat lacks |
 | `conversation/turns.rs` | putting Codex's turns in order that a driver heard only a part of |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
@@ -91,6 +96,22 @@ moves no mark, so the next one takes it along, with pauses doubling to 30 s.
 
 Tool results, command output and every string in a tool's input are stored up to
 128 KiB (start and end). What was said is never cut. In memory everything is whole.
+
+## What is beside what was said
+
+Every kind, its fields and its reason is in `contracts/schemas/chat-item.schema.json`, and a
+test fails when it and `ConversationItem` differ. Boards, pull requests, tickets, files and
+started agents (`Linked`) come from the hub (`put_beside`) or from what was said
+(`beside::Derive`). Easy to get wrong:
+
+- They wait until the message that streams is over (`message_over`, or the next item that ends
+  it). One pushed into it would split it for good.
+- Everything that adds items without `push` (a followed file, turns put in order, a late result)
+  goes through `with_derived` or `derive_new`. An import does not: its chat is an old one.
+- They have no source id, so a file that is read again never finds or replaces them.
+- A reader that looks for the last reply skips kinds it does not know
+  (`workspacer_kernel::chat_item`): a later version adds more.
+- Do not raise `user_version` for a new kind. An older engine keeps the row and hides it.
 
 ## Numbers and epochs
 

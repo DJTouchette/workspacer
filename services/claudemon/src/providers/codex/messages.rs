@@ -122,6 +122,7 @@ mod tests {
             text: text.into(),
             message_id: Some(id.into()),
             timestamp: None,
+            error: None,
         }
     }
 

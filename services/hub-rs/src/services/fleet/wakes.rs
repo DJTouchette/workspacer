@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use workspacer_kernel::chat_item::{Pieces, is_beside};
 pub type Capture = Arc<dyn Fn(String) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 pub type Delivery = Arc<
     dyn Fn(String, String, Vec<(String, String)>) -> BoxFuture<'static, Result<()>> + Send + Sync,
@@ -302,8 +303,9 @@ impl Wakes {
         let mut look = std::hash::DefaultHasher::new();
         items.map(|items| json!(items).to_string()).hash(&mut look);
         let look = look.finish();
+        let of_turn = |item: &&Value| !is_beside(item["kind"].as_str().unwrap_or(""));
         let said = items
-            .and_then(|items| items.last())
+            .and_then(|items| items.iter().rev().find(of_turn))
             .is_some_and(|item| item["kind"] == "assistant_text");
         let wait = if said { SAID_MS } else { UNSAID_MS };
         if row["lastTurn"].is_object() || look == before && now.saturating_sub(since) >= wait {
@@ -1655,7 +1657,7 @@ fn doubt(unsure: &mut BTreeMap<String, (u64, i64)>, row: &Value) {
         unsure.insert(text(row, "sessionId").into(), (0, now));
     }
 }
-fn final_turn(result: Result<Value>) -> (Option<String>, String) {
+pub(crate) fn final_turn(result: Result<Value>) -> (Option<String>, String) {
     let unknown = || (Some("?".to_owned()), String::new());
     let Ok(value) = result else {
         return unknown();
@@ -1667,9 +1669,11 @@ fn final_turn(result: Result<Value>) -> (Option<String>, String) {
         return unknown();
     };
     let (mut task, mut reply) = (None, String::new());
-    let mut messages = 0;
+    let (mut messages, mut pieces) = (0, Pieces::default());
     for (index, item) in items.iter().enumerate() {
-        match text(item, "kind") {
+        let kind = text(item, "kind");
+        let is_more = pieces.is_more(kind, item["message_id"].as_str());
+        match kind {
             "user_message" => {
                 messages += 1;
                 // An item's id outlives the retained window moving; the count
@@ -1680,7 +1684,12 @@ fn final_turn(result: Result<Value>) -> (Option<String>, String) {
                 });
             }
             // Workspacer's notices are not the agent's words.
-            "assistant_text" if item["notice"] != true => reply = text(item, "text").into(),
+            "assistant_text" if item["notice"] != true => {
+                if !is_more {
+                    reply.clear();
+                }
+                reply.push_str(text(item, "text"));
+            }
             _ => (),
         }
     }
@@ -1808,7 +1817,8 @@ mod remote_tests {
                 Box::pin(async {
                     Ok(
                         json!({"items":[{"kind":"user_message","text":"task"},{"kind":"assistant_text","text":"done"},
-                            {"kind":"assistant_text","text":"Pi stopped.","notice":true}]}),
+                            {"kind":"assistant_text","text":"Pi stopped.","notice":true},
+                            {"kind":"board","id":"b","title":"Report"}]}),
                     )
                 })
             }),
