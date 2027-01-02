@@ -1,5 +1,6 @@
 //! What the engine does about old chats and backups, in the sentences that
 //! every client shows as they are.
+use crate::services::workspace::memory_db::backup::{BackedUp, Restored};
 use serde_json::{Value, json};
 
 pub(super) fn chats(n: u64) -> String {
@@ -154,6 +155,56 @@ pub(super) fn summary(status: &Value, broken: Option<&str>, now: i64) -> Value {
         say(if whole { "success" } else { "warning" }, text);
     }
     said.into()
+}
+
+fn notes(n: u64) -> String {
+    match n {
+        1 => "1 note".into(),
+        n => format!("{n} notes"),
+    }
+}
+
+/// `None`: there was nothing to write.
+pub(super) fn notes_backed_up(made: Option<&BackedUp>, now: i64) -> Value {
+    match made {
+        None => Value::Null,
+        Some(BackedUp { path, notes: n }) => json!({
+            "text": format!(
+                "Saved notes backed up on {}: {} in {}.",
+                day(&now.into()),
+                notes(*n),
+                path.display()
+            ),
+            "tone": "success",
+        }),
+    }
+}
+
+pub(super) fn notes_imported(restored: &Restored, now: i64) -> Value {
+    let mut text = format!(
+        "Saved notes imported on {}: {} added",
+        day(&now.into()),
+        notes(restored.added)
+    );
+    if restored.there > 0 {
+        text.push_str(&format!(
+            ", {} already here or changed since",
+            restored.there
+        ));
+    }
+    if restored.left_out > 0 {
+        text.push_str(&format!(
+            ", {} left out because there are too many",
+            restored.left_out
+        ));
+    }
+    text.push('.');
+    let tone = if restored.left_out > 0 {
+        "warning"
+    } else {
+        "success"
+    };
+    json!({"text": text, "tone": tone})
 }
 
 #[cfg(test)]
