@@ -129,6 +129,10 @@ const READERS: &[(&str, &str)] = &[
         "copies a transcript to another account, for the resume there",
     ),
     (
+        "services/claudemon/src/daemon/api/sessions.rs",
+        "which agents of workflow runs a session had, where its row does not say",
+    ),
+    (
         "services/claudemon/src/daemon/api/conversation.rs",
         "whether the CLI took a message; importing a subagent's chat; deleting our copy",
     ),

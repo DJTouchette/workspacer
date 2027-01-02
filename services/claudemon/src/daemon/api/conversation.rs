@@ -859,16 +859,15 @@ pub(super) async fn get_subagent_conversation(
         (StatusCode::NOT_FOUND, Json(error)).into_response()
     };
     let state = store.get(&id);
-    let listed = state
-        .as_ref()
-        .is_some_and(|state| state.subagents.iter().any(|sub| sub.id == agent_id));
+    // Not every agent of a workflow run is listed: one can have many.
+    let listed = state.as_ref().is_some_and(|state| {
+        let mut children = state.subagents.iter();
+        children.any(|sub| sub.id == agent_id || sub.workflow_run.is_some())
+    });
     let mut problem = None;
     if let Some(state) = &state {
         // Without a file the driver puts what the child says into its chat.
-        // Of Claude's not all are listed: a workflow run can have many.
-        if (listed || state.provider.is_claude())
-            && session_adapter(state).chat_file(true).is_some()
-        {
+        if listed && session_adapter(state).chat_file(true).is_some() {
             let brought = crate::daemon::chat_import::bring_up_child(&conv, state, &agent_id).await;
             problem = brought.err();
         }
