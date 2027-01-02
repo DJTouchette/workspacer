@@ -140,9 +140,14 @@ async fn the_settings_are_read_as_they_are_now_and_a_broken_file_pauses_everythi
     let world = Fixture::new("ui: {}\n").await;
     let host = world.host();
     assert_eq!(host.wish().unwrap(), Policy::default());
+    let folder = if cfg!(windows) {
+        r"C:\backups"
+    } else {
+        "/backups"
+    };
     std::fs::write(
         &world.path,
-        "chats:\n  keepDays: 30\n  toolOutputDays: 0\n  backupFolder: /backups\n",
+        format!("chats:\n  keepDays: 30\n  toolOutputDays: 0\n  backupFolder: {folder}\n"),
     )
     .unwrap();
     assert_eq!(
@@ -150,7 +155,7 @@ async fn the_settings_are_read_as_they_are_now_and_a_broken_file_pauses_everythi
         Policy {
             keep_days: Some(30),
             tool_output_days: None,
-            backup_to: Some("/backups".into()),
+            backup_to: Some(folder.into()),
         }
     );
     for broken in ["", "chats: [\n", "chats:\n  keepDays: soon\n"] {
