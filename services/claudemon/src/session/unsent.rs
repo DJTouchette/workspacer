@@ -1284,7 +1284,7 @@ mod tests {
     #[tokio::test]
     async fn what_an_agent_did_not_get_is_told_in_order_and_is_no_word_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Db::open(&dir.path().join("state.db")).unwrap();
+        let db = Db::open(dir.path().join("state.db")).unwrap();
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
         conv.save_chats_in(&dir.path().join("chats.db"), &db);
         store.unsent().keep_in(&db);
