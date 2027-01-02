@@ -18,6 +18,7 @@ pub mod git;
 pub mod library;
 pub(crate) mod library_watch;
 pub mod memory;
+pub mod memory_db;
 pub mod project_groups;
 pub mod pull_requests;
 pub mod search;
@@ -81,7 +82,7 @@ pub(crate) fn open_memory(
     tokens: std::path::PathBuf,
     config: Arc<Config>,
 ) -> Arc<memory::Memory> {
-    memory::Memory::open(directory.join("project-memory.json"), tokens, move || {
+    memory::Memory::open(directory, tokens, move || {
         config.get()["agents"]["sharedMemory"] == true
     })
 }

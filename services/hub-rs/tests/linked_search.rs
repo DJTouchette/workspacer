@@ -7,7 +7,13 @@ use claudemon::store::{Db, chats, history::HistoryFacts};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{path::Path, sync::Arc, time::Duration};
-use workspacer_hub::{Hub, Options, backend::Backend, client::Client, federation::Peer};
+use workspacer_hub::{
+    Hub, Options, Status,
+    auth::{self, Scope},
+    backend::Backend,
+    client::Client,
+    federation::Peer,
+};
 
 const LONG: Duration = Duration::from_secs(30);
 
@@ -384,4 +390,131 @@ async fn every_linked_machine_is_asked_and_named_and_none_holds_up_the_rest() {
     for hub in [other, studio, attic, cellar, snail] {
         let _ = hub.shutdown();
     }
+}
+
+/// The assistant's tools over a real engine: a chat that is long stopped is
+/// found and read, its own from before a reset too. Deleting a chat leaves
+/// what it noted, and no other machine's assistant hears what was said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_assistant_finds_what_was_said_in_saved_chats() {
+    let _engine = crate::ENGINE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for folder in ["home", "config", "data"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    let now = chrono::Utc::now().timestamp();
+    let launch = "We launch the walrus on Friday.";
+    saved(
+        &root.join("state.db"),
+        &[
+            ("work", launch, now - 400 * 86_400),
+            ("juno-before", "Ask me about the walrus tomorrow.", now - 90),
+            ("other", "nothing much", now - 95),
+        ],
+    );
+    // The hub knows its assistant's conversation by this record.
+    let record = json!({"sessionId": "juno", "provider": "claude"});
+    std::fs::write(root.join("data/lookout.json"), record.to_string()).unwrap();
+    let tokens = root.join("tokens.json");
+
+    let mut options = Options::default();
+    options.token = "owner".into();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.scoped_tokens = Some(tokens.clone());
+    options.config_dir = Some(root.join("config"));
+    options.data_dir = Some(root.join("data"));
+    options.home_dir = Some(root.join("home"));
+    let hooks = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let backend = Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: hooks,
+            api_port: 0,
+            db_path: root.join("state.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap();
+    // The assistant's session runs: the hub drops the credential of one that
+    // does not.
+    let began = json!({"hook_event_name": "SessionStart", "session_id": "juno",
+        "cwd": root.join("home")});
+    let http = reqwest::Client::new();
+    let hook = http.post(format!("http://127.0.0.1:{hooks}/hook"));
+    let began = hook.json(&began).send().await.unwrap();
+    began.error_for_status().unwrap();
+    let juno = auth::mint(&tokens, Scope::Operator, "session:juno").unwrap();
+    auth::update_records(&tokens, |records| {
+        let own = &mut records.last_mut().unwrap().metadata;
+        own.insert("lookout".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    let bus = backend.handle().ready().await.unwrap().unwrap();
+    let Status::Ready {
+        mcp_address: Some(mcp),
+        ..
+    } = *backend.handle().status().borrow()
+    else {
+        panic!("its tools are not served");
+    };
+    let client = Client::connect_remote(&format!("ws://{bus}/bus"), "owner")
+        .await
+        .unwrap();
+    let rpc = async |method: &str, params: Value| -> Value {
+        let request = http
+            .post(format!("http://{mcp}/mcp"))
+            .bearer_auth(&juno.token)
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}));
+        let answer = request.send().await.unwrap().text().await.unwrap();
+        serde_json::from_str(&answer).unwrap_or_else(|_| panic!("{answer}"))
+    };
+    let tool = async |name: &str, arguments: Value| -> Value {
+        let answer = rpc("tools/call", json!({"name": name, "arguments": arguments})).await;
+        let text = answer["result"]["content"][0]["text"].as_str();
+        serde_json::from_str(text.unwrap_or_else(|| panic!("{answer}"))).unwrap_or(answer)
+    };
+    let found = async || -> Vec<String> {
+        let answer = tool("search_conversations", json!({"query": "walrus"})).await;
+        let results = answer["results"].as_array();
+        let results = results.unwrap_or_else(|| panic!("{answer}")).iter();
+        let mut ids: Vec<String> = results
+            .map(|hit| hit["session_id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    assert_eq!(found().await, ["juno-before", "work"]);
+    let narrow = json!({"sessionId": "work", "textOnly": true, "limit": 3});
+    let read = tool("get_conversation", narrow).await;
+    assert!(read.to_string().contains(launch), "{read}");
+
+    // What was said is no note, and what is noted outlives the chat.
+    let topic = json!({"topic": "walrus"});
+    let none = tool("lookout_recall", topic.clone()).await;
+    assert_eq!(none["notes"], json!([]), "{none}");
+    let note = json!({"kind": "decision", "key": "walrus", "text": "The walrus goes on Friday."});
+    tool("lookout_note", note).await;
+    let peer = client.call("lookout.ask", json!({"question": "walrus"}));
+    let peer = peer.await.unwrap();
+    assert_eq!(peer["notes"].as_array().unwrap().len(), 1, "{peer}");
+    assert!(!peer.to_string().contains(launch), "{peer}");
+    let delete = json!({"sessionId": "work"});
+    client.call("sessions.forget", delete).await.unwrap();
+    assert_eq!(found().await, ["juno-before"]);
+    let kept = tool("lookout_recall", topic).await;
+    assert_eq!(kept["notes"].as_array().unwrap().len(), 1, "{kept}");
+
+    backend.shutdown().await.unwrap();
 }

@@ -417,7 +417,7 @@ Memory is the user's preferences, how they like to work, what the
 Lookout promised and what it watches for. It lives in the hub, never in a
 Provider's own memory, and reaches every conversation.
 
-- **Notes** (`lookout-notes`, through `lookout_note`) have a kind:
+- **Notes** (through `lookout_note`) have a kind:
   `preference` (how the user likes to work or be talked to), `decision`
   (a choice that should hold), `promise` (something the Lookout said it
   would do or tell), `watch` (something to keep an eye on) and `fact`.
@@ -435,8 +435,9 @@ Provider's own memory, and reaches every conversation.
   the conversation (in the background). Each read starts where the last
   recap's stopped; a running recap of a conversation that a reset
   replaced while it was written is dropped, and never moves the new
-  conversation's cursor. The newest 4 recaps are kept
-  in `lookout-memory.json`, each at most 1,500 characters.
+  conversation's cursor. The newest 4 recaps are kept,
+  each at most 1,500 characters. `lookout_recall` finds them by topic while
+  summaries are on.
 - **Capture at reset.** The reset's one model call, in the background
   after the new conversation started, also proposes notes.
   The answer must be one JSON object, `{"recap": "...", "notes": [{"kind",
@@ -472,7 +473,7 @@ the MCP facade sets from the session credential) and no Peer hub sent it
 (the caller's federated identity). An agent's message stamped by the
 facade carries a `[fleet] session:<id> says:` header even without
 `fromSessionId`. Once such a message is delivered, the hub keeps a digest
-of its text per Lookout conversation (`heard` in `lookout-memory.json`,
+of its text per Lookout conversation (`heard` in the hub's memory,
 the newest 500 for each of the newest 8 conversations), and the recap and
 capture read a user message only when its text, the hub's blocks taken
 off, is one of those (and passes the running-summary filter: never a
@@ -511,13 +512,19 @@ the rules matter more than the store.
 Claude has auto-memory and `CLAUDE.md`, Codex has `memories`, and other
 Providers have their own. None of them follow a Session across a Handoff, and
 each would split the truth. Lookout notes live in the hub
-(`<data>/lookout/notes.json`). They are read and written only through facade
+(`<data>/memory.db`, see
+[Saved notes](../.rivet/context/modules/memory-db.md)). They are read and written only through facade
 tools, which every supported Provider already reaches:
 
 - `lookout_recall({ topic?, project? })`: a bounded digest, sized for the
   smallest supported Context window.
 - `lookout_note({ kind, key?, text, supersedes? })`: add or replace one note.
 - `lookout_forget({ id })`
+
+What was *said* is in the saved chats, a database of their own: the Lookout
+finds it with `search_conversations`, the same tool every agent has, and keeps
+notes only of what should hold next time. Deleting a chat leaves the notes, and
+`lookout.ask` shows a Peer notes, never chats.
 
 The Lookout is launched with Provider-native memory **off** where the Provider
 CLI allows it (Claude's auto-memory, Codex's `features.memories`, passed
@@ -689,8 +696,8 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.status` | view | — | `{name, summaries, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
 | `lookout.open` | operator | `{provider?, model?, fresh?}` | `{sessionId, started, fresh?}`: resumes the recorded Lookout, or spawns one; `fresh: true` ends the recorded conversation and starts a new one, and `fresh` in the answer says why one was started (`asked`, `idle` or `folder`; see *Fresh conversations*). Not for a Peer |
 | `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on). Not for a Peer |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?}}`. Not for a Peer (it carries the user's memory, and events' `by` and `reason`): a Peer's Lookout reads `lookout.ask` |
-| `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?, problem?}}`. Not for a Peer (it carries the user's memory, and events' `by` and `reason`): a Peer's Lookout reads `lookout.ask` |
+| `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated, recaps?:[{text, at}]}`; Lookout caller only. `recaps`: the kept ones that match `topic`, while summaries are on |
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only. `kind` is `fact`, `preference`, `decision`, `promise` or `watch` |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
 | `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated, fleet, fleetTruncated}`: this hub's newest events by lineage, its fleet picture and matching notes, for a Peer's Lookout. Events carry no `by` or `reason` |

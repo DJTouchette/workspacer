@@ -83,6 +83,12 @@
       "pointer": "/inputSchema/properties/lastMessage/description",
       "before": "as { seq, lastMessage }",
       "after": "as { seq, lastMessage }, with turnFailed (why) when its last turn failed"
+    },
+    {
+      "tool": "lookout_recall",
+      "pointer": "/description",
+      "before": "newest first, within a fixed budget.",
+      "after": "newest first, within a fixed budget. With a topic, recaps holds the kept recaps of your conversations with the user that mention it."
     }
   ],
   "guidance": [

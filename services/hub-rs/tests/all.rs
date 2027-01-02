@@ -75,6 +75,7 @@ mod machine_power;
 mod manager_replacements;
 mod mcp;
 mod mcp_sse;
+mod memory_db;
 mod message_queue;
 mod models;
 mod no_mcp_spawn;

@@ -34,11 +34,9 @@ impl Fixture {
     }
     fn open(dir: &Path, on: &Arc<AtomicBool>) -> Arc<Memory> {
         let on = on.clone();
-        Memory::open(
-            dir.join("memory.json"),
-            dir.join("tokens.json"),
-            move || on.load(Ordering::SeqCst),
-        )
+        Memory::over(MemoryDb::open(dir), dir.join("tokens.json"), move || {
+            on.load(Ordering::SeqCst)
+        })
     }
     fn note(&self, session: &str, key: &str, text: &str, supersedes: &str) -> Result<Value> {
         self.save(session, "project", key, text, supersedes)
@@ -66,8 +64,19 @@ impl Fixture {
             .map(|note| note["text"].as_str().unwrap().to_owned())
             .collect()
     }
-    fn file(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("memory.json")).unwrap()
+    /// Everything in the data folder but the credentials, in lowercase.
+    fn files(&self) -> String {
+        let mut all = String::new();
+        for file in std::fs::read_dir(self.dir.path()).unwrap().flatten() {
+            if file.file_name() != "tokens.json" && file.file_type().unwrap().is_file() {
+                let bytes = std::fs::read(file.path()).unwrap();
+                all.push_str(&String::from_utf8_lossy(&bytes).to_lowercase());
+            }
+        }
+        all
+    }
+    fn json(&self) -> PathBuf {
+        self.dir.path().join(JSON_FILE)
     }
 }
 
@@ -92,7 +101,7 @@ fn agents_of_one_project_share_its_notes_and_no_others() {
     // The other agent, of another Provider, replaces it; the old text goes.
     let next = f.note("b", "tests", "Run `make all` first.", id).unwrap();
     assert_eq!(f.found("a", "run"), ["Run `make all` first."]);
-    assert!(!f.file().contains("fixtures"));
+    assert!(f.files().contains("make all") && !f.files().contains("fixtures"));
     // Whoever still holds the old id hears so, and what there is now.
     let late = refused(f.note("a", "tests", "Run nothing.", id));
     assert!(late.contains(next["id"].as_str().unwrap()), "{late}");
@@ -105,7 +114,7 @@ fn agents_of_one_project_share_its_notes_and_no_others() {
         json!({"user": [], "projects": []})
     );
     f.memory.forget(None, next["id"].as_str().unwrap()).unwrap();
-    assert!(!f.file().contains("make all"));
+    assert!(!f.files().contains("make all"));
 }
 
 #[test]
@@ -148,7 +157,7 @@ fn a_note_about_the_user_is_shared_by_every_project() {
 fn a_file_from_before_notes_about_the_user_is_read() {
     let f = Fixture::new();
     let old = r#"{"version":1,"notes":[{"id":"1","key":"k","text":"Old.","project":"/one","at":0,"provider":"claude","sessionId":"a"}]}"#;
-    std::fs::write(f.dir.path().join("memory.json"), old).unwrap();
+    std::fs::write(f.json(), old).unwrap();
     let memory = Fixture::open(f.dir.path(), &f.on);
     assert_eq!(
         memory.list(None).unwrap()["projects"][0]["notes"][0]["text"],
@@ -157,11 +166,8 @@ fn a_file_from_before_notes_about_the_user_is_read() {
     let call =
         serde_json::from_value(json!({"scope": "user", "key": "k", "text": "New."})).unwrap();
     memory.note("a", &call).unwrap();
-    assert!(
-        f.file().contains("Old.") && f.file().contains("\"version\":2"),
-        "{}",
-        f.file()
-    );
+    // The file is the backup now.
+    assert_eq!(std::fs::read_to_string(f.json()).unwrap(), old);
 }
 
 #[test]
@@ -176,7 +182,7 @@ fn a_secret_is_never_stored_or_repeated() {
         assert!(error.contains("not saved"), "{error}");
         assert!(!error.contains("Tangerine") && !error.contains("swordfish"));
     }
-    assert!(!f.dir.path().join("memory.json").exists());
+    assert!(!f.files().contains("tangerine") && !f.files().contains("swordfish"));
     f.note(
         "a",
         "staging-login",
@@ -202,11 +208,10 @@ fn notes_are_bounded_and_the_same_one_is_kept_once() {
     assert_eq!(same["sameKey"][0]["id"], first["id"]);
     for n in 2..MAX_NOTES {
         f.memory
-            .change(|notes| {
-                let mut note = notes[0].clone();
+            .change(|conn| {
+                let mut note = select(conn, "TRUE", [])?.pop().unwrap();
                 note.id = format!("n{n}");
-                notes.push(note);
-                Ok(())
+                Ok((insert(conn, &note)?, None))
             })
             .unwrap();
     }
@@ -217,6 +222,41 @@ fn notes_are_bounded_and_the_same_one_is_kept_once() {
     let found = f.memory.recall("a", "fact").unwrap();
     assert_eq!(found["notes"].as_array().unwrap().len(), FOUND);
     assert!(found["more"].as_u64().unwrap() > 200);
+}
+
+/// SQLite says a full disk and a full file the same way.
+#[test]
+fn a_full_disk_loses_nothing_that_is_there_and_says_so() {
+    let f = Fixture::new();
+    let first = f.note("a", "k", "Here before.", "").unwrap();
+    let pages = |most: &str| {
+        let sql = format!("PRAGMA max_page_count = {most}");
+        let read = |conn: &Connection| Ok(conn.query_row(&sql, [], |r| r.get::<_, i64>(0))?);
+        f.memory.db.read(read).unwrap()
+    };
+    pages("1");
+    let mut saved = 1;
+    let error = loop {
+        match f.note("a", "k", &format!("{saved} {}", "x".repeat(500)), "") {
+            Ok(_) => saved += 1,
+            Err(error) => break format!("{error:#}"),
+        }
+    };
+    assert!(error.contains("full"), "{error}");
+    let id = first["id"].as_str().unwrap();
+    let replaced = f.note("a", "k", &"y".repeat(590), id);
+    assert!(replaced.is_err() && f.found("a", "before") == ["Here before."]);
+    let count = || {
+        let list = f.memory.list(None).unwrap();
+        list["projects"][0]["notes"].as_array().unwrap().len()
+    };
+    assert_eq!(count(), saved);
+    // A note can still go, and with room again all is well.
+    f.memory.forget(None, id).unwrap();
+    assert!(!f.files().contains("here before"));
+    pages("100000");
+    f.note("a", "k", "With room again.", "").unwrap();
+    assert_eq!(count(), saved);
 }
 
 #[test]
@@ -246,28 +286,288 @@ fn concurrent_agents_lose_nothing() {
 }
 
 #[test]
-fn a_damaged_file_is_kept_aside_and_one_that_cannot_be_read_is_not_written_over() {
+fn a_damaged_file_is_left_as_it_is_and_one_that_cannot_be_read_is_waited_for() {
     let f = Fixture::new();
-    let path = f.dir.path().join("memory.json");
-    std::fs::write(&path, "{\"version\":1,\"notes\":[{").unwrap();
-    let memory = Fixture::open(f.dir.path(), &f.on);
-    assert_eq!(
-        memory.list(None).unwrap(),
-        json!({"user": [], "projects": []})
-    );
-    let aside = std::fs::read_dir(f.dir.path())
-        .unwrap()
-        .flatten()
-        .any(|e| e.file_name().to_string_lossy().contains("unreadable-"));
-    assert!(aside);
-    // A newer version's file stays as it is.
+    let damaged = "{\"version\":1,\"notes\":[{";
+    std::fs::write(f.json(), damaged).unwrap();
+    for _ in 0..2 {
+        let list = Fixture::open(f.dir.path(), &f.on).list(None).unwrap();
+        assert_eq!(list["user"], json!([]));
+        let problem = list["problem"].as_str().unwrap();
+        assert!(problem.contains(JSON_FILE) && problem.contains("is damaged"));
+        assert_eq!(std::fs::read_to_string(f.json()).unwrap(), damaged);
+    }
+    // A newer version's file stays as it is, and no note is taken for gone.
     let newer = "{\"version\":3,\"notes\":[]}";
-    std::fs::write(&path, newer).unwrap();
+    std::fs::write(f.json(), newer).unwrap();
     let memory = Fixture::open(f.dir.path(), &f.on);
     let call =
         serde_json::from_value(json!({"scope": "project", "key": "k", "text": "x"})).unwrap();
     assert!(refused(memory.note("a", &call)).contains("cannot be read"));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    assert_eq!(std::fs::read_to_string(f.json()).unwrap(), newer);
+}
+
+/// What the hub before `memory.db` did to its file.
+fn earlier_hub(f: &Fixture, change: impl FnOnce(&mut Vec<Value>)) {
+    let mut file: Value = serde_json::from_slice(&std::fs::read(f.json()).unwrap()).unwrap();
+    change(file["notes"].as_array_mut().unwrap());
+    std::fs::write(f.json(), file.to_string()).unwrap();
+}
+
+fn json_note(id: &str, text: &str, project: Option<&str>) -> Value {
+    let mut note = json!({"id": id, "key": "k", "text": text, "at": 5, "provider": "claude", "sessionId": "s"});
+    if let Some(project) = project {
+        note["project"] = project.into();
+    }
+    note
+}
+
+#[test]
+fn going_back_to_an_earlier_version_and_forth_loses_and_doubles_nothing() {
+    let f = Fixture::new();
+    let notes = [
+        json_note("1", "Stays everywhere.", None),
+        json_note("2", "Forgotten by the new one.", Some("/one")),
+        json_note("3", "Forgotten by the old one.", Some("/one")),
+        // Not what a hub wrote, but nobody's note is dropped for it.
+        json_note("1", "Under an id given twice.", Some("/one")),
+        json!({"id": "odd", "text": 5}),
+    ];
+    std::fs::write(f.json(), json!({"version": 2, "notes": notes}).to_string()).unwrap();
+    let all = |memory: &Memory| -> Vec<String> {
+        let list = memory.list(None).unwrap();
+        let mut all: Vec<String> = (list["user"].as_array().unwrap().iter())
+            .chain(
+                (list["projects"].as_array().unwrap().iter())
+                    .flat_map(|project| project["notes"].as_array().unwrap()),
+            )
+            .map(|note| note["text"].as_str().unwrap().to_owned())
+            .collect();
+        all.sort();
+        all
+    };
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert_eq!(all(&memory).len(), 4);
+    assert!(
+        memory.list(None).unwrap()["problem"]
+            .as_str()
+            .unwrap()
+            .starts_with("1 of")
+    );
+    memory.forget(Some("/one"), "2").unwrap();
+    let call =
+        serde_json::from_value(json!({"scope": "user", "key": "n", "text": "New here."})).unwrap();
+    memory.note("a", &call).unwrap();
+    assert!(!f.files().contains("forgotten by the new one"));
+    earlier_hub(&f, |notes| {
+        assert!(!notes.iter().any(|note| note["id"] == "2"));
+        notes.retain(|note| note["id"] != "3");
+        notes.push(json_note("4", "Saved by the old one.", Some("/one")));
+    });
+    let expected = [
+        "New here.",
+        "Saved by the old one.",
+        "Stays everywhere.",
+        "Under an id given twice.",
+    ];
+    for _ in 0..2 {
+        assert_eq!(all(&Fixture::open(f.dir.path(), &f.on)), expected);
+    }
+    assert!(!f.files().contains("forgotten by the old one"));
+    // A file that went missing says of no note that it was forgotten, and an
+    // old copy of it brings back none that was.
+    let old = std::fs::read(f.json()).unwrap();
+    std::fs::remove_file(f.json()).unwrap();
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert_eq!(all(&memory), expected);
+    memory.forget(None, "4").unwrap();
+    earlier_file(&f, json_note("5", "In a new file.", None));
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert_eq!(all(&memory).len(), 4);
+    std::fs::write(f.json(), old).unwrap();
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert!(!all(&memory).contains(&"Saved by the old one.".to_owned()));
+    assert!(!f.files().contains("saved by the old one"));
+}
+
+fn earlier_file(f: &Fixture, note: Value) {
+    std::fs::write(f.json(), json!({"version": 2, "notes": [note]}).to_string()).unwrap();
+}
+
+/// The notes of a file, and then another file that holds one of its own.
+#[test]
+fn a_file_begun_anew_forgets_nothing_and_one_gone_on_with_does() {
+    let two = [
+        json_note("1", "The first.", None),
+        json_note("2", "The second.", None),
+    ];
+    let anew = json_note("9", "Saved since.", None);
+    for (notes, moved, kept) in [
+        (&two[..], true, 3),
+        (&two[..1], true, 2),
+        (&two[..], false, 3),
+        // The only note, superseded by the earlier hub.
+        (&two[..1], false, 1),
+    ] {
+        let f = Fixture::new();
+        let file = json!({"version": 2, "notes": notes}).to_string();
+        std::fs::write(f.json(), file).unwrap();
+        drop(Fixture::open(f.dir.path(), &f.on));
+        if moved {
+            let aside = f.dir.path().join("project-memory.json.unreadable-17");
+            std::fs::write(aside, "{\"notes\":[{").unwrap();
+        }
+        earlier_file(&f, anew.clone());
+        let list = Fixture::open(f.dir.path(), &f.on).list(None).unwrap();
+        assert_eq!(list["user"].as_array().unwrap().len(), kept, "{list}");
+    }
+    // All forgotten there, and a write it did not finish.
+    let f = Fixture::new();
+    std::fs::write(f.json(), json!({"version": 2, "notes": two}).to_string()).unwrap();
+    drop(Fixture::open(f.dir.path(), &f.on));
+    std::fs::copy(f.json(), f.dir.path().join(".tmpAbC")).unwrap();
+    earlier_hub(&f, Vec::clear);
+    let list = Fixture::open(f.dir.path(), &f.on).list(None).unwrap();
+    assert_eq!(list["user"], json!([]));
+    assert!(!f.files().contains("the first."));
+}
+
+#[test]
+fn a_forgotten_note_that_was_in_the_file_twice_stays_gone() {
+    let f = Fixture::new();
+    let note = json_note("1", "Port 80.", None);
+    let twice = json!({"version": 2, "notes": [note, note]}).to_string();
+    std::fs::write(f.json(), &twice).unwrap();
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    memory.forget(None, "1").unwrap();
+    drop(memory);
+    std::fs::write(f.json(), &twice).unwrap();
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert_eq!(memory.list(None).unwrap()["user"], json!([]));
+    assert!(!f.files().contains("port 80"));
+}
+
+#[test]
+fn a_note_edited_in_the_backup_by_hand_stays_there_until_it_is_forgotten() {
+    let f = Fixture::new();
+    earlier_file(&f, json_note("1", "Port 80.", None));
+    drop(Fixture::open(f.dir.path(), &f.on));
+    earlier_file(&f, json_note("1", "Port 8080.", None));
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    assert_eq!(memory.list(None).unwrap()["user"][0]["text"], "Port 80.");
+    assert!(f.files().contains("port 8080."));
+    memory.forget(None, "1").unwrap();
+    assert!(!f.files().contains("port 80"));
+}
+
+#[test]
+fn an_entry_that_cannot_be_read_stays_in_the_file_and_is_taken_in_once_mended() {
+    let f = Fixture::new();
+    let (good, other) = (
+        json_note("1", "Readable.", None),
+        json_note("2", "Mended.", None),
+    );
+    let mut bad = other.clone();
+    bad["at"] = "yesterday".into();
+    let write = |notes: &[&Value]| {
+        std::fs::write(f.json(), json!({"version": 2, "notes": notes}).to_string()).unwrap();
+        Fixture::open(f.dir.path(), &f.on).list(None).unwrap()
+    };
+    let list = write(&[&good, &bad]);
+    assert!(list["problem"].as_str().unwrap().starts_with("1 of"));
+    assert!(f.files().contains("yesterday"));
+    let list = write(&[&good, &other]);
+    assert_eq!(list["user"].as_array().unwrap().len(), 2);
+    assert_eq!(list["problem"], json!(null));
+    // One that is here already does not go because its entry went bad.
+    let list = write(&[&good, &bad]);
+    assert_eq!(list["user"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_note_that_goes_is_gone_from_what_earlier_hubs_left() {
+    let f = Fixture::new();
+    let mut note = json_note("1", "The \"blue\" door.", None);
+    note["key"] = "blue-topic".into();
+    let second = json_note("1", "Also blue, under the same id.", None);
+    let red = json_note("2", "The red door.", None);
+    let text = json!({"version": 2, "notes": [note, second, red]}).to_string();
+    std::fs::write(f.json(), &text).unwrap();
+    // Cut off anywhere, by a damaged disk or a write that did not finish.
+    let first = &text[..text.find("Also").unwrap()];
+    let asides: Vec<PathBuf> = [
+        first.find("blue-topic").unwrap() + 6,
+        first.find("sessionId").unwrap(),
+        first.find("The ").unwrap(),
+        first.find("The ").unwrap() + 9,
+        text.len() - 3,
+    ]
+    .iter()
+    .enumerate()
+    .flat_map(|(n, end)| {
+        [
+            format!("project-memory.json.unreadable-{n}"),
+            format!(".tmpAbC{n}"),
+            // As the desktop app's hub wrote it.
+            format!(".tmpDef{n}"),
+        ]
+        .map(|name| {
+            let path = f.dir.path().join(name);
+            let zeros = "\0".repeat(n % 2 * 9);
+            let mut left = text[..*end].to_owned();
+            if path.to_string_lossy().contains(".tmpDef") {
+                left.insert_str(1, "\"version\":2,");
+            }
+            std::fs::write(&path, left + &zeros).unwrap();
+            path
+        })
+    })
+    .collect();
+    let memory = Fixture::open(f.dir.path(), &f.on);
+    let list = memory.list(None).unwrap();
+    for note in list["user"].as_array().unwrap() {
+        if note["text"] != "The red door." {
+            (memory.forget(None, note["id"].as_str().unwrap())).unwrap();
+        }
+    }
+    assert!(!f.files().contains("blue"), "{}", f.files());
+    assert!(f.files().contains("the red door."));
+    for path in asides {
+        let temporary = path
+            .extension()
+            .is_none_or(|end| end.to_string_lossy().starts_with("tmp"));
+        assert_eq!(path.exists(), !temporary, "{}", path.display());
+    }
+}
+
+/// Kept in step by hand: `NoteScope` in Rust, [`APPLIES`] in the database.
+#[test]
+fn the_index_answers_as_reading_every_note_does() {
+    let f = Fixture::new();
+    for (key, text) in [
+        ("db", "The databaseURL is read at start."),
+        ("umlaut", "Die Straße heißt ÄPFELWEG."),
+        ("cjk", "测试需要先运行数据库迁移"),
+        ("short", "Go is ok."),
+    ] {
+        f.note("a", key, text, "").unwrap();
+    }
+    for (query, expected) in [
+        ("base", 1),
+        ("URL", 1),
+        ("äpfel", 1),
+        ("数据库", 1),
+        ("go", 1),
+        ("ok database", 2),
+        ("nothing", 0),
+        ("\" AND * NEAR(", 0),
+        ("", 4),
+    ] {
+        assert_eq!(f.found("b", query).len(), expected, "{query}");
+        assert!(f.found("c", query).is_empty(), "{query}");
+    }
+    let long = "word ".repeat(3000) + "databaseurl";
+    assert_eq!(f.found("a", &long).len(), 1);
 }
 
 #[test]
