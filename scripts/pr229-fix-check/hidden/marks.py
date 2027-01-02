@@ -96,6 +96,33 @@ def load(older):
     return f
 if __name__ == '__main__':
     mode, older = sys.argv[1:3]
+    if mode.startswith('way'):
+        # Messages on their way at the moment of the update: <wait-stop|way-kill> <older>, a pause after the last send in H_PAUSE
+        b = NEXT; f = F('marks-%s-%s-%s' % (mode, b, os.environ.get('H_RUN', '')), older); rig = f.rig; rig_env = rig.env; rig.env = lambda: dict(rig_env(), WORKSPACER_AGENT_SHIM='detach')
+        try:
+            use(older); rig.start(); ss = [begin(f, 'tb', 'pty', False), begin(f, 'hb', 'stream', False), begin(f, 'ti', 'pty', False), begin(f, 'hi', 'stream', False), begin(f, 'tl', 'pty', False)]; told = {}
+            def send(s, long, *more):
+                w, x = s.prompt((['fence-%s%d' % (s.name, s.n + 1)] + LINES if long else []) + list(more)); s.sent['ask-' + w] = x; told.setdefault(s.label, []).append(w)
+                try: rig.say(s.id, x)
+                except Exception as e: print('  refused', w, str(e)[:120]); told[s.label].pop()
+            for s in ss[:2]: send(s, False, 'WAIT 8')
+            time.sleep(2)
+            for s in ss[:2]: send(s, True); send(s, False)
+            send(ss[3], True); send(ss[2], False); send(ss[4], True); time.sleep(float(os.environ.get('H_PAUSE', 0)))
+            rig.stop() if mode == 'way-stop' else rig.kill(); time.sleep(float(os.environ.get('H_GAP', 1))); use(b); rig.start(); print('  started'); time.sleep(25)
+            def count(when):
+                main = [r for r in rig.requests() if r['tools'] and not r['answer'].get('compaction')]; import collections
+                for s in ss:
+                    it = item_list(rig, s.id); shown = [(w, sum('ask-' + w in t for k, t, _ in it if 'user' in k)) for w in told[s.label]]; mine = [r for r in main if any('ask-%s-01x' % s.name in t for c, t in r['turns'])]; last = mine[-1]['turns'] if mine else []
+                    model = [(w, sum(t.count('ask-' + w) for c, t in last if c == 'user')) for w in told[s.label]]; notes = [t[:90] for k, t, _ in it if 'got' in t or 'did not' in t or 'stopped before' in t]
+                    f.out.setdefault('way', {}).setdefault(when, {})[s.label] = [shown, model, notes]; good = all(n == 1 for _, n in shown); once = all(n <= 1 for _, n in model); unsaid = [w for (w, n) in model if n == 0]
+                    print('  %-4s %s %s: shown %s, at the model %s%s' % ('ok' if good and once and (not unsaid or notes) else 'BAD', when, s.label, shown, model, ', notes %s' % notes if notes else ''), rig.row(s.id).get('mode'), flush=True)
+            count('after'); up(f); time.sleep(3); count('a start')
+            for s in ss:
+                if rig.row(s.id).get('mode') != 'stopped': w, x = s.prompt(); told[s.label].append(w); rig.say(s.id, x); print('  next', w, answered(rig, w, 20))
+            time.sleep(2); count('a message on'); [f.kill(s) for s in ss]; up(f); import_all(rig); time.sleep(1); count('ended'); print('  unsent left', sql(rig, 'select session_id, text, step from unsent') if b != 'f2' and sql(rig, "select name from sqlite_master where name='unsent'") else '-'); panics(rig)
+        finally: rig.close(); shutil.rmtree(rig.root, ignore_errors=True)
+        sys.exit()
     if mode in ('live', 'own'):
         b = NEXT; f = F('marks-%s-%s' % (mode, b), older); rig = f.rig; rig_env = rig.env; rig.env = lambda: dict(rig_env(), WORKSPACER_AGENT_SHIM='detach')
         try:
@@ -151,8 +178,8 @@ if __name__ == '__main__':
             if mode == 'back':
                 import_all(rig)
                 for s in f.ss[:4]: on(f, s); f.kill(s)
-                view(f, 'new'); rig.stop(); use('f2'); rig.start(); time.sleep(1); view(f, 'f2 again'); import_all(rig); time.sleep(1); view(f, 'f2, import'); finds(f, 'f2')
+                view(f, 'new'); rig.stop(); old = os.environ.get('H_BACK', 'f2'); use(old); rig.start(); time.sleep(1); view(f, old + ' again'); import_all(rig); time.sleep(1); view(f, old + ', import'); finds(f, old); print('  says', [x for x in open(rig.root + '/serve.log', errors='replace').read().splitlines() if 'chats' in x.lower() and ('newer' in x or 'version' in x or 'WARN' in x or 'ERROR' in x)][-4:])
                 for s in f.ss[:6]: on(f, s); f.kill(s)
-                view(f, 'f2, a message on'); up(f); view(f, 'f2, a start'); rig.stop(); use(b); rig.start(); import_all(rig); time.sleep(1); view(f, 'new again'); finds(f, 'new again'); rig.stop(); rig.drop_chats(); rig.start(); import_all(rig); time.sleep(2); view(f, 'empty chats.db')
+                view(f, old + ', a message on'); up(f); view(f, old + ', a start'); rig.stop(); use(b); rig.start(); import_all(rig); time.sleep(1); view(f, 'new again'); finds(f, 'new again'); rig.stop(); rig.drop_chats(); rig.start(); import_all(rig); time.sleep(2); view(f, 'empty chats.db')
             f.out['N'] = f.N; f.out['chat'] = {s.label: s.chat for s in f.ss}; panics(rig); json.dump(f.out, open('%s/%s-%s.%s.json' % (STATE, mode, older, b), 'w'))
         finally: rig.close(); shutil.rmtree(rig.root, ignore_errors=True)

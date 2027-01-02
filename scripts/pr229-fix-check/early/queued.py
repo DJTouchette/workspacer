@@ -2,7 +2,7 @@
 """Messages from the app that wait for the end of a working turn and go out together: each stands in the chat once, whole and as it was sent, arrived or is
 said to be missing, and nothing false is said.   queued.py <texts> <then> [run]
 texts: short2 short3 long2 long3 mixed (long, short, long) equal ("go on" twice) equal3 start (the 2nd is the beginning of the 1st) tail (of its end) starts
-(the 1st is the beginning of the 2nd) tags (a person wrote <pasted_content> in it) tagslong blank (blank lines around) one onelong
+(the 1st is the beginning of the 2nd) tags (a person wrote <pasted_content> in it) tagslong blank (blank lines around) signs signs2 emoji dots numbers (differ in little) one onelong
 then: none; kill (-9, when the model has the prompt) killnow (right behind the last 200) update; end endnow; agentdies (Claude -9, when the model has it) agentwrote
 (when it wrote the prompt down)"""
 from lib import *
@@ -12,7 +12,7 @@ long = lambda k: 'long %s begins\n' % k + '\n'.join('line %d of %s' % (i, k) for
 own = 'look at <pasted_content id="ab12">\nthis is mine\n</pasted_content id="ab12"> please'
 TEXTS = {'short2': ['first thing', 'second thing'], 'short3': ['first thing', 'second thing', 'third thing'], 'long2': [long('A'), long('B')], 'long3': [long('A'), long('B'), long('C')], 'mixed': [long('A'), 'a short one', long('B')],
          'equal': ['go on', 'go on'], 'equal3': ['go on', 'go on', 'go on'], 'start': ['mend the fence and the gate', 'mend the fence'], 'tail': ['mend the fence and the gate', 'the gate'], 'starts': ['mend the fence', 'mend the fence and the gate'],
-         'tags': [own, 'and this'], 'tagslong': ['\n\n<pasted_content id="ab12">\nall mine\n</pasted_content id="ab12">\n', own + '\n' + long('A')], 'blank': ['\n\n  blank around  \n\n', 'x\n\n\ny\n'], 'one': ['only this'], 'onelong': [long('A')]}[kind]
+         'tags': [own, 'and this'], 'tagslong': ['\n\n<pasted_content id="ab12">\nall mine\n</pasted_content id="ab12">\n', own + '\n' + long('A')], 'blank': ['\n\n  blank around  \n\n', 'x\n\n\ny\n'], 'one': ['only this'], 'signs': ['yes', 'yes?'], 'signs2': ['yes?', 'yes'], 'emoji': ['\U0001f600', '\U0001f680'], 'dots': ['.', '...'], 'numbers': ['1', '1'], 'onelong': [long('A')]}[kind]
 plain = lambda t: re.sub(r'\s+', '', t)
 def unwrap(t):                                               # what Claude itself puts around a paste; one that stands in a message of ours is not taken off
     out = re.sub(r'(?:\n\n)?<pasted_content id="([0-9a-f]{4})">\n(.*?)\n</pasted_content id="\1">\n?', lambda m: m[0] if m[1] == 'ab12' else m[2], t, flags=re.S); return out
