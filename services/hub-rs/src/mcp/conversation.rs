@@ -115,6 +115,42 @@ impl OfKinds {
     }
 }
 
+/// Whether `params` ask for the files a session changed instead of its chat.
+/// Takes the option out: the method that answers has no such parameter.
+pub(super) fn changed_files(params: &mut Value) -> Result<bool, String> {
+    let Some(params) = params.as_object_mut() else {
+        return Ok(false);
+    };
+    if params.remove("changedFiles") != Some(Value::Bool(true)) {
+        return Ok(false);
+    }
+    let set = |key: &str| {
+        let value = params.get(key);
+        value.is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+    };
+    if ["kinds", "lastMessage", "textOnly"].into_iter().any(set) {
+        return Err("give either changedFiles, or kinds, lastMessage or textOnly".into());
+    }
+    if params
+        .get("agentId")
+        .is_some_and(|id| id.as_str().is_some_and(|id| !id.is_empty()))
+    {
+        return Err("changedFiles is of a whole session: ask without agentId. What its subagents changed is in there, as via \"folder\"".into());
+    }
+    params.remove("agentId");
+    Ok(true)
+}
+
+/// Why `method` could not say which files a session changed.
+pub(super) fn files_error(method: &str, error: anyhow::Error) -> anyhow::Error {
+    if method.starts_with("hub:") && error.to_string().contains("no provider for") {
+        return anyhow::anyhow!(
+            "this session's machine runs an older Workspacer, which cannot list the files an agent changed: read its chat instead"
+        );
+    }
+    error
+}
+
 /// Put `note` in `reply`, behind one that is there.
 pub(super) fn add_note(reply: &mut Value, note: &str) {
     let Some(reply) = reply.as_object_mut() else {
@@ -231,6 +267,37 @@ mod tests {
         for both in ["lastMessage", "textOnly"] {
             assert!(of_kinds(&mut json!({"kinds":["plan"],both:true})).is_err());
         }
+    }
+
+    #[test]
+    fn changed_files_are_asked_for_alone() {
+        let mut params =
+            json!({"sessionId":"s","changedFiles":true,"sinceSeq":4,"agentId":"","textOnly":false});
+        assert_eq!(changed_files(&mut params), Ok(true));
+        assert_eq!(params["sinceSeq"], 4);
+        assert!(params.get("changedFiles").is_none() && params.get("agentId").is_none());
+        let mut params = json!({"changedFiles":false,"textOnly":true,"agentId":"a"});
+        assert_eq!(changed_files(&mut params), Ok(false));
+        assert_eq!(params, json!({"textOnly":true,"agentId":"a"}));
+        for (key, value) in [
+            ("kinds", json!(["plan"])),
+            ("lastMessage", json!(true)),
+            ("textOnly", json!(true)),
+            ("agentId", json!("a")),
+        ] {
+            let error = changed_files(&mut json!({"changedFiles":true,key:value})).unwrap_err();
+            assert!(error.contains(key), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_a_linked_machine_is_called_older() {
+        let error = || anyhow::anyhow!("no provider for sessions.changedFiles");
+        let of = |method| files_error(method, error()).to_string();
+        assert!(of("hub:a/sessions.changedFiles").contains("older Workspacer"));
+        assert_eq!(of("sessions.changedFiles"), error().to_string());
+        let gone = files_error("hub:a/sessions.changedFiles", anyhow::anyhow!("offline"));
+        assert_eq!(gone.to_string(), "offline");
     }
 
     /// The schema's own names tell every case apart.

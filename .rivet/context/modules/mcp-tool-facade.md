@@ -59,6 +59,9 @@ takes those names, which are the stored ones: `assistant_notice` and
 engine filters and counts `limit` (50 unless given) in what matches, and its reply
 names the `kinds`. One without them is of an older linked machine: the facade then
 sorts the page itself and says that older items were not looked through.
+With `changedFiles` the same tool calls `sessions.changedFiles` and gives its
+answer as it is. That method knows no subagents, so `agentId` is refused, and an
+older linked machine has no provider for it, which the facade says in words.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
 session unless `sessionId` names another. `create_pull_request` (operator)

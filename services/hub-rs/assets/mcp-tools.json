@@ -830,6 +830,10 @@
             "minimum": 1,
             "type": "integer"
           },
+          "changedFiles": {
+            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": by a command or a subagent, or by someone else when shared). The newest 100, or limit; composes with sinceSeq and beforeSeq",
+            "type": "boolean"
+          },
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
@@ -3653,6 +3657,10 @@
             "minimum": 1,
             "type": "integer"
           },
+          "changedFiles": {
+            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": by a command or a subagent, or by someone else when shared). The newest 100, or limit; composes with sinceSeq and beforeSeq",
+            "type": "boolean"
+          },
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
             "type": "string"
@@ -4055,6 +4063,10 @@
             "description": "return only items before this sequence number; with limit, the ones just before it",
             "minimum": 1,
             "type": "integer"
+          },
+          "changedFiles": {
+            "description": "return the files the session changed instead: path, change, turn, via (\"folder\": by a command or a subagent, or by someone else when shared). The newest 100, or limit; composes with sinceSeq and beforeSeq",
+            "type": "boolean"
           },
           "hub": {
             "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",

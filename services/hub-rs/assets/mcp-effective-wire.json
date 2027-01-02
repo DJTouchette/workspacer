@@ -828,6 +828,10 @@
             "kind": "number",
             "omit": "zero"
           },
+          "changedFiles": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
           "hub": {
             "kind": "string",
             "omit": "zero"
