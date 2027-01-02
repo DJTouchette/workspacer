@@ -871,3 +871,89 @@ async fn a_long_chat_goes_with_all_that_search_has_of_it() {
         assert_eq!(found(&engine, "question"), ["other"]);
     }
 }
+
+#[cfg(unix)]
+const LONG_AGO: &str = "2026-01-01T00:00:00Z";
+
+/// A Claude chat that was read from its transcript, and is old: the folder of
+/// those.
+#[cfg(unix)]
+async fn read_from_a_file(engine: &Engine, id: &str) -> PathBuf {
+    let folder = engine
+        .dir
+        .path()
+        .join(format!("{id}/.claude/projects/-work"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("{id}.jsonl"));
+    std::fs::write(&path, row(id, 1, LONG_AGO)).unwrap();
+    let mut state = SessionState::new(id.into(), Some("/work".into()));
+    state.mode = SessionMode::Stopped;
+    state.user_prompts = 1;
+    state.transcript_path = Some(path.display().to_string());
+    let facts = crate::store::history::HistoryFacts::from_state(&state);
+    engine.me.db.record_history(&[(facts, true)]).unwrap();
+    assert!(engine.me.is_up_to_date(id).await);
+    assert!(engine.text(id).contains("words 1"));
+    engine.set_back(id, 99);
+    folder
+}
+
+#[cfg(unix)]
+fn row(id: &str, n: usize, at: &str) -> String {
+    let row = json!({"type": "user", "uuid": format!("{id}-{n}"), "sessionId": id,
+        "timestamp": at, "cwd": "/work",
+        "message": {"role": "user", "content": format!("words {n}")}});
+    format!("{row}\n")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chat_stays_while_its_file_cannot_be_read() {
+    let engine = Engine::new();
+    for id in ["gone", "shut", "child"] {
+        let folder = read_from_a_file(&engine, id).await;
+        let shut = match id {
+            "gone" => {
+                // As Claude does after 30 days: the chat has all of it.
+                std::fs::remove_dir_all(&folder).unwrap();
+                continue;
+            }
+            "shut" => folder.join("shut.jsonl"),
+            _ => folder.join("child/subagents"),
+        };
+        let _ = std::fs::remove_file(&shut);
+        std::fs::create_dir_all(shut.parent().unwrap()).unwrap();
+        // Root may read whatever has no rights for others.
+        std::os::unix::fs::symlink(&shut, &shut).unwrap();
+    }
+    // One that went on without what its files say.
+    engine.chat("part", Provider::Codex, 99);
+    let conv = &engine.me.conv;
+    let chat = conv.load_chat("part");
+    conv.open_chat("part", "codex", None, chat);
+    conv.lacks_some("part");
+    assert!(conv.flush_chats(LONG));
+    conv.forget("part");
+    engine.set_back("part", 99);
+
+    engine.agree(keep(30)).await;
+    let _ = engine.me.pass(true).await;
+    assert_eq!(engine.saved(), ["child", "part", "shut"]);
+
+    // Once it can be, what it has more is read, and that is not old yet.
+    let folder = engine.dir.path().join("shut/.claude/projects/-work");
+    std::fs::remove_file(folder.join("shut.jsonl")).unwrap();
+    let now = OffsetDateTime::now_utc();
+    let now = now.format(&time::format_description::well_known::Rfc3339);
+    let now = now.unwrap();
+    std::fs::write(
+        folder.join("shut.jsonl"),
+        row("shut", 1, LONG_AGO) + &row("shut", 2, &now),
+    )
+    .unwrap();
+    let _ = engine.me.pass(true).await;
+    assert!(engine.text("shut").contains("words 2"));
+    engine.set_back("shut", 99);
+    let _ = engine.me.pass(true).await;
+    assert_eq!(engine.saved(), ["child", "part"]);
+}
