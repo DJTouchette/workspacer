@@ -152,9 +152,10 @@ paste, the keys do nothing. If Claude stands still for 30 s the message goes
 without them. It does so only if it is a message that this engine typed: the prompt that Claude's hook
 named was exactly that, so no draft stood beside it, and nothing was typed since.
 What a person typed is never rubbed out, also not to correct it, but for a bare
-`/compact`, of which nothing is lost. An engine that
-did not type the prompt itself, and one that does not see all keys (a wrapper's
-own terminal), leave it there, and the next message goes behind it.
+`/compact`, of which nothing is lost. In a
+terminal whose keys were not all seen (a wrapper's own, one that an engine
+before this one ran), or where Ctrl-S may have put a draft aside, which Claude
+brings back after any message, it stays, and the next message goes behind it.
 
 What Claude takes from its terminal is not always what was typed there. A long
 paste is given to the model between `<pasted_content id="da83">` marks (go by
@@ -174,7 +175,8 @@ Claude changes more than that: it composes letters, drops colours, puts
 open, whatever it says; of several it is all, unless it is clearly shorter. That
 is on record (`Step::Begun`), and the message is done when the transcript has a
 row from then on. Where somebody typed, or after a restart before the hook, the
-texts are compared (`run_of`): a prompt is the messages that are together exactly
+texts are compared (`run_of`, one item of the chat for one message, so equal ones
+are two): a prompt is the messages that are together exactly
 that, never a part of it, and then by letters and digits alone.
 
 ## Pending decisions: feed ownership and request ownership

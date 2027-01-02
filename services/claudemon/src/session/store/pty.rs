@@ -33,6 +33,9 @@ pub(super) struct PtyHub {
     /// The composers of the Claude terminals launched here. One that runs in a
     /// wrapper's own terminal has none: what is typed there is not seen.
     pub(super) composers: Arc<DashMap<String, super::composer::Composer>>,
+    /// Those of them where a person may have put a draft aside (Ctrl-S), which
+    /// Claude brings back after any message.
+    pub(super) drafts_aside: Arc<DashSet<String>>,
 }
 
 impl PtyHub {
@@ -53,6 +56,7 @@ impl PtyHub {
         self.buffers.remove(session_id);
         self.bytes_tx.remove(session_id);
         self.composers.remove(session_id);
+        self.drafts_aside.remove(session_id);
     }
 }
 

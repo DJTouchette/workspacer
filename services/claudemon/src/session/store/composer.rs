@@ -81,9 +81,12 @@ impl Composer {
 impl SessionStore {
     /// A Claude terminal is launched here, or taken over from an earlier engine.
     pub(crate) fn composer_begins(&self, session_id: &str, is_launched: bool) {
-        let composer = match is_launched {
-            true => Composer::Untouched,
-            false => Composer::default(),
+        let composer = if is_launched {
+            self.pty.drafts_aside.remove(session_id);
+            Composer::Untouched
+        } else {
+            self.pty.drafts_aside.insert(session_id.to_owned());
+            Composer::default()
         };
         self.pty.composers.insert(session_id.to_owned(), composer);
     }
@@ -108,12 +111,12 @@ impl SessionStore {
         handle: &WrapperHandle,
         bytes: &[u8],
     ) -> bool {
-        // Ctrl-S puts a draft aside, and Claude brings it back after any message.
+        // Ctrl-S.
         if [&b"\x13"[..], b"\x1b[115;5u"]
             .iter()
             .any(|key| bytes.windows(key.len()).any(|at| at == *key))
         {
-            self.pty.composers.remove(session_id);
+            self.pty.drafts_aside.insert(session_id.to_owned());
         }
         // Held until it is written, so that nothing typed here comes between.
         let mut composer = self.pty.composers.get_mut(session_id);
@@ -170,6 +173,9 @@ impl SessionStore {
 
     /// Claude put the prompt back that it began with last.
     pub(crate) fn composer_put_back(&self, session_id: &str) {
+        if self.pty.drafts_aside.contains(session_id) {
+            return;
+        }
         if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
             if matches!(*composer, Composer::Begun) {
                 *composer = Composer::PutBack;
@@ -394,14 +400,24 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_of_which_not_all_input_is_seen_is_left_alone() {
-        let store = SessionStore::new();
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let handle = WrapperHandle { tx };
-        store.register_wrapper("a", "/work", handle.clone());
-        store.write_message("a", &handle, "one", b"");
-        store.composer_sent("a", "one");
-        store.composer_put_back("a");
-        assert!(!store.rub_out("a", FIRST));
+    fn a_terminal_of_which_not_all_input_was_seen_is_left_alone() {
+        // A wrapper's own, and one that an earlier engine ran.
+        for is_taken_over in [false, true] {
+            let store = SessionStore::new();
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let handle = WrapperHandle { tx };
+            store.register_wrapper("a", "/work", handle.clone());
+            if is_taken_over {
+                store.composer_begins("a", false);
+            }
+            store.write_message("a", &handle, "one", b"");
+            assert!(!store.composer_is_ours("a"));
+            store.composer_sent("a", "one");
+            store.composer_put_back("a");
+            assert!(!store.rub_out("a", FIRST));
+            // Once a message stood there alone, so does the next.
+            store.write_message("a", &handle, "two", b"");
+            assert_eq!(store.composer_is_ours("a"), is_taken_over);
+        }
     }
 }

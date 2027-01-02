@@ -3052,6 +3052,32 @@ async fn messages_that_a_claude_terminal_died_with_are_each_told() {
     messages_taken_as_one(Then::ClaudeDies).await;
 }
 
+/// Claude begins with the first before it reads the second, and is killed then.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_equal_messages_the_one_that_claude_did_not_come_to_is_told() {
+    for waits in [0, 1_500] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let hold = home.join("hold");
+        std::fs::write(&hold, "").unwrap();
+        std::fs::write(home.join("apart"), "").unwrap();
+        let engine = Engine::start(home, &shim).await;
+        engine.launch(TERMINAL, home, false, "please 1").await;
+        shows(&engine, "t1-a1 ").await;
+        sends(&engine, "go on").await;
+        sends(&engine, "go on").await;
+        std::fs::remove_file(&hold).unwrap();
+        shows(&engine, &format!("t1-b{HALF}")).await;
+        std::fs::write(&hold, "").unwrap();
+        shows(&engine, "t2-a1 ").await;
+        tokio::time::sleep(Duration::from_millis(waits)).await;
+        engine.stop().await;
+        shows(&engine, "may not have got the last message").await;
+        assert_eq!(asked(&engine).await, ["please 1", "go on", "go on"]);
+        engine.kill();
+    }
+}
+
 /// A text that Claude changes is known for the message by its turn, unless a
 /// person typed there too: that is told as in doubt.
 #[tokio::test(flavor = "multi_thread")]
