@@ -58,6 +58,12 @@
 //! (`sharedWith`), and so does a restore's preview, for every one that worked
 //! there since the turn began.
 //!
+//! **Files for the chat.** A turn that changed something also tells the chat
+//! which files no tool call named ([`turn_files`]): what commands did. They are
+//! "changed during this turn", by whomever. They are added once for each turn,
+//! after it is recorded and beside the captures: a failure there costs the turn
+//! nothing, and the next turn's start does not wait for it.
+//!
 //! **Ignored files.** A start snapshot (and a restore's safety snapshot)
 //! records the paths git ignored then ([`git::Untracked`]). The end snapshot
 //! leaves those out even if the turn changed a `.gitignore` so they are no
@@ -97,6 +103,9 @@
 pub(crate) mod git;
 #[cfg(test)]
 mod tests;
+mod turn_files;
+#[cfg(test)]
+mod turn_files_tests;
 mod upstream;
 #[cfg(test)]
 mod upstream_tests;
@@ -110,6 +119,7 @@ use std::time::Duration;
 use dashmap::DashMap;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use self::git::{
@@ -160,6 +170,7 @@ const MAX_SPELLS: usize = 2_000;
 const MAX_SHARED: usize = 20;
 /// Time a read (list, diff) may take, whatever the capture budget is.
 const READ_BUDGET: Duration = Duration::from_secs(15);
+const OFF: &str = "turn checkpoints are off";
 
 /// `sessions.checkpoints.*` as the engine reads it, already clamped by the
 /// host (`checkpoint_settings` in the hub).
@@ -327,6 +338,8 @@ enum Phase {
 #[derive(Debug, Clone)]
 struct ActiveTurn {
     turn: u64,
+    /// The session's folder, as the session names it.
+    cwd: String,
     repo: Repo,
     start_ref: String,
     start_tree: String,
@@ -336,6 +349,27 @@ struct ActiveTurn {
     started_at: i64,
     ended_at: Option<i64>,
     conv_seq: Option<u64>,
+}
+
+/// A turn that changed something and is recorded.
+struct Ended {
+    turn: ActiveTurn,
+    /// The trees it is compared by.
+    before: String,
+    after: String,
+    /// When `after` was begun: what a tool did later is of another turn.
+    taken_at: i64,
+    /// Other sessions worked in the folder too.
+    shared: bool,
+}
+
+/// A turn whose files are being told, until that is done or has failed.
+struct Telling<'a>(&'a Slot);
+
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().telling -= 1;
+    }
 }
 
 /// One session at work (in a turn, or paused inside it) in a folder. Kept
@@ -370,6 +404,14 @@ struct SlotState {
     last_ended: Option<i64>,
     /// Captures skipped since the last one that worked.
     in_a_row: u32,
+    /// When the first turn captured this daemon life began.
+    captured_from: Option<i64>,
+    /// Why the turn that runs has no start capture.
+    no_start: Option<String>,
+    /// Turns whose files are still to be told.
+    telling: u32,
+    /// The last turn whose files could not be told: when it ended, and why.
+    files_unknown: Option<(i64, String)>,
 }
 
 #[derive(Default)]
@@ -415,6 +457,21 @@ impl Slot {
     }
     fn captured(&self) {
         self.state.lock().unwrap().in_a_row = 0;
+    }
+    /// The turn that begins has no start capture.
+    fn no_start(&self, skip: &Skip) {
+        self.state.lock().unwrap().no_start = Some(skip.0.clone());
+        self.skip(None, "start", skip);
+    }
+    /// The chat does not have what commands changed in the turn that ended
+    /// `at`.
+    fn files_unknown(&self, at: Option<i64>, why: String) {
+        let at = at.unwrap_or_else(now_ms);
+        let mut state = self.state.lock().unwrap();
+        let last = state.files_unknown.as_ref().map(|(at, _)| *at);
+        if last <= Some(at) {
+            state.files_unknown = Some((at, why));
+        }
     }
 }
 
@@ -641,21 +698,21 @@ impl Checkpoints {
         at: i64,
     ) {
         let settings = self.settings();
+        slot.state.lock().unwrap().no_start = None;
         if !settings.enabled {
+            slot.state.lock().unwrap().no_start = Some(OFF.into());
             return;
         }
         let timing = self.timing();
         let Some(cwd) = store.get(id).and_then(|s| s.cwd) else {
-            slot.skip(None, "start", &Skip::new("the session has no folder"));
+            slot.no_start(&Skip::new("the session has no folder"));
             return;
         };
         let _guard = slot.lock.lock().await;
         if now_ms() - at > timing.start_late.as_millis() as i64 {
-            slot.skip(
-                None,
-                "start",
-                &Skip::new("the turn started while an earlier capture was still running"),
-            );
+            slot.no_start(&Skip::new(
+                "the turn started while an earlier capture was still running",
+            ));
             return;
         }
         let deadline = Instant::now() + settings.timeout;
@@ -701,6 +758,7 @@ impl Checkpoints {
             .await?;
             Ok::<_, Skip>(ActiveTurn {
                 turn,
+                cwd: cwd.clone(),
                 repo,
                 start_ref,
                 start_tree: snapshot.tree,
@@ -717,25 +775,63 @@ impl Checkpoints {
         match result {
             Ok(active) => {
                 slot.captured();
-                slot.state.lock().unwrap().active = Some(active);
+                let mut state = slot.state.lock().unwrap();
+                state.captured_from.get_or_insert(active.started_at);
+                state.active = Some(active);
             }
-            Err(skip) => slot.skip(None, "start", &skip),
+            Err(skip) => slot.no_start(&skip),
         }
     }
 
+    /// Gives what the chat is to be told of the turn ([`Self::tell_soon`]).
+    /// `at`: when the turn ended.
     async fn end_turn(
         &self,
         store: &SessionStore,
         conv: &ConversationStore,
         id: &str,
         slot: &Slot,
-    ) {
-        let active = slot.state.lock().unwrap().active.take();
-        if let Some(active) = active {
-            let repo = active.repo.clone();
-            self.capture_end(conv, id, slot, active).await;
-            self.sweep_soon(store, repo);
+        at: Option<i64>,
+    ) -> Option<Ended> {
+        let (active, no_start) = {
+            let mut state = slot.state.lock().unwrap();
+            (state.active.take(), state.no_start.take())
+        };
+        let Some(active) = active else {
+            if let Some(why) = no_start {
+                slot.files_unknown(at, why);
+            }
+            return None;
+        };
+        let repo = active.repo.clone();
+        let ended = self.capture_end(conv, id, slot, active).await;
+        self.sweep_soon(store, repo);
+        if ended.is_some() {
+            slot.state.lock().unwrap().telling += 1;
         }
+        ended
+    }
+
+    /// Tell the chat of `id` the files of `ended`, once `before`, the same for
+    /// the turn before it, is done.
+    fn tell_soon(
+        conv: &ConversationStore,
+        id: &str,
+        slot: &Arc<Slot>,
+        ended: Ended,
+        before: Option<JoinHandle<()>>,
+    ) -> JoinHandle<()> {
+        let (conv, id, slot) = (conv.clone(), id.to_owned(), slot.clone());
+        tokio::spawn(async move {
+            let _telling = Telling(&slot);
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            if let Err(skip) = turn_files::tell(&conv, &id, &ended).await {
+                tracing::debug!(reason = %skip, "the files of a turn are not in its chat");
+                slot.files_unknown(ended.turn.ended_at, skip.0);
+            }
+        })
     }
 
     async fn capture_end(
@@ -744,7 +840,7 @@ impl Checkpoints {
         id: &str,
         slot: &Slot,
         active: ActiveTurn,
-    ) {
+    ) -> Option<Ended> {
         let settings = self.settings();
         let timing = self.timing();
         let _guard = slot.lock.lock().await;
@@ -760,9 +856,11 @@ impl Checkpoints {
             }
         };
         if !settings.enabled {
+            slot.files_unknown(active.ended_at, OFF.into());
             drop_start(repo).await;
-            return;
+            return None;
         }
+        let taken_at = now_ms();
         let result = async {
             let Snapshot { tree, head, .. } = repo
                 .snapshot_tree(
@@ -806,10 +904,12 @@ impl Checkpoints {
                 return Ok(None);
             }
             let (files, insertions, deletions) = repo.stats(&carried.tree, &tree, deadline).await?;
+            let before = carried.tree.clone();
             let before_tree = (carried.tree != active.start_tree).then_some(carried.tree);
             let shared_with = self
                 .others_at_work(repo, id, active.started_at, deadline)
                 .await;
+            let shared = !shared_with.is_empty();
             let meta = Meta {
                 session: id.to_owned(),
                 turn: active.turn,
@@ -843,14 +943,14 @@ impl Checkpoints {
                 deadline,
             )
             .await?;
-            Ok::<_, Skip>(Some(()))
+            Ok::<_, Skip>(Some((before, tree, shared)))
         }
         .await;
         if result.is_ok() {
             slot.captured();
         }
         match result {
-            Ok(Some(())) => {
+            Ok(Some((before, after, shared))) => {
                 let _ = prune_repo(
                     repo,
                     id,
@@ -859,13 +959,65 @@ impl Checkpoints {
                     Instant::now() + READ_BUDGET,
                 )
                 .await;
+                Some(Ended {
+                    turn: active,
+                    before,
+                    after,
+                    taken_at,
+                    shared,
+                })
             }
             // Nothing changed: the turn keeps no refs.
-            Ok(None) => drop_start(repo).await,
+            Ok(None) => {
+                drop_start(repo).await;
+                None
+            }
             Err(skip) => {
                 slot.skip(Some(active.turn), "end", &skip);
                 drop_start(repo).await;
+                slot.files_unknown(active.ended_at, skip.0);
+                None
             }
+        }
+    }
+
+    /// Whether the chat of `id` has the files that commands changed from `from`
+    /// on, and why not; `None` when that is not known. Runs no git. "Has" means
+    /// what a turn's checkpoint sees: not what git ignores, nor what is outside
+    /// the folder's repository or in one inside it, nor what a command that
+    /// went on in the background wrote between two turns.
+    pub fn files_checked(&self, id: &str, from: Option<i64>) -> (Option<bool>, Option<String>) {
+        /// A turn is seen a moment after the message it begins with.
+        const MOMENT: i64 = 5_000;
+        let no = |why: &str| (Some(false), Some(why.to_owned()));
+        if !self.settings().enabled {
+            return no(OFF);
+        }
+        let Some(slot) = self.inner.slots.get(id).map(|slot| slot.clone()) else {
+            return (None, Some("not known for a chat that does not run".into()));
+        };
+        let state = slot.state.lock().unwrap();
+        if let Some(why) = &state.no_start {
+            return no(why);
+        }
+        if let Some((ended, why)) = &state.files_unknown {
+            if from.is_none_or(|from| *ended >= from) {
+                return no(why);
+            }
+        }
+        if state.phase != Phase::Idle {
+            return no("the turn is not over");
+        }
+        if state.telling > 0 {
+            return no("the files of the last turn are still looked through");
+        }
+        match (state.captured_from, from) {
+            (Some(_), None) => (Some(true), None),
+            (Some(first), Some(from)) if first <= from + MOMENT => (Some(true), None),
+            _ => (
+                None,
+                Some("not known for turns before this engine ran".into()),
+            ),
         }
     }
 
@@ -2187,13 +2339,17 @@ async fn worker(
 ) {
     let mut quiet = Instant::now();
     let mut hard = Instant::now();
+    let mut told = None;
+    let mut ended_at = None;
     loop {
         let phase = slot.phase();
         let next = if phase == Phase::Settling {
             tokio::select! {
                 obs = rx.recv() => obs,
                 _ = tokio::time::sleep_until(quiet.min(hard)) => {
-                    checkpoints.end_turn(&store, &conv, &id, &slot).await;
+                    if let Some(ended) = checkpoints.end_turn(&store, &conv, &id, &slot, ended_at).await {
+                        told = Some(Checkpoints::tell_soon(&conv, &id, &slot, ended, told.take()));
+                    }
                     slot.set_phase(Phase::Idle);
                     continue;
                 }
@@ -2220,9 +2376,21 @@ async fn worker(
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
                 }
                 Phase::Settling if message => {
-                    checkpoints.end_turn(&store, &conv, &id, &slot).await;
+                    let ended = checkpoints
+                        .end_turn(&store, &conv, &id, &slot, ended_at)
+                        .await;
                     slot.set_phase(Phase::Active);
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
+                    // It can take a while, and the agent works already.
+                    if let Some(ended) = ended {
+                        told = Some(Checkpoints::tell_soon(
+                            &conv,
+                            &id,
+                            &slot,
+                            ended,
+                            told.take(),
+                        ));
+                    }
                 }
                 Phase::Settling => {
                     if let Some(turn) = slot.state.lock().unwrap().active.as_mut() {
@@ -2236,6 +2404,7 @@ async fn worker(
                 active: false, at, ..
             } => {
                 if phase == Phase::Active {
+                    ended_at = Some(at);
                     if let Some(turn) = slot.state.lock().unwrap().active.as_mut() {
                         turn.ended_at = Some(at);
                     }

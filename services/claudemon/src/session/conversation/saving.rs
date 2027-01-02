@@ -1171,6 +1171,14 @@ impl ConversationStore {
         chat: Option<SavedChat>,
         importing: bool,
     ) {
+        match cwd.filter(|cwd| !cwd.is_empty()) {
+            // An import has no use for it, and nothing would drop it.
+            _ if importing => None,
+            Some(cwd) => self
+                .folders
+                .insert(owner(session_id).0.to_owned(), cwd.to_owned()),
+            None => self.folders.remove(session_id).map(|(_, cwd)| cwd),
+        };
         let Some(saver) = self.saver() else { return };
         // Of the life before.
         self.end_message(session_id, false);
