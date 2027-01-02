@@ -296,9 +296,22 @@ pub(crate) fn install(
     });
     registrar.leave();
 
-    let (Ok(parts), Ok(driver)) = (parts, driver) else {
-        return Ok(None);
+    let (parts, driver) = match (parts, driver) {
+        (Ok(parts), Ok(driver)) => (parts, driver),
+        (Err(error), _) | (_, Err(error)) => {
+            // Nobody knows which sessions are half moved.
+            services
+                .wanted
+                .add("the moves", move || anyhow::bail!("{error}"));
+            return Ok(None);
+        }
     };
+    let (moving, moves) = (parts.clone(), driver.clone());
+    services.wanted.add("the moves", move || {
+        let mut ids = moving.unfinished();
+        ids.extend(moves.unfinished());
+        Ok(ids)
+    });
     for forgetters in [&services.forgetters, &services.linked_forgetters] {
         let (parts, driver) = (parts.clone(), driver.clone());
         forgetters.add("the record of its move", move |gone| {

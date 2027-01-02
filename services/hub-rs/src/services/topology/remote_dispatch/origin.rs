@@ -6,8 +6,13 @@ use crate::{
     Caller, Handle,
     protocol::Event,
     services::{
-        fleet::child_finishes::STOPPED_BY_USER, launch::agent_lifecycle::Operation,
-        sessions::row::SessionRow,
+        fleet::child_finishes::STOPPED_BY_USER,
+        launch::{agent_lifecycle::Operation, receipt::SpawnReceipt},
+        sessions::{
+            chat_items::{self, ChatItems},
+            linked_key,
+            row::SessionRow,
+        },
     },
 };
 use anyhow::{Result, anyhow, bail};
@@ -110,6 +115,8 @@ pub struct Origin {
     /// Dispatches whose launch has not answered yet: the peer may not know
     /// them for as long as that takes.
     launching: Mutex<BTreeSet<String>>,
+    /// Where the owner's chat says which agents it started.
+    chat_items: std::sync::OnceLock<Arc<ChatItems>>,
 }
 /// A dispatch in [`Origin::launching`].
 struct Launching<'a>(&'a Origin, &'a str);
@@ -124,6 +131,8 @@ impl Drop for Launching<'_> {
         self.0.launching.lock().unwrap().remove(self.1);
     }
 }
+/// How long a worker may say nothing before its sessions here may expire (ms).
+const WAITS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// Its outcome is known here, whether or not its owner took it yet.
 fn resolved(row: &OriginRecord) -> bool {
     row.state == "done"
@@ -208,7 +217,11 @@ impl Origin {
             unknown: Default::default(),
             stopped: Default::default(),
             launching: Default::default(),
+            chat_items: Default::default(),
         }))
+    }
+    pub(crate) fn set_chat_items(&self, chat_items: Arc<ChatItems>) {
+        let _ = self.chat_items.set(chat_items);
     }
     pub(crate) fn migrate_paired_peer(&self, peer: &str) -> Result<()> {
         let hash = peer
@@ -241,6 +254,23 @@ impl Origin {
         rows.sort_by_key(|row| std::cmp::Reverse(row.opened_at));
         rows
     }
+    /// The sessions here that wait for a worker on a linked machine, and heard
+    /// of it in the last [`WAITS`]: a machine that is gone never answers.
+    pub(crate) fn waiting(&self) -> std::collections::BTreeSet<String> {
+        let rows = self.journal.list().into_iter();
+        let open = rows.filter(|row| {
+            let last = row.last_update.as_ref();
+            let changed = last.map_or(row.opened_at, |last| last.ts.max(row.opened_at));
+            now().saturating_sub(changed) < WAITS
+                && (!resolved(row) || last.is_some_and(|last| last.seq > row.acked_seq))
+        });
+        let mut ids: std::collections::BTreeSet<String> = open
+            .flat_map(|row| [Some(row.owner_session_id), row.local_session_id])
+            .flatten()
+            .collect();
+        ids.remove("");
+        ids
+    }
     /// Called only at the broker's qualified-call boundary AFTER provenance
     /// sanitization; the peer applies its own execution policy.
     pub(crate) async fn forward_sanitized(
@@ -251,7 +281,46 @@ impl Origin {
     ) -> Result<Value> {
         self.forward_booked(caller, peer, params, None).await
     }
+    /// An agent here starts one on `peer`, and its chat says so. Only an agent
+    /// has an owner named for it (`admission::sanitize`).
     pub(crate) async fn forward_booked(
+        &self,
+        caller: &Caller,
+        peer: &str,
+        params: Value,
+        booking: Option<Arc<dyn Booking>>,
+    ) -> Result<Value> {
+        let said = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+        let [owner, label, task, provider, resumed] = [
+            "dispatchOwnerSessionId",
+            "label",
+            "message",
+            "provider",
+            "resumeSessionId",
+        ]
+        .map(said);
+        let paired = booking.is_some();
+        let receipt = self.forward_owned(caller, peer, params, booking).await?;
+        // As this hub's clients list it. A paired worker has an id of its own here.
+        let read = SpawnReceipt::read(&receipt);
+        let there = read.session().or(receipt.as_str());
+        if let (Some(there), Some(chat)) = (there, self.chat_items.get())
+            && resumed.is_empty()
+        {
+            let id = match paired {
+                true => there.to_owned(),
+                false => linked_key(peer, there),
+            };
+            let provider = match provider.trim() {
+                "" => "claude",
+                named => named,
+            };
+            let item = chat_items::agent(&id, &label, &task, provider, chat_items::by(true));
+            chat.put(&owner, item);
+        }
+        Ok(receipt)
+    }
+    async fn forward_owned(
         &self,
         caller: &Caller,
         peer: &str,

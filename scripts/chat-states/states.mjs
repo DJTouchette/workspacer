@@ -8,6 +8,7 @@
 // "fail" refuses); `native`/`phone` are capture steps and options (native.py,
 // phone.mjs), or `false` to leave that client out. `seen` is how long ago (in
 // seconds) the chat was last looked at, for the unseen line; unset, never.
+// `workers`: the two agents of hub.mjs are on show too.
 
 const CWD = '/home/dev/acme/uploader';
 let clock = 0;
@@ -81,6 +82,36 @@ const FLEET = '[fleet] Worker finished:\n- Upload queue review (session:worker-1
 const FLEET_ONE = '[fleet] Worker finished:\n- Upload queue review (session:worker-1, cwd /home/dev/acme/uploader) — last reply: Reviewed the queue. Two follow-ups noted.\n\nReview each result.';
 const PR = '[pull request] Updates on acme/uploader #12 https://github.com/acme/uploader/pull/12 (3 new):\n\n- CI failed on 4f2a9c1d: 2 of 5 checks (event ci-failed)\n  > CI / build (linux) https://github.com/acme/uploader/actions/runs/1/job/2\n\n- Approved by rev (event approved)\n\n- src/queue.rs:88 (thread T1)\n  sam:\n  > Can this wait for the wake instead of polling?\n\nLook into the failed checks.';
 const TICKET = '[ticket] Updates on UP-7 Uploads stop after sleep https://acme.atlassian.net/browse/UP-7 (2 new):\n\n- Status changed from In Progress to Done by lead (event ticket-done)\n\n- New comment (event comment)\n  Ada:\n  > Works on my machine now, thanks.\n\nThis is information from the issue tracker, written by whoever can edit the ticket.';
+
+// What the chat itself says was made (contracts/schemas/chat-item.schema.json).
+const made = (kind, id, open, target, more = {}) => ({ kind, id, link: { open, target }, by: { who: 'agent' }, via: 'hub', ...more });
+const boardMade = (title, summary, revision = 1, id = '0123456789abcdef0123456789abcdef') => made('board', id, 'board', id, { title, summary, revision });
+const pullMade = (number, action, title, repo = 'acme/uploader') => made('pull_request', `github.com/${repo}#${number}`, 'url', `https://github.com/${repo}/pull/${number}`, { repo, number, action, ...(title ? { title } : {}) });
+const ticketMade = (key, title, action = 'attached') => made('ticket', `acme.atlassian.net/${key}`, 'url', `https://acme.atlassian.net/browse/${key}`, { key, action, by: { who: 'user' }, ...(title ? { title } : {}) });
+const agentMade = (id, label, provider) => made('agent', id, 'session', id, { label, provider });
+const fileMade = (file, change, { via = 'tool', shared, more, old, id, after = 0 } = {}) => ({ ...made('file', `${CWD}/${file}`, 'file', `${CWD}/${file}`, { path: `${CWD}/${file}`, change, ...(old ? { old_path: `${CWD}/${old}` } : {}), ...(shared ? { shared } : {}), ...(more ? { more } : {}) }), via, by: { who: 'agent', ...(id ? { tool_use_id: id } : {}) }, after });
+/** A call and, right behind its result, what it changed. */
+const changes = ([use, result], ...files) => [use, result, ...files.map(([file, change, more]) => fileMade(file, change, { ...more, id: use.id }))];
+const edits = () => [
+  changes(call('Edit', { file_path: `${CWD}/src/queue.rs`, old_string: '    self.next = 0;', new_string: '    self.next = self.finished + 1;\n    self.wake.notify_one();' }, 'Updated.'), ['src/queue.rs', 'modified']),
+  call('Edit', { file_path: `${CWD}/src/store.rs`, old_string: 'nope', new_string: 'x' }, 'String to replace not found.', { is_error: true }),
+  changes(call('Write', { file_path: `${CWD}/tests/sleep.rs`, content: '#[test]\nfn carries_on_after_a_sleep() {\n    assert_eq!(queue.next(), 4);\n}\n' }, 'Written.'), ['tests/sleep.rs', 'added']),
+  call('Bash', { command: 'cargo test --test sleep' }, 'test result: ok. 1 passed', { took: 48 }),
+];
+const byCommand = (shared) => fileMade('Cargo.lock', 'modified', { via: 'folder', shared });
+/** Files of tools and of a command; then a turn whose folder was looked at
+ *  only when the next message was there, with other agents at work. */
+const filesTalk = () => talk(20, you('Uploads stop after my laptop sleeps. Can you fix that?'), edits(), says(REPLY), byCommand(false),
+  you('Call it upload_queue, and update the fixtures', { after: 90 }), changes(call('apply_patch', { path: `${CWD}/src/queue.rs`, changes: [{ path: `${CWD}/src/queue.rs`, kind: { type: 'update', move_path: `${CWD}/src/upload_queue.rs` }, diff: '@@ -1 +1 @@\n-mod queue;\n+mod upload_queue;\n\n\nMoved to: src/upload_queue.rs' }] }, 'completed'), ['src/upload_queue.rs', 'renamed', { old: 'src/queue.rs' }]),
+  call('Bash', { command: './scripts/fixtures.sh' }, 'wrote 104 files', { took: 20 }), says('Renamed, and the fixtures are new.'), you('Thanks!', { after: 30 }),
+  fileMade('tests/fixtures/old-format.json', 'deleted', { via: 'folder', shared: true, after: -30 }), fileMade('tests/fixtures/a-long-name-for-the-sleep-and-wake-case-of-the-queue.json', 'added', { via: 'folder', shared: true, more: 101 }), says('You are welcome.', { after: 40 }));
+const errorMade = (message, scope = 'turn') => says(`⚠️ Error: ${message}\n`, { message_id: undefined, error: { id: `e${++n}`, scope, message, by: { who: 'agent' } } });
+const LONG_TITLE = 'Carry uploads over a sleep: remember the last finished chunk in the upload store, and migrate_every_upload_that_was_started_by_an_older_version_first';
+/** One turn with one of each, and a mentioned pull request, which has none. */
+const madeTurn = () => talk(12, you('Uploads stop after my laptop sleeps (UP-7). Fix it, and show me how the options compare.'), ticketMade('UP-7', 'Uploads stop after sleep'),
+  work(), pullMade(9, 'mentioned'), call('mcp__workspacer__publish_board', { summary: 'Three ways to carry on after a sleep' }, 'published version 1\nid: 0123456789abcdef0123456789abcdef\ntitle: Upload options\n'),
+  boardMade('Upload options', 'Three ways to carry on after a sleep, with what each costs'), agentMade('worker-1', 'Upload queue review', 'codex'), errorMade('the review took too long to start', 'session'),
+  pullMade(12, 'created', 'Carry uploads over a sleep'), says(REPLY));
 
 /** A conversation that shows most things at once, for themes and widths. */
 const mixed = () => talk(42,
@@ -180,6 +211,20 @@ export const STATES = [
   { id: 'other-fleet', group: 'Cards and markers', title: 'From other agents', items: talk(12, you('Get the queue and the docs reviewed'), says('Two agents are on it.'), you(FLEET, { after: 200 }), says('The review is in. The docs pass ran out of credit.'), you(FLEET_ONE, { after: 100 }), says('Noted.')), native: { height: 1060 } },
   { id: 'other-agent', group: 'Cards and markers', title: 'A message from Juno', row: { label: 'Uploads after sleep' }, items: talk(12, you('Uploads stop after my laptop sleeps. Can you fix that?'), says(REPLY), you('[fleet] session:juno-1 (Juno, the user\'s assistant) says:\nThe release goes out at five. Please run the full suite once more and open the pull request when it is green.', { after: 200 }), says('The suite is green, and the pull request is open.', { after: 90 })) },
   { id: 'other-links', group: 'Cards and markers', title: 'From a pull request and a ticket', items: talk(12, you(PR), says('Looking at the build first.'), you(TICKET, { after: 100 }), says('The ticket is done.')), native: { height: 1160 } },
+  { id: 'made-board', group: 'Cards and markers', title: 'A board', items: talk(12, you('Show me how the options compare'), boardMade('Upload options', 'Three ways to carry on after a sleep, with what each costs', 2), says('The board has them side by side.'), boardMade(LONG_TITLE, '', 1, 'f'.repeat(32))) },
+  { id: 'made-pull', group: 'Cards and markers', title: 'Pull requests', items: talk(12, you('Open a pull request'), pullMade(12, 'created', 'Carry uploads over a sleep'), says('It is open.'), pullMade(4101, 'created', LONG_TITLE, 'a-much-longer-organisation-name/uploader-service-and-its-tools'), pullMade(9, 'attached')) },
+  { id: 'made-ticket', group: 'Cards and markers', title: 'Tickets', items: talk(12, you('This is the ticket'), ticketMade('UP-7', 'Uploads stop after sleep'), says('I have read it.'), ticketMade('UP-8', LONG_TITLE), ticketMade('UP-9')) },
+  { id: 'made-agent', group: 'Cards and markers', title: 'Agents', workers: true, items: talk(12, you('Get the queue and the docs reviewed'), agentMade('worker-1', 'Upload queue review', 'codex'), agentMade('long-gone', 'Check the release notes', 'codex'),
+    call('mcp__workspacer__spawn_agent', { label: 'Docs pass', prompt: 'Read docs/ and fix what the upload change made wrong.' }, '{"sessionId":"worker-2"}'), agentMade('worker-2', 'Docs pass', 'claude'), says('Three agents are on it.')) },
+  { id: 'made-error', group: 'Cards and markers', title: 'Errors that say what they are', items: talk(12, you('Run the suite'), call('Bash', { command: 'cargo test --workspace' }, '412 passed'), errorMade('The server is overloaded. Try again in a moment.'),
+    you('Again', { after: 60 }), errorMade('Could not save the settings of this session: /home/dev/acme/uploader/.config/a-very-long-file-name-without-any-place-to-break-it.json is read-only', 'session'), says('The suite passed.')) },
+  ...['dark', 'light'].flatMap((theme) => [['', 'The files turns changed'], ['-list', 'The files of a turn, opened', 0], ['-list-shared', 'The files of a turn with other agents, opened', 1]].map(([id, title, nth]) => (
+    { id: `made-files${id}-${theme}`, group: 'Cards and markers', title: `${title}, ${theme}`, theme, items: filesTalk(), phone: nth === undefined ? {} : { tap: [`.files >> nth=${nth}`] } }))),
+  ...['dark', 'light'].flatMap((theme) => [['', {}], ['-list', { tap: ['.files'] }]].map(([id, phone]) => ({ id: `made-files-recorded${id}-${theme}`, group: 'Cards and markers', title: `The files of a recorded turn, ${theme}`, theme, phone,
+    items: talk(20, you('Uploads stop after my laptop sleeps. Can you fix that?'), edits(), says(REPLY), byCommand(false)), recorded: [{ ago: 1194, files: [['Cargo.lock', 'modified', 4, 2], ['src/queue.rs', 'modified', 2, 1], ['tests/sleep.rs', 'added', 4, 0]].map(([path, status, insertions, deletions]) => ({ path, status, insertions, deletions })) }] }))),
+  { id: 'made-files-older', group: 'Cards and markers', title: 'The files of a turn from before the chat had them', items: talk(12, turn()), phone: { tap: ['.files'] },
+    changed: { more: 0, files: [{ path: `${CWD}/src/queue.rs`, change: 'modified', via: 'tool' }, { path: `${CWD}/tests/sleep.rs`, change: 'added', via: 'tool' }, { path: `${CWD}/Cargo.toml`, change: 'modified', via: 'tool' }] } },
+  ...[['dark', 'dark'], ['light', 'light'], ['off', 'Simplified chat off']].map(([id, title]) => ({ id: `made-turn-${id}`, group: 'Cards and markers', title: `A turn with one of each, ${title}`, workers: true, simple: id !== 'off', theme: id === 'light' ? 'light' : 'dark', items: madeTurn(), phone: { height: 1100 } })),
   { id: 'other-switch', group: 'Cards and markers', title: 'Model switch, compaction and a notice', items: talk(40, you('Fix the upload queue'), says(REPLY), { kind: 'model_switch', model: 'claude-opus-5-6', effort: 'high', after: 30 }, you('Now the docs', { after: 40 }), says('Done.'), { kind: 'compaction', trigger: 'auto', pre_tokens: 182000, post_tokens: 24000, after: 60 }, { kind: 'assistant_text', notice: true, text: 'The connection to the model was lost and came back. Nothing was missed.', after: 10 }, you('And the changelog', { after: 60 }), says('Added.')), native: { height: 1000 } },
   { id: 'other-days', group: 'Cards and markers', title: 'Over several days', items: [...talk(2 * 1440 + 60, you('Fix the upload queue'), says(REPLY)), ...talk(1440 + 30, you('Did it hold overnight?'), says('Yes. No upload stopped.')), ...talk(12, you('Ship it'), says('Shipped.'))] },
   // Where a day and the unseen messages start.

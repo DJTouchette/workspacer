@@ -6,6 +6,7 @@ fn said(id: &str, text: &str) -> ConversationItem {
         text: text.into(),
         message_id: Some(id.into()),
         timestamp: None,
+        error: None,
     }
 }
 
@@ -187,4 +188,184 @@ fn a_result_that_has_only_the_end_gets_the_rest() {
     whole[6] = chat[6].clone();
     let text = |items: &[ConversationItem]| format!("{items:?}");
     assert_eq!(text(&now.collect::<Vec<_>>()), text(&whole));
+}
+
+#[test]
+fn old_output_that_was_removed_does_not_come_back_where_ids_repeat() {
+    let result = |content: &str| ConversationItem::ToolResult {
+        tool_use_id: "call_0".into(),
+        content: content.into(),
+        is_error: false,
+        timestamp: None,
+    };
+    let call = |script: String| ConversationItem::ToolUse {
+        id: "call_0".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "script": script }),
+        timestamp: None,
+    };
+    let whole = [
+        sent("u"),
+        call("a".repeat(5000)),
+        result("one"),
+        call("b".repeat(5000)),
+        result("two"),
+    ];
+    let cut = whole.iter().map(|item| {
+        let body = serde_json::to_value(item).unwrap();
+        let of = crate::store::chats::aging::Output {
+            id: 0,
+            kind: body["kind"].as_str().unwrap().into(),
+            body: body.to_string(),
+            call: None,
+        };
+        let cut = super::super::trim::trimmed(&of);
+        cut.map_or(item.clone(), |body| serde_json::from_str(&body).unwrap())
+    });
+    let cut: Vec<_> = cut.collect();
+    assert_eq!(settled(&cut, &[turn(&whole, false)]), "| 0 1 2 3 4");
+    // What came after that is whole.
+    let half = [&cut[..3], &whole[3..]].concat();
+    assert_eq!(settled(&half, &[turn(&whole, false)]), "| 0 1 2 3 4");
+    // The chat was never told of the first ones.
+    let late = [&cut[..1], &cut[3..]].concat();
+    assert_eq!(
+        settled(&late, &[turn(&whole, false)]),
+        "| 0 +call_0 +call_0 1 2"
+    );
+}
+
+/// The chat after `heard` was said in it and then put in order with a file that
+/// has `all`, and after the agent rested then: see `beside::tests::words`.
+fn settled_with_links(heard: Vec<Vec<ConversationItem>>, all: &[ConversationItem]) -> String {
+    use crate::session::conversation::beside::tests::{that_derives, words};
+    let conv = that_derives(ConversationStore::new());
+    for items in heard {
+        conv.push("s", items);
+    }
+    let since = conv.since("s", 0).unwrap();
+    let turns = [turn(all, true)];
+    let history = History::default();
+    let changes = conv.changes("s", &since, &turns, &history, (true, true));
+    assert_eq!(changes.items.len(), changes.were.len());
+    if let Some(over) = changes.over {
+        assert!(over <= since.seq + changes.items.len() as u64);
+    }
+    assert!(conv.change("s", &since, changes, &mut Place::default()));
+    conv.message_over("s");
+    let (_, items) = conv.snapshot("s").unwrap();
+    words(&items).join(" ")
+}
+
+#[test]
+fn what_follows_from_what_was_missed_comes_with_it_once() {
+    use crate::session::conversation::beside::tests::result;
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "1"),
+        said("m", "On o/r#2 not o/r#3"),
+        tool("b"),
+        result("b", "2"),
+        said("n", "And o/r#4"),
+    ];
+    let heard = vec![
+        vec![sent("u")],
+        vec![tool("a")],
+        vec![result("a", "1")],
+        vec![said("m", "On o/r#2")],
+        vec![tool("b")],
+    ];
+    let settled = settled_with_links(heard, &all);
+    for link in ["@a=1", "@o/r#2", "@o/r#3", "@b=2", "@o/r#4"] {
+        assert_eq!(settled.matches(link).count(), 1, "{link}: {settled}");
+    }
+}
+
+#[test]
+fn a_message_that_was_being_written_has_its_links_once_its_turn_is_in_order() {
+    use crate::session::conversation::beside::tests::result;
+    let start = || vec![sent("u")];
+    // The file has it whole.
+    let all = [sent("u"), said("m", "On o/r#2 not o/r#3")];
+    let heard = vec![start(), vec![said("m", "On o/r#2")]];
+    assert_eq!(
+        settled_with_links(heard, &all),
+        ">u \"On o/r#2 not o/r#3 @o/r#2 @o/r#3"
+    );
+    // All of it was heard, and not what came behind it.
+    let all = [
+        sent("u"),
+        said("m", "On o/r#2"),
+        tool("b"),
+        result("b", "2"),
+    ];
+    let heard = || vec![start(), vec![said("m", "On o/")], vec![said("m", "r#2")]];
+    let whole = ">u \"On o/r#2 @o/r#2 !b =b @b=2";
+    assert_eq!(settled_with_links(heard(), &all), whole);
+    assert_eq!(
+        settled_with_links(heard(), &all[..2]),
+        ">u \"On o/r#2 @o/r#2"
+    );
+}
+
+#[test]
+fn a_message_that_was_being_written_has_its_links_where_it_is_moved_to() {
+    use crate::session::conversation::beside::tests::result;
+    let m = || vec![said("m", "On o/r#2")];
+    // It is the last one only now.
+    let heard = vec![vec![sent("u"), tool("a")], m(), vec![result("a", "1")]];
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "1"),
+        said("m", "On o/r#2"),
+    ];
+    let settled = settled_with_links(heard, &all);
+    assert_eq!(settled.matches("@o/r#2").count(), 1, "{settled}");
+    assert!(settled.ends_with("\"On o/r#2 @o/r#2"), "{settled}");
+    // Something is missing on both sides of it.
+    let all = [sent("u"), tool("a"), said("m", "On o/r#2"), tool("b")];
+    assert_eq!(
+        settled_with_links(vec![vec![sent("u")], m()], &all),
+        ">u !a \"On o/r#2 @o/r#2 !b"
+    );
+}
+
+#[test]
+fn a_result_behind_a_message_that_is_being_written_does_not_end_it() {
+    use crate::session::conversation::beside::tests::result;
+    let m = || said("m", "On o/r#2");
+    let mut heard = vec![vec![sent("u"), tool("a")], vec![m()]];
+    // Only the result is missing.
+    let all = [sent("u"), tool("a"), m(), result("a", "1")];
+    let settled = settled_with_links(heard.clone(), &all);
+    for link in ["@a=1", "@o/r#2"] {
+        assert_eq!(settled.matches(link).count(), 1, "{settled}");
+    }
+    // It was heard, and what the agent did next was not.
+    heard.push(vec![result("a", "1")]);
+    let all = [&all[..], &[tool("b")]].concat();
+    let settled = settled_with_links(heard, &all);
+    for link in ["@a=1", "@o/r#2"] {
+        assert_eq!(settled.matches(link).count(), 1, "{settled}");
+    }
+    assert!(settled.ends_with("!b"), "{settled}");
+}
+
+#[test]
+fn a_call_with_the_id_of_another_has_what_follows_from_it() {
+    use crate::session::conversation::beside::tests::result;
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "1"),
+        tool("a"),
+        result("a", "2"),
+    ];
+    let heard = vec![vec![sent("u")], vec![tool("a")], vec![result("a", "1")]];
+    let settled = settled_with_links(heard, &all);
+    assert_eq!(settled.matches("@a=1").count(), 1, "{settled}");
+    assert_eq!(settled.matches('!').count(), 2, "{settled}");
+    assert_eq!(settled.matches("@a=2").count(), 1, "{settled}");
 }

@@ -32,7 +32,7 @@
 //! old one ([`Writer::drop_old_indexes`]), as it may have words of chats that
 //! are deleted since.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -40,11 +40,12 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use workspacer_kernel::search_text::{fold, stands_alone, Words};
 
+use super::aging::UNFINISHED;
 use super::{number, owner, ChatDb, Writer};
 
 /// Counted up when [`fold`], [`pieces`] or what somebody said (`said`) changes:
 /// a chat indexed by another version is indexed anew.
-const FORMAT: i64 = 4;
+const FORMAT: i64 = 5;
 /// How much of what was said one part holds, about.
 pub const PART_BYTES: usize = 128 * 1024;
 /// This many messages are a part, however short they are: a search reads the
@@ -53,15 +54,16 @@ const PART_MESSAGES: usize = 64;
 /// Pieces of a query that are looked up. More of a long one say nothing new.
 const MAX_PIECES: usize = 32;
 
-/// The kinds of item that somebody said, as they are stored.
+/// The kinds of item that somebody said, and those that link to something by
+/// its name, as they are stored.
 macro_rules! said {
     () => {
-        "('user_message', 'assistant_text', 'assistant_questions', 'slash_command', 'decision')"
+        "('user_message', 'assistant_text', 'assistant_questions', 'slash_command', 'decision',
+          'board', 'pull_request', 'ticket', 'agent')"
     };
 }
 
-const SCHEMA: &str = concat!(
-    "
+const TABLES_SQL: &str = "
 CREATE TABLE search_chats (
     chat   INTEGER PRIMARY KEY,
     format INTEGER NOT NULL,
@@ -85,7 +87,10 @@ CREATE TABLE search_index (
     pair  INTEGER NOT NULL,
     items BLOB NOT NULL,
     PRIMARY KEY (chat, first, pair)
-) WITHOUT ROWID;
+) WITHOUT ROWID;";
+
+const TRIGGERS: &str = concat!(
+    "
 CREATE TRIGGER search_item_deleted AFTER DELETE ON items
 WHEN old.kind IN ",
     said!(),
@@ -194,9 +199,27 @@ pub(super) fn open(conn: &Connection) -> Result<()> {
             |r| r.get(0),
         )?;
     if there == 6 && !is_hollow {
-        return Ok(());
+        return renew_triggers(conn);
     }
     make_anew(conn)
+}
+
+/// Have the triggers of this version: those an earlier one made do not know
+/// every kind that is indexed now.
+fn renew_triggers(conn: &Connection) -> Result<()> {
+    let is_of_now: bool = conn.query_row(
+        "SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'trigger'
+            AND name IN ('search_item_deleted', 'search_item_changed') AND instr(sql, ?1) > 0",
+        [said!()],
+        |r| r.get(0),
+    )?;
+    if is_of_now {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    tx.execute_batch(DROP_TRIGGERS)?;
+    tx.execute_batch(TRIGGERS)?;
+    Ok(tx.commit()?)
 }
 
 /// A new, empty index. What there is of the one before gets other names, which
@@ -216,7 +239,8 @@ fn make_anew(conn: &Connection) -> Result<()> {
         tx.execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}{OLD}{n}"))?;
     }
     drop(names);
-    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(TABLES_SQL)?;
+    tx.execute_batch(TRIGGERS)?;
     Ok(tx.commit()?)
 }
 
@@ -484,10 +508,11 @@ impl Reader {
         let mut found = self.conn.prepare_cached(
             "SELECT c.rowid, c.session_id, c.agent_id, c.updated_at
                FROM chats c LEFT JOIN search_chats s ON s.chat = c.rowid
-              WHERE s.seq IS NOT c.seq OR s.format IS NOT ?1
+              WHERE (s.seq IS NOT c.seq OR s.format IS NOT ?1)
+                AND c.agent_id NOT LIKE ?2 || '%'
               ORDER BY c.updated_at DESC",
         )?;
-        let chats = found.query_map([FORMAT], |r| {
+        let chats = found.query_map(params![FORMAT, UNFINISHED], |r| {
             let (session, agent): (String, String) = (r.get(1)?, r.get(2)?);
             let key = match agent.as_str() {
                 "" => session,
@@ -583,7 +608,7 @@ impl Reader {
         let sql = "SELECT chat, first, items FROM search_index";
         let mut rows = now.prepare(sql).unwrap();
         let mut rows = rows.query([]).unwrap();
-        let mut indexed = HashSet::new();
+        let mut indexed = std::collections::HashSet::new();
         while let Some(row) = rows.next().unwrap() {
             let (chat, first): (i64, i64) = (row.get(0).unwrap(), row.get(1).unwrap());
             let (items, mut ids): (Vec<u8>, _) = (row.get(2).unwrap(), Vec::new());
@@ -627,10 +652,10 @@ impl Snapshot<'_> {
             "SELECT c.rowid, c.session_id, c.agent_id, c.updated_at, s.upto, s.seq IS NOT c.seq
                FROM chats c
                LEFT JOIN search_chats s ON s.chat = c.rowid AND s.format = ?3
-              WHERE (c.updated_at, c.rowid) < (?1, ?2)
+              WHERE (c.updated_at, c.rowid) < (?1, ?2) AND c.agent_id NOT LIKE ?4 || '%'
               ORDER BY c.updated_at DESC, c.rowid DESC",
         )?;
-        let chats = found.query_map(params![after.0, after.1, FORMAT], |r| {
+        let chats = found.query_map(params![after.0, after.1, FORMAT, UNFINISHED], |r| {
             Ok(Searched {
                 chat: r.get(0)?,
                 session_id: r.get(1)?,
@@ -792,10 +817,24 @@ impl ChatDb {
     }
 
     /// The chats that were given something said earlier at or after `since`
-    /// (Unix ms).
-    pub fn brought_up_since(&self, since: i64) -> HashSet<i64> {
-        let chats = self.brought_up.iter().filter(|at| *at.value() >= since);
-        chats.map(|at| *at.key()).collect()
+    /// (Unix ms), and the first item that came by that.
+    pub fn brought_up_since(&self, since: i64) -> HashMap<i64, u64> {
+        let first = |times: &[(i64, u64)]| {
+            let later = times.iter().filter(|(at, _)| *at >= since);
+            later.map(|(_, first)| *first).min()
+        };
+        let chats = self.brought_up.iter();
+        chats
+            .filter_map(|chat| Some((*chat.key(), first(chat.value())?)))
+            .collect()
+    }
+
+    /// The items of `chat` from `first` on were said earlier and came `now`.
+    pub(super) fn note_brought_up(&self, chat: i64, now: i64, first: u64) {
+        let mut times = self.brought_up.entry(chat).or_default();
+        // Nobody pages through a search for longer.
+        times.retain(|(at, _)| *at > now - 24 * 60 * 60 * 1000);
+        times.push((now, first));
     }
 }
 

@@ -27,17 +27,17 @@ async fn part(
 ) -> anyhow::Result<handoff::Part> {
     let source = retained_conversation(store, conv, db, id).await;
     let items = source.snapshot(id).await?.unwrap_or_default();
-    let provider = match store.get(id) {
-        Some(state) => Some(state.provider.to_string()),
-        None => db
-            .history_row(id)
-            .ok()
-            .flatten()
-            .map(|row| row.provider().to_string()),
+    let (provider, cwd) = match store.get(id) {
+        Some(state) => (Some(state.provider.to_string()), state.cwd),
+        None => match db.history_row(id).ok().flatten() {
+            Some(row) => (Some(row.provider().to_string()), Some(row.cwd)),
+            None => (None, None),
+        },
     };
     Ok(handoff::Part {
         session_id: id.to_owned(),
         provider,
+        cwd,
         truncated: source.truncated(id),
         items,
     })
@@ -163,6 +163,7 @@ mod tests {
                     text: "done".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

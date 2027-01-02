@@ -540,6 +540,7 @@ impl CodexFile {
                     text,
                     message_id: Some(id),
                     timestamp: at,
+                    error: None,
                 })
             }
             Says::Tool => tool(&row["payload"], at),
@@ -637,6 +638,11 @@ impl Others {
     pub(super) fn are_as_they_were(&self, path: &Path) -> bool {
         self.lacks_at.is_none_or(|own| own == stamp(path))
             && Stands::of(path, &self.ids).others == self.were
+    }
+
+    /// What they are named by.
+    pub(super) fn names(&self) -> &[String] {
+        &self.ids
     }
 
     /// [`Conversation::is_whole`] of when they were read.
@@ -1318,6 +1324,7 @@ fn words(payload: &Value, id: String, at: Option<String>) -> Option<Conversation
             text: proposed_plan(plan),
             message_id: Some(id),
             timestamp: at,
+            error: None,
         });
     }
     let text = match said["message"].as_str() {
@@ -1340,6 +1347,7 @@ fn words(payload: &Value, id: String, at: Option<String>) -> Option<Conversation
             text,
             message_id: Some(id),
             timestamp: at,
+            error: None,
         });
     }
     let text = match text.trim() {

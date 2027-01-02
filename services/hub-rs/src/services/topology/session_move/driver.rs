@@ -792,6 +792,23 @@ impl Driver {
         Ok(row)
     }
 
+    /// The sessions of this hub in a move that is not over.
+    pub fn unfinished(&self) -> std::collections::BTreeSet<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for row in self.moves.list() {
+            if row.state.over() {
+                continue;
+            }
+            if row.from.is_empty() {
+                ids.insert(row.session_id);
+            }
+            if row.to.is_empty() {
+                ids.extend(row.new_session_id);
+            }
+        }
+        ids
+    }
+
     /// Session `id` on `hub` (empty for this one) was deleted from History:
     /// drop the moves it was part of, which name it. One that is not over
     /// keeps what it needs until it is. Whether there was any.

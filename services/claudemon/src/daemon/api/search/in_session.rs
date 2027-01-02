@@ -9,6 +9,7 @@ use axum::extract::Path;
 use workspacer_kernel::hub_blocks;
 
 use super::*;
+use crate::session::conversation::is_told_by_message;
 
 /// Items read at a time, newest first.
 const PAGE: usize = 1_000;
@@ -66,7 +67,7 @@ impl Found {
             let Some((kind, text, timestamp)) = searchable(item) else {
                 continue;
             };
-            if !words.all_in_text(&text) {
+            if !words.all_in_text(&text) || is_told_by_message(item, words) {
                 continue;
             }
             self.total += 1;
@@ -129,6 +130,13 @@ fn searchable(item: &ConversationItem) -> Option<(&'static str, Cow<'_, str>, &O
         ConversationItem::CommandOutput {
             output, timestamp, ..
         } => ("command", output.into(), timestamp),
+        ConversationItem::Board { linked, .. }
+        | ConversationItem::PullRequest { linked, .. }
+        | ConversationItem::Ticket { linked, .. }
+        | ConversationItem::Agent { linked, .. } => {
+            let (kind, text) = said(item)?;
+            (kind, text.into(), &linked.timestamp)
+        }
         _ => return None,
     })
 }
@@ -227,6 +235,7 @@ mod tests {
             text: text.into(),
             message_id: Some(text.into()),
             timestamp: Some("2026-10-07T10:00:00Z".into()),
+            error: None,
         }
     }
 

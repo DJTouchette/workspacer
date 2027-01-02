@@ -20,6 +20,7 @@ use crate::session::codex_access::{CodexAccessHandle, LiveCodexAccess};
 use crate::session::conversation::{codex_turns, turn_end, CodexFile, Settled, Step};
 use crate::session::state::SessionMode;
 use crate::session::store::ManagedSessionControl;
+use crate::session::unsent::{self, Step as Came};
 use crate::session::{
     ConversationStore, Delivery, ManagedAnswer, ManagedPrompt, MessageSender, SessionStore,
 };
@@ -79,8 +80,9 @@ pub(super) struct Reattached {
     pub(super) started_at: CodexAccess,
     /// It was in a turn when the last engine went.
     pub(super) was_working: bool,
-    /// Dropped once the row and the chat say what it did meanwhile.
-    pub(super) replayed: oneshot::Sender<()>,
+    /// Dropped once the row and the chat say what it did meanwhile; none where
+    /// that is nothing.
+    pub(super) replayed: Option<oneshot::Sender<()>>,
 }
 
 /// How long a Codex that was picked up may take to answer before the chat is
@@ -93,6 +95,9 @@ async fn is_unsettled(conv: &ConversationStore, session_id: &str) -> bool {
     let unsettled = tokio::task::spawn_blocking(move || conv.is_unsettled(&session));
     unsettled.await.unwrap_or(true)
 }
+
+/// How long after that Codex's own account of a message may still come.
+const TELLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Bring the chat in order with its thread's rollout. What a frame still to be
 /// read says too is then known by its id.
@@ -167,6 +172,7 @@ async fn until_it_is_over(
             () = &mut give_up => break,
         }
     }
+    crate::providers::unless_leaving().await;
     settle(conv, session_id, thread, settling).await;
 }
 
@@ -207,7 +213,6 @@ pub(super) async fn run_session(
         facade: facade.clone(),
         extras: extras.clone(),
         ws_url: String::new(),
-        waiting: VecDeque::new(),
     };
     // Start the app-server + ws client. If that fails, the ws path is unavailable
     // for this Codex build (e.g. a version that dropped/renamed `app-server
@@ -259,16 +264,15 @@ pub(super) async fn run_session(
         Some(reattached) => {
             evidence.pid = Some(reattached.server.pid());
             evidence.cleanup = CleanupOutcome::Pending;
-            reattached_tui = Some(reattached.tui);
+            // The engine may have ended before it started one.
+            reattached_tui = match reattached.tui {
+                None if resume_thread.is_none() => None,
+                tui => Some(tui),
+            };
             instructions_sent = reattached.instructions_sent;
             terminal_access = reattached.started_at;
             was_working = reattached.was_working;
-            // With no thread yet there is nothing to ask for.
-            if resume_thread.is_some() {
-                replayed = Some(reattached.replayed);
-            } else {
-                let _ = reattached.replayed.send(());
-            }
+            replayed = reattached.replayed;
             if terminal_access != access {
                 live_access.state_it();
             }
@@ -319,6 +323,27 @@ pub(super) async fn run_session(
             .await;
         }
     };
+    // What an earlier engine still had to send goes before what comes now. What
+    // it had sent, Codex may have or not.
+    let way = store.unsent().of(session_id);
+    let mut doubted = Vec::new();
+    if picked_up {
+        for message in way.goes_on(child.stint(), child.stint_before()) {
+            if message.step != Came::Waiting {
+                doubted.push(message);
+                continue;
+            }
+            held_back.push_back(ManagedPrompt {
+                text: message.text,
+                delivery: Delivery::Steer,
+                sender: MessageSender::Human,
+                uuid: Some(message.id),
+                images: Vec::new(),
+            });
+        }
+    } else {
+        way.runs_as(child.stint());
+    }
     // An app-server says nothing twice: what the chat has of its thread is
     // told by the ids, never by counting.
     let shown = conv;
@@ -333,7 +358,7 @@ pub(super) async fn run_session(
     let (out_tx, out_rx) = mpsc::unbounded_channel::<Value>();
     // JoinSet aborts its task on Drop too (driver cancellation/panic).
     let mut writer = tokio::task::JoinSet::new();
-    writer.spawn(write_rpc(ws_write, out_rx));
+    writer.spawn(write_rpc(ws_write, out_rx, way.clone()));
 
     // The app server requires an `initialize` handshake before any other request.
     // Codex extras (background terminals, plan mode, review, goals, thread
@@ -598,12 +623,23 @@ pub(super) async fn run_session(
     // The running turn (which `turn/interrupt` and `turn/steer` must name),
     // our requests in flight, and messages waiting for a turn to take them.
     let mut input = TurnInput {
+        way: way.clone(),
         settings_update: aux.initialize_capabilities().is_some(),
         is_unjoined: rejoin.is_some(),
         ..Default::default()
     };
     // Which turn each of our messages landed in, for compact / revert / fork.
-    let mut history = HistoryControls::default();
+    let mut history = HistoryControls {
+        way: way.clone(),
+        ..Default::default()
+    };
+    for message in &doubted {
+        history.expect(Prompt {
+            uuid: message.id.clone(),
+            text: message.text.clone(),
+        });
+    }
+    let mut settled_since: Option<std::time::Instant> = None;
     let mut messages = super::messages::Messages::default();
     // The thread may be in the middle of a turn when we join it, or about to
     // begin one. What we do not hear of that is only in its rollout, like what
@@ -758,6 +794,13 @@ pub(super) async fn run_session(
                     if joined || own && method == "thread/reverted" {
                         settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
                         is_behind = false;
+                        // The engine may have gone before it showed them.
+                        let lost = doubted.iter().filter(|m| !way.is_shown(conv, &m.id));
+                        let lost = lost.map(|m| Prompt::of(Some(m.id.clone()), &m.text).echo());
+                        let lost = lost.collect();
+                        if store.with_generation(session_id, evidence.generation, || {
+                            conv.push(session_id, lost);
+                        }).is_none() { break 'driver DriverExit::Superseded; }
                     }
                     let answer = value["result"].is_object() && value["id"] == 2;
                     if answer && std::mem::take(&mut asks_of_turn) {
@@ -881,6 +924,20 @@ pub(super) async fn run_session(
                         }
                     }
                 }).is_none() { break DriverExit::Superseded; }
+                // A message it was sent before shows in the turn that took it.
+                // While it is not joined, only its file says that the turn goes on.
+                let is_at_work = input.turns.running() || rejoin.is_some() && was_working;
+                let is_settled = !doubted.is_empty() && !is_behind && !is_at_work;
+                settled_since = is_settled.then(|| settled_since.unwrap_or(now));
+                if settled_since.is_some_and(|since| now - since >= TELLS_WITHIN) {
+                    let left = way.left();
+                    doubted.retain(|message| left.iter().any(|m| m.id == message.id));
+                    let taken = unsent::on_record(&store.get(session_id), &doubted).await;
+                    taken.iter().for_each(|id| way.got(id));
+                    doubted.retain(|message| !taken.contains(&message.id));
+                    history.expected.retain(|(id, _)| !doubted.iter().any(|m| m.id == *id));
+                    unsent::doubt(conv, &way, "Codex", &std::mem::take(&mut doubted)).await;
+                }
             },
             // An access switch rides on the next `turn/start`. Codex starts
             // some turns by itself (a goal's next step), so where it takes
@@ -1001,7 +1058,10 @@ pub(super) async fn run_session(
                         super::persistent::Command::EnableThen(text) => {
                             Some(ManagedPrompt { text, ..prompt })
                         }
-                        super::persistent::Command::Toggle => None,
+                        super::persistent::Command::Toggle => {
+                            way.got(prompt.uuid.as_deref().unwrap_or_default());
+                            None
+                        }
                     }
                 }
                 None => Some(prompt),
@@ -1014,15 +1074,19 @@ pub(super) async fn run_session(
             text,
             delivery,
             images,
+            uuid,
             ..
         }) = incoming
         {
             // The echo's uuid names this message to Codex, and so to the
             // history controls and in the rollout (see `Prompt`).
-            let mut prompt = Prompt::from(text.as_str());
+            let mut prompt = Prompt::of(uuid, &text);
+            let is_shown = way.is_shown(conv, &prompt.uuid);
             if store
                 .with_generation(session_id, evidence.generation, || {
-                    conv.push(session_id, vec![prompt.echo()]);
+                    if !is_shown {
+                        conv.push(session_id, vec![prompt.echo()]);
+                    }
                     note_user_send(store, session_id, &mut cur_mode);
                     // The user's own words answer a refusal.
                     if crate::providers::from_the_user(&text) && refusals.forget() {
@@ -1136,29 +1200,32 @@ pub(super) async fn run_session(
     } else {
         Vec::new()
     };
-    let left_waiting = input.held.len();
     input.discard_images();
-
-    // The last of the chat, whatever comes of the agent now.
-    let _ = store.with_generation(session_id, evidence.generation, || {
-        for prompt in held_back.drain(..) {
-            crate::session::images::discard(&prompt.images);
-            let mut prompt = Prompt::from(prompt.text.as_str());
-            conv.push(session_id, vec![prompt.echo()]);
-            prompt.text = with_instructions(&mut pending_instructions, prompt.text);
-            pending_prompts.push(prompt);
-        }
+    // What comes now is refused.
+    rx.close();
+    while let Ok(prompt) = rx.try_recv() {
+        held_back.push_back(prompt);
+    }
+    for prompt in &held_back {
+        crate::session::images::discard(&prompt.images);
+    }
+    if needs_fallback {
+        let _ = store.with_generation(session_id, evidence.generation, || {
+            for ManagedPrompt { text, uuid, .. } in held_back {
+                let mut prompt = Prompt::of(uuid, &text);
+                if !way.is_shown(conv, &prompt.uuid) {
+                    conv.push(session_id, vec![prompt.echo()]);
+                }
+                prompt.text = with_instructions(&mut pending_instructions, prompt.text);
+                pending_prompts.push(prompt);
+            }
+        });
+    } else if store.owns_generation(session_id, evidence.generation) {
+        // The last of the chat, whatever comes of the agent now.
         if is_dropped {
             crate::providers::say(conv, session_id, DROPPED.into());
         }
-        if reason == DriverExit::InputClosed || is_dropped {
-            let unread = pending_prompts.len() + left_waiting;
-            if let Some(notice) = crate::providers::stopped_before("Codex", unread) {
-                crate::providers::say(conv, session_id, notice);
-            }
-        }
-    });
-    if !needs_fallback && store.owns_generation(session_id, evidence.generation) {
+        unsent::settle(store, conv, session_id).await;
         store.said_last_words(session_id);
     }
 

@@ -276,6 +276,22 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
         child.then(|| Box::<ChildFile>::default() as _)
     }
 
+    fn is_shut(
+        &self,
+        state: &crate::session::SessionState,
+        _mains: &[PathBuf],
+        _others: &[String],
+    ) -> bool {
+        let Some(brain) = super::antigravity_artifacts::brain_root() else {
+            return false;
+        };
+        let mut children = state.subagents.iter();
+        children.any(|sub| {
+            super::antigravity_artifacts::transcript_path_in(&brain, &sub.id)
+                .is_some_and(|path| crate::session::transcript::cannot_be_read(&path))
+        })
+    }
+
     fn children_of<'a>(
         &'a self,
         state: &'a crate::session::SessionState,

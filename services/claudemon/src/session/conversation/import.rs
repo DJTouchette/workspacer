@@ -110,6 +110,11 @@ impl All {
 }
 
 impl All {
+    /// What came of the import of `session` is of no matter any more.
+    pub(super) fn forget_note(&self, session: &str) {
+        self.notes.remove(session);
+    }
+
     pub(super) fn known(&self, notes: impl IntoIterator<Item = (String, ImportNote)>) {
         for (session, note) in notes {
             self.notes.insert(session, note);
@@ -373,6 +378,13 @@ impl ConversationStore {
         self.saved_place(key).is_some_and(|place| !is_whole(&place))
     }
 
+    /// The names of other files that the chat `key` was put together from
+    /// (blocking).
+    pub fn is_also_from(&self, key: &str) -> Vec<String> {
+        let others = self.saved_place(key).and_then(|place| place.settled_with);
+        others.map_or_else(Vec::new, |others| others.names().to_vec())
+    }
+
     /// How much of its files the chat `key` holds.
     pub(super) fn saved_place(&self, key: &str) -> Option<Place> {
         let held = self.logs.get(key).and_then(|log| {
@@ -423,6 +435,8 @@ impl ConversationStore {
         // Whatever came of it: the log is not to stay.
         let step = self.all_imports.step();
         if self.is_importing(key) {
+            // What the Hub said before there was a chat goes behind it.
+            self.end_message(key, false);
             self.end_saved(key);
         }
         drop(step);
@@ -530,7 +544,7 @@ impl ConversationStore {
 
     pub(super) fn is_importing(&self, key: &str) -> bool {
         let log = self.logs.get(key);
-        log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.importing))
+        log.is_some_and(|log| log.is_importing())
     }
 
     fn read_into(
@@ -795,7 +809,13 @@ impl ConversationStore {
         }
     }
 
-    fn add(&self, key: &str, mut items: Vec<ConversationItem>, history: &History, fresh: bool) {
+    pub(super) fn add(
+        &self,
+        key: &str,
+        mut items: Vec<ConversationItem>,
+        history: &History,
+        fresh: bool,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -807,6 +827,9 @@ impl ConversationStore {
                 .logs
                 .entry(key.to_string())
                 .or_insert_with(|| self.log_to_append_to(key));
+            if !log.is_importing() {
+                items = self.add_whole(key, &mut log, items);
+            }
             let reset = log.seq == 0;
             let numbers = log.number(items.len());
             // The rest of a message that is here in part.

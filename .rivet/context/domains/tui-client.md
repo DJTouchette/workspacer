@@ -86,6 +86,10 @@ together and drawn at most 30 times a second, but keys, resizes and terminal
 output soon after a key (its echo) are drawn at once. Base64 PTY payloads from direct
 SSE and bus topics decode independently into the same terminal emulator.
 
+Reactions come with a conversation read and with the deltas, all of them each
+time. `ConvFold` keeps where each message is by its `message_id` and draws them
+under it; a change counts as a commit, so the transcript is drawn again.
+
 ## Alerts
 
 `alerts.rs` decides which change of a row is news, with the same rules as native's
@@ -199,6 +203,19 @@ them is persisted. Drafts are pruned only when their session leaves the unfilter
 roster, not when "show all" hides it. A scroll-up read is recorded in
 `wide_reads`; a wide read landing with any other limit (asked before a close
 or a log rebuild) is dropped, and a reset frees the read slot (`resyncing`).
+
+The Changes pane (`changes.rs`) shows the chat's `file` items, which
+`ConvFold` keeps beside its turns: they are no line of the chat and split no
+message. An item of a call belongs to the call's turn; a `via: "folder"` one
+comes after its turn and goes by its `timestamp`. Items win over the engine's
+answer to `sessions.changedFiles`, which adds what came before the held window
+(all of an older chat) and why commands were not checked. It is asked on opening
+the pane, and from the tick (`ask_changed_files`) when the chat moved and its
+agent rests, and twice more while commands were not checked. The answer has each
+file only once, with its last change, so a loaded turn without items also keeps
+its successful edit calls of files that an item or the answer names. Without
+items and an answer, as with an older engine, all edit calls that did not fail
+are listed. Line counts come from the calls, joined by call and path.
 
 `ui/` separates chrome, sidebar, dashboard, detail/chat, panes, overlays, review
 and runs. Use `modal_rect` to clamp overlay rectangles and test very small

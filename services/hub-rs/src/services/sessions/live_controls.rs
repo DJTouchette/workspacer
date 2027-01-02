@@ -9,6 +9,7 @@ use crate::services::launch::agent_lifecycle::{Forgotten, Lifecycle, Phase};
 use crate::services::launch::agent_task;
 use crate::services::sessions::forget::Forgetters;
 use crate::services::sessions::row::SessionRow;
+use crate::services::sessions::wanted::Holds;
 use crate::{Handle, federation::Routes, protocol::Event, runtime::Caller};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
@@ -168,9 +169,27 @@ struct Controls {
     /// What the hub keeps about a session, dropped with it.
     forgetters: Forgetters,
     deletes: deletes::Deletes,
+    /// Keeps a session from expiring while its handoff is written.
+    holds: Holds,
     /// The linked machines, for a search or History that asks them too.
     linked: Arc<OnceLock<Routes>>,
 }
+
+/// What came of deleting a session for its age.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Expired {
+    Deleted,
+    /// It runs, or somebody needs it; nothing was touched.
+    Kept,
+}
+/// Asked last before the engine deletes it: whether it may still go.
+pub(super) type MayGo = futures_util::future::BoxFuture<'static, Result<bool>>;
+/// Deletes a session for its age (`super::retention`).
+pub(super) type Expire = Arc<
+    dyn Fn(String, MayGo) -> futures_util::future::BoxFuture<'static, Result<Expired>>
+        + Send
+        + Sync,
+>;
 impl Controls {
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
         self.engine
@@ -784,15 +803,25 @@ impl Controls {
     /// What the daemon digests: the session and, when the conversation came
     /// to it from other providers, the sessions it continues.
     fn handoff_payload(&self, id: &str, no_persist: bool) -> Value {
-        let earlier = earlier_sessions(id, |id| {
+        json!({"no_persist":no_persist,"earlier":self.earlier(id)})
+    }
+    fn earlier(&self, id: &str) -> Vec<String> {
+        earlier_sessions(id, |id| {
             let record = self.lifecycle.as_ref()?.record(id)?;
             record.metadata["continuesFrom"].as_str().map(str::to_owned)
-        });
-        json!({"no_persist":no_persist,"earlier":earlier})
+        })
+    }
+    /// Keep what a handoff of `id` is written from.
+    fn hold_chain(&self, id: &str) -> Result<super::wanted::Hold> {
+        let earlier = self.earlier(id);
+        let mut chain: Vec<&str> = earlier.iter().map(String::as_str).collect();
+        chain.push(id);
+        self.holds.hold(&chain)
     }
     /// `launch.handoffBrief`: the daemon's own digest of the session.
     async fn handoff_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
+        let _held = self.hold_chain(id)?;
         self.live(id)?;
         Ok(
             match self
@@ -813,12 +842,14 @@ impl Controls {
     /// `launch.handoffAgentBrief`.
     async fn handoff_agent_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
+        let _held = self.hold_chain(id)?;
         self.live(id)?;
         self.agent_brief(id).await
     }
     /// `launch.handoffSummaryBrief`.
     async fn handoff_summary_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
+        let _held = self.hold_chain(id)?;
         self.live(id)?;
         self.summary_brief(id).await
     }
@@ -1328,6 +1359,7 @@ fn controls(services: &crate::services::Services) -> Option<Controls> {
         references: services.session_references(),
         forgetters: services.forgetters.clone(),
         deletes: Default::default(),
+        holds: services.wanted.holds.clone(),
         linked: services.linked_machines.clone(),
     })
 }
@@ -1359,6 +1391,7 @@ pub(crate) fn install_handoff_briefs(
         |s, p| async move { s.handoff_summary_brief(p).await },
     );
 }
+/// Registers the live controls, and with them what deletes old chats.
 pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
     let Some(mut service) = controls(services) else {
         return;
@@ -1374,6 +1407,15 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
             });
     }
     let service = Arc::new(service);
+    let expiring = service.clone();
+    super::retention::install(
+        registrar,
+        services,
+        Arc::new(move |id, may_go| {
+            let controls = expiring.clone();
+            Box::pin(async move { controls.expire(&id, may_go).await })
+        }),
+    );
     let (finishing, hub) = (Arc::downgrade(&service), services.handle.clone());
     tokio::spawn(async move {
         if let Err(error) = deletes::finish(finishing, hub).await {
@@ -1658,6 +1700,7 @@ mod tests {
             references: None,
             forgetters: Default::default(),
             deletes: Default::default(),
+            holds: Default::default(),
             linked: Default::default(),
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
@@ -2010,6 +2053,7 @@ mod history_tests {
             references: None,
             forgetters,
             deletes: deletes::Deletes::open(Some(unfinished.clone())),
+            holds: Default::default(),
             linked: Default::default(),
         };
         let http = reqwest::Client::new();
@@ -2227,6 +2271,10 @@ mod history_tests {
             .unwrap_err()
             .to_string();
         assert!(refused.contains("still running"), "{refused}");
+        // Nor does it go for its age, and that is not tried again either.
+        let may_go = |may: bool| -> MayGo { Box::pin(async move { Ok(may) }) };
+        assert_eq!(controls.expire("live", may_go(true)).await?, Expired::Kept);
+        assert_eq!(std::fs::read_to_string(&unfinished)?.trim(), "{}");
         assert!(open.ids().contains("live"));
         assert!(links.get("live").is_some());
         // A stopped one is deleted from History, the sidebar and the archive,
@@ -2317,6 +2365,21 @@ mod history_tests {
         }
         let kept = ["asked", "nothing", "live", "again"].map(|id| links.get(id).is_some());
         assert_eq!(kept, [true, false, true, true]);
+        // One that is old goes the same way.
+        // Not when somebody began to need it while the delete waited.
+        assert_eq!(
+            controls.expire("asked", may_go(false)).await?,
+            Expired::Kept
+        );
+        let unknown: MayGo = Box::pin(async { bail!("the drafts cannot be read") });
+        controls.expire("asked", unknown).await.unwrap_err();
+        assert!(listed(&controls, "asked").await && links.get("asked").is_some());
+        assert_eq!(std::fs::read_to_string(&unfinished)?.trim(), "{}");
+        assert_eq!(
+            controls.expire("asked", may_go(true)).await?,
+            Expired::Deleted
+        );
+        assert!(!listed(&controls, "asked").await && links.get("asked").is_none());
         // Asked by somebody, that one is deleted.
         let receipt = forget(&controls, "again").await.unwrap();
         assert!(links.get("again").is_none());

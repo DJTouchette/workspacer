@@ -69,9 +69,13 @@ def starts():
         time.sleep(float(how))
 
 
+writing = threading.Lock()
+
+
 def line(value):
-    sys.stdout.write(json.dumps(value) + '\n')
-    sys.stdout.flush()
+    with writing:
+        sys.stdout.write(json.dumps(value) + '\n')
+        sys.stdout.flush()
 
 
 def remembered(name):
@@ -178,21 +182,43 @@ def pi_file(session):
     return '%s/%s_%s.jsonl' % (folder, now().replace(':', '-').replace('.', '-'), session)
 
 
-def typed(inbox, early=b''):
-    """The messages pasted into the terminal, `early` in front of the first."""
+def typed(inbox, interrupt=None, chat=None, early=b''):
+    """The messages pasted into the terminal, or a `/compact` by hand, each behind what stood in the composer of `chat`, and a Ctrl-C; `early` is in front of the first."""
     # What was pasted before the terminal was raw ends in a newline.
     typed = b''
     while True:
         data = os.read(0, 4096)
         if not data:
             return
-        typed += data
+        if chat and os.path.exists(HOME + '/hangs'):
+            hangs()
+            if select.select([0], [], [], 0)[0]:
+                data += os.read(0, 4096)
+        if b'\x15' in data:
+            os.write(1, b'\x1b[K')
+            if b'\x1b[200~' in data or data.count(b'\x15') + data.count(b'\x0b') > 60:
+                # Read with what is behind it a Ctrl-U does nothing, nor do many.
+                data = data.replace(b'\x15', b'')
+        # A Ctrl-K takes what is behind the cursor, which is at the end here.
+        typed += data.replace(b'\x0b', b'').replace(b'\x05', b'')
+        if interrupt and b'\x03' in typed:
+            typed = typed.replace(b'\x03', b'')
+            interrupt.set()
         while True:
-            pasted = re.search(rb'\x1b\[200~(.*?)\x1b\[201~[\r\n]', typed, re.S)
-            if not pasted:
+            key = re.search(rb'\x15|\x1b\[200~(.*?)\x1b\[201~[\r\n]|(/compact)\r', typed, re.S)
+            if not key:
                 break
-            inbox.put((early + pasted.group(1)).decode())
-            early, typed = b'', typed[pasted.end():]
+            line = chat.composer + typed[:key.start()].decode().strip('\r') if chat else ''
+            typed = typed[key.end():]
+            if key.group() == b'\x15':
+                # A line up to the cursor, or the break before it.
+                before, end, rest = line.rpartition('\n')
+                chat.composer = before + end if rest else before
+                continue
+            if chat:
+                chat.composer = ''
+            line, early = early.decode() + line, b''
+            inbox.put(line + (key.group(1) or key.group(2) or b'').decode())
 
 
 def pi_terminal():
@@ -234,6 +260,8 @@ def pi_terminal():
 
 class Claude:
     """A conversation of Claude's: its transcript, and what is written there."""
+    composer = ''  # What stands there.
+    began = None, None  # The prompt it began with last, and what the model is given.
 
     def __init__(self, session, resumed):
         self.folder = '%s/.claude/projects/%s' % (HOME, re.sub('[^a-zA-Z0-9]', '-', os.getcwd()))
@@ -304,12 +332,31 @@ class Claude:
             for call in cut_off:
                 self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': '[Tool call interrupted]', 'is_error': True}])
             self.said.append((self.tip, content))
+            content = self.given(content)
         message = {'role': 'user', 'content': content}
         id = self.row('user', id, message=message, **more)
         return {'type': 'user', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
 
-    def block(self, of, block):
-        message = {'id': of, 'type': 'message', 'role': 'assistant', 'model': 'claude-opus-5-6', 'content': [block],
+    def begins(self, prompts):
+        """With all of them as one. A long paste is given to the model as one, and
+        what looks like the mark of one is not left so."""
+        given = ''
+        for prompt in prompts:
+            mark = 'pasted_content id="%s"' % uuid.uuid4().hex[:4]
+            is_long = len(prompt) >= 1000 or prompt.count('\n') >= 7
+            prompt = re.sub('<(/?pasted_content)', r'<\\\1', prompt)
+            given += '\n\n<%s>\n%s\n</%s>\n' % (mark, prompt, mark) if is_long else prompt
+        if os.path.exists(HOME + '/changes'):
+            given = given.replace('please', 'asked').upper()
+        self.began = ''.join(prompts), given
+        return self.began[0]
+
+    def given(self, prompt):
+        began, given = self.began
+        return given if prompt == began else prompt
+
+    def block(self, of, block, stop=None):
+        message = {'id': of, 'type': 'message', 'role': 'assistant', 'model': 'claude-opus-5-6', 'content': [block], 'stop_reason': stop,
                    'usage': {'input_tokens': 9, 'output_tokens': 9}}
         id = self.row('assistant', message=message)
         return {'type': 'assistant', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
@@ -320,12 +367,12 @@ class Claude:
                'model': 'claude-opus-5-6', 'permissionMode': 'default', 'claude_code_version': '2.1.358'})
         frame({**self.user(prompt, id), 'isReplay': True})
 
-        def text(part):
+        def text(part, stop=None):
             of = 'msg_%s_%d%s' % (self.session[:8], turn, part)
             said = whole(turn, part).rstrip()
             for word in words(turn, part):
                 delta(of, word if said.find(word) >= 0 else word.rstrip())
-            frame(self.block(of, {'type': 'text', 'text': said}))
+            frame(self.block(of, {'type': 'text', 'text': said}, stop))
             return of
 
         of, call = text('a'), 'call_%d' % turn
@@ -333,7 +380,7 @@ class Claude:
         work()
         frame(self.user([{'type': 'tool_result', 'tool_use_id': call, 'content': 'out-%d' % turn, 'is_error': False}],
                         toolUseResult={'stdout': 'out-%d' % turn}))
-        text('b')
+        text('b', 'end_turn')
         self.row('system', subtype='turn_duration', durationMs=9)
         frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
@@ -361,9 +408,34 @@ class Claude:
                 work()
         of, answer = 'msg_' + uuid.uuid4().hex, ' '.join(['said', said, 'after', *knows])
         delta(of, answer)
-        frame(self.block(of, {'type': 'text', 'text': answer}))
+        frame(self.block(of, {'type': 'text', 'text': answer}, 'end_turn'))
         frame({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'done', 'session_id': self.session,
                'duration_ms': 9, 'total_cost_usd': 0.01, 'usage': {'input_tokens': 9, 'output_tokens': 9}})
+
+    def says(self, status):
+        """In the file of its process, which it writes whenever that changes."""
+        os.makedirs(HOME + '/.claude/sessions', exist_ok=True)
+        with open('%s/.claude/sessions/%d.json' % (HOME, os.getpid()), 'w') as file:
+            json.dump({'pid': os.getpid(), 'sessionId': self.session, 'status': status, 'statusUpdatedAt': ms()}, file)
+
+    def interrupted(self, prompt, interrupt):
+        """A turn that goes on until it is interrupted: in its `text`, in a `call`, or before it says a word,
+        when only the file of its process tells that it is at its prompt, where the prompt stands again."""
+        self.user(prompt)
+        of = 'msg_' + uuid.uuid4().hex
+        if prompt.endswith('text'):
+            self.block(of, {'type': 'text', 'text': 'so far'})
+        elif prompt.endswith('call'):
+            self.block(of, {'type': 'tool_use', 'id': 'toolu_cut', 'name': 'Bash', 'input': {'command': 'sleep'}}, 'tool_use')
+        interrupt.wait()
+        interrupt.clear()
+        if prompt.endswith('text'):
+            self.user([{'type': 'text', 'text': '[Request interrupted by user]'}])
+        elif prompt.endswith('call'):
+            self.user([{'type': 'tool_result', 'tool_use_id': 'toolu_cut', 'content': 'The user does not want this.', 'is_error': True}])
+            self.user([{'type': 'text', 'text': '[Request interrupted by user for tool use]'}])
+        else:
+            self.composer = prompt
 
     def child(self, said):
         """The transcript of a subagent, `a<said>`."""
@@ -405,6 +477,10 @@ class Claude:
                   isCompactSummary=True, isVisibleInTranscriptOnly=True)
         self.command('compact', 'Compacted')
 
+    def compact_fails(self, why):
+        self.user('<command-name>/compact</command-name>\n<command-args></command-args>', promptId='1')
+        self.row('system', subtype='local_command', content='<local-command-stderr>Error: %s</local-command-stderr>' % why)
+
     def rewind(self, to):
         """Back to before the message `to`. Its rows stay in the file."""
         at = max(n for n, (_, said) in enumerate(self.said) if said == to)
@@ -425,9 +501,13 @@ def claude_stream():
         line({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': word}},
               'api_message_id': of, 'session_id': chat.session, 'parent_tool_use_id': None, 'uuid': str(uuid.uuid4())})
 
+    def tell(id, state):
+        line({'type': 'command_lifecycle', 'command_uuid': id, 'state': state, 'uuid': str(uuid.uuid4()), 'session_id': chat.session})
+
     def run():
         while True:
             text, id = inbox.get()
+            tell(id, 'started')
             if text == '/clear':
                 chat.begin(str(uuid.uuid4()))
                 chat.command('clear', '')
@@ -439,6 +519,7 @@ def claude_stream():
             else:
                 chat.turn(text, id, frame=line, delta=delta)
 
+    starts()
     threading.Thread(target=run, daemon=True).start()
     for request in sys.stdin:
         request = json.loads(request)
@@ -447,17 +528,21 @@ def claude_stream():
         elif request['type'] == 'user':
             content = request['message']['content']
             text = content if isinstance(content, str) else ''.join(block.get('text', '') for block in content)
+            tell(request.get('uuid'), 'queued')
             inbox.put((text, request.get('uuid')))
 
 
 def claude_terminal():
     import subprocess, termios, tty, urllib.request
     tty.setraw(0, termios.TCSANOW)
+    interrupt = threading.Event()
     chat = claude_chat()
     with open(option('--settings')) as file:
         hooks = json.load(file)['hooks']
 
     def hook(event, **more):
+        if 'prompt' in more:
+            more['prompt'] = chat.given(more['prompt'])
         body = json.dumps({'hook_event_name': event, 'session_id': chat.session, 'transcript_path': chat.path,
                            'cwd': os.getcwd(), **more}).encode()
         for hook in (hook for group in hooks.get(event, []) for hook in group['hooks']):
@@ -469,12 +554,22 @@ def claude_terminal():
                     urllib.request.urlopen(urllib.request.Request(hook['url'], body, headers), timeout=5).read()
             except (OSError, subprocess.TimeoutExpired):
                 pass  # No engine.
+        if event == 'UserPromptSubmit' and os.path.exists(HOME + '/dies'):
+            os.kill(os.getpid(), 9)
 
     inbox = queue.Queue()
 
     def run():
         while True:
-            prompt = inbox.get()
+            chat.says('idle')
+            prompts = [inbox.get()]
+            # What comes together is one prompt, without a break.
+            time.sleep(.05)
+            apart = os.path.exists(HOME + '/apart')
+            while inbox.queue and not apart and not prompts[0].startswith('/') and not inbox.queue[0].startswith('/'):
+                prompts.append(inbox.get())
+            prompt = chat.begins(prompts)
+            chat.says('busy')
             if prompt == '/clear':
                 # What was typed behind it is gone.
                 time.sleep(.1)
@@ -491,12 +586,40 @@ def claude_terminal():
                 hook('SessionEnd', reason='resume')
                 chat.branch()
                 hook('SessionStart', source='fork')
-            elif prompt == '/compact':
-                chat.compact()
+            elif prompt.startswith('/compact'):
+                hook('PreCompact', trigger='manual', custom_instructions=prompt[len('/compact '):])
+                if prompt == '/compact' and not os.path.exists(HOME + '/hold'):
+                    chat.compact()
+                    hook('SessionStart', source='compact')
+                    hook('PostCompact', trigger='manual')
+                elif prompt in ('/compact', '/compact until interrupted'):
+                    interrupt.wait()
+                    interrupt.clear()
+                    chat.composer = prompt.ljust(len('/compact '))
+                else:
+                    while os.path.exists(HOME + '/hold'):
+                        time.sleep(.02)
+                    chat.compact_fails(prompt[len('/compact '):])
             elif prompt.startswith('ask '):
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.ask(prompt)
                 hook('Stop')
+            elif prompt == 'hand it on':
+                # To two subagents, which go on when its answer is over.
+                hook('UserPromptSubmit', prompt=prompt)
+                chat.user(prompt)
+                for kid in 'ab':
+                    hook('SubagentStart', agent_id=kid, agent_type='general-purpose')
+                work()
+                chat.block('msg_' + uuid.uuid4().hex, {'type': 'text', 'text': 'handed on'}, 'end_turn')
+                hook('Stop')
+                while os.path.exists(HOME + '/subagents'):
+                    time.sleep(.02)
+                for kid in 'ab':
+                    hook('SubagentStop', agent_id=kid, agent_type='general-purpose')
+            elif prompt.startswith('wait for '):
+                hook('UserPromptSubmit', prompt=prompt)
+                chat.interrupted(prompt, interrupt)
             elif prompt.startswith('fail'):
                 hook('UserPromptSubmit', prompt=prompt)
                 chat.fail(prompt, None, lambda value: None)
@@ -508,9 +631,10 @@ def claude_terminal():
                 chat.turn(prompt)
                 hook('Stop')
 
+    starts()
     hook('SessionStart', source='resume' if '--resume' in args else 'startup')
     threading.Thread(target=run, daemon=True).start()
-    typed(inbox)
+    typed(inbox, interrupt, chat)
 
 
 def opencode():
@@ -939,7 +1063,10 @@ def codex_server():
                 except (LookupError, AttributeError) as why:
                     answer = {'id': asked['id'], 'error': {'code': -32600, 'message': 'no %s: %r' % (method, why)}}
                 with telling:
-                    self.connection.sendall(frame(answer))
+                    try:
+                        self.connection.sendall(frame(answer))
+                    except OSError:
+                        pass  # It does what it was asked all the same.
                     if method in ('thread/start', 'thread/resume', 'thread/fork') and self.connection not in clients:
                         clients.append(self.connection)
                 if after:
@@ -991,6 +1118,7 @@ def codex_terminal():
         os.write(1, prompt % b'gpt-5.5 default')
 
     def run():
+        starts()
         # Its rollout is there from the first message on.
         prompt = inbox.get()
         thread = Codex()
@@ -1018,7 +1146,7 @@ def codex_terminal():
             request(2, 'turn/start', {'threadId': thread, 'input': text})
 
     threading.Thread(target=ask if '--remote' in args else run, daemon=True).start()
-    typed(inbox, early)
+    typed(inbox, early=early)
 
 
 if args[:1] == ['serve']:

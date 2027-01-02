@@ -34,7 +34,10 @@ use std::{
     path::PathBuf,
     sync::{Mutex, OnceLock},
 };
-use workspacer_kernel::search_text::{Words, fold};
+use workspacer_kernel::{
+    search_text::{Words, fold},
+    web_refs::{ticket_key, ticket_like},
+};
 
 /// References one session may carry.
 pub const MAX_PER_SESSION: usize = 50;
@@ -208,51 +211,6 @@ fn web_url(text: &str) -> Result<String> {
         bail!("only http(s) URLs without credentials can be attached");
     }
     Ok(url.to_string())
-}
-
-/// Whether `key` is written like a ticket: `#12`, `PROJ-7`, `owner/repo#12`.
-fn ticket_like(key: &str) -> bool {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if let Some((before, number)) = key.rsplit_once('#') {
-        return digits(number) && !before.contains(char::is_whitespace);
-    }
-    key.rsplit_once('-').is_some_and(|(project, number)| {
-        digits(number)
-            && project.starts_with(|c: char| c.is_ascii_alphabetic())
-            && project
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
-}
-
-/// A ticket's key read from its URL: Jira `/browse/PROJ-7`, Linear
-/// `/issue/ENG-12/…`, GitHub or GitLab `/owner/repo/issues/12`.
-fn ticket_key(url: &url::Url) -> Option<String> {
-    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
-    for (at, segment) in segments.iter().enumerate() {
-        let next = segments.get(at + 1);
-        match *segment {
-            "browse" | "issue" | "selectedIssue" => {
-                if let Some(next) = next.filter(|k| ticket_like(k)) {
-                    return Some(next.to_uppercase());
-                }
-            }
-            "issues" | "work_items" => {
-                let number = next.filter(|n| n.bytes().all(|b| b.is_ascii_digit()))?;
-                let repo: Vec<&str> = segments[..at]
-                    .iter()
-                    .copied()
-                    .filter(|s| *s != "-")
-                    .collect();
-                return Some(match repo.len() {
-                    0 => format!("#{number}"),
-                    _ => format!("{}#{number}", repo.join("/")),
-                });
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Check and complete a draft: the kind is inferred when absent, and a key is

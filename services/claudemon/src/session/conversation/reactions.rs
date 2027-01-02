@@ -126,7 +126,7 @@ fn opening(text: &str) -> String {
     text.trim().chars().take(MAX_TEXT).collect()
 }
 
-const ERROR: &str = "⚠️ Error";
+pub(super) const ERROR: &str = "⚠️ Error";
 const ONE_MORE_ERROR: &str = "\n⚠️ Error";
 
 /// Whether `text` was said by the driver, not the agent: an error it put in
@@ -135,14 +135,18 @@ pub(super) fn is_error(text: &str) -> bool {
     text.starts_with(ERROR)
 }
 
-/// What `item` says, if it is such an error. Of two in a row one item is made:
-/// what each says.
+/// What `item` says, if it is such an error. Of two in a row one item was made
+/// before they had `error`: what each says.
 pub(super) fn errors_in(item: &ConversationItem) -> impl Iterator<Item = &str> {
-    let text = match item {
-        ConversationItem::AssistantText { text, .. } => text.strip_prefix(ERROR),
-        _ => None,
+    let (text, at_most) = match item {
+        ConversationItem::AssistantText { text, error, .. } => (
+            text.strip_prefix(ERROR),
+            if error.is_some() { 1 } else { usize::MAX },
+        ),
+        _ => (None, 0),
     };
-    text.into_iter().flat_map(|text| text.split(ONE_MORE_ERROR))
+    text.into_iter()
+        .flat_map(move |text| text.splitn(at_most, ONE_MORE_ERROR))
 }
 
 /// A message something can react to.
@@ -206,8 +210,9 @@ impl ConversationItem {
                 text,
                 message_id,
                 timestamp,
+                error,
             } => {
-                if is_error(text) {
+                if error.is_some() || is_error(text) {
                     *message_id = None;
                 } else if message_id.is_none() {
                     *message_id = Some(mint(text, timestamp.as_deref()));
@@ -243,6 +248,7 @@ pub(super) fn name_live(
         if let ConversationItem::AssistantText {
             text,
             message_id: id @ None,
+            error: None,
             ..
         } = item
         {
@@ -473,6 +479,7 @@ mod tests {
             text: text.into(),
             message_id: id.map(str::to_owned),
             timestamp: at.map(str::to_owned),
+            error: None,
         }
     }
 

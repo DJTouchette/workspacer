@@ -446,6 +446,31 @@ fn named(uuid: &str, text: &str) -> ConversationItem {
 
 /// An import adds, takes back and leaves out like anybody who writes, though it
 /// dates a chat to when something was said in it.
+/// As an engine saved and indexed it that did not know of Claude's mark.
+#[test]
+fn a_message_saved_with_claudes_mark_is_found_by_its_words_alone() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![named("u1", "one")]);
+    written(&conv);
+    let marked =
+        "\n\n<pasted_content id=\"da83\">\nmend the fence\n</pasted_content id=\"da83\">\n";
+    let body = json!({ "text": marked, "uuid": "u1" });
+    sql(&path, &format!("UPDATE items SET body = '{body}'"));
+    let raw = |_: &str, body: &str| {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        Some(body["text"].as_str().unwrap().to_owned())
+    };
+    let db = &conv.saver().unwrap().db;
+    let chat = db.reader().unwrap().behind().unwrap()[0].0;
+    let part = db.reader().unwrap().next_part(chat, true, raw).unwrap();
+    db.writer().index(&part.unwrap()).unwrap();
+    assert!(db.reader().unwrap().behind().unwrap().is_empty());
+    assert_eq!(finds(&conv, "fence mend"), ["mend the fence"]);
+    assert!(finds(&conv, "pasted").is_empty());
+}
+
 #[test]
 fn what_an_import_adds_is_found_and_what_it_takes_back_is_not() {
     let path = file();
@@ -717,6 +742,73 @@ fn a_chat_that_an_import_adds_to_between_the_pages_is_not_left_out() {
         from = found.next;
     }
     assert_eq!(old, 1);
+}
+
+/// A chat shows its best three, and what is new in it ranks above what was there.
+/// Neither that nor what an import adds may take the place of a match that is
+/// still to come.
+#[test]
+fn what_a_chat_says_or_gets_between_the_pages_does_not_hide_its_older_match() {
+    // Where the rest takes more pages, and where it is all on the next one.
+    for limit in [2, 5] {
+        older_matches_come(limit);
+    }
+}
+
+fn older_matches_come(limit: usize) {
+    let says_now = |text: &str| ConversationItem::AssistantText {
+        text: text.into(),
+        message_id: None,
+        timestamp: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .ok(),
+        error: None,
+    };
+    let conv = engine(&file());
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "needle in the old one");
+    transcript.import(&conv, "imported");
+    open(&conv, "busy");
+    conv.push("busy", vec![says_now("needle in the busy one")]);
+    written(&conv);
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 0..5 {
+        let id = format!("s{n}");
+        open(&conv, &id);
+        conv.push(&id, vec![says_now("needle")]);
+    }
+    index_all(&conv);
+    let words = Words::new("needle");
+    let page = |from| conv.search(&words, from, limit, &Stop::default()).unwrap();
+    let texts = |found: &Found| -> Vec<String> {
+        found.hits.iter().map(|hit| hit.snippet.clone()).collect()
+    };
+    let first = page(None);
+    let mut seen = texts(&first);
+    assert!(seen.iter().all(|text| text == "needle"), "{seen:?}");
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 0..4 {
+        // Of one chat all in a row would be one message.
+        conv.push("busy", vec![says_now("needle"), user("go on")]);
+        transcript.says(&format!("v{n}"), "needle");
+    }
+    transcript.import(&conv, "imported");
+    let mut from = first.next;
+    while let Some(place) = from {
+        // Saved or not yet, it is the same.
+        let found = page(Some(place));
+        seen.extend(texts(&found));
+        from = found.next;
+    }
+    for old in ["needle in the old one", "needle in the busy one"] {
+        assert_eq!(
+            seen.iter().filter(|text| *text == old).count(),
+            1,
+            "{seen:?}"
+        );
+    }
+    let of_busy = look(&conv, "needle").hits.into_iter();
+    assert_eq!(of_busy.filter(|hit| hit.session_id == "busy").count(), 3);
 }
 
 #[test]
@@ -1106,4 +1198,98 @@ fn a_store_without_a_file_searches_what_it_holds() {
     let conv = ConversationStore::new();
     conv.push("s", vec![user("needle"), tool("needle")]);
     assert_eq!(finds(&conv, "needle"), ["needle"]);
+}
+
+/// What a chat links to is found by its name, and what is only mentioned by its
+/// number: the message beside it says the rest.
+#[test]
+fn what_a_chat_links_to_is_found() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    let item = |value| serde_json::from_value::<ConversationItem>(value).unwrap();
+    let linked = |value: serde_json::Value, open: &str, target: &str| {
+        let mut all =
+            json!({"by": {"who": "agent"}, "via": "hub", "link": {"open": open, "target": target}});
+        all.as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        item(all)
+    };
+    let url = "https://x.org";
+    conv.push("s", vec![
+        linked(json!({"kind": "agent", "id": "a1", "label": "Reviewer", "provider": "codex", "by": {"who": "user"}}), "session", "a1"),
+        user("see https://github.com/acme/shop/pull/12 and https://github.com/acme/shop/issues/7"),
+    ]);
+    conv.put_beside("s", vec![
+        linked(json!({"kind": "board", "id": "b1", "title": "Load test", "summary": "by route", "revision": 1}), "board", "b1"),
+        linked(json!({"kind": "pull_request", "id": "x#5", "repo": "acme/tools", "number": 5, "title": "Add a lathe", "action": "created"}), "url", url),
+        linked(json!({"kind": "ticket", "id": "x/PROJ-9", "key": "PROJ-9", "title": "Broken gauge", "action": "attached"}), "url", url),
+        linked(json!({"kind": "file", "id": "/w/zebra", "path": "/w/zebra", "change": "added"}), "file", "/w/zebra"),
+    ]);
+    let check = |when: &str| {
+        for (query, found) in [
+            ("load route", "Load test by route"),
+            ("tools#5", "acme/tools#5 Add a lathe"),
+            ("lathe", "acme/tools#5 Add a lathe"),
+            ("proj-9", "PROJ-9 Broken gauge"),
+            ("reviewer", "Reviewer"),
+            ("shop#12", "acme/shop#12"),
+            ("shop#7", "acme/shop#7"),
+        ] {
+            assert_eq!(finds(&conv, query), [found], "{query} {when}");
+        }
+        // The address has all of it: one hit, and that is the message.
+        for query in ["acme shop", "shop 12", "#12"] {
+            let by_address = look(&conv, query).hits;
+            assert_eq!(by_address.len(), 1, "{query} {when}");
+            assert!(by_address[0].snippet.starts_with("see "), "{query} {when}");
+        }
+        assert!(finds(&conv, "zebra").is_empty(), "{when}");
+        let agent = &look(&conv, "reviewer").hits[0];
+        assert_eq!((agent.kind, &agent.opening), ("user", &None), "{when}");
+    };
+    check("in memory");
+    written(&conv);
+    check("saved");
+    index_all_for_good(&conv);
+    check("indexed");
+}
+
+/// An index that an earlier version made does not hear when such an item goes:
+/// its triggers are made anew.
+#[test]
+fn triggers_of_an_earlier_version_are_renewed() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![user("one walnut")]);
+    index_all_for_good(&conv);
+    drop(conv);
+    let of_now = text(
+        &path,
+        "sql FROM sqlite_master WHERE name = 'search_item_deleted'",
+    );
+    let before = of_now.replace(
+        ",\n          'board', 'pull_request', 'ticket', 'agent'",
+        "",
+    );
+    assert_ne!(before, of_now);
+    sql(
+        &path,
+        &format!("DROP TRIGGER search_item_deleted; {before};"),
+    );
+    let parts = count(&path, "search_parts");
+    let conv = engine(&path);
+    let now = text(
+        &path,
+        "sql FROM sqlite_master WHERE name = 'search_item_deleted'",
+    );
+    assert_eq!(now, of_now);
+    assert_eq!(
+        count(&path, "sqlite_master WHERE name LIKE 'search_%old%'"),
+        0
+    );
+    assert_eq!(count(&path, "search_parts"), parts);
+    assert_eq!(finds(&conv, "walnut"), ["one walnut"]);
 }

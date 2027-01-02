@@ -81,6 +81,36 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/chats/backup",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "crate::daemon::retention::post_backup"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "writes a backup of every saved chat, under a name of its own, into the folder named: an absolute path the owner picked, which the bus twin takes from the owner alone. Read back and checked before it counts",
+      "twin": "chats.backup",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/chats/backup/import",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "crate::daemon::retention::post_import"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "adds the chats of the backup at the absolute path named that are not here and were not deleted here. The file is opened read-only, and only counts are answered",
+      "twin": "chats.importBackup",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/chats/import",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
@@ -94,6 +124,53 @@
       "disposition": "loopback-confined",
       "reason": "tells how many chats of the sessions in History are saved, and starts the engine's own look through their transcripts again. Neither takes a parameter; what could not be read is named by session id and title, as /history names it",
       "twin": "sessions.chatImport",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/chats/retention",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "crate::daemon::retention::get_status",
+        "POST": "crate::daemon::retention::post_agree"
+      },
+      "proofs": {
+        "GET": "daemon-policy",
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "tells how long chats and tool output are kept and what was removed, and records what the user agreed to keep. A chat that is due is deleted through the host, as from History, and never one the host still needs",
+      "twin": "chats.setRetention",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/chats/retention/preview",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "crate::daemon::retention::post_preview"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "counts what a choice of days would remove now and changes nothing",
+      "twin": "chats.retentionPreview",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/chats/retention/work",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "crate::daemon::retention::get_work"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "says whether chats are being backed up, imported or removed now, and how far that is, without looking at the chats",
+      "twin": "chats.retention",
       "twinKind": "bus-method"
     },
     {
@@ -148,6 +225,21 @@
       "disposition": "loopback-confined",
       "reason": "every place one session's conversation says something: item numbers and snippets of the same text /sessions/:id/conversation serves",
       "twin": "sessions.find",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/:id/changed-files",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "get_changed_files"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "the files an agent changed in one session's conversation, by path and how: read from the same items /sessions/:id/conversation serves, never from the folder",
+      "twin": "sessions.changedFiles",
       "twinKind": "bus-method"
     },
     {
@@ -413,6 +505,19 @@
       "reason": "builds a cross-provider handoff brief and PERSISTS it under ~/.workspacer/handoffs/. No bus capability writes handoff files; the nearest read (sessions.conversation) is view-tier and read-only, so the write half exists only here",
       "twin": "sessions.conversation",
       "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/:id/items",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_items"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "adds the boards, pull requests, tickets and started agents the hub knows of to the session's saved chat. Shown and searched only: nothing is run, sent to the agent or read from a path. No bus method offers it"
     },
     {
       "server": "claudemon-api",

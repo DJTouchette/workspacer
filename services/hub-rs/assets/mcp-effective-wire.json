@@ -803,6 +803,18 @@
         "kind": "object"
       }
     },
+    "chat_schema": {
+      "type": "chatSchemaIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "kind": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
     "get_conversation": {
       "type": "conversationIn",
       "rule": {
@@ -816,9 +828,20 @@
             "kind": "number",
             "omit": "zero"
           },
+          "changedFiles": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
           "hub": {
             "kind": "string",
             "omit": "zero"
+          },
+          "kinds": {
+            "kind": "array",
+            "omit": "empty",
+            "item": {
+              "kind": "string"
+            }
           },
           "lastMessage": {
             "kind": "boolean",

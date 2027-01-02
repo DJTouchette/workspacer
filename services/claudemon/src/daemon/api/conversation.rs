@@ -13,7 +13,7 @@ use super::*;
 use crate::providers::adapter::session_adapter;
 use crate::session::conversation::{child_chat, ConversationItem, Deleted};
 use crate::session::{transcript, Provider, SessionMode};
-use crate::store::chats::ImportNote;
+use crate::store::chats::{ImportNote, Kinds};
 
 /// `GET /sessions/:id/transcript`: the session's chat as the messages of a
 /// Claude transcript, one for each of its items.
@@ -214,6 +214,18 @@ pub(super) async fn forget_session(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
+    // For its age: unless somebody began to use it.
+    let in_use = async || {
+        let used_at = conv.keeper().expiring(&id)?;
+        let (store, conv, db, id) = (store.clone(), conv.clone(), db.clone(), id.clone());
+        let may_go = move || crate::daemon::retention::may_go(&store, &conv, &db, &id, used_at);
+        let may_go = tokio::task::spawn_blocking(may_go).await;
+        let refused = (StatusCode::CONFLICT, "the chat is in use");
+        (!matches!(may_go, Ok(Ok(true)))).then(|| refused.into_response())
+    };
+    if let Some(refused) = in_use().await {
+        return refused;
+    }
     let live = || {
         let why = "session is live; stop it before deleting it from history";
         (StatusCode::CONFLICT, why).into_response()
@@ -230,12 +242,17 @@ pub(super) async fn forget_session(
         .unwrap_or_default();
     // Its turn checkpoints, while something still says which folder they are in.
     forget_checkpoints(&store, &db, &id, live_cwd).await;
+    // That may have taken a while.
+    if let Some(refused) = in_use().await {
+        return refused;
+    }
     let resident = match store.forget_stopped(&id) {
         crate::session::store::Forget::Removed => true,
         crate::session::store::Forget::NotResident => false,
         crate::session::store::Forget::Live => return live(),
     };
     store.checkpoints().close(&id);
+    store.unsent().forget(&id).await;
     // Now, as the id can be started again while the rest is deleted: that is a
     // new chat.
     let had_chat = conv.has_saved(&id);
@@ -357,8 +374,6 @@ pub(super) async fn forget_session(
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ConversationQuery {
-    /// Versioned, fixed-budget internal status-summary projection.
-    pub(super) summary_source: Option<u8>,
     /// Return only items *after* this sequence number (1-based). Lets a client
     /// poll cheap incremental deltas — e.g. a supervisor digesting just the new
     /// turns since it last looked, instead of the whole transcript every time.
@@ -374,6 +389,13 @@ pub(super) struct ConversationQuery {
     /// echoes it as `before`, which is how a client tells this daemon from an
     /// older one that ignored the parameter and answered with the newest page.
     pub(super) before: Option<u64>,
+    /// Return only items of these kinds, a list with commas of the names they
+    /// are stored under (`x-kinds` in the schema of chat items): questions and
+    /// notices are apart from `assistant_text` here. `limit` counts only them;
+    /// an unknown name is of no item. The reply echoes the names as `kinds`,
+    /// which is how a caller tells this daemon from an older one that ignored
+    /// the parameter. Absent or empty: every kind.
+    pub(super) kinds: Option<String>,
     /// Clip each tool result and command output to this many characters. A
     /// client that shows a few thousand characters of a result (a phone) asks
     /// for exactly that, instead of downloading whole file reads and command
@@ -410,6 +432,8 @@ pub(super) struct SubagentQuery {
     since: Option<usize>,
     before: Option<u64>,
     limit: Option<usize>,
+    /// As [`ConversationQuery::kinds`].
+    kinds: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -498,31 +522,37 @@ impl Retained {
         before: Option<u64>,
         limit: Option<usize>,
     ) -> anyhow::Result<Option<crate::session::conversation::ConversationWindow>> {
+        self.window_of(id, since, before, limit, None).await
+    }
+
+    /// [`Self::snapshot_window`] of some kinds of item only.
+    pub(super) async fn window_of(
+        &self,
+        id: &str,
+        since: Option<u64>,
+        before: Option<u64>,
+        limit: Option<usize>,
+        kinds: Option<Kinds>,
+    ) -> anyhow::Result<Option<crate::session::conversation::ConversationWindow>> {
         use crate::session::conversation::Memory;
         self.whole()?;
-        if let Memory::Whole(window) = self.conv.window_in_memory(id, since, before, limit) {
+        let held = self
+            .conv
+            .window_in_memory(id, since, before, limit, kinds.as_ref());
+        if let Memory::Whole(window) = held {
             return Ok(Some(window));
         }
         let (conv, id) = (self.conv.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || conv.read_window(&id, since, before, limit)).await?
+        tokio::task::spawn_blocking(move || {
+            conv.read_window(&id, since, before, limit, kinds.as_ref())
+        })
+        .await?
     }
 
     /// Some of the conversation's beginning is known to be missing from
     /// [`Self::snapshot`].
     pub(super) fn truncated(&self, id: &str) -> bool {
         self.conv.history_truncated(id)
-    }
-
-    pub(super) async fn summary_source(
-        &self,
-        id: &str,
-    ) -> anyhow::Result<crate::session::summary_source::SummarySource> {
-        self.whole()?;
-        if self.conv.has_conversation(id) || !self.conv.has_saved(id) {
-            return self.conv.summary_source(id);
-        }
-        let (saved, owned) = (self.conv.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || saved.summary_source(&owned)).await?
     }
 }
 
@@ -691,17 +721,10 @@ pub(super) async fn get_conversation(
     if q.since.is_none() {
         settle_reactions(&conv, &db, &id).await;
     }
-    if let Some(version) = q.summary_source {
-        if version != 1 {
-            return (StatusCode::BAD_REQUEST, "unsupported summary projection").into_response();
-        }
-        return match source.summary_source(&id).await {
-            Ok(summary) => Json(summary).into_response(),
-            Err(err) => unreadable(&err),
-        };
-    }
     let limit = q.limit.filter(|limit| *limit > 0);
-    let window = match source.snapshot_window(&id, q.since, q.before, limit).await {
+    let kinds = q.kinds.as_deref().and_then(Kinds::parse);
+    let window = source.window_of(&id, q.since, q.before, limit, kinds.clone());
+    let window = match window.await {
         Ok(window) => window,
         Err(err) => return unreadable(&err),
     };
@@ -714,6 +737,9 @@ pub(super) async fn get_conversation(
             // Nothing to cut, said as plainly as for a full window: a reply
             // without the list reads as an engine that ignored `clip`.
             reply["clipped"] = json!([]);
+        }
+        if let Some(kinds) = kinds {
+            reply["kinds"] = json!(kinds);
         }
         // Said only when known: a client reads its absence (an older
         // engine, a transcript merely not found) as "may have one".
@@ -785,6 +811,9 @@ pub(super) async fn get_conversation(
     if let Some(before) = q.before {
         reply["before"] = json!(before);
     }
+    if let Some(kinds) = kinds {
+        reply["kinds"] = json!(kinds);
+    }
     // Reactions are not items: they change on messages of any age. The whole
     // list comes with every read, unless the reader names the one it holds.
     let reactions = conv.reactions(&id);
@@ -812,6 +841,7 @@ pub(super) async fn get_conversation(
 /// than that now, or no longer holds the item after it. A saved chat pages back
 /// as a session's does: `?before=N` asks for the items older than N, and the
 /// reply echoes `before`. `?limit=N` asks for the newest N of whichever it is.
+/// `?kinds=` is as in [`ConversationQuery`], with the same echo.
 pub(super) async fn get_subagent_conversation(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -843,8 +873,13 @@ pub(super) async fn get_subagent_conversation(
     let key = child_chat(&id, &agent_id);
     let (since, before) = (q.since.map(|since| since as u64), q.before);
     let limit = q.limit.unwrap_or(MAX_CHILD_ITEMS).max(1);
+    let kinds = q.kinds.as_deref().and_then(Kinds::parse);
+    let only = kinds.clone();
     let read = tokio::task::spawn_blocking(move || {
-        let read = |since| conv.snapshot_window(&key, since, before, Some(limit));
+        let read = |since| {
+            let window = conv.read_window(&key, since, before, Some(limit), only.as_ref());
+            window.ok().flatten()
+        };
         // As many as fit may not be all there are after `since`.
         let new = read(since).filter(|window| {
             since.is_some_and(|since| since <= window.seq) && window.items.len() < limit
@@ -874,6 +909,9 @@ pub(super) async fn get_subagent_conversation(
     }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
+    }
+    if let Some(kinds) = kinds {
+        reply["kinds"] = json!(kinds);
     }
     Json(reply).into_response()
 }
@@ -1497,12 +1535,6 @@ mod tests {
         let brief = v["markdown"].as_str().unwrap();
         assert!(brief.contains("say hi"), "{brief}");
         assert!(!brief.contains("Workspacer session"), "{brief}");
-        let (_, body) = request(
-            state.clone(),
-            get("/sessions/ended-mgr/conversation?summary_source=1"),
-        )
-        .await;
-        assert!(!String::from_utf8_lossy(&body).contains("Workspacer session"));
 
         // Unrecorded (launched before the record): the guarded header for
         // this session id places it; a user's look-alike text stays.
@@ -1538,63 +1570,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_conversation_summary_projection_is_additive_and_bounded() {
-        let state = test_state();
-        state.conv.push(
-            "summary-1",
-            vec![
-                ConversationItem::UserMessage {
-                    text: "task".into(),
-                    uuid: None,
-                    receipt_uuid: None,
-                    message_id: None,
-                    timestamp: None,
-                },
-                ConversationItem::ToolResult {
-                    tool_use_id: "x".into(),
-                    content: "PRIVATE".repeat(10000),
-                    is_error: false,
-                    timestamp: None,
-                },
-            ],
-        );
-        let (status, body) = request(
-            state.clone(),
-            get("/sessions/summary-1/conversation?summary_source=1&since=999"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(body.len() <= 5000);
-        let value: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["projection"], "agent-status-source/v1");
-        assert_eq!(value["throughSeq"], 2);
-        assert_eq!(value["events"][0]["text"], "task");
-        assert!(!String::from_utf8_lossy(&body).contains("PRIVATE"));
-        let (_, ordinary) = request(state.clone(), get("/sessions/summary-1/conversation")).await;
-        assert!(String::from_utf8_lossy(&ordinary).contains("PRIVATE"));
-        let (status, _) = request(
-            state,
-            get("/sessions/summary-1/conversation?summary_source=2"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (_, empty) = request(
-            test_state(),
-            get("/sessions/no-such-summary/conversation?summary_source=1"),
-        )
-        .await;
-        let empty: Value = serde_json::from_slice(&empty).unwrap();
-        assert_eq!(empty["events"], json!([]));
-        assert_eq!(empty["projection"], "agent-status-source/v1");
-        let (status, _) = request(
-            test_state(),
-            get("/sessions/..%2Fetc/conversation?summary_source=1"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-    }
-
-    #[tokio::test]
     async fn get_conversation_since_keeps_coalesced_replies_and_followups() {
         let state = test_state();
         state.conv.push(
@@ -1614,6 +1589,7 @@ mod tests {
                     text: "x".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 }],
             );
         }
@@ -1643,6 +1619,7 @@ mod tests {
                 text: "reply to follow-up".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         let (_, body) = request(
@@ -1678,6 +1655,7 @@ mod tests {
             text: text.into(),
             message_id: None,
             timestamp: None,
+            error: None,
         };
         state.conv.push("ids", vec![user("ask")]); // 1
         state.conv.push("ids", vec![chunk("a")]); // 2
@@ -1751,6 +1729,7 @@ mod tests {
                     text: "a long answer stays whole".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
                 ConversationItem::ToolResult {
                     tool_use_id: "t1".into(),
@@ -1823,7 +1802,8 @@ mod tests {
         };
         let (_, v) = read("?result_chars=4&input_chars=8&clip=end").await;
         assert_eq!(v["items"][1]["content"], "örld");
-        assert_eq!(v["items"][2]["output"], "ok", "short enough: whole");
+        // Behind the result is the file that the call changed.
+        assert_eq!(v["items"][3]["output"], "ok", "short enough: whole");
         // Inputs are always cut at their start; the entry counts the strings.
         assert_eq!(v["items"][0]["input"]["new_string"], "ijklmnop");
         assert_eq!(
@@ -1947,6 +1927,7 @@ mod tests {
                     text: "two".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
                 ConversationItem::UserMessage {
                     text: "three".into(),
@@ -2041,10 +2022,6 @@ mod tests {
             serde_json::from_slice::<Value>(&body).unwrap()
         };
 
-        // A summary can be the first read there is.
-        let projected = read("?summary_source=1").await;
-        assert_eq!(projected["throughSeq"], 2);
-        assert_eq!(projected["events"][0]["text"], "hi");
         for _ in 0..2 {
             let v = read("").await;
             assert_eq!(v["seq"], 2);
@@ -2097,6 +2074,7 @@ mod tests {
                 text: "hello".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         let (seq, epoch) = state.conv.position("epoch-live").unwrap();
@@ -2172,6 +2150,7 @@ mod tests {
                 text: "hello".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         assert_eq!(state.conv.idle_epoch("ended-1"), None);
@@ -2577,6 +2556,7 @@ mod history_api_tests {
                     text: "a secret".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

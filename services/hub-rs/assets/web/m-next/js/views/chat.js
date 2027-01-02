@@ -23,7 +23,7 @@ import { byMessage } from '../reactions.js';
 import * as act from '../actions.js';
 import { notice, stickToBottom, sheet, pick, patchBlocks, setHtml } from '../ui.js';
 import { openMenu, openModelPicker, openHandoff, openChanges, openTurn, openDiff } from './island.js';
-import { followTurns } from '../changes.js';
+import { followTurns, askFiles } from '../changes.js';
 import { pictures, openFile } from '../files.js';
 import { queueHtml, queueClick, canQueue, enqueue } from './queue.js';
 import { stuckHtml, stuckClick } from './stuck.js';
@@ -83,6 +83,9 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   let attach = [], attachSeq = 0;
   let sending = false;
   let gone = false;   // left: an answer still on its way moves nothing here
+  // `own`: of `total`, those of this session, not of ones it goes on from.
+  // `kept`: how many more are drawn because you read further up.
+  let own = 0, kept = 0;
   let shown = WINDOW, hiddenBlocks = 0, growOnLoad = false, drawn = false;
   let total = 0, lead = 0;   // blocks in the whole transcript; elements drawn above the window's first
   const elementOf = (ask) => (ask.block < hiddenBlocks ? null : tx.children[ask.block - hiddenBlocks + lead]);
@@ -148,7 +151,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       await act.react(sessionId, t.dataset.react, t.dataset.emoji);
       return;
     }
-    if (t.dataset.open) { ctx.go('#/s/' + encodeURIComponent(t.dataset.open)); return; }
+    if (t.dataset.open) { ctx.go(chatHash(t.dataset.open, t.dataset.on)); return; }
     if (t.dataset.childOpen) { ctx.go(childHash(t.dataset.childOpen, t.dataset.agent, on)); return; }
     if (t.dataset.mention) { setDraft((input.value ? input.value + ' ' : '') + `session:${t.dataset.mention} `); return; }
     if (t.dataset.copy !== undefined && t.dataset.copy) { notice((await copyText(t.dataset.copy)) ? 'Copied' : 'Copy failed'); return; }
@@ -166,7 +169,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     if (t.dataset.stuckDo || t.dataset.stuckX) { stuckClick(t, sessionId); return; }
     if (t.hasAttribute('data-plan')) { openPlan(sessionId); return; }
     if (t.hasAttribute('data-retry')) { reconnectNow(); return; }
-    if (t.dataset.turn && s) { openTurn(s, Number(t.dataset.turn)); return; }
+    if (t.dataset.turn && s) { openTurn(s, Number(t.dataset.turn), editedByKey.get(t.dataset.changes)); return; }
     if (t.dataset.changes && s) { openChanges(s, editedByKey.get(t.dataset.changes)); return; }
     if (t.dataset.model !== undefined && s) { openModelPicker(s); return; }
     if (t.hasAttribute('data-tasks') && s) { openTasks(s, { go: ctx.go }); return; }
@@ -394,6 +397,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   // 0 when it was already at it.
   let workingFrom = 0, rested = false;
   const recorded = followTurns(sessionId, () => renderTranscript());
+  const asked = askFiles(sessionId, () => renderTranscript());
   const pics = pictures(scroll, sessionId, () => pin.after());
   // The message whose reactions are being picked from.
   let picking = '';
@@ -469,7 +473,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const turns = turnsOf(s);
     const st = convOf(sessionId);
     editedByKey.clear();
-    const asks = [], marks = [];
+    const asks = [], marks = [], unknown = [];
     const shape = { working: isWorking(s), waiting: isBlocked(s), simple: simpleChat(), switched: !!s.continuesFrom };
     const rows = chatRows(turns, shape);
     today = dayOf(Date.now());
@@ -484,7 +488,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       day = last || day;
       return lines;
     }) : [];
-    const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, marks, said: match.wanted, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, partial: st.hasOlder, since: workingFrom,
+    const blocks = transcriptBlocks(turns, { ...shape, lines: linesFor(rows, st, day), today, s, asks, marks, said: match.wanted, open, resolved: resolved.get(sessionId), editedByKey, recorded: recorded.turns, older: asked, unknown, partial: st.hasOlder, since: workingFrom,
       reactions: byMessage(st.reactions), picking,
       canReact: s.lookout === true && !readOnlyLookout(s) && !hubDown(s) && can('sessions.react', s) });
     // Sent messages wait here until the transcript acknowledges them.
@@ -500,13 +504,15 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       asks.push({ block: blocks.length, text: askText({ content: e.text }), answer: '' });
       blocks.push(sentHtml(e.text, 'Sending…', true));
     }
-    if (!blocks.length) {
+    // A page of nothing but files that changed says nothing: older ones come.
+    if (!blocks.length && !st.hasOlder && !st.loadingOlder) {
       blocks.push(!st.loaded && !(s.conversation && s.conversation.length)
         ? `<div class="empty">${spinner()}<p>Loading the conversation…</p></div>`
         : isDeleted(s) ? `<div class="empty"><p>${DELETED}</p></div>`
         : `<div class="empty">${ic('message-square-plus', 's20 muted')}<b>No messages yet</b><p>${isLive(s) ? 'Say what you want done.' : 'This session has no conversation to show.'}</p></div>`);
     }
     if (st.error && !turns.length) blocks.push(`<div class="empty"><p class="t-error">${esc(st.error)}</p></div>`);
+    const mine = blocks.length;
     if (before) {
       const above = [];
       if (before.error) above.push(`<div class="empty"><p class="t-error">Could not load the earlier part: ${esc(before.error)}</p></div>`);
@@ -519,7 +525,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
         above.asks = [...(above.asks || []), ...said];
         above.push(switchHtml(i + 1 < before.parts.length ? before.parts[i + 1].s : s));
       });
-      for (const a of [...asks, ...marks]) a.block += above.length;
+      for (const a of [...asks, ...marks, ...unknown]) a.block += above.length;
       marks.unshift(...(above.marks || []));
       asks.unshift(...(above.asks || []));
       blocks.unshift(...above);
@@ -528,7 +534,12 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const fresh = blocks.findIndex(isNewLine);
     if (land && fresh >= 0) shown = Math.max(shown, blocks.length - fresh + STEP);
     if (growOnLoad && !st.loadingOlder) { growOnLoad = false; shown += STEP; }
+    // Who reads further up keeps what is drawn there, whatever comes below.
+    const earlier = st.windowFirst > 0 && st.windowFirst < drawnFirst;
+    const came = pin.pinned ? -kept : drawn && !earlier ? Math.max(-kept, mine - own) : 0;
+    own = mine; kept += came; shown += came; drawnShown += came;
     hiddenBlocks = Math.max(0, blocks.length - shown);
+    asked.want(s, st.space, unknown.filter((u) => u.block >= hiddenBlocks));
     const visible = blocks.slice(hiddenBlocks);
     total = blocks.length; lead = 0;
     if (hiddenBlocks || st.hasOlder || st.loadingOlder || (before && before.loading)) {
@@ -538,7 +549,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     // Keep what you are reading where it is when blocks land above it.
     const anchor = pin.pinned ? null : firstVisible();
     const below = scroll.scrollHeight - scroll.scrollTop;
-    const older = shown > drawnShown || (st.windowFirst > 0 && st.windowFirst < drawnFirst);
+    const older = shown > drawnShown || earlier;
     drawnShown = shown; drawnFirst = st.windowFirst || 0;
     patchBlocks(tx, visible);
     tickWorked(tx);
@@ -561,11 +572,11 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   }
   /** Open or close a turn's work, with its line held where it was tapped. */
   function toggleTurn(button) {
-    const key = button.dataset.toggle, top = button.getBoundingClientRect().top, was = total;
+    const key = button.dataset.toggle, top = button.getBoundingClientRect().top, hid = hiddenBlocks;
     open.has(key) ? open.delete(key) : open.add(key);
     renderTranscript();
     // What opened must not push its own line out of the window of blocks.
-    if (hiddenBlocks && total > was) { shown += total - was; renderTranscript(); }
+    if (hiddenBlocks > hid) { shown += hiddenBlocks - hid; renderTranscript(); }
     const line = [...tx.querySelectorAll('.workline > button')].find((b) => b.dataset.toggle === key);
     if (line) { scroll.scrollTop += line.getBoundingClientRect().top - top; pin.sync(); }
     lookAsk();
@@ -912,7 +923,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       if (ids.has('*') || ids.has(sessionId)) render();
       else renderDock();
     },
-    destroy() { gone = true; unhear(); clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); match.destroy(); ro.disconnect(); watchConversation(''); },
+    destroy() { gone = true; unhear(); clearInterval(tick); document.removeEventListener('visibilitychange', renderTranscript); recorded.stop(); asked.stop(); pics.stop(); settle_.stop(); clearTimeout(settle); nav.destroy(); match.destroy(); ro.disconnect(); watchConversation(''); },
     sessionId,
   };
 }

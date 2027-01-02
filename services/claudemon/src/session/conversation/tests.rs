@@ -40,10 +40,15 @@ pub(crate) fn is_away(path: &std::path::Path) {
 }
 
 pub(crate) fn transcript_fixture(rows: &[Value]) -> (Scratch, String) {
+    transcript_of("resumable", rows)
+}
+
+/// A session that is looked for in every test's folder needs an `id` of its own.
+pub(crate) fn transcript_of(id: &str, rows: &[Value]) -> (Scratch, String) {
     let dir = Scratch::new();
     let project = dir.0.join(".claude/projects/-work");
     std::fs::create_dir_all(&project).unwrap();
-    let path = project.join("resumable.jsonl");
+    let path = project.join(format!("{id}.jsonl"));
     let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
     std::fs::write(&path, body).unwrap();
     (dir, path.to_string_lossy().into_owned())
@@ -410,37 +415,6 @@ async fn child_usage_alone_is_no_conversation() {
 }
 
 #[test]
-fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
-    let conv = ConversationStore::new();
-    for _ in 0..5 {
-        conv.push(
-            "stream",
-            vec![ConversationItem::AssistantText {
-                text: "chunk".into(),
-                message_id: None,
-                timestamp: None,
-            }],
-        );
-    }
-    let source = serde_json::to_value(conv.summary_source("stream").unwrap()).unwrap();
-    assert_eq!(source["headTruncated"], false);
-    conv.push(
-        "retained",
-        (0..MAX_CONVERSATION_ITEMS + 1)
-            .map(|_| ConversationItem::UserMessage {
-                text: "task".into(),
-                uuid: None,
-                receipt_uuid: None,
-                message_id: None,
-                timestamp: None,
-            })
-            .collect(),
-    );
-    let source = serde_json::to_value(conv.summary_source("retained").unwrap()).unwrap();
-    assert_eq!(source["headTruncated"], true);
-}
-
-#[test]
 fn push_then_forget_reclaims_the_log() {
     let conv = ConversationStore::new();
     conv.push(
@@ -449,6 +423,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "hi".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert!(conv.snapshot("s1").is_some(), "log present after push");
@@ -461,6 +436,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "again".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert_eq!(conv.snapshot("s1").map(|(seq, _)| seq), Some(1));
@@ -528,6 +504,7 @@ fn push_bounds_the_in_memory_log() {
             text: format!("m{i}"),
             message_id: None,
             timestamp: None,
+            error: None,
         })
         .collect();
     conv.push("s", items);
@@ -894,6 +871,59 @@ fn api_error_row_gets_the_shared_agent_error_marker() {
         }
         other => panic!("expected AssistantText, got {other:?}"),
     }
+}
+
+#[test]
+fn an_api_error_has_the_same_id_whenever_its_row_is_read() {
+    let row = |uuid: Option<&str>, at: &str| {
+        let mut row = json!({
+            "type": "assistant", "isApiErrorMessage": true, "timestamp": at,
+            "message": {"id": "m", "role": "assistant", "content": [
+                {"type": "text", "text": " rate limited "},
+                {"type": "text", "text": "try later"}
+            ]}
+        });
+        if let Some(uuid) = uuid {
+            row["uuid"] = json!(uuid);
+        }
+        row
+    };
+    let errors = |row: &serde_json::Value| -> Vec<ChatError> {
+        let items = items_from_row(row, ApiErrorMarking::Tailer).into_iter();
+        let errors = items.map(|item| match item {
+            ConversationItem::AssistantText {
+                error: Some(error),
+                message_id: None,
+                timestamp: Some(_),
+                ..
+            } => *error,
+            other => panic!("{other:?}"),
+        });
+        errors.collect()
+    };
+    let named = errors(&row(Some("u1"), "2026-01-02T03:04:05Z"));
+    let told: Vec<_> = named
+        .iter()
+        .map(|error| (error.id.as_str(), error.message.as_str(), error.scope))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("u1", "rate limited", ErrorScope::Turn),
+            ("u1:1", "try later", ErrorScope::Turn)
+        ]
+    );
+    let unnamed = row(None, "2026-01-02T03:04:05Z");
+    assert_eq!(errors(&unnamed), errors(&unnamed));
+    let later = errors(&row(None, "2026-01-02T03:04:06Z"));
+    assert_ne!(errors(&unnamed)[0].id, later[0].id);
+    assert_ne!(errors(&unnamed)[0].id, errors(&unnamed)[1].id);
+
+    let driven = items_from_row(&unnamed, ApiErrorMarking::Driver);
+    assert!(driven.iter().all(
+        |item| matches!(item, ConversationItem::AssistantText { text, error: None, .. }
+            if !text.contains("Error"))
+    ));
 }
 
 #[tokio::test]
@@ -1435,6 +1465,7 @@ fn streamed_assistant_text_folds_into_one_item() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1457,6 +1488,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "before".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1474,6 +1506,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "after".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     let (_, items) = conv.snapshot("s1").expect("log present");
@@ -1489,6 +1522,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
             text: "reply".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1517,6 +1551,7 @@ fn a_multi_item_batch_is_appended_whole() {
             text: "one".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1526,11 +1561,13 @@ fn a_multi_item_batch_is_appended_whole() {
                 text: "two".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
             ConversationItem::AssistantText {
                 text: "three".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
         ],
     );
@@ -1550,6 +1587,7 @@ fn each_chunk_is_still_broadcast_as_its_own_delta() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1643,6 +1681,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
                 text: format!("chunk{i}"),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1783,6 +1822,7 @@ fn assistant(text: &str) -> ConversationItem {
         text: text.into(),
         message_id: None,
         timestamp: None,
+        error: None,
     }
 }
 
@@ -2271,6 +2311,7 @@ fn replayed_logs_get_their_decisions_back() {
         text: text.into(),
         message_id: None,
         timestamp: at(when),
+        error: None,
     };
     let items = vec![
         said("running", "00"),

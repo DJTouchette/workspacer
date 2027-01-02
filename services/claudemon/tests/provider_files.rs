@@ -1,5 +1,6 @@
 //! Who may look for a provider's own files (Claude's transcripts, Codex's
-//! rollouts, Antigravity's brain), and what for. What people and agents are
+//! rollouts, Antigravity's brain, the folders of Copilot, OpenCode and Pi), and
+//! what for. What people and agents are
 //! shown of a chat comes from the saved chat (`chats.db`), never from there.
 
 use std::collections::BTreeMap;
@@ -36,6 +37,15 @@ const NAMES: &[&str] = &[
     r#"join("projects")"#,
     r#"antigravity-cli""#,
     ".codex/sessions",
+    // OpenCode's are not read at all: its server is asked.
+    r#"join(".copilot")"#,
+    "session-state",
+    r#"join(".pi")"#,
+    ".pi/agent",
+    "PI_CODING_AGENT_DIR",
+    "opencode.db",
+    "opencode/storage",
+    "share/opencode",
     "archived_sessions",
     "transcript_path",
     "transcriptPath",
@@ -168,6 +178,10 @@ const READERS: &[(&str, &str)] = &[
         "finds Claude's files; what its subagents do and cost",
     ),
     (
+        "services/claudemon/src/session/missed_ends.rs",
+        "whether a Claude terminal's turn ended without a hook that was heard",
+    ),
+    (
         "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "finds the files of a Claude workflow run",
     ),
@@ -194,6 +208,10 @@ const READERS: &[(&str, &str)] = &[
         "tokens and quota",
     ),
     ("services/claudemon/src/providers/codex_usage.rs", "quota"),
+    (
+        "services/claudemon/src/providers/copilot_usage.rs",
+        "tokens and cost",
+    ),
     (
         "services/claudemon/src/session/account_usage.rs",
         "which account a session bills",
@@ -252,6 +270,10 @@ const READERS: &[(&str, &str)] = &[
         "services/claudemon/src/session/store/registry.rs",
         "a field of the row",
     ),
+    (
+        "services/claudemon/src/store/kept.rs",
+        "leaves it out of a backup",
+    ),
     ("services/claudemon/src/store/mod.rs", "a column"),
     ("services/claudemon/src/store/schema.rs", "a column"),
     (
@@ -267,7 +289,7 @@ const READERS: &[(&str, &str)] = &[
     // Files of our own, or of a check that is not part of the app at work.
     (
         "services/claudemon/src/providers/copilot.rs",
-        "the journal Workspacer writes for Copilot",
+        "the journal Workspacer writes for Copilot, and Copilot's own list of steps at work",
     ),
     (
         "services/hub-rs/src/services/browser/recordings.rs",

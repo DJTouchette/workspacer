@@ -144,7 +144,7 @@ fn roomy() -> Budget {
     }
 }
 
-fn fast() -> Timing {
+pub(super) fn fast() -> Timing {
     Timing {
         settle: Duration::from_millis(150),
         settle_max: Duration::from_secs(2),
@@ -1213,6 +1213,7 @@ async fn a_queued_message_begins_a_turn_of_its_own() {
             text: "Done".into(),
             message_id: None,
             timestamp: stamp(),
+            error: None,
         }],
     );
     mode(&store, id, SessionMode::Input);

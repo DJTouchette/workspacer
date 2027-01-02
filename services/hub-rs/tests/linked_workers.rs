@@ -134,6 +134,27 @@ async fn until(phase: &str, home: &Path, mut condition: impl AsyncFnMut() -> boo
     }
 }
 
+/// The agents the chat of `session` says were started from it: id, name and who
+/// started it.
+async fn started_from(side: &Side, session: &str) -> Vec<(String, String, String)> {
+    let chat = json!({"sessionId":session});
+    let chat = side.client.call("sessions.conversation", chat).await;
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    chat.unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "agent")
+        .map(|item| {
+            (
+                text(&item["id"]),
+                text(&item["label"]),
+                text(&item["by"]["who"]),
+            )
+        })
+        .collect()
+}
+
 /// What `id`'s CLI read that contains `text`.
 fn read(root: &Path, id: &str, text: &str) -> Vec<String> {
     std::fs::read_to_string(root.join(format!("received-{id}.jsonl")))
@@ -287,6 +308,16 @@ async fn reports(root: &Path) {
         "{message}"
     );
 
+    let item = (
+        format!("hub:box/{finished}"),
+        "Finisher".into(),
+        "agent".into(),
+    );
+    until("the parent's chat has it", &here.home, async || {
+        started_from(&here, &parent).await == [item.clone()]
+    })
+    .await;
+
     // It is asked for more, and its answer comes back too.
     let more = json!({"sessionId":finished,"text":"and now?"});
     let sent = here.client.call("hub:box/sessions.sendMessage", more).await;
@@ -428,6 +459,25 @@ async fn assistant(root: &Path) {
     assert!(forged.is_err(), "{forged:?}");
     let line = heard(&one, 3, "it heard the question").await;
     assert!(line.contains("which colour?"), "{line}");
+
+    // Its chat has those it started, here too, though none is its child.
+    let params = json!({"parentSessionId":juno,"dispatchOwnerSessionId":juno,"message":"Look it up, then stop"});
+    let local = here.spawn("", &here.home.join("project"), params).await;
+    let row = here
+        .client
+        .call("sessions.snapshot", json!({"sessionId":local}))
+        .await
+        .unwrap();
+    assert!(row["parentSessionId"].is_null(), "{row}");
+    let agent = || "agent".to_owned();
+    let items = [
+        (format!("hub:box/{one}"), "Errand".into(), agent()),
+        (local, "Look it up, then stop".into(), agent()),
+    ];
+    until("its chat has both", &here.home, async || {
+        started_from(&here, &juno).await == items
+    })
+    .await;
 
     // One whose own agent still works has not finished.
     let lead = start("Lead", "work until led").await;

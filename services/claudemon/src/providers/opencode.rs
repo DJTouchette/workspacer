@@ -1063,7 +1063,9 @@ fn lost_messages(
     known: impl Fn(&str) -> bool,
 ) -> usize {
     let items = conv.snapshot(session_id).unwrap_or_default().1;
-    let last = items.iter().rev().map_while(|item| match item {
+    // What the turn before changed can land behind them.
+    let said = items.iter().rev().filter(|item| item.linked().is_none());
+    let last = said.map_while(|item| match item {
         ConversationItem::UserMessage { message_id, .. } => message_id.as_deref(),
         _ => None,
     });
@@ -1167,6 +1169,8 @@ async fn run_session(
     let life = child.life();
     let starting = life_of(earlier.as_deref().unwrap_or_default(), &life);
     let conv = &conv.from_source(session_id, &starting);
+    // Its server tells nothing twice, as what it says is known by its ids.
+    conv.caught_up();
     let had_messages = conv.had_messages();
     let mut held = Held(left.clone());
     if earlier.is_none() {
@@ -1296,6 +1300,7 @@ async fn run_session(
         child.update_record(session_id, &record);
     }
     let conv = &conv.from_source(session_id, &life_of(&oc_id, &life));
+    conv.caught_up();
     if is_new {
         held.show(conv, session_id);
         if had_messages {
@@ -1380,8 +1385,8 @@ async fn run_session(
             let has = |id: &str| now.messages.iter().any(|m| m["info"]["id"] == id);
             let waits = |id: &str| outbox.waiting().iter().any(|m| m.id == id);
             let lost = lost_messages(conv, session_id, |id| has(id) || waits(id));
-            if lost > 0 {
-                super::say(conv, session_id, may_not_have_got(lost));
+            if let Some(notice) = super::may_not_have_got("OpenCode", lost) {
+                super::say(conv, session_id, notice);
             }
         }
         outbox.heard_all(&now.messages, running);
@@ -1631,11 +1636,6 @@ fn drop_waiting(conv: &ConversationStore, session_id: &str, outbox: &mut Outbox)
     if let Some(notice) = super::never_got("OpenCode", outbox.drop_waiting()) {
         super::say(conv, session_id, notice);
     }
-}
-
-fn may_not_have_got(count: usize) -> String {
-    let what = super::last_messages(count);
-    format!("OpenCode may not have got {what}.")
 }
 
 /// The server goes with messages the agent has not begun to answer.
@@ -1913,10 +1913,11 @@ pub fn reattach_session(
                 Some(oc_id) => conv.from_source(&session_id, &life_of(oc_id, &found.life())),
                 None => conv,
             };
+            conv.caught_up();
             show_left(&conv, &session_id, &record.unsent);
             let notice = if record.unread > record.unsent.len() {
                 // It may have come to them without an engine.
-                Some(may_not_have_got(record.unread))
+                super::may_not_have_got("OpenCode", record.unread)
             } else {
                 super::stopped_before("OpenCode", record.unsent.len())
             };

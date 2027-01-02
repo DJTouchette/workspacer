@@ -227,6 +227,7 @@ mod tests {
             text: text.into(),
             message_id: Some("m1".into()),
             timestamp: None,
+            error: None,
         };
         conv.push("s", vec![text("so ")]);
         let mut settling = Settling::default();

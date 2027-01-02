@@ -2,6 +2,8 @@
 //! hook ingest, and the statusLine / API-request telemetry they carry.
 
 use super::*;
+use crate::session::pasted::without_marks;
+use crate::session::unsent::Prompt;
 
 impl SessionStore {
     pub fn set_gate(&self, session_id: &str, on: bool) {
@@ -176,6 +178,12 @@ impl SessionStore {
 
         self.note_sign(&event.session_id);
 
+        if event.event == "UserPromptSubmit" {
+            if let Some(Value::String(prompt)) = event.payload.get_mut("prompt") {
+                *prompt = without_marks(prompt).into_owned();
+            }
+        }
+
         // Broadcast the *post-aliasing* event so subscribers see the canonical
         // session_id Workspacer (and other clients) already know about, with
         // the time it arrived: whoever records it does so later.
@@ -246,6 +254,25 @@ impl SessionStore {
             let became_stopped = entry.mode == SessionMode::Stopped;
             (entry.clone(), became_input, became_stopped)
         };
+        let text = |key| event.payload.get(key).and_then(Value::as_str);
+        match event.event.as_str() {
+            "UserPromptSubmit" => {
+                let prompt = text("prompt").unwrap_or_default();
+                let way = self.unsent.of(&event.session_id);
+                let last = way.begun(&Prompt {
+                    text: prompt,
+                    nth: state.user_prompts,
+                    is_ours: self.composer_is_ours(&event.session_id),
+                    rested_at: state.previous_turn_ended_at,
+                });
+                self.composer_sent(&event.session_id, last.as_deref().unwrap_or(prompt));
+            }
+            "PreCompact" if text("trigger") == Some("manual") => {
+                let what = text("custom_instructions").unwrap_or_default();
+                self.composer_sent(&event.session_id, &format!("/compact {what}"));
+            }
+            _ => {}
+        }
         // After a `/clear` or `/resume` the same terminal goes on.
         let reason = event.payload.get("reason").and_then(Value::as_str);
         let goes_on = event.event == "SessionEnd" && matches!(reason, Some("clear" | "resume"));

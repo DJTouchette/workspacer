@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
+use crate::session::pasted::start_without_mark;
 use crate::session::state::{transcript_id, Plan, SubagentInfo, Used};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
@@ -349,7 +350,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         ended_at: int(14)?,
         tool_calls: int(15)?.unwrap_or(0).max(0) as u64,
         user_prompts: int(16)?.unwrap_or(0).max(0) as u64,
-        first_prompt: text(17)?,
+        first_prompt: text(17)?.map(|prompt| start_without_mark(&prompt).into_owned()),
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
         had_turn: r.get(20)?,
@@ -573,9 +574,11 @@ impl Db {
                 .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<(i64, Option<String>)>>>()?;
             // Where it began in a transcript itself, hooks of that one follow.
+            // A Claude that only ends may have found nothing to resume.
             let mut stays = guard.prepare(
                 "SELECT EXISTS (SELECT 1 FROM events
-                  WHERE session_id = ?1 AND id > ?2 AND id < ?3 AND event_type <> 'SessionStart'
+                  WHERE session_id = ?1 AND id > ?2 AND id < ?3
+                    AND event_type NOT IN ('SessionStart', 'SessionEnd')
                     AND instr(json_extract(payload_json, '$.transcript_path'), ?4)
                     AND json_valid(payload_json))",
             )?;
@@ -793,6 +796,7 @@ impl Db {
             "reactions",
             "execution_leases",
             "begun_deletes",
+            "unsent",
         ] {
             tx.execute_cached(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }
@@ -1210,7 +1214,9 @@ pub fn went_on(db: &Db, id: &str) -> bool {
             .optional()?;
         Ok(found.unwrap_or(false))
     };
-    matches!(db.history_row(id), Ok(Some(row)) if row.tool_calls > 0 || row.copy.is_some())
+    // The calls of any other provider count those it was copied with.
+    let called = |row: &HistoryRow| row.tool_calls > 0 && row.provider() == "claude";
+    matches!(db.history_row(id), Ok(Some(row)) if called(&row) || row.copy.is_some())
         || finished().unwrap_or(false)
 }
 
@@ -2182,6 +2188,9 @@ mod tests {
         let left = Some(("/p/b2.jsonl".to_owned(), true));
         assert_eq!(was(&[first, put, others, own], &["a"]), left);
         assert_eq!(was(&[first, put, others], &["a"]), None);
+        // It found nothing to resume in its first.
+        let found_none = ("a", 4, "SessionEnd", "a");
+        assert_eq!(was(&[first, put, others, found_none], &["a"]), None);
         // It was in there itself, and came back.
         let back = ("a", 3, begins, "a");
         assert_eq!(was(&[first, put, others, back, own], &["a"]), None);

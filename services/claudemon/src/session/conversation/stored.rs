@@ -11,6 +11,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use super::ConversationItem;
+use crate::session::pasted::without_marks;
 use crate::store::chats::Row;
 
 /// A tool's result, a command's output and each string of a tool's input are
@@ -92,12 +93,15 @@ pub(super) fn source_of(item: &ConversationItem) -> Option<String> {
             uuid, receipt_uuid, ..
         } => id("u", uuid.as_ref().or(receipt_uuid.as_ref())?),
         ConversationItem::AssistantText {
-            text, message_id, ..
+            text,
+            message_id,
+            error,
+            ..
         } => id(
             "m",
             message_id
                 .as_ref()
-                .filter(|_| !super::reactions::is_error(text))?,
+                .filter(|_| error.is_none() && !super::reactions::is_error(text))?,
         ),
         ConversationItem::AssistantQuestions { item_id, .. } => id("m", item_id.as_ref()?),
         // Live thinking is counted within its message (`msg_x:0`).
@@ -131,32 +135,60 @@ pub(super) fn row(id: u64, seq: u64, item: &ConversationItem) -> Result<Row> {
     })
 }
 
+/// The kind `item` is stored under. Fails to compile for one this does not
+/// know: then `written` in the tests needs a line for it, this its name there,
+/// and the schema and its cases in `contracts/schemas/chat-item*.json` all there
+/// is to say about it.
+pub(super) fn stored_name(item: &ConversationItem) -> &'static str {
+    match item {
+        ConversationItem::UserMessage { .. } => "user_message",
+        ConversationItem::AssistantText { .. } => "assistant_text",
+        ConversationItem::AssistantQuestions { .. } => "assistant_questions",
+        ConversationItem::AssistantNotice { .. } => "assistant_notice",
+        ConversationItem::ToolUse { .. } => "tool_use",
+        ConversationItem::ToolResult { .. } => "tool_result",
+        ConversationItem::Plan { .. } => "plan",
+        ConversationItem::SlashCommand { .. } => "slash_command",
+        ConversationItem::Reasoning { .. } => "reasoning",
+        ConversationItem::ModelSwitch { .. } => "model_switch",
+        ConversationItem::Decision(_) => "decision",
+        ConversationItem::Compaction { .. } => "compaction",
+        ConversationItem::CommandOutput { .. } => "command_output",
+        ConversationItem::Board { .. } => "board",
+        ConversationItem::PullRequest { .. } => "pull_request",
+        ConversationItem::Ticket { .. } => "ticket",
+        ConversationItem::File { .. } => "file",
+        ConversationItem::Agent { .. } => "agent",
+    }
+}
+
 /// The item's stored kind, its time and its body.
 pub(super) fn encode(item: &ConversationItem) -> Result<(String, Option<String>, String)> {
     let mut value = serde_json::to_value(item)?;
-    let kind = value
-        .as_object_mut()
-        .and_then(|fields| fields.remove("kind"));
-    let kind = match (item, kind) {
-        (ConversationItem::AssistantQuestions { .. }, _) => "assistant_questions".to_owned(),
-        (ConversationItem::AssistantNotice { .. }, _) => "assistant_notice".to_owned(),
-        (_, Some(Value::String(kind))) => kind,
-        (_, other) => anyhow::bail!("an item without a kind: {other:?}"),
-    };
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("kind");
+    }
     let at = ["timestamp", "updatedAt"]
         .iter()
         .find_map(|key| value.get(key)?.as_str())
         .map(str::to_owned);
-    Ok((kind, at, value.to_string()))
+    Ok((stored_name(item).to_owned(), at, value.to_string()))
 }
 
 /// The item a row holds. An error is a row of a later version (a kind or a
 /// value this one does not know): it stays in the file and is not shown. A
-/// field this version does not know is ignored.
+/// field this version does not know is ignored. Earlier versions stored a long
+/// message with Claude's mark of a paste around it.
 pub(super) fn decode(kind: &str, body: &str) -> Result<ConversationItem> {
     let mut fields: serde_json::Map<String, Value> = serde_json::from_str(body)?;
     fields.insert("kind".into(), Value::String(kind.into()));
-    Ok(serde_json::from_value(Value::Object(fields))?)
+    let mut item = serde_json::from_value(Value::Object(fields))?;
+    if let ConversationItem::UserMessage { text, .. } = &mut item {
+        if let Cow::Owned(without) = without_marks(text) {
+            *text = without;
+        }
+    }
+    Ok(item)
 }
 
 #[cfg(test)]
@@ -164,6 +196,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::session::json_schema::Validator;
 
     /// Every kind of item exactly as version 1 of the file holds it. What
     /// engines have written stays readable: a line here is only ever added.
@@ -237,27 +270,59 @@ mod tests {
                 "command_output",
                 json!({"output": "o", "is_error": true, "timestamp": at}),
             ),
+            (
+                "assistant_text",
+                json!({
+                    "text": "⚠️ Error: no", "timestamp": at,
+                    "error": {
+                        "id": "e", "scope": "turn", "message": "no",
+                        "by": {"who": "agent", "tool_use_id": "t"},
+                        "link": {"open": "item", "target": "t"}
+                    }
+                }),
+            ),
+            (
+                "board",
+                json!({
+                    "id": "b", "title": "T", "summary": "s", "revision": 2,
+                    "link": {"open": "board", "target": "b"}, "by": {"who": "agent"},
+                    "via": "hub", "timestamp": at
+                }),
+            ),
+            (
+                "pull_request",
+                json!({
+                    "id": "github.com/o/r#1", "repo": "o/r", "number": 1, "title": "T",
+                    "action": "created", "link": {"open": "url", "target": "https://x"},
+                    "by": {"who": "agent", "session": "s", "tool_use_id": "t"},
+                    "via": "text", "timestamp": at
+                }),
+            ),
+            (
+                "ticket",
+                json!({
+                    "id": "x/P-1", "key": "P-1", "title": "T", "action": "mentioned",
+                    "link": {"open": "url", "target": "https://x"}, "by": {"who": "user"},
+                    "via": "text", "timestamp": at
+                }),
+            ),
+            (
+                "file",
+                json!({
+                    "id": "/a", "path": "/a", "old_path": "/b", "change": "renamed",
+                    "shared": true, "more": 3, "link": {"open": "file", "target": "/a"},
+                    "by": {"who": "workspacer"}, "via": "folder", "timestamp": at
+                }),
+            ),
+            (
+                "agent",
+                json!({
+                    "id": "s", "label": "L", "provider": "codex",
+                    "link": {"open": "session", "target": "s"}, "by": {"who": "agent"},
+                    "via": "tool", "timestamp": at
+                }),
+            ),
         ]
-    }
-
-    /// Fails to compile for a kind this does not know: then [`written`] needs a
-    /// line for it, and this its name there.
-    fn stored_name(item: &ConversationItem) -> &'static str {
-        match item {
-            ConversationItem::UserMessage { .. } => "user_message",
-            ConversationItem::AssistantText { .. } => "assistant_text",
-            ConversationItem::AssistantQuestions { .. } => "assistant_questions",
-            ConversationItem::AssistantNotice { .. } => "assistant_notice",
-            ConversationItem::ToolUse { .. } => "tool_use",
-            ConversationItem::ToolResult { .. } => "tool_result",
-            ConversationItem::Plan { .. } => "plan",
-            ConversationItem::SlashCommand { .. } => "slash_command",
-            ConversationItem::Reasoning { .. } => "reasoning",
-            ConversationItem::ModelSwitch { .. } => "model_switch",
-            ConversationItem::Decision(_) => "decision",
-            ConversationItem::Compaction { .. } => "compaction",
-            ConversationItem::CommandOutput { .. } => "command_output",
-        }
     }
 
     #[test]
@@ -299,6 +364,138 @@ mod tests {
         assert!(decode("tool_result", cleared).is_ok());
         assert!(decode("hologram", r#"{"text": "hi"}"#).is_err());
         assert!(decode("decision", r#"{"subject": "fate", "outcome": "denied"}"#).is_err());
+    }
+
+    #[test]
+    fn an_error_in_words_of_a_later_version_is_still_told() {
+        for error in [
+            json!({"id": "e", "scope": "galaxy", "message": "m", "by": {"who": "agent"}}),
+            json!("lost"),
+            Value::Null,
+        ] {
+            let body = json!({"text": "⚠️ Error: lost\n", "error": error}).to_string();
+            let item = decode("assistant_text", &body).unwrap();
+            assert!(
+                matches!(&item, ConversationItem::AssistantText { text, error: None, .. }
+                if text == "⚠️ Error: lost\n")
+            );
+        }
+    }
+
+    const SCHEMA: &str = include_str!("../../../../../contracts/schemas/chat-item.schema.json");
+    const CASES: &str = include_str!("../../../../../contracts/schemas/chat-item-cases.json");
+
+    fn json_of(json: &str) -> Value {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn body_of(item: &Value) -> String {
+        let mut body = item.clone();
+        body.as_object_mut().unwrap().remove("kind");
+        body.to_string()
+    }
+
+    /// The engine, the schema and its cases know the same kinds, and say the
+    /// same of them.
+    #[test]
+    fn the_schema_describes_every_kind_as_it_is_written_and_sent() {
+        let (schema, cases) = (json_of(SCHEMA), json_of(CASES));
+        let kinds = schema["x-kinds"].as_array().unwrap().iter();
+        let kinds: Vec<&str> = kinds.map(|kind| kind.as_str().unwrap()).collect();
+        let known: std::collections::BTreeSet<&str> =
+            written().into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(known, kinds.iter().copied().collect(), "x-kinds");
+
+        let strict = Validator {
+            root: &schema,
+            strict: true,
+        };
+        let check = |stored: &str, item: &Value| {
+            let of = &schema["$defs"][stored];
+            assert_eq!(strict.errors(of, item), [""; 0], "{stored}: {item}");
+            let read = decode(stored, &body_of(item)).unwrap_or_else(|e| panic!("{item}: {e}"));
+            assert_eq!(stored_name(&read), stored);
+            assert_eq!(serde_json::to_value(&read).unwrap(), *item, "as it is sent");
+            let (kind, _, body) = encode(&read).unwrap();
+            assert_eq!(
+                (kind.as_str(), json_of(&body)),
+                (stored, json_of(&body_of(item)))
+            );
+        };
+        for (stored, body) in written() {
+            let mut item = body;
+            item["kind"] = schema["$defs"][stored]["x-wire"].clone();
+            check(stored, &item);
+        }
+        for kind in &kinds {
+            let of = &schema["$defs"][*kind];
+            assert_eq!(of["x-stored"], *kind);
+            assert_eq!(of["properties"]["kind"]["const"], of["x-wire"], "{kind}");
+            for note in ["description", "x-why", "x-writers"] {
+                assert!(
+                    of[note].as_str().is_some_and(|note| !note.is_empty()),
+                    "{kind}: {note}"
+                );
+            }
+            assert!(of["x-readers"].is_array(), "{kind}");
+            let examples = of["examples"].as_array().unwrap();
+            assert!(!examples.is_empty(), "{kind}");
+            examples.iter().for_each(|example| check(kind, example));
+
+            let cases = cases["cases"].as_array().unwrap();
+            let of_kind = || cases.iter().filter(|case| case["stored"] == **kind);
+            of_kind().for_each(|case| check(kind, &case["item"]));
+            // All a kind can have is in a case, and one has the least.
+            let has = |field: &String| of_kind().any(|case| case["item"].get(field).is_some());
+            let mut fields = of["properties"].as_object().unwrap().keys();
+            assert!(fields.all(has), "{kind}: a field is in no case");
+            let least = of["required"].as_array().unwrap().len();
+            let size = |case: &Value| case["item"].as_object().unwrap().len();
+            assert!(of_kind().any(|case| size(case) == least), "{kind}");
+        }
+    }
+
+    /// Apps in use read all kinds into one struct: a field that two kinds have
+    /// is of one type in both.
+    #[test]
+    fn a_field_has_the_same_type_in_every_kind() {
+        let schema = json_of(SCHEMA);
+        let type_of = |field: &Value| {
+            let field = match field["$ref"].as_str() {
+                Some(of) => &schema["$defs"][of.trim_start_matches("#/$defs/")],
+                None => field,
+            };
+            match field.get("const").or(field["enum"].get(0)) {
+                Some(Value::Bool(_)) => "boolean".to_owned(),
+                Some(_) => "string".to_owned(),
+                None => field["type"].as_str().unwrap_or("any").to_owned(),
+            }
+        };
+        let mut seen = std::collections::HashMap::new();
+        for kind in schema["x-kinds"].as_array().unwrap() {
+            let of = &schema["$defs"][kind.as_str().unwrap()];
+            // Names that go for another one there: an item with both fails.
+            let has = |name: &str| of["properties"].get(name).is_some();
+            assert!(!has("type") && !has("contextWindow"), "{kind}");
+            assert!(!(has("timestamp") && has("updatedAt")), "{kind}");
+            for (name, field) in of["properties"].as_object().unwrap() {
+                let first = seen.entry(name.clone()).or_insert_with(|| type_of(field));
+                assert_eq!(*first, type_of(field), "{kind}: {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_later_version_wrote_is_kept_out_or_read_without_what_is_new() {
+        let cases = json_of(CASES);
+        for item in cases["unknown"].as_array().unwrap() {
+            let kind = item["kind"].as_str().unwrap();
+            assert!(decode(kind, &body_of(item)).is_err(), "{item}");
+        }
+        for item in cases["unknownFields"].as_array().unwrap() {
+            let kind = item["kind"].as_str().unwrap();
+            assert!(decode(kind, &body_of(item)).is_ok(), "{item}");
+        }
     }
 
     #[test]

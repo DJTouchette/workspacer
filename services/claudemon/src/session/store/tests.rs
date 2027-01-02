@@ -774,12 +774,109 @@ async fn verify_stands_down_when_the_user_types_in_the_window() {
     tokio::task::yield_now().await;
     assert_eq!(next_input(&mut rx), pasted("hi"));
 
-    store.note_client_input("s1"); // user starts typing in the terminal
+    let handle = store.wrapper("s1").unwrap();
+    store.write_client_input("s1", &handle, b"a"); // user starts typing in the terminal
+    assert_eq!(next_input(&mut rx), b"a");
     tokio::time::sleep(std::time::Duration::from_millis(SUBMIT_VERIFY_DELAY_MS * 4)).await;
     assert!(
         rx.try_recv().is_err(),
         "no corrective CR while the user is typing"
     );
+}
+
+/// A terminal whose Claude put a message back that was typed here, and where
+/// the next one is sent now.
+async fn sent_after_an_interrupt() -> (SessionStore, mpsc::UnboundedReceiver<WrapperMessage>) {
+    let store = SessionStore::new();
+    let (h, mut rx) = handle_with_rx();
+    store.register_wrapper("s1", "/w", h.clone());
+    store.composer_begins("s1", true);
+    store.write_message("s1", &h, "go on", b"go on");
+    assert_eq!(next_input(&mut rx), b"go on");
+    store.composer_sent("s1", "go on");
+    store.composer_put_back("s1");
+    tokio::time::sleep(std::time::Duration::from_millis(FLUSH_DELAY_MS * 10)).await;
+    store.submit_message("s1", "hi".into());
+    tokio::task::yield_now().await;
+    assert!(next_input(&mut rx).starts_with(&[0x05, 0x15]));
+    (store, rx)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_message_that_claude_put_back_is_known_by_its_words() {
+    let store = SessionStore::new();
+    let (h, mut rx) = handle_with_rx();
+    store.register_wrapper("s1", "/w", h.clone());
+    store.composer_begins("s1", true);
+    store.write_message("s1", &h, "one\n\ttwo", b"pasted");
+    next_input(&mut rx);
+    let mut hooks = store.subscribe_hooks();
+    let prompt = "\n\n<pasted_content id=\"da83\">\none\n    two\n</pasted_content id=\"da83\">\n";
+    let began = serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/w",
+                        "prompt": prompt });
+    store.ingest(serde_json::from_value(began).unwrap());
+    let heard = hooks.try_recv().unwrap();
+    assert_eq!(heard.payload["prompt"], "one\n    two");
+    store.composer_put_back("s1");
+    let over = serde_json::json!({ "hook_event_name": "Stop", "session_id": "s1", "cwd": "/w" });
+    store.ingest(serde_json::from_value(over).unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(FLUSH_DELAY_MS * 10)).await;
+    store.submit_message("s1", "hi".into());
+    tokio::task::yield_now().await;
+    assert!(next_input(&mut rx).starts_with(&[0x05, 0x15]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_claude_put_back_is_taken_out_before_a_message_is_typed() {
+    let after = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    // Claude stands still for a while, or for too long.
+    for stands in [0, 3_000, 40_000] {
+        let (store, mut rx) = sent_after_an_interrupt().await;
+        // More to send does not begin anew.
+        store.submit_message("s1", "ho".into());
+        after(stands).await;
+        if stands > 30_000 {
+            assert_eq!(next_input(&mut rx), pasted("hi"));
+            assert_eq!(next_input(&mut rx), pasted("ho"));
+            continue;
+        }
+        assert!(rx.is_empty(), "it would be read with the first keys");
+        store.record_output("s1", b"drawn").await;
+        after(200).await;
+        for key in [0x15, 0x15, 0x0b, 0x0b, 0x0b] {
+            assert_eq!(next_input(&mut rx), [key; 20]);
+        }
+        assert!(rx.is_empty(), "the message would be read with them");
+        after(200).await;
+        assert_eq!(next_input(&mut rx), pasted("hi"));
+        assert_eq!(next_input(&mut rx), pasted("ho"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_waits_for_a_composer_whose_terminal_is_gone() {
+    for is_known in [true, false] {
+        let (store, rx) = sent_after_an_interrupt().await;
+        drop(rx);
+        if !is_known {
+            store.deregister_wrapper("s1");
+        }
+        store.record_output("s1", b"drawn").await;
+        let all = async { tokio::join!(store.clear_put_back("s1"), store.clear_put_back("s1")) };
+        let minute = std::time::Duration::from_secs(60);
+        assert!(tokio::time::timeout(minute, all).await.is_ok());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_somebody_types_while_it_is_taken_out_stays() {
+    let (store, mut rx) = sent_after_an_interrupt().await;
+    let handle = store.wrapper("s1").unwrap();
+    store.write_client_input("s1", &handle, b"x");
+    store.record_output("s1", b"drawn").await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(next_input(&mut rx), b"x");
+    assert_eq!(next_input(&mut rx), pasted("hi"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2705,6 +2802,7 @@ fn generation_teardown_keeps_conversation_removal_inside_transaction() {
                     text: "successor".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

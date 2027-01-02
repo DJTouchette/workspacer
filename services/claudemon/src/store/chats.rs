@@ -7,8 +7,12 @@
 //!
 //! This module knows rows, not what is in them: the item format is
 //! `session::conversation::stored`, who writes when is
-//! `session::conversation::saving`. [`index`] finds what was said.
+//! `session::conversation::saving`. [`index`] finds what was said, [`aging`]
+//! takes out what got old, and [`backup`] writes chats to a file of their own
+//! and reads them back.
 
+pub mod aging;
+pub mod backup;
 pub mod index;
 
 use std::path::{Path, PathBuf};
@@ -176,12 +180,35 @@ pub struct Head {
 
 /// Which items to read: updated after `since`, ending short of the sequence
 /// `before` and of the id `below`, the newest `limit` of them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Select {
     pub since: Option<u64>,
     pub before: Option<u64>,
     pub below: Option<u64>,
     pub limit: usize,
+    /// Only these, and `limit` of them.
+    pub kinds: Option<Kinds>,
+}
+
+/// Kinds of item by the names they are stored under. One that nothing is
+/// stored under is of no item.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Kinds(Vec<String>);
+
+impl Kinds {
+    /// The names in a list with commas; `None` when there are none in it.
+    pub fn parse(list: &str) -> Option<Self> {
+        let names = list.split(',').map(str::trim);
+        let names: Vec<String> = names
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (!names.is_empty()).then_some(Self(names))
+    }
+
+    pub fn has(&self, kind: &str) -> bool {
+        self.0.iter().any(|name| name == kind)
+    }
 }
 
 /// What the chat itself says of a session.
@@ -225,11 +252,15 @@ pub struct ChatDb {
     /// Deleted chats that are still in the file: no reader finds them.
     /// `true`: the one who deletes it left that to [`Self::due`]'s reader.
     hidden: DashMap<String, bool>,
-    /// Chats that were given what was said earlier, and when that was (Unix ms):
-    /// their `updated_at` does not tell. Of this run of the engine.
-    brought_up: DashMap<i64, i64>,
+    /// Chats that were given what was said earlier: their `updated_at` does not
+    /// tell. Each time it is when that was (Unix ms) and the first item that
+    /// came, [`u64::MAX`] where that cannot be said. Of this run of the engine.
+    brought_up: DashMap<i64, Vec<(i64, u64)>>,
     /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
+    /// It is later than this, Unix ms, also when the clock is behind
+    /// ([`aging::known_time`]).
+    at_least: i64,
     has_index: AtomicBool,
     /// The file is being written anew, which holds the writer.
     rewriting: AtomicBool,
@@ -296,11 +327,13 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
+        write.execute_batch(aging::SCHEMA)?;
         // The chats are there without it, as on a full disk.
         let index = index::open(&write)
             .inspect_err(|err| tracing::warn!(?err, "there is no search index of the saved chats"));
         let heads = heads(&write)?;
         Ok(Self {
+            at_least: aging::known_time(&write)?,
             read: Mutex::new(connect(path)?),
             write: Mutex::new(write),
             heads,
@@ -326,7 +359,8 @@ impl ChatDb {
         let mut chats = chats.query([])?;
         while let Some(row) = chats.next()? {
             let provider: Option<String> = row.get(1)?;
-            if provider.is_some_and(|provider| !saved(&provider)) {
+            // An empty one is not known.
+            if provider.is_some_and(|provider| !provider.is_empty() && !saved(&provider)) {
                 let session: String = row.get(0)?;
                 self.heads.remove(&session);
                 self.left_alone.insert(session, ());
@@ -430,13 +464,23 @@ impl ChatDb {
                   WHERE chat = ?1
                     AND id >= COALESCE((SELECT MAX(id) FROM items WHERE chat = ?1 AND id <= ?2), 0)
                     AND id < ?3 AND seq > ?2 AND seq < ?4
+                    AND (?6 IS NULL OR kind IN (SELECT value FROM json_each(?6)))
                   ORDER BY id DESC LIMIT ?5",
             )?;
             let before = select.before.map_or(i64::MAX, number);
             // An item began no later than its last update.
             let below = select.below.map_or(i64::MAX, number).min(before);
+            let kinds = select.kinds.as_ref().map(serde_json::to_string);
+            let kinds = kinds.transpose()?;
             let rows = found.query_map(
-                params![head.chat, since, below, before, number(select.limit as u64)],
+                params![
+                    head.chat,
+                    since,
+                    below,
+                    before,
+                    number(select.limit as u64),
+                    kinds
+                ],
                 |r| {
                     Ok(Row {
                         id: r.get::<_, i64>(0)? as u64,
@@ -572,6 +616,33 @@ impl ChatDb {
         Ok(found.map(|id| id as u64))
     }
 
+    /// The kind and the body of the items of these `kinds` with their ids in
+    /// `ids`, in order.
+    pub fn of_kinds(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        kinds: &[&str],
+        ids: std::ops::Range<u64>,
+    ) -> Result<Vec<(String, String)>> {
+        if self.is_hidden(session_id) || self.is_left_alone(session_id) {
+            return Ok(Vec::new());
+        }
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.kind, i.body FROM chats c JOIN items i ON i.chat = c.rowid
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id >= ?3 AND i.id < ?4
+                AND instr(?5, ',' || i.kind || ',') > 0
+              ORDER BY i.id",
+        )?;
+        let kinds = format!(",{},", kinds.join(","));
+        let (from, below) = (number(ids.start), number(ids.end));
+        let rows = found.query_map(params![session_id, agent_id, from, below, kinds], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The sessions whose import left no chat.
     pub fn import_notes(&self) -> Result<std::collections::HashMap<String, ImportNote>> {
         let conn = lock(&self.read);
@@ -652,7 +723,7 @@ impl Writer<'_> {
     /// Write every batch, or none. Left out is one whose chat is not as this
     /// engine last saw it: writing over it would mix two chats.
     pub fn save(&mut self, batches: &[Batch]) -> Result<Written> {
-        let now = now_ms();
+        let now = now_ms().max(self.db.at_least);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -682,9 +753,10 @@ impl Writer<'_> {
             let chat: i64 = tx
                 .prepare_cached(
                     "INSERT INTO chats (session_id, provider, seq, revision, cursor, created_at, updated_at, agent_id, cwd)
-                     VALUES (?1, ?2, ?3, 1, ?4, ?5, COALESCE(?8, ?5), ?7, ?9)
+                     VALUES (?1, NULLIF(?2, ''), ?3, 1, ?4, ?5, COALESCE(?8, ?5), ?7, NULLIF(?9, ''))
                      ON CONFLICT (session_id, agent_id) DO UPDATE SET
-                        provider = COALESCE(?2, provider), cwd = COALESCE(?9, cwd),
+                        provider = COALESCE(excluded.provider, provider),
+                        cwd = COALESCE(excluded.cwd, cwd),
                         seq = ?3, revision = revision + ?6,
                         cursor = COALESCE(?4, cursor),
                         updated_at = CASE WHEN ?6 THEN MAX(updated_at, COALESCE(?8, ?5)) ELSE updated_at END
@@ -705,7 +777,12 @@ impl Writer<'_> {
                     |r| r.get(0),
                 )?;
             if there.is_some() && batch.said_at.is_some() {
-                brought_up.push(chat);
+                let last: Option<i64> = tx
+                    .prepare_cached("SELECT MAX(id) FROM items WHERE chat = ?1")?
+                    .query_row([chat], |r| r.get(0))?;
+                // After a cut, what was there may come again under another id.
+                let first = last.map_or(0, |last| last as u64 + 1);
+                brought_up.push((chat, if batch.cut.is_some() { u64::MAX } else { first }));
             }
             if let Some(cut) = batch.cut {
                 taken_back |= tx
@@ -735,8 +812,8 @@ impl Writer<'_> {
         }
         tx.commit()?;
         let now = now_ms();
-        for chat in brought_up {
-            self.db.brought_up.insert(chat, now);
+        for (chat, first) in brought_up {
+            self.db.note_brought_up(chat, now, first);
         }
         for (key, head) in heads {
             self.know(&key, head);
@@ -822,7 +899,8 @@ impl Writer<'_> {
         let chat: i64 = tx.query_row(
             "INSERT INTO chats (session_id, provider, cwd, seq, revision, cursor, created_at, updated_at)
              SELECT ?2, provider, cwd, ?3, 1, ?4, ?5, ?5 FROM chats WHERE rowid = ?1 RETURNING rowid",
-            params![source.chat, to, last, cursor, now_ms()],
+            params![
+ source.chat, to, last, cursor, now_ms().max(self.db.at_least)],
             |r| r.get(0),
         )?;
         tx.execute(
@@ -1221,6 +1299,7 @@ mod tests {
         before: None,
         below: None,
         limit: usize::MAX,
+        kinds: None,
     };
 
     #[test]

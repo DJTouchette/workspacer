@@ -10,6 +10,8 @@
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
 mod amend;
+mod beside;
+pub mod changed_files;
 mod claude_file;
 mod codex_file;
 mod decisions;
@@ -18,8 +20,11 @@ mod file;
 mod follow;
 mod idle;
 mod import;
+mod linked;
+mod links;
 mod reactions;
 mod replay;
+pub mod retention;
 mod rows;
 mod saving;
 mod search;
@@ -29,6 +34,7 @@ mod tail;
 mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
+mod trim;
 mod turns;
 
 use std::sync::Arc;
@@ -51,6 +57,11 @@ pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use file::{record_id, FileReader, Record, TakenBack};
 pub use follow::{Following, News, ReadsAlong};
 pub use import::{History, Imported};
+pub use linked::{
+    By, ChatError, ErrorScope, FileChange, Link, Linked, Opens, PullRequestAction, TicketAction,
+    Via, Who,
+};
+pub(crate) use links::is_told_by_message;
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
 pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
 pub(crate) use rows::compaction_item;
@@ -136,6 +147,14 @@ pub enum ConversationItem {
         message_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
+        /// Set when this tells of an error. Such a text is whole: no other is
+        /// added to it, nor it to another.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "linked::known_error"
+        )]
+        error: Option<Box<ChatError>>,
     },
     /// Assistant text that also asks the user questions WITHOUT blocking the
     /// turn — Codex's `request_user_input_async` (an `agentMessage` item with
@@ -269,6 +288,58 @@ pub enum ConversationItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
+    /// A page an agent published.
+    Board {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        revision: u64,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// A pull request an agent made, or one that was attached to the session or
+    /// mentioned in a message. Whether it is open is not kept here.
+    PullRequest {
+        /// `owner/name`.
+        repo: String,
+        number: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        action: PullRequestAction,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// The same for an issue in Jira, Linear or GitHub.
+    Ticket {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        action: TicketAction,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// A file that changed.
+    File {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_path: Option<String>,
+        change: FileChange,
+        /// Other agents worked in the folder too: it may have been one of them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shared: bool,
+        /// On the last one of many: how many more there were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<u64>,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// Another agent was started from this chat.
+    Agent {
+        label: String,
+        provider: String,
+        #[serde(flatten)]
+        linked: Linked,
+    },
 }
 
 /// One non-blocking question inside [`ConversationItem::AssistantQuestions`]
@@ -368,6 +439,8 @@ struct TailLog {
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
     most: Most,
+    /// See [`beside`].
+    beside: beside::Beside,
 }
 
 /// How many items a log holds: [`MAX_CONVERSATION_ITEMS`], but in tests.
@@ -404,6 +477,11 @@ impl TailLog {
     /// Whether there is a log to read here: one merely opened is not.
     fn begun(&self) -> bool {
         self.seq > 0 || !self.opened
+    }
+
+    /// Nobody runs it: it is being read from its files.
+    fn is_importing(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| saved.importing)
     }
 
     /// Items of the chat below this id are only in the store.
@@ -506,35 +584,41 @@ impl TailLog {
     }
 }
 
-/// Add `item` to the message or thought `last`, if it goes on there.
-pub(crate) fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
-    match (item, last) {
+/// Whether `item` is more of the message or thought `last`.
+fn goes_on(last: &ConversationItem, item: &ConversationItem) -> bool {
+    use ConversationItem as I;
+    match (last, item) {
         (
-            ConversationItem::AssistantText {
-                text, message_id, ..
-            },
-            ConversationItem::AssistantText {
-                text: prev,
-                message_id: prev_id,
+            I::AssistantText {
+                message_id: last,
+                error: None,
                 ..
             },
-        ) if message_id == prev_id => {
-            prev.push_str(text);
-            true
-        }
-        (
-            ConversationItem::Reasoning { item_id, text, .. },
-            ConversationItem::Reasoning {
-                item_id: prev_id,
-                text: prev,
+            I::AssistantText {
+                message_id,
+                error: None,
                 ..
             },
-        ) if item_id == prev_id => {
-            prev.push_str(text);
-            true
-        }
+        ) => last == message_id,
+        (I::Reasoning { item_id: last, .. }, I::Reasoning { item_id, .. }) => last == item_id,
         _ => false,
     }
+}
+
+/// Add `item` to the message or thought `last`, if it goes on there.
+pub(crate) fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
+    use ConversationItem as I;
+    if !goes_on(last, item) {
+        return false;
+    }
+    if let (
+        I::AssistantText { text: so_far, .. } | I::Reasoning { text: so_far, .. },
+        I::AssistantText { text, .. } | I::Reasoning { text, .. },
+    ) = (last, item)
+    {
+        so_far.push_str(text);
+    }
+    true
 }
 
 /// Stores a decision made on a session.
@@ -558,6 +642,8 @@ pub struct ConversationStore {
     /// Sessions whose chat is being imported: one import at a time each.
     imports: import::Holds,
     all_imports: Arc<import::All>,
+    /// How long chats are kept (see [`retention`]).
+    keeper: Arc<retention::Keeper>,
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
@@ -585,6 +671,9 @@ pub struct ConversationStore {
     /// (see [`source`]).
     source: Option<Arc<source::Source>>,
     most: Most,
+    derive: beside::Derive,
+    /// Per session, the folder it runs in: a tool may name a file by it.
+    folders: Arc<DashMap<String, String>>,
 }
 
 impl ConversationStore {
@@ -599,6 +688,7 @@ impl ConversationStore {
             children_scanned: Arc::new(DashMap::new()),
             imports: Default::default(),
             all_imports: Default::default(),
+            keeper: Default::default(),
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
             decision_store: Default::default(),
@@ -610,6 +700,8 @@ impl ConversationStore {
             deleted: Arc::new(DashMap::new()),
             source: None,
             most: Most::default(),
+            derive: beside::Derive::default(),
+            folders: Arc::default(),
         }
     }
 
@@ -706,6 +798,18 @@ impl ConversationStore {
             .map(|l| (l.seq, l.items.clone()))
     }
 
+    /// Look at what [`Self::snapshot`] has, from the last item back for as long
+    /// as `goes_on` says.
+    pub(crate) fn look_back(
+        &self,
+        session_id: &str,
+        goes_on: impl FnMut(&ConversationItem) -> bool,
+    ) {
+        if let Some(log) = self.logs.get(session_id).filter(|log| log.begun()) {
+            let _ = log.items.iter().rev().all(goes_on);
+        }
+    }
+
     /// The agent's last message, when nothing but its own notes came after the
     /// last thing the user said. Of its present life: an earlier one's was
     /// noted then.
@@ -719,6 +823,13 @@ impl ConversationStore {
                 ConversationItem::AssistantText { text, .. } if !text.trim().is_empty() => {
                     Some(text.clone())
                 }
+                // A turn may end with questions, which are the answer then.
+                ConversationItem::AssistantQuestions {
+                    text, questions, ..
+                } => match text.trim() {
+                    "" => questions.first().map(|asked| asked.title.clone()),
+                    _ => Some(text.clone()),
+                },
                 _ => None,
             })
     }
@@ -795,9 +906,14 @@ impl ConversationStore {
     /// `reset` so late joiners adopt history wholesale. No-op for empty items,
     /// and on a driver's handle for what is saved already (see [`source`]).
     ///
-    /// Never waits for the disk: a saved log is written behind it.
+    /// Does not wait for the disk: a saved log is written behind it. Only a link
+    /// has it look up what the store alone has of the chat's links.
     pub fn push(&self, session_id: &str, mut items: Vec<ConversationItem>) {
-        if items.is_empty() || self.replays_what_is_saved(session_id) {
+        if items.is_empty() {
+            return;
+        }
+        if self.replays_what_is_saved(session_id) {
+            self.heard_again(session_id, &items);
             return;
         }
         if let Some(at) = self.said_at() {
@@ -826,6 +942,12 @@ impl ConversationStore {
             let at = (log.epoch.0, log.seq);
             let last = log.items.last().filter(|_| !log.sealed);
             reactions::name_live(&mut items, writing.as_deref(), last, at);
+            self.add_beside(session_id, &mut log, &mut items);
+            if items.is_empty() {
+                // The chat knows it all. A log made for it goes again.
+                self.save_soon(session_id, &mut log, None);
+                return;
+            }
             let numbers = log.number(items.len());
             // The delta broadcast below is unchanged either way — live clients
             // still stream token by token. Only the retained log folds, so an
@@ -893,11 +1015,11 @@ impl ConversationStore {
         true
     }
 
-    /// Whether the log ends in assistant text, which more would fold into.
+    /// Whether assistant text is the last that was said, which more would go on.
     pub fn ends_in_assistant_text(&self, session_id: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
-                log.items.last(),
+                beside::last_said(&log.items),
                 Some(ConversationItem::AssistantText { .. })
             )
         })
@@ -914,13 +1036,15 @@ impl ConversationStore {
         })
     }
 
-    /// Whether the log ends in the error `why`, as a driver reports one.
+    /// Whether the log ends in the error `why`, as a driver reports one of a
+    /// turn.
     pub fn ends_in_error(&self, session_id: &str, why: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
-                log.items.last(),
-                Some(ConversationItem::AssistantText { text, message_id: None, .. })
+                beside::last_said(&log.items),
+                Some(ConversationItem::AssistantText { text, message_id: None, error, .. })
                     if text.ends_with(&format!("{why}\n"))
+                        && error.as_ref().is_none_or(|e| e.scope == ErrorScope::Turn)
             )
         })
     }
@@ -928,7 +1052,8 @@ impl ConversationStore {
     /// Whether `notice` is among the notices that the log ends in.
     pub fn ends_in_notice(&self, session_id: &str, notice: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
-            let notices = log.items.iter().rev().map_while(|item| match item {
+            let said = log.items.iter().rev().filter(|i| i.linked().is_none());
+            let notices = said.map_while(|item| match item {
                 ConversationItem::AssistantNotice { text, .. } => Some(text),
                 _ => None,
             });
@@ -968,8 +1093,10 @@ impl ConversationStore {
             };
             let waits =
                 |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { .. });
-            let is_result =
-                |item: &ConversationItem| matches!(item, ConversationItem::ToolResult { .. });
+            // With what came of them.
+            let is_result = |item: &ConversationItem| {
+                matches!(item, ConversationItem::ToolResult { .. }) || item.linked().is_some()
+            };
             let end = log.items.iter().rev();
             let end = end.take_while(|item| is_it(item) || waits(item) || is_result(item));
             let mut end = log
@@ -980,13 +1107,23 @@ impl ConversationStore {
             let Some((kept, _)) = end.find(|(_, item)| is_it(item)) else {
                 return false;
             };
-            let (results, behind): (Vec<_>, Vec<_>) =
-                log.items[kept..].iter().cloned().partition(is_result);
+            // A link stays with the message of the user's that it follows from.
+            // Right behind the one being written it would split that.
+            let mut stays = false;
+            let end = log.items[kept..].iter().cloned();
+            let (results, behind): (Vec<_>, Vec<_>) = end.partition(|item| {
+                if item.linked().is_none() {
+                    stays = waits(item);
+                }
+                !stays && is_result(item)
+            });
             if results.is_empty() && items.is_empty() {
                 return true;
             }
-            let items: Vec<_> = results.into_iter().chain(items).collect();
+            let items = self.with_derived(session_id, &log.items, items);
+            let mut items: Vec<_> = results.into_iter().chain(items).collect();
             self.keep_first(session_id, &mut log, kept);
+            self.keep_news(session_id, &mut log, &mut items);
             let numbers = log.number(items.len() + behind.len());
             log.extend_bounded(items.into_iter().chain(behind), &numbers);
             self.save_soon(session_id, &mut log, None);
@@ -1021,20 +1158,37 @@ impl ConversationStore {
         let is_it = |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { message_id: Some(id), .. } if id == message_id);
         let later = self.cut(session_id, |items| items.iter().position(is_it));
         say();
-        self.push(session_id, later.unwrap_or_default());
+        let Some((later, writing, waiting)) = later else {
+            return;
+        };
+        self.end_message(session_id, true);
+        let delta = self.logs.get_mut(session_id).and_then(|mut log| {
+            // What follows from these is among them.
+            let delta = self.let_in(session_id, &mut log, later);
+            log.beside.writing = writing;
+            log.beside.waiting = waiting;
+            delta
+        });
+        if let Some(delta) = delta {
+            self.broadcast(delta);
+        }
     }
 
-    /// Cut a log before the item `at` names. Returns what it loses.
+    /// Cut a log before the item `at` names. Returns what it loses, whether
+    /// that ends in a message that is being written, and what waited for it.
     fn cut(
         &self,
         session_id: &str,
         at: impl FnOnce(&[ConversationItem]) -> Option<usize>,
-    ) -> Option<Vec<ConversationItem>> {
+    ) -> Option<(Vec<ConversationItem>, bool, Vec<ConversationItem>)> {
         let (delta, lost) = {
             let mut log = self.logs.get_mut(session_id)?;
             let kept = at(&log.items)?;
             let lost = log.items[kept..].to_vec();
-            (self.keep_first(session_id, &mut log, kept), lost)
+            let writing = std::mem::take(&mut log.beside.writing);
+            let waiting = std::mem::take(&mut log.beside.waiting);
+            let delta = self.keep_first(session_id, &mut log, kept);
+            (delta, (lost, writing, waiting))
         };
         let _ = self.tx.send(delta);
         Some(lost)
@@ -1079,6 +1233,7 @@ impl ConversationStore {
         if self.is_importing(session_id) {
             return;
         }
+        self.end_message(session_id, false);
         if !self.end_saved(session_id) && self.logs.remove(session_id).is_some() {
             crate::memory::release_soon();
         }
@@ -1087,6 +1242,7 @@ impl ConversationStore {
         self.preambles.remove(session_id);
         self.decisions.remove(session_id);
         self.writing.remove(session_id);
+        self.folders.remove(session_id);
     }
 }
 

@@ -19,6 +19,7 @@
 //! every message in full. A conversation that already moved between providers
 //! is several sessions; [`Part`]s carry them all, oldest first.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
@@ -26,7 +27,8 @@ use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::conversation::ConversationItem;
+use super::conversation::changed_files::{absolute, changed_files, Entry, Gather};
+use super::conversation::{ConversationItem, FileChange, Outcome, Via};
 use super::state::{PlanStatus, PlanStep, SessionState};
 use workspacer_kernel::TAKEOVER_LEAD;
 
@@ -50,9 +52,9 @@ fn clip(s: &str, cap: usize) -> String {
 }
 
 /// Pull a file path out of a tool input, across harness vocabularies
-/// (claude `file_path`, codex/opencode `path`/`filePath`).
+/// (claude `file_path`, codex/opencode `path`/`filePath`, antigravity `Path`).
 fn tool_path(input: &Value) -> Option<String> {
-    ["file_path", "path", "filePath", "notebook_path"]
+    ["file_path", "path", "filePath", "notebook_path", "Path"]
         .iter()
         .find_map(|k| input.get(*k).and_then(Value::as_str))
         .map(str::to_owned)
@@ -98,6 +100,8 @@ fn tool_line(name: &str, input: &Value) -> String {
 pub struct Part {
     pub session_id: String,
     pub provider: Option<String>,
+    /// The folder it ran in, where it is known.
+    pub cwd: Option<String>,
     pub items: Vec<ConversationItem>,
     /// The daemon's bounded log let go of older items.
     pub truncated: bool,
@@ -198,7 +202,8 @@ fn exchange_block(item: &ConversationItem, cap: usize) -> Option<String> {
         },
         // Successful results and local command output add bulk, not signal.
         // Reasoning is the source model's private working, not the exchange;
-        // a compaction boundary or model switch is bookkeeping.
+        // a compaction boundary or model switch is bookkeeping. What an agent
+        // made or touched is in the calls and messages it came from.
         ConversationItem::ToolResult { .. }
         | ConversationItem::CommandOutput { .. }
         | ConversationItem::AssistantNotice { .. }
@@ -206,8 +211,133 @@ fn exchange_block(item: &ConversationItem, cap: usize) -> Option<String> {
         | ConversationItem::Compaction { .. }
         | ConversationItem::ModelSwitch { .. }
         | ConversationItem::Decision(_)
-        | ConversationItem::Plan { .. } => return None,
+        | ConversationItem::Plan { .. }
+        | ConversationItem::Board { .. }
+        | ConversationItem::PullRequest { .. }
+        | ConversationItem::Ticket { .. }
+        | ConversationItem::File { .. }
+        | ConversationItem::Agent { .. } => return None,
     })
+}
+
+/// A line for each file, the one touched last at the end.
+struct FilesTouched {
+    modified: Vec<String>,
+    /// How many more were modified before those.
+    more: usize,
+    read: Vec<String>,
+}
+
+fn files_touched(parts: &[Part]) -> FilesTouched {
+    let mut gather = Gather::default();
+    let mut end = parts
+        .iter()
+        .map(|part| part.items.len() as u64)
+        .sum::<u64>();
+    for part in parts.iter().rev() {
+        // An id is a place in all of them.
+        let start = end - part.items.len() as u64;
+        gather.before_it(part.cwd.clone());
+        gather.add(&part.items, &(start..end).collect::<Vec<_>>());
+        end = start;
+    }
+    let changed = gather.files(usize::MAX);
+    let (changed, more) = (changed.files, changed.more as usize);
+    let mut modified: Vec<String> = changed.iter().map(changed_line).collect();
+    let mut known: HashSet<String> = HashSet::new();
+    for entry in changed {
+        known.extend(entry.file.old_path);
+        known.insert(entry.file.path);
+    }
+    for path in parts.last().map_or(Vec::new(), cut_off) {
+        if known.insert(path.clone()) {
+            modified.push(format!("`{path}` (may have been changed: cut off)"));
+        }
+    }
+
+    let mut read = Vec::new();
+    for part in parts {
+        for item in &part.items {
+            let ConversationItem::ToolUse { name, input, .. } = item else {
+                continue;
+            };
+            let path = tool_path(input).filter(|_| only_reads(name, input));
+            if let Some(path) = path.map(|path| absolute(&path, part.cwd.as_deref())) {
+                if known.insert(path.clone()) {
+                    read.push(format!("`{path}`"));
+                }
+            }
+        }
+    }
+    FilesTouched {
+        modified,
+        more,
+        read,
+    }
+}
+
+fn changed_line(entry: &Entry) -> String {
+    let mut notes = Vec::new();
+    match (entry.file.change, &entry.file.old_path) {
+        (FileChange::Deleted, _) => notes.push("deleted".to_owned()),
+        (_, Some(old)) => notes.push(format!("was `{old}`")),
+        _ => {}
+    }
+    if entry.via == Via::Folder {
+        notes.push("changed during its turns".to_owned());
+        if entry.shared {
+            notes.push("perhaps by another agent".to_owned());
+        }
+    }
+    match notes.is_empty() {
+        true => format!("`{}`", entry.file.path),
+        false => format!("`{}` ({})", entry.file.path, notes.join(", ")),
+    }
+}
+
+/// The files that a call would change if it went well.
+fn would_change(name: &str, input: &Value, cwd: Option<&str>) -> Vec<String> {
+    let files = changed_files(name, input, ("Success", false), cwd);
+    files.into_iter().map(|file| file.path).collect()
+}
+
+/// The files of the calls that `part` ends with and that have no result: the
+/// agent was stopped, or is still at it.
+fn cut_off(part: &Part) -> Vec<String> {
+    let mut over: HashSet<&str> = HashSet::new();
+    let mut calls = Vec::new();
+    for item in part.items.iter().rev() {
+        match item {
+            ConversationItem::ToolResult { tool_use_id, .. } => {
+                over.insert(tool_use_id);
+            }
+            ConversationItem::Decision(decision) => {
+                if !matches!(decision.outcome, Outcome::Allowed | Outcome::AllowedAlways) {
+                    over.extend(decision.tool_use_id.as_deref());
+                }
+            }
+            ConversationItem::ToolUse {
+                id, name, input, ..
+            } if !over.remove(id.as_str()) => {
+                calls.push(would_change(name, input, part.cwd.as_deref()))
+            }
+            // It went on after what came before.
+            ConversationItem::UserMessage { .. }
+            | ConversationItem::AssistantText { error: None, .. } => break,
+            _ => {}
+        }
+    }
+    calls.into_iter().rev().flatten().collect()
+}
+
+fn only_reads(name: &str, input: &Value) -> bool {
+    let name = name.to_ascii_lowercase();
+    let reads = ["read", "view", "grep", "glob", "search", "list", "find"];
+    // One tool of Copilot's for both.
+    (name == "str_replace_editor" && input["command"] == "view")
+        || ["ls", "rg", "cat"].contains(&name.as_str())
+        || reads.iter().any(|word| name.contains(word))
+            && would_change(&name, input, None).is_empty()
 }
 
 /// Build the handoff brief for the last of `parts` (the others are the
@@ -295,49 +425,23 @@ pub fn build_brief(
         }
     }
 
-    // ── Files touched (edit-shaped tools first, then anything with a path) ──
-    let mut edited: Vec<String> = Vec::new();
-    let mut read_only: Vec<String> = Vec::new();
-    for item in &items {
-        if let ConversationItem::ToolUse { name, input, .. } = item {
-            if let Some(p) = tool_path(input) {
-                let lower = name.to_ascii_lowercase();
-                let bucket = if lower.contains("edit")
-                    || lower.contains("write")
-                    || lower.contains("patch")
-                    || lower.contains("filechange")
-                {
-                    &mut edited
-                } else {
-                    &mut read_only
-                };
-                if !bucket.contains(&p) {
-                    bucket.push(p);
-                }
-            }
+    // ── Files touched ──
+    let files = files_touched(parts);
+    for (heading, lines, before) in [
+        ("Files modified", files.modified, files.more),
+        ("Files read/inspected (not modified)", files.read, 0),
+    ] {
+        if lines.is_empty() {
+            continue;
         }
-    }
-    // A file that was both read and edited is a *modified* file — the two
-    // buckets were filled independently, so drop from read-only anything that
-    // also landed in edited (else it's mislabeled "not modified").
-    read_only.retain(|p| !edited.contains(p));
-    if !edited.is_empty() {
-        out.push_str("\n## Files modified\n\n");
-        for p in edited.iter().take(MAX_FILES) {
-            out.push_str(&format!("- `{p}`\n"));
+        out.push_str(&format!("\n## {heading}\n\n"));
+        let over = lines.len().saturating_sub(MAX_FILES);
+        for line in lines.iter().skip(over) {
+            out.push_str(&format!("- {line}\n"));
         }
-        if edited.len() > MAX_FILES {
-            out.push_str(&format!("- _…and {} more_\n", edited.len() - MAX_FILES));
-        }
-    }
-    if !read_only.is_empty() {
-        out.push_str("\n## Files read/inspected (not modified)\n\n");
-        let cap = MAX_FILES.min(read_only.len());
-        for p in read_only.iter().take(cap) {
-            out.push_str(&format!("- `{p}`\n"));
-        }
-        if read_only.len() > MAX_FILES {
-            out.push_str(&format!("- _…and {} more_\n", read_only.len() - MAX_FILES));
+        let more = before + over;
+        if more > 0 {
+            out.push_str(&format!("- _…and {more} more, before these_\n"));
         }
     }
 
@@ -489,6 +593,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::conversation::changed_files::{folder_items, Changed};
     use serde_json::json;
 
     fn user(text: &str) -> ConversationItem {
@@ -534,6 +639,7 @@ mod tests {
             text: text.into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }
     }
     fn tool(name: &str, input: Value) -> ConversationItem {
@@ -545,10 +651,32 @@ mod tests {
         }
     }
 
+    fn result(id: &str, text: &str, is_error: bool) -> ConversationItem {
+        ConversationItem::ToolResult {
+            tool_use_id: id.into(),
+            content: text.into(),
+            is_error,
+            timestamp: None,
+        }
+    }
+    /// A call that went well.
+    fn done(name: &str, input: Value) -> [ConversationItem; 2] {
+        [tool(name, input), result("t1", "Success", false)]
+    }
+    /// The lines under `heading`.
+    fn section<'a>(brief: &'a str, heading: &str) -> Vec<&'a str> {
+        let mut lines = brief.lines().skip_while(|line| *line != heading).skip(2);
+        let lines = std::iter::from_fn(|| lines.next().filter(|line| !line.is_empty()));
+        lines.collect()
+    }
+    const MODIFIED: &str = "## Files modified";
+    const READ: &str = "## Files read/inspected (not modified)";
+
     fn part(id: &str, provider: &str, items: Vec<ConversationItem>) -> Part {
         Part {
             session_id: id.into(),
             provider: Some(provider.into()),
+            cwd: Some("/w".into()),
             items,
             truncated: false,
         }
@@ -647,17 +775,18 @@ mod tests {
 
     #[test]
     fn brief_carries_spine_files_and_tail() {
-        let items = vec![
-            user("fix the login bug"),
-            tool("Edit", json!({ "file_path": "src/login.rs" })),
-            tool("Read", json!({ "file_path": "src/auth.rs" })),
-            agent("Fixed the null check in login.rs; tests pass."),
-        ];
+        let items = [
+            vec![user("fix the login bug")],
+            done("Edit", json!({ "file_path": "src/login.rs" })).to_vec(),
+            done("Read", json!({ "file_path": "src/auth.rs" })).to_vec(),
+            vec![agent("Fixed the null check in login.rs; tests pass.")],
+        ]
+        .concat();
         let brief = build_brief("abc12345-xyz", None, &items);
         assert!(brief.contains("fix the login bug"));
-        assert!(brief.contains("`src/login.rs`"), "edited file listed");
+        assert!(brief.contains("`/w/src/login.rs`"), "edited file listed");
         assert!(brief.contains("Files modified"));
-        assert!(brief.contains("`src/auth.rs`"), "read file listed");
+        assert!(brief.contains("`/w/src/auth.rs`"), "read file listed");
         assert!(brief.contains("Fixed the null check"));
         assert!(brief.contains("abc12345-xyz"));
     }
@@ -691,16 +820,17 @@ mod tests {
     fn file_read_then_edited_is_not_listed_as_read_only() {
         // A file that was both Read and Edited must appear only under "Files
         // modified", never also under "read/inspected (not modified)".
-        let items = vec![
-            tool("Read", json!({ "file_path": "a.rs" })),
-            tool("Edit", json!({ "file_path": "a.rs" })),
-        ];
+        let items = [
+            done("Read", json!({ "file_path": "a.rs" })),
+            done("Edit", json!({ "file_path": "a.rs" })),
+        ]
+        .concat();
         let brief = build_brief("s", None, &items);
         assert!(
             brief.contains("Files modified"),
             "should be listed as modified"
         );
-        assert!(brief.contains("`a.rs`"));
+        assert!(brief.contains("`/w/a.rs`"));
         assert!(
             !brief.contains("not modified"),
             "an edited file must not also appear as read-only:\n{brief}"
@@ -709,10 +839,126 @@ mod tests {
 
     #[test]
     fn edit_shaped_codex_tools_count_as_modified() {
-        let items = vec![tool("fileChange", json!({ "path": "lib/a.ts" }))];
+        let items = done("fileChange", json!({ "path": "lib/a.ts" }));
         let brief = build_brief("s", None, &items);
         assert!(brief.contains("Files modified"));
-        assert!(brief.contains("`lib/a.ts`"));
+        assert!(brief.contains("`/w/lib/a.ts`"));
+    }
+
+    #[test]
+    fn files_modified_are_those_that_calls_changed() {
+        let changes = json!([
+            { "path": "/w/new.rs", "kind": { "type": "add" } },
+            { "path": "/w/b.rs", "kind": { "type": "update", "move_path": "/w/c.rs" } },
+            { "path": "/w/old.rs", "kind": { "type": "delete" } },
+        ]);
+        let items = [
+            done("Read", json!({ "file_path": "b.rs" })).to_vec(),
+            done("view", json!({ "path": "/w/only.rs" })).to_vec(),
+            done(
+                "apply_patch",
+                json!({ "path": "/w/new.rs", "changes": changes }),
+            )
+            .to_vec(),
+            done("create", json!({ "path": "made.rs", "file_text": "x" })).to_vec(),
+            // Failed, so neither changed nor only read.
+            vec![
+                tool("edit", json!({ "path": "/w/failed.rs", "old_str": "a" })),
+                result("t1", "no such text", true),
+            ],
+            vec![agent("done")],
+        ]
+        .concat();
+        let state = SessionState::new("s".into(), Some("/w".into()));
+        let brief = build_brief("s", Some(&state), &items);
+        assert_eq!(
+            section(&brief, MODIFIED),
+            [
+                "- `/w/new.rs`",
+                "- `/w/c.rs` (was `/w/b.rs`)",
+                "- `/w/old.rs` (deleted)",
+                "- `/w/made.rs`"
+            ]
+        );
+        assert_eq!(section(&brief, READ), ["- `/w/only.rs`"]);
+    }
+
+    #[test]
+    fn what_the_folder_shows_is_marked() {
+        let file = |path: &str| Changed::new(path, FileChange::Modified);
+        let mut items = vec![user("go")];
+        items.extend(folder_items(vec![file("/w/gen.rs")], false, None));
+        items.extend(folder_items(vec![file("/w/other.rs")], true, None));
+        assert_eq!(
+            section(&build_brief("s", None, &items), MODIFIED),
+            [
+                "- `/w/gen.rs` (changed during its turns)",
+                "- `/w/other.rs` (changed during its turns, perhaps by another agent)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_cut_off_may_have_changed_its_file() {
+        let edit = |id: &str, path: &str| ConversationItem::ToolUse {
+            id: id.into(),
+            name: "Edit".into(),
+            input: json!({ "file_path": path }),
+            timestamp: None,
+        };
+        let items = [
+            // Never answered, but the agent went on.
+            edit("t1", "/w/lost.rs"),
+            agent("next"),
+            edit("t1", "/w/a.rs"),
+            edit("t2", "/w/b.rs"),
+            edit("t3", "/w/c.rs"),
+            result("t2", "Success", false),
+        ];
+        let brief = build_brief("s", None, &items);
+        let cut = |path: &str| format!("- `{path}` (may have been changed: cut off)");
+        assert_eq!(
+            section(&brief, MODIFIED),
+            ["- `/w/b.rs`".to_owned(), cut("/w/a.rs"), cut("/w/c.rs")]
+        );
+        assert!(section(&brief, READ).is_empty());
+    }
+
+    /// Ids of calls are used again in the next session.
+    #[test]
+    fn files_of_all_parts_are_told_once_in_order() {
+        let edit = |path: &str| done("Edit", json!({ "file_path": path }));
+        let parts = [
+            part(
+                "a",
+                "claude",
+                [
+                    &edit("/w/a.rs")[..],
+                    &edit("/w/b.rs"),
+                    &edit("/w/gone.rs")[..1],
+                ]
+                .concat(),
+            ),
+            part(
+                "b",
+                "codex",
+                [&edit("/w/gone.rs")[1..], &edit("/w/a.rs"), &edit("/w/c.rs")].concat(),
+            ),
+        ];
+        let brief = super::build_brief("b", None, &parts, None);
+        assert_eq!(
+            section(&brief, MODIFIED),
+            ["- `/w/b.rs`", "- `/w/a.rs`", "- `/w/c.rs`"]
+        );
+
+        let many: Vec<_> = (0..MAX_FILES + 2)
+            .flat_map(|n| edit(&format!("/w/{n}")))
+            .collect();
+        let brief = build_brief("s", None, &many);
+        let lines = section(&brief, MODIFIED);
+        assert_eq!(lines.len(), MAX_FILES + 1);
+        assert_eq!((lines[0], lines[MAX_FILES - 1]), ("- `/w/2`", "- `/w/41`"));
+        assert!(lines[MAX_FILES].contains("2 more"));
     }
 
     #[test]

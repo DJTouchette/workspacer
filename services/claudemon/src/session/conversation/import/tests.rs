@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::super::saving::tests::{engine, file, open, refuse_writes, tool};
 use super::super::tests::Scratch;
-use super::super::{child_chat, ApiErrorMarking, ClaudeFile, Outcome, Step, Subject};
+use super::super::{child_chat, ApiErrorMarking, ClaudeFile, ErrorScope, Outcome, Step, Subject};
 use super::*;
 
 /// A transcript as the CLI (2.1.358) writes it, row by row.
@@ -107,12 +107,12 @@ impl Transcript {
         );
     }
 
-    fn calls(&mut self, id: &str) {
+    pub(in crate::session::conversation) fn calls(&mut self, id: &str) {
         let block = json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
         self.block(&format!("c-{id}"), block);
     }
 
-    fn answers(&mut self, id: &str) {
+    pub(in crate::session::conversation) fn answers(&mut self, id: &str) {
         self.row(
             &format!("r-{id}"),
             json!({"type": "user", "message": {"role": "user", "content": [
@@ -228,6 +228,27 @@ fn a_chat_from_before_chats_were_saved_is_read_from_its_transcript_whole_and_in_
         .is_some_and(|at| at.starts_with("2026-01-")));
 }
 
+/// A terminal's chat may be read before anybody follows its file.
+#[test]
+fn what_the_hub_said_before_the_import_is_in_the_chat() {
+    let conv = chat();
+    let board = json!({"kind": "board", "id": "b1", "title": "Plan", "revision": 1,
+        "action": "created", "by": {"who": "agent"}, "via": "hub",
+        "link": {"open": "board", "target": "b1"}});
+    conv.put_beside("s", vec![serde_json::from_value(board).unwrap()]);
+    let mut file = Transcript::new();
+    file.says("u1", "go");
+    for _ in 0..2 {
+        assert_eq!(file.import(&conv, "s"), Imported::Whole);
+        let items = conv.whole_chat("s").unwrap().unwrap().items;
+        let kinds = items.iter().map(|item| {
+            let item = serde_json::to_value(item).unwrap();
+            item["kind"].as_str().unwrap().to_owned()
+        });
+        assert_eq!(kinds.collect::<Vec<_>>(), ["user_message", "board"]);
+    }
+}
+
 #[test]
 fn what_was_said_outside_is_added_once() {
     let conv = chat();
@@ -288,6 +309,7 @@ fn hears_conversation(conv: &ConversationStore) {
         text: text.into(),
         message_id: Some(format!("msg_{uuid}")),
         timestamp: None,
+        error: None,
     };
     frame("u1", vec![said("u1", "one")]);
     frame("a1", vec![replied("a1", "first")]);
@@ -340,6 +362,7 @@ fn a_reply_cut_short_by_the_engine_is_completed_from_the_transcript() {
                 text: heard.into(),
                 message_id: Some("msg_a1".into()),
                 timestamp: None,
+                error: None,
             }],
         );
         life.end();
@@ -384,11 +407,17 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
         transcript.fails(&format!("a{turn}"), why);
         whole.extend(["> go on".to_owned(), format!("⚠️ Error: {why}\n")]);
     }
-    for (heard, told) in [
-        (false, ""),
-        (true, ""),
-        (true, "⚠️ Error: API Error: 400 no\n"),
-        (true, "⚠️ Error: API Error: 400 {\"message\": \"no\"}\n"),
+    // `old`: by an engine that did not write `error` yet.
+    for (heard, told, old) in [
+        (false, "", true),
+        (true, "", false),
+        (true, "⚠️ Error: API Error: 400 no\n", true),
+        (true, "⚠️ Error: API Error: 400 no\n", false),
+        (
+            true,
+            "⚠️ Error: API Error: 400 {\"message\": \"no\"}\n",
+            false,
+        ),
     ] {
         let conv = chat();
         open(&conv, "s");
@@ -412,14 +441,13 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
                 life.heard(&format!("a{turn}"));
             }
             if !text.is_empty() {
-                let text = text.into();
-                let (message_id, timestamp) = (None, None);
-                let error = ConversationItem::AssistantText {
-                    text,
-                    message_id,
-                    timestamp,
-                };
-                life.push("s", vec![error]);
+                let message = text.strip_prefix("⚠️ Error: ").unwrap().trim_end();
+                let id = format!("live {turn}");
+                let mut item = ConversationItem::agent_error(id, ErrorScope::Turn, message, None);
+                if let (true, ConversationItem::AssistantText { error, .. }) = (old, &mut item) {
+                    *error = None;
+                }
+                life.push("s", vec![item]);
             }
             life.end();
         }
@@ -432,6 +460,40 @@ fn an_error_that_ended_a_turn_is_in_the_chat_once_whether_it_was_heard_or_not() 
         transcript.import(&conv, "s");
         assert_eq!(said(&conv, "s"), chat);
     }
+}
+
+/// They were one item before they had `error`.
+#[test]
+fn two_errors_that_an_older_engine_made_one_of_are_not_added_again() {
+    let (first, second) = ("You've hit your limit", "Please run /login");
+    let mut transcript = Transcript::new();
+    transcript.says("u0", "go on");
+    transcript.fails("a0", first);
+    transcript.fails("a1", second);
+    let conv = chat();
+    open(&conv, "s");
+    let life = conv.from_source("s", "life");
+    life.begin(Step::Said);
+    life.heard("u0");
+    let sent = ConversationItem::UserMessage {
+        text: "go on".into(),
+        uuid: Some("u0".into()),
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: None,
+    };
+    let text = format!("⚠️ Error: {first}\n⚠️ Error: {second}\n");
+    let errors = ConversationItem::AssistantText {
+        text: text.clone(),
+        message_id: None,
+        timestamp: None,
+        error: None,
+    };
+    life.push("s", vec![sent, errors]);
+    life.end();
+    conv.end_saved("s");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s"), ["> go on".to_owned(), text]);
 }
 
 /// Two background agents came back, and each time the API refused.
@@ -523,6 +585,7 @@ fn a_result_learned_late_goes_behind_its_call() {
             text: text.into(),
             message_id: Some(format!("msg_{uuid}")),
             timestamp: None,
+            error: None,
         };
         let out = |id: &str| ConversationItem::ToolResult {
             tool_use_id: id.into(),
@@ -653,6 +716,7 @@ fn what_an_older_engine_added_to_the_chat_again_is_taken_out() {
         text: text.into(),
         message_id: Some(id.into()),
         timestamp: None,
+        error: None,
     };
     transcript.replies("a3", "the third");
     conv.push(
@@ -761,6 +825,88 @@ fn a_message_sent_into_a_turn_is_there_once_whatever_the_cli_named_it() {
     transcript.replies("a3", "quick");
     transcript.import(&conv, "s");
     assert_eq!(said(&conv, "s")[6..], ["> and be quick", "quick"]);
+}
+
+/// What Claude's terminal makes of a long message.
+fn marked(text: &str) -> String {
+    format!("\n\n<pasted_content id=\"da83\">\n{text}\n</pasted_content id=\"da83\">\n")
+}
+
+#[test]
+fn a_long_message_is_there_once_and_without_claudes_mark() {
+    let conv = chat();
+    open(&conv, "s");
+    hears_conversation(&conv);
+    // A terminal changes tabs.
+    let sent = |text: &str, id: &str| ConversationItem::UserMessage {
+        text: text.into(),
+        uuid: None,
+        receipt_uuid: Some(id.into()),
+        message_id: None,
+        timestamp: None,
+    };
+    conv.push("s", vec![sent("one\n\ttwo", "ours")]);
+    conv.end_saved("s");
+    let mut transcript = Transcript::conversation();
+    transcript.says("theirs", &marked("one\n    two"));
+    transcript.replies("a3", "third");
+    transcript.says("u4", &marked("from elsewhere"));
+    transcript.queued("u5", &marked("and this"));
+    transcript.says("u6", &format!("see {}", marked("it")));
+    transcript.import(&conv, "s");
+    let typed = format!("> see {}", marked("it"));
+    let want = [
+        "> one\n\ttwo",
+        "third",
+        "> from elsewhere",
+        "> and this",
+        &typed,
+    ];
+    assert_eq!(said(&conv, "s")[6..], want);
+}
+
+/// A chat that an engine saved which did not know of the mark.
+#[test]
+fn a_chat_saved_with_claudes_mark_is_shown_without_it_and_not_written_again() {
+    let path = file();
+    let conv = engine(&path);
+    let mut transcript = Transcript::conversation();
+    transcript.says("u3", &marked("three"));
+    transcript.replies("a3", "third");
+    transcript.import(&conv, "s");
+    let body = json!({ "text": marked("three"), "uuid": "u3" }).to_string();
+    let was = "UPDATE items SET body = ?1 WHERE source = 'u:u3'";
+    conv.hold_writer()
+        .connection()
+        .execute(was, [body])
+        .unwrap();
+    drop(conv);
+
+    let rows = |conv: &ConversationStore| -> Vec<(i64, String)> {
+        let writer = conv.hold_writer();
+        let all = "SELECT id, body FROM items ORDER BY id";
+        let mut all = writer.connection().prepare(all).unwrap();
+        let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let conv = engine(&path);
+    let before = rows(&conv);
+    assert!(before.iter().any(|row| row.1.contains("pasted_content")));
+    assert_eq!(said(&conv, "s")[6..], ["> three", "third"]);
+    transcript.import(&conv, "s");
+    assert_eq!(rows(&conv), before);
+    // All of the file, as when nothing is known of how far it was read.
+    let forget = "UPDATE chats SET cursor = NULL";
+    conv.hold_writer().connection().execute(forget, []).unwrap();
+    drop(conv);
+    let conv = engine(&path);
+    transcript.import(&conv, "s");
+    assert_eq!(rows(&conv), before);
+    // It goes on behind it.
+    transcript.says("u4", "four");
+    transcript.import(&conv, "s");
+    assert_eq!(said(&conv, "s")[6..], ["> three", "third", "> four"]);
+    assert_eq!(rows(&conv)[..before.len()], before);
 }
 
 #[test]

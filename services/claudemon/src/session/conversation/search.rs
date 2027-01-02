@@ -2,7 +2,8 @@
 //!
 //! Searched is what the user and the agents said to each other: messages, the
 //! questions an agent asked with what was answered, the note to a refusal and
-//! commands the user typed. Not what tools were given or answered, notices,
+//! commands the user typed; and the boards, pull requests, tickets and agents a
+//! chat links to, by their names. Not what tools were given or answered, notices,
 //! thinking, or what Workspacer or a provider wrote as the user.
 //! [`said`] decides.
 //!
@@ -26,6 +27,8 @@ use workspacer_kernel::search_text::{fold, rank, Words, BEST_MATCH};
 use workspacer_kernel::user_request::{beginning, is_generated};
 
 use super::decisions;
+use super::linked::Who;
+use super::links;
 use super::saving::{Saved, Saver};
 use super::{stored, ConversationItem, ConversationStore, TailLog};
 use crate::store::chats::index::{is_index_damage, Pieces, Reader, SaidItem, Searched, Snapshot};
@@ -72,6 +75,16 @@ pub(crate) fn said(item: &ConversationItem) -> Option<(&'static str, String)> {
             ("user", format!("/{name} {args}").trim_end().to_owned())
         }
         ConversationItem::Decision(decision) => ("user", decision.words()),
+        ConversationItem::Board { linked, .. }
+        | ConversationItem::PullRequest { linked, .. }
+        | ConversationItem::Ticket { linked, .. }
+        | ConversationItem::Agent { linked, .. } => {
+            let who = match linked.by.who {
+                Who::User => "user",
+                Who::Agent | Who::Workspacer => "assistant",
+            };
+            (who, links::words(item)?)
+        }
         _ => return None,
     };
     (!text.trim().is_empty()).then_some((who, text))
@@ -128,7 +141,8 @@ type Shown = (f64, i64, u64);
 /// last first, and of a group the best matches come first. What is said while
 /// somebody pages must neither hide a match nor move it, so all of this is
 /// fixed: when the search began, which chats a group has, and what was shown of
-/// it. A chat used since is not where it was: those are all in the last group.
+/// it. A chat used since is not where it was: those are all in the last group,
+/// without what was said since ([`Looking::hit`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     /// When the search began (Unix ms).
@@ -267,21 +281,37 @@ struct Message<'a> {
 
 struct Looking<'a> {
     words: &'a Words,
-    /// Unix ms.
+    /// When the search began, Unix ms...
+    began: f64,
+    /// ...and when this page was asked for: the same for the first.
     now: f64,
 }
 
-impl Looking<'_> {
+impl<'a> Looking<'a> {
+    fn page_of(words: &'a Words, from: Option<Place>, now: i64) -> Self {
+        Self {
+            words,
+            began: from.map_or(now, |from| from.began) as f64,
+            now: now as f64,
+        }
+    }
+
     /// `message` as a match, if it is one, and how good it is. `chat_at`: a time
     /// for one that has none.
     fn hit(&self, message: Message<'_>, chat_at: f64) -> Option<(Hit, f64)> {
-        let (kind, text) = said(&message.item)?;
-        let folded = fold(&text);
-        if !self.words.all_in(&folded) {
+        let at = decisions::at(message.at.as_ref());
+        let at = at.map(|at| at.unix_timestamp_nanos() as f64 / 1e6);
+        // Said since the search began: it would take the place of an older one
+        // of its chat that is still to come.
+        if at.is_some_and(|at| at > self.began && at <= self.now) {
             return None;
         }
-        let at = decisions::at(message.at.as_ref());
-        let at = at.map_or(chat_at, |at| at.unix_timestamp_nanos() as f64 / 1e6);
+        let at = at.unwrap_or(chat_at);
+        let (kind, text) = said(&message.item)?;
+        let folded = fold(&text);
+        if !self.words.all_in(&folded) || links::is_told_by_message(&message.item, self.words) {
+            return None;
+        }
         let quality = self.words.quality(&folded);
         let (session, agent) = owner(message.key);
         let hit = Hit {
@@ -293,9 +323,10 @@ impl Looking<'_> {
             timestamp: message.at,
             item: message.id,
             seq: message.seq,
-            rank: rank(quality, (self.now - at) / DAY_MS),
+            rank: rank(quality, (self.began - at) / DAY_MS),
             more: false,
-            opening: (agent.is_empty() && kind == "user").then(|| beginning(&text)),
+            opening: (agent.is_empty() && kind == "user" && message.item.linked().is_none())
+                .then(|| beginning(&text)),
             cursor: String::new(),
             chat: message.chat,
         };
@@ -417,15 +448,11 @@ fn search(
     limit: usize,
     stop: &Stop,
 ) -> Result<Found> {
-    let from = match from {
-        Some(from) => from,
-        // What the snapshot has was said by then.
-        None => Place::start(snapshot.now()?),
-    };
-    let looking = Looking {
-        words,
-        now: from.began as f64,
-    };
+    // What the snapshot has was said by then.
+    let now = snapshot.now()?;
+    let looking = Looking::page_of(words, from, now);
+    let is_first_page = from.is_none();
+    let from = from.unwrap_or_else(|| Place::start(now));
     let mut pieces = Pieces::of(words);
     let mut found = Found::default();
     let mut unindexed = UNINDEXED;
@@ -433,6 +460,8 @@ fn search(
     let mut end = from.shown.map(|(end, _)| end);
     // Used since the search began: for the last group.
     let mut used_since = Vec::new();
+    // An import moves a chat up too, to a time before that.
+    let brought_up = db.brought_up_since(from.began);
     let mut look = |mut chat: Searched, found: &mut Found| {
         if stop.asked() {
             anyhow::bail!("nobody waits for this search any more");
@@ -444,7 +473,12 @@ fn search(
         if db.is_hidden_chat(&key) {
             return Ok(());
         }
-        let cut = unwritten.cuts.get(&key).copied().unwrap_or(u64::MAX);
+        let mut cut = unwritten.cuts.get(&key).copied().unwrap_or(u64::MAX);
+        // What an import added since is like what was said since, only that its
+        // time does not tell.
+        if let Some(first) = brought_up.get(&chat.chat).filter(|_| !is_first_page) {
+            cut = cut.min(*first);
+        }
         let mut best = Best::default();
         let mut look = |chat: &Searched, best: &mut Best| {
             look_in(
@@ -476,11 +510,9 @@ fn search(
         found.hits.append(&mut best.hits());
         Ok(())
     };
-    // An import moves a chat up too, to a time before that.
-    let brought_up = db.brought_up_since(from.began);
     let mut left = brought_up.len();
     snapshot.chats(START, |chat| {
-        let was_brought_up = brought_up.contains(&chat.chat);
+        let was_brought_up = brought_up.contains_key(&chat.chat);
         left -= usize::from(was_brought_up);
         let is_later = chat.updated_at > from.began;
         if is_later || was_brought_up {
@@ -493,7 +525,7 @@ fn search(
         if end.is_some_and(|end| at < end) {
             return Ok(false);
         }
-        if brought_up.contains(&chat.chat) {
+        if brought_up.contains_key(&chat.chat) {
             return Ok(true);
         }
         look(chat, &mut found)?;
@@ -532,8 +564,9 @@ impl ConversationStore {
     ) -> Result<Found> {
         // First, as what is written meanwhile is then found in the file. It is
         // of the first group.
-        let place = from.unwrap_or_else(|| Place::start(now_ms()));
-        let mut unwritten = self.search_unwritten(words, place.began as f64);
+        let now = now_ms();
+        let place = from.unwrap_or_else(|| Place::start(now));
+        let mut unwritten = self.search_unwritten(&Looking::page_of(words, from, now));
         if place.after != START {
             unwritten.hits.clear();
         }
@@ -564,8 +597,7 @@ impl ConversationStore {
 
     /// The same in what is only in memory: the last moment, and all of a chat
     /// that is not saved or cannot be.
-    fn search_unwritten(&self, words: &Words, now: f64) -> Unwritten {
-        let looking = Looking { words, now };
+    fn search_unwritten(&self, looking: &Looking<'_>) -> Unwritten {
         let mut all = Unwritten::default();
         for log in self.logs.iter() {
             // Copied, so that nobody who has something to say waits.
@@ -585,7 +617,7 @@ impl ConversationStore {
                     at,
                     item,
                 };
-                best.add(looking.hit(message, looking.now));
+                best.add(looking.hit(message, looking.began));
                 if best.is_enough() {
                     break;
                 }
@@ -628,6 +660,10 @@ impl TailLog {
                         | AssistantQuestions { .. }
                         | SlashCommand { .. }
                         | Decision(_)
+                        | Board { .. }
+                        | PullRequest { .. }
+                        | Ticket { .. }
+                        | Agent { .. }
                 )
             })
             .map(|((item, id), seq)| (*id, *seq, item.clone()))

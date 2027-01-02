@@ -9,6 +9,7 @@ pub mod init;
 pub mod mcp_ask;
 pub mod oneshot;
 pub mod outside;
+mod retention;
 // Test-only: derives contracts/claudemon-routes.json from the two routers above
 // and fails when the fixture drifts. See the module doc.
 #[cfg(test)]
@@ -25,7 +26,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
 
-use crate::session::{conversation, ConversationStore, HookEvent, SessionMode, SessionStore};
+use crate::session::{
+    conversation, unsent, ConversationStore, HookEvent, SessionMode, SessionStore,
+};
 use crate::store::Db;
 
 /// How many recent sessions to restore into the live list on startup. Newest
@@ -277,8 +280,14 @@ async fn run_controlled(
     if let Some(control) = &control {
         *control.conversations.lock().unwrap() = Some(conv.clone());
     }
+    store.unsent().keep_in(&db);
     if let Some(settings) = crate::agent_shim::configure(&cfg.db_path) {
         reattach_shims(&settings, &db, &store, &conv).await;
+    }
+    // Before a chat is read: what an agent that is gone did not get is in it.
+    let settled = tokio::spawn(unsent::settle_left(store.clone(), conv.clone()));
+    if tokio::time::timeout(SETTLE_LIMIT, settled).await.is_err() {
+        tracing::warn!("messages that agents did not get are still on their way into the chats");
     }
     // Before this engine launches a terminal agent of its own. Shims or not:
     // an engine without them still finds the records of one that had them.
@@ -318,8 +327,21 @@ async fn run_controlled(
     // deltas to clients so they never re-read the JSONL themselves.
     conversation::spawn_tailer(store.clone(), conv.clone());
 
+    tokio::spawn(crate::session::missed_ends::watch(store.clone()));
+
+    // What became of the messages that agents are sent.
+    tokio::spawn(unsent::watch(store.clone(), conv.clone()));
+
     // Chats of sessions from before they were saved, or that went on outside.
     chat_import::spawn(store.clone(), conv.clone(), db.clone());
+    // And those that were kept long enough.
+    let shims = cfg.db_path.with_file_name("agent-shims");
+    conv.keeper().set_up(shims, control.is_some());
+    retention::spawn(retention::Retention {
+        store: store.clone(),
+        conv: conv.clone(),
+        db: db.clone(),
+    });
 
     // Account-usage poller: fills the 5h/7d/monthly gauges for stream-transport
     // Claude sessions, whose wire events carry reset times but (in practice) no

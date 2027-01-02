@@ -199,6 +199,14 @@ pub enum Request {
         session: String,
         turn: u64,
     },
+    /// The files changed in the part of a chat between two places
+    /// (`sessions.changedFiles`): a turn from before the engine told of them
+    /// in the chat itself.
+    ChangedFiles {
+        session: String,
+        since: u64,
+        before: Option<u64>,
+    },
     /// Put the session's files back to before a recorded turn, or undo such
     /// a restore (`sessions.restoreCheckpoint`). `preview` only reports what
     /// would change; applying names the preview's `previewTree` in
@@ -387,6 +395,7 @@ impl Policy for Request {
             | Self::RewindFiles { session, .. }
             | Self::Checkpoints { session }
             | Self::TurnDiff { session, .. }
+            | Self::ChangedFiles { session, .. }
             | Self::RestoreCheckpoint { session, .. }
             | Self::TaskOutput { session, .. }
             | Self::TaskStop { session, .. }
@@ -459,6 +468,7 @@ impl Policy for Request {
             Self::RewindFiles { .. } => "rewind-files",
             Self::Checkpoints { .. } => "checkpoints",
             Self::TurnDiff { .. } => "turn-diff",
+            Self::ChangedFiles { .. } => "changed-files",
             Self::RestoreCheckpoint { .. } => "restore-checkpoint",
             Self::TaskOutput { .. } => "task-output",
             Self::TaskStop { .. } => "task-stop",
@@ -512,6 +522,7 @@ impl Policy for Request {
             Self::RewindFiles { .. } => Some(methods::SESSIONS_REWIND_FILES),
             Self::Checkpoints { .. } => Some(methods::SESSIONS_CHECKPOINTS),
             Self::TurnDiff { .. } => Some(methods::SESSIONS_TURN_DIFF),
+            Self::ChangedFiles { .. } => Some(methods::SESSIONS_CHANGED_FILES),
             Self::RestoreCheckpoint { .. } => Some(methods::SESSIONS_RESTORE_CHECKPOINT),
             Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
             Self::Outside { .. } => Some(methods::SESSIONS_OUTSIDE),
@@ -832,6 +843,17 @@ impl Request {
                     "The checkpoints belong to another session"
                 );
                 Ok(value)
+            }
+            Self::ChangedFiles {
+                session,
+                since,
+                before,
+            } => {
+                let mut part = json!({"sessionId": session, "sinceSeq": since});
+                if let Some(before) = before {
+                    part["beforeSeq"] = json!(before);
+                }
+                backend.call(methods::SESSIONS_CHANGED_FILES, part).await
             }
             Self::TurnDiff { session, turn } => {
                 ensure!(

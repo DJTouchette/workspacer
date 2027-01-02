@@ -1004,7 +1004,8 @@ pub struct Workspace {
     /// rows that rarely change between the frames that draw them.
     work_summaries: memo::RowMemo<wks_native::conversation::tool_preview::WorkSummary>,
     step_previews: memo::RowMemo<wks_native::conversation::tool_preview::ToolPreview>,
-    turn_files: memo::RowMemo<Vec<wks_native::conversation::presentation::FileChange>>,
+    turn_file_lists: memo::RowMemo<wks_native::conversation::changed::ChangedFiles>,
+    turn_files: conversation::turn_files::TurnFilesUi,
     /// The text each Markdown view last drew, shared rather than copied
     /// on every frame.
     markdown_sources: std::cell::RefCell<HashMap<String, SharedString>>,
@@ -1590,6 +1591,7 @@ impl Workspace {
             turn_rail: Default::default(),
             work_summaries: Default::default(),
             step_previews: Default::default(),
+            turn_file_lists: Default::default(),
             turn_files: Default::default(),
             sidebar_children: Default::default(),
             markdown_sources: Default::default(),
@@ -2197,6 +2199,7 @@ impl Workspace {
             self.list.reset(view.conversation.transcript.rows.len());
             self.chat.restored = false;
             self.chat.wanted.clear();
+            self.forget_asked_turn();
             self.follow = true;
         } else {
             // Following can still leave a row offset behind (the tail was

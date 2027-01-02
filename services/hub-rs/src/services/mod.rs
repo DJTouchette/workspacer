@@ -137,8 +137,13 @@ pub struct Services {
     /// What each drops of a linked machine's session (`hub:<name>/<id>`) when
     /// that is deleted there.
     pub(crate) linked_forgetters: sessions::forget::Forgetters,
+    /// Which sessions each context still needs: they do not expire.
+    pub(crate) wanted: sessions::wanted::Wanted,
     /// The way to the linked machines, once they are known.
     pub(crate) linked_machines: Arc<std::sync::OnceLock<crate::federation::Routes>>,
+
+    /// What the hub adds to the sessions' chats.
+    pub(crate) chat_items: Arc<sessions::chat_items::ChatItems>,
 
     // Browser
     pub(crate) browsers: Option<Arc<browser::Browsers>>,
@@ -270,6 +275,13 @@ impl Services {
             _ => (None, None),
         };
 
+        // Sessions: what Boards, Launch and Topology add to a chat.
+        let chat_items = sessions::chat_items::ChatItems::open(
+            host.engine.clone(),
+            tickets.clone(),
+            pull_requests.clone(),
+        );
+
         // Fleet: dispatch records and the workflow runtime over them, wakes,
         // and workflow artifacts (with an engine).
         let workflow_runtime = match (&configured, &config) {
@@ -353,6 +365,7 @@ impl Services {
             delivery: fleet_delivery.clone(),
         });
 
+        let wanted = sessions::wanted::Wanted::default();
         // Launch: the spawn coordinator, and the execution remote dispatch
         // runs paired workers' launches with.
         let mut remote_execution = host.remote_dispatch_execution.take();
@@ -387,6 +400,8 @@ impl Services {
                         .expect("replacement state opens with the config directory"),
                 )));
                 coordinator.set_events(handle.clone());
+                coordinator.set_chat_items(chat_items.clone());
+                coordinator.set_holds(wanted.holds.clone());
                 if let Some(wakes) = &wakes {
                     coordinator.set_returning(wakes.clone());
                 }
@@ -515,7 +530,7 @@ impl Services {
         );
 
         // Boards: pages agents make, on a port of their own.
-        let boards = boards::open(&host, owner_lookup.clone());
+        let boards = boards::open(&host, owner_lookup.clone(), chat_items.clone());
 
         // Scheduling: the work queue, then jobs, which submit through it.
         let work_queue = scheduling::work_queue::open(
@@ -581,7 +596,9 @@ impl Services {
             live_streams,
             forgetters: Default::default(),
             linked_forgetters: Default::default(),
+            wanted,
             linked_machines: Default::default(),
+            chat_items,
             browsers,
             boards,
             work_queue,

@@ -233,6 +233,7 @@ pub async fn run<B: Backend>(
             // live workflow's progress advances without the renderer touching disk.
             _ = tick.tick() => {
                 app.refresh_runs();
+                app.ask_changed_files(false);
                 frames.changed();
             }
             event = queues.next() => match event {

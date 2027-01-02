@@ -852,6 +852,7 @@ async fn superseded_startup_cleans_its_child_before_registering_channels() {
             text: "successor".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     let mut events = store.subscribe();
@@ -945,6 +946,7 @@ async fn generation_registration_race_preserves_successor() {
                         text: "successor history".into(),
                         message_id: None,
                         timestamp: None,
+                        error: None,
                     }],
                 );
             });
@@ -1092,7 +1094,7 @@ async fn websocket_writer_failure_is_observable_without_a_read_event() {
     });
     let (tx, rx) = mpsc::unbounded_channel();
     tx.send(json!({"method": "initialize"})).unwrap();
-    let reason = write_rpc(Box::pin(sink), rx).await;
+    let reason = write_rpc(Box::pin(sink), rx, Default::default()).await;
     assert_eq!(reason, DriverExit::WebsocketWriteFailed);
     // Retaining the producer proves a write failure alone wakes the owner.
     assert!(tx.is_closed());
@@ -1100,7 +1102,10 @@ async fn websocket_writer_failure_is_observable_without_a_read_event() {
     let sink = futures_util::sink::drain::<Message>();
     let (tx, rx) = mpsc::unbounded_channel();
     drop(tx);
-    assert_eq!(write_rpc(sink, rx).await, DriverExit::OutboundClosed);
+    assert_eq!(
+        write_rpc(sink, rx, Default::default()).await,
+        DriverExit::OutboundClosed
+    );
 }
 
 #[test]
@@ -1973,7 +1978,8 @@ fn a_failed_turn_says_why_once() {
         json!({"method": "turn/completed", "params": {"threadId": "th",
         "turn": {"id": "u1", "status": "failed", "error": error}}}),
     );
-    assert_eq!(d.conversation_text().matches("the model broke").count(), 1);
+    let text = d.conversation_text();
+    assert_eq!(text.matches("Error: the model broke").count(), 1, "{text}");
     let end = d.store.get(d.sid).unwrap().last_turn.unwrap();
     assert_eq!(
         serde_json::to_value(&end).unwrap()["reason"],
@@ -2535,6 +2541,8 @@ fn error_responses_to_our_requests_are_surfaced() {
     assert!(d
         .conversation_text()
         .contains("codex thread/settings/update failed: unknown model"));
+    // The turn is none the worse for it.
+    assert!(d.conversation_text().contains(r#""scope":"session""#));
 
     // A success is consumed quietly.
     let mut d = Driver::new(false);

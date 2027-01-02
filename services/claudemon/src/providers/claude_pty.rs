@@ -120,6 +120,10 @@ impl ProviderAdapter for ClaudePtyAdapter {
     fn child_chat_files<'a>(&self, main: &'a Path) -> BoxFuture<'a, Vec<(String, PathBuf)>> {
         Box::pin(claude_subagents::child_files(main))
     }
+
+    fn is_shut(&self, _state: &SessionState, mains: &[PathBuf], _others: &[String]) -> bool {
+        claude_subagents::is_a_child_shut(mains)
+    }
 }
 
 /// The session's Claude transcript, confined to the allowed projects roots:

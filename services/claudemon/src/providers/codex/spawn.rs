@@ -76,8 +76,21 @@ pub fn spawn_session(
         // teardown: for a driver-fed provider there is no transcript to rebuild
         // from, so a superseded exit erased the successor's visible history for
         // good.
+        settle(&store, &conv, (&session_id, generation)).await;
         finish_driver(&store, &conv, &mut evidence);
     });
+}
+
+/// Tell in the chat what Codex did not get, if the session is still this
+/// driver's.
+pub(super) async fn settle(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    (session_id, generation): (&str, u64),
+) {
+    if store.owns_generation(session_id, generation) {
+        crate::session::unsent::settle(store, conv, session_id).await;
+    }
 }
 
 pub(super) fn finish_driver(
@@ -293,18 +306,6 @@ pub(super) struct ServerRecord {
     /// Where the app-server listens; empty for the fallback TUI.
     #[serde(default)]
     pub(super) ws_url: String,
-    /// What the fallback TUI was not given yet.
-    #[serde(default)]
-    pub(super) waiting: VecDeque<Waiting>,
-}
-
-/// A message for the fallback TUI.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct Waiting {
-    /// As it is typed.
-    text: String,
-    /// As the chat shows it, unless that has it already.
-    unshown: Option<String>,
 }
 
 impl ServerRecord {
@@ -405,17 +406,12 @@ pub(super) async fn run_rollout_fallback(
     // The fallback TUI an earlier engine left under a shim.
     reattached: Option<LeftTui>,
 ) -> anyhow::Result<()> {
-    let mut waiting: VecDeque<_> = initial_prompts
+    // The messages that were not typed yet, and their ids as far as known.
+    let mut waiting: VecDeque<(Option<String>, String)> = initial_prompts
         .into_iter()
-        .map(|prompt| Waiting {
-            text: prompt.text,
-            unshown: None,
-        })
+        .map(|prompt| (Some(prompt.uuid), prompt.text))
         .collect();
-    if let Some(left) = &reattached {
-        waiting.extend(left.waiting.iter().cloned());
-    }
-    let mut record = ServerRecord {
+    let record = ServerRecord {
         cwd: cwd.to_string(),
         model: model.clone(),
         effort: effort.clone(),
@@ -427,7 +423,6 @@ pub(super) async fn run_rollout_fallback(
         facade: facade.clone(),
         extras: extras.clone(),
         ws_url: String::new(),
-        waiting,
     };
     let is_reattach = reattached.is_some();
     // Plain codex TUI (no `--remote`): it owns its own session and writes a rollout.
@@ -450,6 +445,7 @@ pub(super) async fn run_rollout_fallback(
         store.set_observed_permission_mode(session_id, access.as_str());
         evidence.reason = DriverExit::FallbackSpawnFailed;
         let mut replayed = None;
+        let way = store.unsent().of(session_id);
         let tui = match reattached {
             Some(LeftTui {
                 tui,
@@ -469,6 +465,11 @@ pub(super) async fn run_rollout_fallback(
                     output,
                 )
                 .context("rewiring the fallback codex TUI")?;
+                // What an earlier engine still had to type goes before what
+                // comes now.
+                let left = way.goes_on(tui.stint(), tui.stint_before()).into_iter();
+                let left = left.filter(|m| m.step == crate::session::unsent::Step::Waiting);
+                waiting.extend(left.map(|message| (Some(message.id), message.text)));
                 tui
             }
             None => crate::providers::spawn_attach_pty_with(
@@ -482,6 +483,9 @@ pub(super) async fn run_rollout_fallback(
             )
             .context("spawning fallback codex TUI")?,
         };
+        if !is_reattach {
+            way.runs_as(tui.stint());
+        }
         // Make the degradation visible. It is not a failure — the pane works — but
         // it is a different, thinner session than the one that was asked for, and
         // whoever dispatched it has to be able to see that.
@@ -504,6 +508,7 @@ pub(super) async fn run_rollout_fallback(
                     },
                     message_id: None,
                     timestamp: crate::providers::updates::now_rfc3339(),
+                    error: None,
                 }],
             );
         }
@@ -528,9 +533,8 @@ pub(super) async fn run_rollout_fallback(
         return Ok(());
     };
     let (tui, mut rx, output) = registration?;
-    let keep = |record: &ServerRecord| {
-        tui.update_record(&record.engine(session_id, SHIM_FALLBACK));
-    };
+    let way = store.unsent().of(session_id);
+    let prompts = || (store.get(session_id)).map_or(0, |state| state.user_prompts);
     let screen = if is_reattach {
         // The end of its output need not draw its prompt: another size does.
         let (cols, rows) = store.term_size(session_id);
@@ -558,18 +562,26 @@ pub(super) async fn run_rollout_fallback(
                 screen.read(store, session_id).await;
                 if !store.owns_generation(session_id, evidence.generation) { break; }
                 let was_declined = screen.was_declined();
-                if record.waiting.is_empty() || screen.takes_messages() {
+                if waiting.is_empty() || screen.takes_messages() {
                     since = tokio::time::Instant::now();
                     (told_question, told_slow) = (false, false);
-                    if let Some(next) = record.waiting.pop_front() {
+                    if let Some((id, text)) = waiting.pop_front() {
                         // On the record first: none is typed twice.
-                        keep(&record);
-                        write_prompt(&tui, &next.text).await;
+                        if let Some(id) = id.or_else(|| way.waiting(&text)) {
+                            way.type_in(&id, &text, prompts());
+                        }
+                        // The role instructions go with the first one: same
+                        // contract as the ws path, which is what carries the
+                        // `wks-result` schema.
+                        let sent = with_instructions(&mut pending_instructions, text);
+                        write_prompt(&tui, &sent).await;
                     }
                 } else if was_declined {
-                    let left = std::mem::take(&mut record.waiting);
-                    keep(&record);
-                    not_typed(conv, session_id, left, crate::providers::never_got);
+                    for (id, text) in waiting.drain(..) {
+                        if let Some(id) = id.or_else(|| way.waiting(&text)) {
+                            way.never_goes(&id);
+                        }
+                    }
                 } else if let Some(answer) = screen.question() {
                     if !std::mem::replace(&mut told_question, true) {
                         let notice = crate::providers::asks_something("Codex", answer);
@@ -584,17 +596,8 @@ pub(super) async fn run_rollout_fallback(
                 }
             }
             msg = rx.recv() => match msg {
-                // The role instructions go with the first one: same contract
-                // as the ws path, which is what carries the `wks-result`
-                // schema. The chat gets the message as the TUI took it, from
-                // the rollout.
-                Some(text) => {
-                    record.waiting.push_back(Waiting {
-                        text: with_instructions(&mut pending_instructions, text.clone()),
-                        unshown: Some(text),
-                    });
-                    keep(&record);
-                }
+                // The chat gets the message as the TUI took it, from the rollout.
+                Some(text) => waiting.push_back((None, text)),
                 None => { evidence.reason = DriverExit::InputClosed; break; },
             },
             _ = tui_check.tick() => {
@@ -608,42 +611,14 @@ pub(super) async fn run_rollout_fallback(
         }
     }
     let _ = pty::signal_child(&tui, Signal::Sigkill);
-    record
-        .waiting
-        .extend(crate::providers::left_in(&mut rx).map(|text| Waiting {
-            text: String::new(),
-            unshown: Some(text),
-        }));
-    let _ = store.with_generation(session_id, evidence.generation, || {
-        let left = record.waiting;
-        not_typed(conv, session_id, left, crate::providers::stopped_before);
-    });
     Ok(())
 }
 
-/// The fallback TUI will not get the messages `left`: the chat shows them, and
-/// says so with `notice`.
-fn not_typed(
-    conv: &ConversationStore,
-    session_id: &str,
-    left: VecDeque<Waiting>,
-    notice: fn(&str, usize) -> Option<String>,
-) {
-    let Some(notice) = notice("Codex", left.len()) else {
-        return;
-    };
-    let unshown = left.into_iter().filter_map(|message| message.unshown);
-    let shown = unshown.map(|text| Prompt::from(text.as_str()).echo());
-    conv.push(session_id, shown.collect());
-    crate::providers::say(conv, session_id, notice);
-}
-
 /// A fallback TUI an earlier engine left under a shim, the end of its output,
-/// what it was not given yet, and who waits for its rollout to be read.
+/// and who waits for its rollout to be read.
 pub(super) struct LeftTui {
     pub(super) tui: std::sync::Arc<pty::PtyHandle>,
     pub(super) output: Vec<u8>,
-    pub(super) waiting: VecDeque<Waiting>,
     pub(super) replayed: oneshot::Sender<()>,
 }
 

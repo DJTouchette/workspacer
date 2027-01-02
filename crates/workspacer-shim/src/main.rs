@@ -42,7 +42,7 @@ mod shim {
     use std::fs::{self, File};
     use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
     use std::path::PathBuf;
-    use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock};
+    use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -66,6 +66,8 @@ mod shim {
     const TERM_GRACE: Duration = Duration::from_secs(2);
     /// How long the agent's remaining output may take to drain after it exits.
     const DRAIN_LIMIT: Duration = Duration::from_secs(2);
+    /// How long a new engine waits for what the last one sent.
+    const LAST_INPUT: Duration = Duration::from_secs(1);
     /// Journal records are chunked below this.
     const CHUNK: usize = 64 * 1024;
     /// A terminal agent's journal is trimmed once it is this long...
@@ -901,13 +903,22 @@ mod shim {
         // stop and the journal end we report is final for phase one.
         let (id, from, base, end, size, stdin_unjournaled, stdout_unjournaled) = {
             let mut state = shared.lock();
+            state.next_client += 1;
+            let id = state.next_client;
+            state.replaying += 1;
+            // An engine that was killed may have sent the agent something just
+            // before: this one is told of it, and nothing comes in after that.
+            if let Some(old) = &state.client {
+                let _ = old.stream.shutdown(std::net::Shutdown::Write);
+            }
+            let waited = (shared.changed)
+                .wait_timeout_while(state, LAST_INPUT, |state| state.client.is_some());
+            state = waited.unwrap_or_else(PoisonError::into_inner).0;
             if let Some(old) = state.client.take() {
                 let _ = old.stream.shutdown(std::net::Shutdown::Both);
             }
-            state.next_client += 1;
-            state.replaying += 1;
             (
-                state.next_client,
+                id,
                 // Trimmed since: everything there is.
                 if from < state.oldest {
                     state.base
@@ -1007,6 +1018,9 @@ mod shim {
                 ToShim::In { d } => {
                     let Ok(data) = decode_bytes(&d) else { continue };
                     let mut state = shared.lock();
+                    if state.client.as_ref().is_none_or(|client| client.id != id) {
+                        continue; // Another engine drives the agent by now.
+                    }
                     let Some(stdin) = state.stdin.clone() else {
                         continue;
                     };
@@ -1035,8 +1049,11 @@ mod shim {
             state.client = None;
             state.detached_since = Instant::now();
             shared.changed.notify_all();
+            let is_followed = state.replaying > 0;
             drop(state);
-            kill_unadopted(shared);
+            if !is_followed {
+                kill_unadopted(shared);
+            }
         }
         result
     }

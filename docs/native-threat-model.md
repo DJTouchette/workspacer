@@ -360,6 +360,19 @@ Known limits:
 - macOS builds are ad-hoc signed and not notarized. Users are told to clear the
   quarantine flag, which removes Gatekeeper's check for that copy.
 
+## Saved notes
+
+`services/hub-rs/src/services/workspace/memory_db.rs`.
+
+`memory.db` in the hub's data folder holds the notes agents share, the
+assistant's own notes and recaps, and the user's last 30 messages to it. Like the
+saved chats it is plain text with mode `0600` on Unix, and apart from them:
+deleting a chat leaves it alone. Text that seems to be a password or key is
+refused or masked before it is kept, which is a net, not a proof. A shared note
+that is replaced or forgotten is blanked there, and taken out of
+`project-memory.json`, where earlier versions kept it. Copies made elsewhere are
+not reached. A note the assistant forgets stays as a tombstone, never recalled.
+
 ## Saved chats
 
 `services/claudemon/src/store/chats.rs`.

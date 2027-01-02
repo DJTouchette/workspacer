@@ -61,22 +61,22 @@
       "source": "services/hub/examples/transcript-timeline/README.md",
       "destination": "plugins/examples/transcript-timeline/README.md",
       "sha256": "335bf6a17ac5a8fde8e512aa6192531035f52c5071e9ff259268ba3633e6f489",
-      "destinationSha256": "36bf4049edb00f84e28f2ed7bfa934da0e8fe2d158ba082b689c220e735ee992",
-      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names."
+      "destinationSha256": "b61bb9e6ecd48f3a5584d03ea1def20294c3d5643be766c1e4d47311e234fc8c",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. The file list comes from the chat's file items and sessions.changedFiles: described so."
     },
     {
       "source": "services/hub/examples/transcript-timeline/plugin.json",
       "destination": "plugins/examples/transcript-timeline/plugin.json",
       "sha256": "a9382e7d12aaf5c4a677095825a6b36a6318b76ff92c854e86f189a848b15576",
-      "destinationSha256": "e776ae0cd4e9abfd02c916c1cbf11c4703bb2d213b1fe96410a518ec5d0f0193",
-      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode."
+      "destinationSha256": "a0341f135b63bddc5dfa2bfacc37d0594e5124ff134644ad96c59e132fb24721",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode. sessions.changedFiles added: the file list asks it for older chats."
     },
     {
       "source": "services/hub/examples/transcript-timeline/ui/index.html",
       "destination": "plugins/examples/transcript-timeline/ui/index.html",
       "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092",
-      "destinationSha256": "ad14d8f5c0128e66de9cd8a7126328091e0ecdafd60674c9569d2588136a67fb",
-      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode. It connects again by itself, and a streamed answer that grows is shown once."
+      "destinationSha256": "f44a173a08dbb7b1d58cb520c8f664ef3ef69126ddd937167c762fd35bff9b39",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode. The file list shows what the engine says changed, for every provider (the chat's file items, sessions.changedFiles for older chats), not what Claude's edit tools were asked to do; failed edits no longer count. It connects again by itself, and a streamed answer that grows is shown once."
     }
   ]
 }
