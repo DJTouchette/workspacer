@@ -1,0 +1,22 @@
+# Claude's input line (its "composer"): what keys do, and what an interrupt leaves in it
+
+npm Claude Code 2.1.358 in a terminal of its own, no engine, a local fake model. `venv/bin/python3` needs `pyte`.
+`keys.py`: each key, 6 fillings, at the prompt and in a turn (one run each). `back.py`: 25 cases of an interrupt. `clear.py`, `count.py`, `recipe.py`: clearing.
+
+| Key | At the prompt | In a working turn | Danger |
+|---|---|---|---|
+| Ctrl+U | clears one shown line up to the cursor; once more takes the line break | the same, stops nothing | none seen; text behind the cursor stays; Ctrl+Y brings back what it took |
+| Ctrl+C | clears all | **interrupts** | twice at once **ends Claude** |
+| Esc twice | clears all | interrupts | when empty it opens "Rewind" |
+| Ctrl+S | puts all aside ("draft stashed"); it is back after the next message | the same | takes the place of a draft put aside before, which is gone |
+| Ctrl+K, Ctrl+L, Esc once | do not clear it | Esc interrupts | |
+
+One write of 64 or more Ctrl+U does nothing; 44 once failed too, with the message right behind it.
+`recipe.py`: 3 writes of 20 Ctrl+U, 20 ms apart, then 50 ms, then the message: 36 of 36, at 50 and 120 columns, from 1 to 200 lines; a working turn went on.
+
+After an interrupt the input line holds:
+- interrupted before the first word, line empty: the message sent, cursor at its end. 8 lines or more, and 950 characters or more, show as `[Pasted text #2 +7 lines]`; the number is a new one.
+- interrupted before the first word, a draft in it: only the draft. The message is not put back. The two are never mixed.
+- interrupted in a tool or in the text: nothing, or the draft.
+- `/compact` canceled, line empty: `/compact ` with its words, and nothing in the transcript. With a draft in it: only the draft, and the transcript gets `/compact` and `<local-command-stdout>Compaction canceled.` (stdout, not stderr).
+It is there 0.1 s after Esc, when `sessions/<pid>.json` says idle.
