@@ -238,6 +238,7 @@ mod tests {
             text: "⚠️ Error: out of credits\n".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         };
         conv.push("s", vec![shown]);
         assert!(failed.is_shown(&conv, "s"));

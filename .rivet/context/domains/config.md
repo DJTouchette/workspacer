@@ -89,6 +89,18 @@ or that decides who gets in. Consult the concrete lists and their shared contrac
 key. The owner `config.save` service is a separate surface; do not infer
 identical filtering merely because both end at configuration storage.
 
+## How long chats are kept: the file is only a wish
+
+`chats.keepDays` (0, the default, keeps them forever), `chats.toolOutputDays` (90
+by default, 0 for forever) and `chats.backupFolder` say what the owner would like.
+The file alone never removes anything: what was agreed to is stored in `chats.db`,
+and while the two differ the longer period is in force. Only `chats.setRetention`
+(after `chats.retentionPreview` said how many chats it would affect) shortens it. A
+value of the wrong type stays in the file as typed, pauses expiry and blocks no
+other save; a missing or unreadable file pauses expiry too. Each machine has its
+own. Released versions that do not know the section keep it when they save
+(checked with 0.172.0). The rest is in `modules/claudemon-chat-store.md`.
+
 ## Telling other clients
 
 A save through the hub that changes the config publishes `config.changed` with

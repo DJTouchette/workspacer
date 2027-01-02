@@ -115,6 +115,10 @@ pub struct Item {
     pub rule: String,
     #[serde(default)]
     pub note: String,
+    /// What is known of the error an `assistant_text` item tells of: such a
+    /// text is a row of its own.
+    #[serde(default)]
+    pub error: Value,
 }
 
 /// What one or more adjacent `model_switch` items set: the divider's label
@@ -396,6 +400,8 @@ pub struct Row {
     pub message_id: String,
     /// The reactions its message carries.
     pub reactions: Vec<Reaction>,
+    /// An error the engine marked as one: whole, nothing goes on it.
+    pub is_error: bool,
 }
 
 impl Row {
@@ -831,6 +837,9 @@ impl Transcript {
     /// [`MAX_ROW_BYTES`] cannot be matched by prefix, and only the newest
     /// item grows, so a clipped newest row of the same kind is that item.
     fn grow_tail(&mut self, item: &Item) -> bool {
+        if !item.error.is_null() {
+            return false;
+        }
         let Some((role, text)) = item.clone().display() else {
             return false;
         };
@@ -839,6 +848,7 @@ impl Transcript {
             return false;
         };
         let same = last.role == role
+            && !last.is_error
             && match role {
                 "Assistant" => last.message_id == item.message_id.as_deref().unwrap_or_default(),
                 "Thinking" => last.item_id == item_id,
@@ -1006,6 +1016,7 @@ impl Transcript {
         };
         let receipt = item.receipt_uuid.clone();
         let message_id = item.message_id.clone().unwrap_or_default();
+        let is_error = !item.error.is_null();
         let switch = (item.kind == "model_switch").then(|| Switch {
             model: item.model.clone().unwrap_or_default(),
             context_window: item.context_window,
@@ -1112,11 +1123,12 @@ impl Transcript {
         // already complete. Accumulated provider chunks replace their prefix.
         if streaming
             && role == "Assistant"
+            && !is_error
             // Another message starts its own row, reacted to on its own.
             && let Some(last) = self
                 .rows
                 .back_mut()
-                .filter(|r| r.role == role && r.message_id == message_id)
+                .filter(|r| r.role == role && r.message_id == message_id && !r.is_error)
         {
             self.bytes -= last.bytes();
             let last = Arc::make_mut(last);
@@ -1158,6 +1170,7 @@ impl Transcript {
                 decision,
                 reactions: self.reactions.on(&message_id),
                 message_id,
+                is_error,
             };
             self.bytes += row.bytes();
             self.rows.push_back(Arc::new(row));
@@ -1209,6 +1222,76 @@ mod tests {
 
     fn items(values: Value) -> Vec<Item> {
         serde_json::from_value(values).unwrap()
+    }
+
+    /// What an agent made or touched, and kinds of a later version, come
+    /// anywhere: `contracts/schemas/chat-item-cases.json`.
+    #[test]
+    fn nothing_beside_what_is_said_changes_it() {
+        let cases = include_str!("../../../../contracts/schemas/chat-item-cases.json");
+        let cases: Value = serde_json::from_str(cases).unwrap();
+        let all = |key: &str| cases[key].as_array().unwrap().clone();
+        let known: Vec<Value> = all("cases").iter().map(|c| c["item"].clone()).collect();
+        // One item that does not fit the struct loses its whole page.
+        items(json!(
+            [known.clone(), all("unknown"), all("unknownFields")].concat()
+        ));
+
+        let mut beside: Vec<Value> = known;
+        beside.retain(|item| item["link"].is_object());
+        beside.extend(all("unknown"));
+        assert!(beside.len() > 5);
+        for stream in all("streams") {
+            let says = stream["says"].as_array().unwrap();
+            let says: Vec<_> = says
+                .iter()
+                .map(|said| {
+                    let by = if said["by"] == "user" {
+                        "You"
+                    } else {
+                        "Assistant"
+                    };
+                    (by, said["text"].as_str().unwrap().to_owned())
+                })
+                .collect();
+            for beside in &beside {
+                let of = stream["items"].as_array().unwrap().iter();
+                let of = of.map(|item| if item["kind"] == "*" { beside } else { item });
+                let of = items(of.cloned().collect());
+                let seq = of.len() as u64;
+                let mut live = Transcript::default();
+                live.snapshot(ConversationSnapshot {
+                    seq: 0,
+                    first_seq: 0,
+                    items: Vec::new(),
+                });
+                for (nth, item) in of.iter().enumerate() {
+                    let delta =
+                        json!({"session_id": "s", "seq": nth + 1, "epoch": 1, "items": [item]});
+                    live.delta(serde_json::from_value(delta).unwrap(), true);
+                }
+                let mut read = Transcript::default();
+                read.snapshot_for_transport(
+                    ConversationSnapshot {
+                        seq,
+                        first_seq: 1,
+                        items: of,
+                    },
+                    true,
+                );
+                for transcript in [live, read] {
+                    let rows = transcript.rows.iter();
+                    let rows: Vec<_> = rows
+                        .map(|row| match row.role.as_str() {
+                            // Theirs too, with a card.
+                            "Questions" => ("Assistant", row.text.clone()),
+                            role => (role, row.text.clone()),
+                        })
+                        .collect();
+                    assert_eq!(rows, says, "{} {}", stream["name"], beside["kind"]);
+                }
+            }
+        }
     }
 
     #[test]

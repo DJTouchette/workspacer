@@ -75,7 +75,7 @@ struct Files {
 /// subagents, unless somebody runs it. `state`: the session as it is known, if
 /// it is. Cheap when nothing is new. An error is for people, and says why what
 /// the file has is not all in the chat.
-async fn bring_up(
+pub(crate) async fn bring_up(
     conv: &ConversationStore,
     db: &Db,
     id: &str,
@@ -144,6 +144,9 @@ async fn bring_up_or_hold(
     state: Option<SessionState>,
     (hold, goes_on): (bool, bool),
 ) -> Result<bool, String> {
+    if hold {
+        conv.keeper().touch(id);
+    }
     if conv.is_deleting(id) {
         return Ok(true);
     }
@@ -496,6 +499,7 @@ pub(crate) fn spawn(store: SessionStore, conv: ConversationStore, db: Db) {
             conv.set_importing_all(true);
             pass(&store, &conv, &db).await;
             conv.set_importing_all(false);
+            conv.keeper().set_brought_up();
             crate::memory::release_soon();
             let _ = tokio::time::timeout(AGAIN_AFTER, conv.import_asked()).await;
         }

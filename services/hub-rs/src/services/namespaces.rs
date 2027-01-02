@@ -112,6 +112,7 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("providerRelay", Topology),
     ("browser", Browser),
     ("boards", Boards),
+    ("chats", Sessions),
     ("config", Shell),
     ("layout", Shell),
     ("layoutPresets", Shell),

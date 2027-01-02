@@ -290,6 +290,7 @@ fn project_memory_is_switched_on_read_and_deleted_from_settings(cx: &mut TestApp
         serde_json::json!({
             "user":[{"id":"u1","key":"style","text":"Short answers.","at":0,"provider":"claude"}],
             "projects":[{"project":"/srv/one","notes":notes}],
+            "problem": if ids.len() == 1 { "project-memory.json is damaged" } else { "" },
         })
     };
     let mut view = state("a");
@@ -340,6 +341,7 @@ fn project_memory_is_switched_on_read_and_deleted_from_settings(cx: &mut TestApp
     click(&mut visual, "note-forget-1");
     assert_eq!(forgets(sent()), ["n2"]);
     let forgot = WorkspaceRequest::ForgetNote { id: "n2".into() };
+    assert!(visual.debug_bounds("notes-problem").is_none());
     answer(&mut view, 3, forgot.into(), notes(&["n1"]));
     // Positions outlive their frame, so only a new one can bring row 0 back.
     visual.update(|window, _| window.clear_debug_bounds());

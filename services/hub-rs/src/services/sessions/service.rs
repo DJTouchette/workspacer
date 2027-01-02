@@ -16,7 +16,7 @@ pub(crate) use send::resume_params;
 mod sidebar_fill;
 mod ticket_decisions;
 mod ticket_watch;
-mod titles;
+pub(crate) mod titles;
 mod unstick;
 mod usage_fill;
 mod watch;
@@ -91,6 +91,40 @@ struct Sessions {
     turn_ends: watch::TurnEnds,
     /// Sessions to move to Done once their pull request is merged.
     finishing: finishing::Finishing,
+}
+
+/// What of a session's messages and its row says that it is still needed.
+fn wanted(service: &Arc<Sessions>, services: &crate::services::Services) {
+    if let Some(directory) = &services.host.data_dir {
+        let wanted = &services.wanted;
+        wanted.add_file("the queued messages", directory.join("message-queues.json"));
+        wanted.add_file("the sent messages", directory.join("sent-messages.json"));
+    }
+    let (queue, sent) = (service.queue.clone(), service.sent.clone());
+    services
+        .wanted
+        .add("the queued messages", move || Ok(queue.unsent()));
+    services
+        .wanted
+        .add("the sent messages", move || Ok(sent.unanswered()));
+    let weak = Arc::downgrade(service);
+    services.wanted.add("the sessions being resumed", move || {
+        let service = weak.upgrade();
+        Ok(service.map_or_else(Default::default, |s| s.idle_resumes.under_way()))
+    });
+    let (rows, proxies) = (service.rows.clone(), service.remote_proxies.clone());
+    services.wanted.add("the running sessions", move || {
+        let rows = rows.read().unwrap();
+        let running = rows.iter().filter(|(_, row)| {
+            !crate::services::sessions::roster::ended(row)
+                || !row["pendingApproval"].is_null()
+                || !row["pendingQuestions"].is_null()
+        });
+        let mut ids: std::collections::BTreeSet<String> =
+            running.map(|(id, _)| id.to_string()).collect();
+        ids.extend(proxies.read().unwrap().keys().map(ToString::to_string));
+        Ok(ids)
+    });
 }
 
 pub(crate) async fn install(
@@ -173,6 +207,7 @@ pub(crate) async fn install(
         let sent = sent.clone();
         async move { sent.forget(&gone.id).await }
     });
+    wanted(&service, services);
     // Fleet's wakes, watches and progress notes go out through this send.
     let weak = Arc::downgrade(&service);
     service.fleet.attach_send(Arc::new(move |id, text| {

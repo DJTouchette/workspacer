@@ -545,6 +545,14 @@ impl Receiver {
         let mut sessions = self.by_session.lock().unwrap();
         sessions.insert(session.into(), id.into());
     }
+    /// The sessions whose hub has not had their result.
+    pub(crate) fn awaited(&self) -> std::collections::BTreeSet<String> {
+        let rows = self.journal.list().into_iter();
+        rows.filter(|row| !row.session.is_empty())
+            .filter(|row| row.awaited() || !row.outbox.is_empty())
+            .map(|row| row.session)
+            .collect()
+    }
     pub fn forget(&self, session: &str) {
         self.by_session.lock().unwrap().remove(session);
     }

@@ -282,6 +282,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                                 .filter(|id| !id.is_empty())
                                 .map(str::to_owned),
                             timestamp: ts.clone(),
+                            error: None,
                         });
                     }
                     Block::ToolUse { name, input, id } => {

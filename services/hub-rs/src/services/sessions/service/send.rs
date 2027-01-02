@@ -59,6 +59,15 @@ impl Resumes {
         });
         flights.entry(id.to_owned()).or_default().clone()
     }
+
+    /// The sessions being resumed, or resumed a moment ago.
+    pub(super) fn under_way(&self) -> std::collections::BTreeSet<String> {
+        let flights = self.0.lock().unwrap();
+        let under_way = flights
+            .iter()
+            .filter(|(_, flight)| flight.try_lock().map_or(true, |at| recent(*at)));
+        under_way.map(|(id, _)| id.clone()).collect()
+    }
 }
 
 /// Resumed so recently that its driver may still be coming up.

@@ -110,6 +110,11 @@ impl All {
 }
 
 impl All {
+    /// What came of the import of `session` is of no matter any more.
+    pub(super) fn forget_note(&self, session: &str) {
+        self.notes.remove(session);
+    }
+
     pub(super) fn known(&self, notes: impl IntoIterator<Item = (String, ImportNote)>) {
         for (session, note) in notes {
             self.notes.insert(session, note);
@@ -530,7 +535,7 @@ impl ConversationStore {
 
     pub(super) fn is_importing(&self, key: &str) -> bool {
         let log = self.logs.get(key);
-        log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.importing))
+        log.is_some_and(|log| log.is_importing())
     }
 
     fn read_into(
@@ -795,7 +800,13 @@ impl ConversationStore {
         }
     }
 
-    fn add(&self, key: &str, mut items: Vec<ConversationItem>, history: &History, fresh: bool) {
+    pub(super) fn add(
+        &self,
+        key: &str,
+        mut items: Vec<ConversationItem>,
+        history: &History,
+        fresh: bool,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -807,6 +818,9 @@ impl ConversationStore {
                 .logs
                 .entry(key.to_string())
                 .or_insert_with(|| self.log_to_append_to(key));
+            if !log.is_importing() {
+                items = self.add_whole(key, &mut log, items);
+            }
             let reset = log.seq == 0;
             let numbers = log.number(items.len());
             // The rest of a message that is here in part.

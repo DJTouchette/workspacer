@@ -31,7 +31,12 @@
     "browser.recording",
     "browser.deleteRecordings",
     "boards.open",
-    "boards.design"
+    "boards.design",
+    "chats.retention",
+    "chats.retentionPreview",
+    "chats.setRetention",
+    "chats.backup",
+    "chats.importBackup"
   ],
   "assetMethods": [
     "ui.asset"

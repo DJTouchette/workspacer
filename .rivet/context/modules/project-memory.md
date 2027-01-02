@@ -3,6 +3,7 @@ title: Shared memory
 tags: [memory, notes, secrets, launch, mcp, codex, claude]
 related_paths:
   - "services/hub-rs/src/services/workspace/memory.rs"
+  - "services/hub-rs/src/services/workspace/memory_db.rs"
   - "services/hub-rs/src/services/platform/secrets.rs"
   - "services/hub-rs/src/services/launch/session_facade.rs"
   - "services/hub-rs/src/services/launch/spawn_plan.rs"
@@ -10,7 +11,7 @@ related_paths:
   - "apps/native/src/ui/shell/project_memory.rs"
   - "scripts/memory-bench/bench.py"
 owner: Damien Touchette
-last_reviewed: 2026-12-25
+last_reviewed: 2027-01-01
 ---
 
 # Shared memory
@@ -25,13 +26,13 @@ Shared memory.
 
 ## Life of a note
 
-- One file, `project-memory.json` in the hub's data folder, never in the
-  repository. The hub is its only writer, so agents saving at once cannot lose
-  each other's notes.
-- A note about the user has no `project` in the file (version 2; a version 1
-  file is read and becomes version 2 with the next change, after which an older
-  hub refuses it rather than writing over it). The agent chooses with `scope`;
+- In `memory.db` in the hub's data folder ([Saved notes](memory-db.md)), never in
+  the repository. The hub is its only writer, so agents saving at once cannot
+  lose each other's notes.
+- A note about the user has no `project`. The agent chooses with `scope`;
   superseding a note can move it from one scope to the other.
+- A replaced or forgotten note is gone: from the table, the search index and what
+  earlier hubs left in JSON.
 - A project is a repository: worktrees share the notes of the checkout they
   came from. Outside Git it is the folder.
 - A launch carries the newest 2,000 characters of notes about the user and 4,000

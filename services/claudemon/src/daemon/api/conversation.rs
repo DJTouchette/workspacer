@@ -214,6 +214,18 @@ pub(super) async fn forget_session(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
+    // For its age: unless somebody began to use it.
+    let in_use = async || {
+        let used_at = conv.keeper().expiring(&id)?;
+        let (store, conv, db, id) = (store.clone(), conv.clone(), db.clone(), id.clone());
+        let may_go = move || crate::daemon::retention::may_go(&store, &conv, &db, &id, used_at);
+        let may_go = tokio::task::spawn_blocking(may_go).await;
+        let refused = (StatusCode::CONFLICT, "the chat is in use");
+        (!matches!(may_go, Ok(Ok(true)))).then(|| refused.into_response())
+    };
+    if let Some(refused) = in_use().await {
+        return refused;
+    }
     let live = || {
         let why = "session is live; stop it before deleting it from history";
         (StatusCode::CONFLICT, why).into_response()
@@ -230,6 +242,10 @@ pub(super) async fn forget_session(
         .unwrap_or_default();
     // Its turn checkpoints, while something still says which folder they are in.
     forget_checkpoints(&store, &db, &id, live_cwd).await;
+    // That may have taken a while.
+    if let Some(refused) = in_use().await {
+        return refused;
+    }
     let resident = match store.forget_stopped(&id) {
         crate::session::store::Forget::Removed => true,
         crate::session::store::Forget::NotResident => false,
@@ -1614,6 +1630,7 @@ mod tests {
                     text: "x".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 }],
             );
         }
@@ -1643,6 +1660,7 @@ mod tests {
                 text: "reply to follow-up".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         let (_, body) = request(
@@ -1678,6 +1696,7 @@ mod tests {
             text: text.into(),
             message_id: None,
             timestamp: None,
+            error: None,
         };
         state.conv.push("ids", vec![user("ask")]); // 1
         state.conv.push("ids", vec![chunk("a")]); // 2
@@ -1751,6 +1770,7 @@ mod tests {
                     text: "a long answer stays whole".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
                 ConversationItem::ToolResult {
                     tool_use_id: "t1".into(),
@@ -1947,6 +1967,7 @@ mod tests {
                     text: "two".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
                 ConversationItem::UserMessage {
                     text: "three".into(),
@@ -2097,6 +2118,7 @@ mod tests {
                 text: "hello".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         let (seq, epoch) = state.conv.position("epoch-live").unwrap();
@@ -2172,6 +2194,7 @@ mod tests {
                 text: "hello".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
         assert_eq!(state.conv.idle_epoch("ended-1"), None);
@@ -2577,6 +2600,7 @@ mod history_api_tests {
                     text: "a secret".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

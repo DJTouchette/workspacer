@@ -227,6 +227,7 @@ mod tests {
             text: text.into(),
             message_id: Some(text.into()),
             timestamp: Some("2026-10-07T10:00:00Z".into()),
+            error: None,
         }
     }
 

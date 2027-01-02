@@ -3,6 +3,7 @@
 // calls and progress notes are one line, and nothing worth reading is folded
 // into it.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -153,6 +154,19 @@ const fold = (items, provider = 'claude') => {
   applyItems(st, items, { transport: 'stream', provider });
   return st.turns;
 };
+// What an agent made or touched, and kinds of a later version, come anywhere
+// and change nothing of what was said.
+const cases = JSON.parse(fs.readFileSync(path.join(ROOT, 'contracts/schemas/chat-item-cases.json'), 'utf8'));
+const beside = [...cases.cases.map((c) => c.item).filter((it) => it.link), ...cases.unknown];
+assert.ok(beside.length > 5);
+fold([...cases.cases.map((c) => c.item), ...cases.unknown, ...cases.unknownFields]);
+for (const stream of cases.streams) {
+  const says = stream.says.map(({ by, text }) => [by === 'user' ? 'user' : 'assistant', text]);
+  for (const other of beside) {
+    const turns = fold(stream.items.map((it) => (it.kind === '*' ? other : it)));
+    assert.deepEqual(turns.map((t) => [t.role, t.content]), says, `${stream.name}: ${other.kind}`);
+  }
+}
 const stamp = (s) => `2026-01-01T00:00:0${s}Z`;
 const use = { kind: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git push -f' }, timestamp: stamp(1) };
 const settledBy = (over) => ({ kind: 'decision', subject: 'approval', outcome: 'allowed', tool_use_id: 't1', request_id: 'r1', timestamp: stamp(2), ...over });

@@ -45,7 +45,10 @@ use super::file::{
 };
 use super::import::{History, PART_BYTES};
 use super::stored::{self, source_of};
-use super::{reactions, ConversationDelta, ConversationItem, ConversationStore, LogEpoch, TailLog};
+use super::{
+    beside, reactions, trim, ConversationDelta, ConversationItem, ConversationStore, LogEpoch,
+    TailLog,
+};
 use crate::session::launch_preamble::SEPARATOR;
 use crate::store::chats::{owner, Select};
 
@@ -406,9 +409,16 @@ impl ConversationStore {
                 were_later.insert(at, 0);
             }
         }
-        let of_over = items.len();
+        let ends = items.len();
         items.append(&mut later);
         were.append(&mut were_later);
+        let before = &since.items[..same];
+        let last = since.items.iter().rposition(beside::is_streamed);
+        let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
+        let writes = last.filter(|_| is_writing).map(|at| since.ids[at]);
+        let new = (&mut items, &mut were);
+        let ends = self.derive_new(key, before, new, ends, writes);
+        let of_over = if over > same { ends } else { 0 };
         Changes {
             from: since.ids.get(same).copied(),
             items,
@@ -486,6 +496,14 @@ impl ConversationStore {
             log.extend_bounded(items.iter().cloned(), &numbers);
             // What an agent writes goes on behind what was last before.
             log.sealed = sealed || !as_was;
+            // Nor is it written on if the file has it whole, or something behind.
+            let (last, behind) = match items.iter().rposition(beside::is_streamed) {
+                Some(at) => (Some(at), at + 1),
+                None => (None, 0),
+            };
+            let message = last.map(|at| &items[at]);
+            log.beside.writing &= last.is_none_or(|at| were[at] != 0)
+                && !(items[behind..].iter()).any(|item| beside::is_next(message, item));
             self.save_soon(key, &mut log, Some(&items));
             let changed = from.is_some();
             (changed || !items.is_empty()).then(|| ConversationDelta {
@@ -895,6 +913,17 @@ impl<'a> Matching<'a> {
                 }
             })
             .collect();
+        // The same where the chat has only what is left of it after a while.
+        let cut: Vec<Option<u64>> = said
+            .iter()
+            .map(|(at, _)| {
+                let said = &self.file[*at];
+                let cut = trim::cut(stored::capped(said.item))?;
+                Some(key_of(&cut, said.id.as_deref(), None).exact)
+            })
+            .collect();
+        let says_the_same =
+            |h: usize, s: usize| [Some(said[s].1.exact), cut[s]].contains(&Some(held[h].1.exact));
         let mut pairs = Vec::new();
         let mut left = vec![(0..held.len(), 0..said.len())];
         while let Some((of_chat, of_file)) = left.pop() {
@@ -916,7 +945,7 @@ impl<'a> Matching<'a> {
                     let here = u32::from(self.windows[at] == Some(self.file[of].turn));
                     if self.is_elsewhere(at, of) {
                         0
-                    } else if one.exact == other.exact {
+                    } else if says_the_same(h, s) {
                         8 + here
                     } else if one.id == other.id && self.may_be(at, of) && self.ids[at].is_some()
                         || self.file[of].unnamed
@@ -963,7 +992,7 @@ impl<'a> Matching<'a> {
                 continue;
             };
             let is_it = |s: &usize| {
-                let is_exact = said[*s].1.exact == key.exact;
+                let is_exact = says_the_same(h, *s);
                 let is_here = self.windows[at[0]] == Some(self.file[said[*s].0].turn);
                 self.may_be(at[0], said[*s].0) || is_exact && (is_here || is_only)
             };
@@ -1343,6 +1372,7 @@ fn in_order(
     held(&mut all, None, Spot::Last);
     let writing = all.iter().rev().find_map(|entry| match entry {
         Entry::Held(at) if matches!(chat[*at], ConversationItem::UserMessage { .. }) => None,
+        Entry::Held(at) if chat[*at].linked().is_some() => None,
         Entry::Held(at) => Some(*at),
         Entry::New(_) => Some(usize::MAX),
     });

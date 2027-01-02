@@ -1098,6 +1098,12 @@ pub const PERSONAL_METHODS: &[&str] = &[
     workspacer_kernel::vocabulary::methods::SESSIONS_SET_REFERENCE_NOTIFY,
     // An agent's browser opens a new site only when the user says so.
     workspacer_kernel::vocabulary::methods::BROWSER_DECIDE_SITE,
+    // How long the record of what agents did is kept, and where copies go.
+    workspacer_kernel::vocabulary::methods::CHATS_RETENTION,
+    workspacer_kernel::vocabulary::methods::CHATS_RETENTION_PREVIEW,
+    workspacer_kernel::vocabulary::methods::CHATS_SET_RETENTION,
+    workspacer_kernel::vocabulary::methods::CHATS_BACKUP,
+    workspacer_kernel::vocabulary::methods::CHATS_IMPORT_BACKUP,
 ];
 /// Whether only the user in person may call `method` (see
 /// [`PERSONAL_METHODS`]), by the name it has today or an earlier one, here or

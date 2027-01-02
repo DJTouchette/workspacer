@@ -66,6 +66,10 @@
     "open, so an agent must not turn it on. (homepage, bookmarks and hibernateAfter beside them belonged to the",
     "retired Electron app; nothing reads them over the bus.)",
     "",
+    "`chats` is a whole section: how long chats and tool output are kept, and the folder",
+    "a chat is written to before it expires. An agent must not let the record of what it",
+    "did expire, nor choose where the host writes it.",
+    "",
     "Writable on purpose, because paired devices change them in Settings: the folders",
     "agents.worktreeRoot and agents.lookout.cwd, and the switches that let agents run",
     "without asking (agents.*FullAccess, agents.lookout.fullAccess,",
@@ -109,7 +113,8 @@
     "remote",
     "facade",
     "acp",
-    "browser"
+    "browser",
+    "chats"
   ],
   "cases": [
     {
@@ -207,6 +212,24 @@
       "partial": {
         "facade": {
           "untokenedAccess": "operator"
+        },
+        "ui": {
+          "theme": "dark"
+        }
+      },
+      "expected": {
+        "ui": {
+          "theme": "dark"
+        }
+      }
+    },
+    {
+      "name": "a bus caller cannot have the user's chats expire, nor choose where they are written",
+      "partial": {
+        "chats": {
+          "keepDays": 1,
+          "toolOutputDays": 1,
+          "backupFolder": "/home/user/.ssh"
         },
         "ui": {
           "theme": "dark"

@@ -163,6 +163,7 @@ mod tests {
                     text: "done".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

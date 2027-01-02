@@ -6,7 +6,7 @@
 //! files, so a hub over the same files is refused; a hub over other files
 //! shares nothing with it and starts normally. The refusal ends with the work.
 use super::Options;
-use crate::services::platform::paths;
+use crate::services::{platform::paths, workspace::memory_db::MemoryDb};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -102,6 +102,7 @@ pub(super) fn shut_down(
 ) -> bool {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let paths = state.clone();
     teardowns().push(Teardown {
         id,
         state,
@@ -112,6 +113,9 @@ pub(super) fn shut_down(
         // Unlike `shutdown_timeout`, dropping a runtime returns only once
         // every blocking thread has finished.
         drop(runtime);
+        for path in &paths.0 {
+            MemoryDb::close(path);
+        }
         teardowns().retain(|teardown| teardown.id != id);
         let _ = ended.send(());
     };

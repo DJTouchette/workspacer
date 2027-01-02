@@ -1567,13 +1567,13 @@ export function applyItems(st, items, s) {
       if (!text) continue;
       const last = st.turns[st.turns.length - 1], messageId = it.message_id || '';
       // Another message is a turn of its own, reacted to on its own.
-      if (streaming && last && !last.notice && it.notice !== true && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
+      if (streaming && last && !last.notice && it.notice !== true && !last.error && !it.error && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
         if (at) { last.begunAt = last.begunAt || last.timestamp; last.timestamp = at; }
       } else {
         const same = told('assistant', text, at, messageId);
-        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }) });
+        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }), ...(it.error && { error: true }) });
         else if (at) same.timestamp = at;
       }
     } else if (kind === 'tool_use') {

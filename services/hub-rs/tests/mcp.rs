@@ -2401,6 +2401,7 @@ async fn only_the_assistants_catalog_loads_its_everyday_tools_at_once() {
         "sessions.snapshots",
         "sessions.snapshot",
         "sessions.conversation",
+        "sessions.search",
         "launch.spawn",
         "fleet.reportProgress",
         "sessions.sendMessage",
@@ -2452,6 +2453,7 @@ async fn only_the_assistants_catalog_loads_its_everyday_tools_at_once() {
             "lookout_note",
             "lookout_recall",
             "react",
+            "search_conversations",
             "send_message",
             "spawn_agent"
         ]

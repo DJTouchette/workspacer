@@ -391,6 +391,18 @@ impl EmbeddedClient {
             .map(|store| store.set_idle_shutdown_source(source))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// Who says how long chats are kept and deletes the ones that expire. Without
+    /// one, the engine does both by itself.
+    pub fn set_retention_host(
+        &self,
+        host: std::sync::Arc<dyn crate::session::conversation::retention::Host>,
+    ) -> Result<()> {
+        let conversations = self.conversations.lock().unwrap();
+        let conv = conversations.as_ref();
+        let conv = conv.ok_or_else(|| anyhow!("embedded daemon stopped"))?;
+        conv.keeper().set_host(host);
+        Ok(())
+    }
     /// Where turn checkpoints read `sessions.checkpoints.*`: asked at every
     /// capture, so a config edit applies to the next turn.
     pub fn set_checkpoint_settings_source(

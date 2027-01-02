@@ -504,6 +504,7 @@ pub(super) async fn run_rollout_fallback(
                     },
                     message_id: None,
                     timestamp: crate::providers::updates::now_rfc3339(),
+                    error: None,
                 }],
             );
         }
