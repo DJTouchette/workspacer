@@ -4,7 +4,7 @@
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::session::conversation::{ConversationItem, Decision};
+use crate::session::conversation::{changed_files, ConversationItem, Decision};
 use crate::session::state::{
     Capabilities, Pending, PendingOwner, PendingWrite, Plan, PlanStatus, PlanStep, SessionMode,
     SubagentUpdate,
@@ -90,6 +90,12 @@ pub enum AgentUpdate {
         tool_use_id: String,
         content: String,
         is_error: bool,
+    },
+    /// The files a tool call changed, right after its result, where the call's
+    /// name and input do not tell (see `conversation::changed_files`).
+    Files {
+        tool_use_id: String,
+        files: Vec<changed_files::Changed>,
     },
     /// Token/cost telemetry for the session.
     Usage {
@@ -723,6 +729,11 @@ fn apply_updates_current(
                 });
                 compaction = Some(Compaction::Boundary);
             }
+            AgentUpdate::Files { tool_use_id, files } => items.extend(changed_files::tool_items(
+                tool_use_id,
+                files.clone(),
+                now_rfc3339(),
+            )),
             AgentUpdate::AssistantText(_)
             | AgentUpdate::AssistantQuestions { .. }
             | AgentUpdate::Notice(_)

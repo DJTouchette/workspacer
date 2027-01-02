@@ -703,7 +703,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated, fleet, fleetTruncated}`: this hub's newest events by lineage, its fleet picture and matching notes, for a Peer's Lookout. Events carry no `by` or `reason` |
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
-| `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesMore?}], note}`; Lookout caller only (see *Old sessions*) |
+| `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesChangedDuringTurns?, perhapsByAnotherAgent?, filesDeleted?, filesMore?, filesNotRead?, commandChangesUnknown?}], note}`; Lookout caller only (see *Old sessions*) |
 | `lookout.askFork` | operator | `{sessionId, question}` | `{sessionId, working, source: "fork"\|"transcript", answer, note, model?, usage, costUsd?, durationMs}`, plus `{firstRequest, requests, toolsUsed, toolsRefused}` from a fork or `{transcript: {entries, leftOut, olderUnread}}` from a reader; Lookout caller only (see *Asking a fork*) |
 | `lookout.react` | operator | `{}` | `{ok, emoji, message, note}`; a thumbs up on the user's latest message, for the Lookout's own Session only (tool `react`) |
 | `sessions.react` | triage | `{sessionId, messageId, emoji\|null}` | `{ok, emoji, previous}`; the user's reaction to a message of the Lookout's; an agent's or a Peer's call is refused |
@@ -801,22 +801,28 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   block, a provider notice or a tool result; at most 12 and 2,000
   characters, the oldest left out first); then the latest exchange of the
   root and of each member that changed since (newest first, at most 8
-  members, each reply capped at 1,500 characters), each with the files it
-  edited since the last update. Files touched are mechanical, from the
-  conversation's `tool_use` items: the path of Edit, Write, MultiEdit and
-  NotebookEdit, and `apply_patch`'s paths, changes or patch headers;
-  deduplicated, relative to the member's project, each at most 160
-  characters (a longer one keeps its end), at most 20 per member (the
-  rest counted). Each read starts where the last summary's read stopped:
-  the stored summary keeps a per-member conversation cursor (`cursors`,
-  never shown in briefings). A page holds the newest 200 items, so a read
+  members, each reply capped at 1,500 characters), each with the files that
+  changed since the last update. The files come from the engine
+  (`sessions.changedFiles`, for the same part of the conversation), which
+  knows every provider's tools and leaves out edits that failed. A file
+  that no tool call names but that was different after a turn has a line of
+  its own, "Changed during its turns, not by its own edit tools", with
+  "perhaps by another agent" where others worked in the folder; a deleted
+  file is marked "(deleted)". Each file once, relative to the member's
+  project, at most 160 characters (a longer one keeps its end), the latest
+  20 per member over both lines (the rest counted). When they could not be
+  read, or what its commands changed could not be checked (no git folder,
+  for one), the input says so. Each read starts where the last summary's
+  read stopped: the stored summary keeps a per-member conversation cursor
+  (`cursors`, never shown in briefings). A page holds the newest 200 items, so a read
   past a cursor pages back (`beforeSeq`) to it, 5 pages at most; what
   that leaves out is said in the input ("About N earlier conversation
-  entries were not read"). Reads ask the engine to clip each tool input's
-  strings (`inputChars`, 512) and results to one character, and keep only
-  user and assistant text and edited paths. A member with nothing new
-  still gives its latest exchange; when no member has anything new past
-  its cursor, no model runs: the previous summary stands and now covers
+  entries were not read"). Reads ask the engine to clip tool inputs and
+  results to one character, and keep only user and assistant text. The
+  files are asked for the part that was read, and not at all when it has no
+  tool call or file. Files that could not be read count as something new. A
+  member with nothing new still gives its latest exchange; when no member
+  has anything new past its cursor, no model runs: the previous summary stands and now covers
   those finishes. Each member's part is rendered and checked against the
   cap: one that does not fit waits for the next summary, its cursor where
   it was (the root's is clipped to fit). Members the caps leave out are
@@ -930,8 +936,8 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   coordinator check again where they act (the spawn coordinator by the
   launch record's `lookout` mark). The reads stay open (`snapshot`,
   `snapshots`, `conversation`, `transcript`, `subagentConversation`,
-  `taskOutput`, `checkpoints`, `turnDiff`, `mcpStatus`, `pullRequest`,
-  `references`, `recent`, `history`, `search`, `kept`, `orphans`,
+  `taskOutput`, `checkpoints`, `turnDiff`, `changedFiles`, `mcpStatus`,
+  `pullRequest`, `references`, `recent`, `history`, `search`, `kept`, `orphans`,
   `forDirectory`): the `sessions.*` feed already reaches a Peer. The
   user's own calls, an agent's and the hub's own delivery of a tell are
   untouched, and so is a Peer's call on any other session. A Peer may
@@ -1185,7 +1191,7 @@ cover that; none needs a model unless asked.
   the newest that fit kept; headed "in the whole thread" only when the
   pages reached its start, else "made most recently"), the root's
   original task, its last 3 exchanges (older replies capped at 500
-  characters) and the files it edited, then up to 7 members' latest
+  characters) and the files it changed, then up to 7 members' latest
   exchange and files, newest activity first (`rebuilt: true`). It is refused, spending nothing, when the hub
   cannot read the root's conversation. Both use the same caps, labels and
   `<<<`/`>>>` fencing as lineage summaries and the previous summary as
