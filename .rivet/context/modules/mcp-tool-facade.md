@@ -27,8 +27,8 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 129
-operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 136
+operator tools, 20 triage, 12 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
 Every tool is either marked `annotations.readOnlyHint: true` in
@@ -50,6 +50,15 @@ it started (the answer then says `daemon: "stopped"`, where the close itself
 found it "already-ended"); for anyone else, and any other session, one at work is
 refused. With `hub` both happen in `Origin::controlling` instead, since a
 linked machine cannot tell who calls.
+
+`chat_schema` (`mcp/chat_schema.rs`, every tier) asks the hub nothing: it tells
+`contracts/schemas/chat-item.schema.json` in short, and a test keeps the list of
+kinds within 3 KB and one kind within 1.5 KB. `get_conversation` with `kinds`
+takes those names, which are the stored ones: `assistant_notice` and
+`assistant_questions` apart from `assistant_text`, as which both are sent. The
+engine filters and counts `limit` (50 unless given) in what matches, and its reply
+names the `kinds`. One without them is of an older linked machine: the facade then
+sorts the page itself and says that older items were not looked through.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
 session unless `sessionId` names another. `create_pull_request` (operator)
