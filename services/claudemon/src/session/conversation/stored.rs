@@ -11,6 +11,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use super::ConversationItem;
+use crate::store::chats::Row;
 
 /// A tool's result, a command's output and each string of a tool's input are
 /// stored up to this size: beyond it, their start and their end.
@@ -79,6 +80,55 @@ fn cap(text: &str) -> Cow<'_, str> {
         &text[..head],
         &text[tail..]
     ))
+}
+
+/// The provider's own id for `item`, as it is stored: the same whether it was
+/// heard live or is read from the provider's file. Texts of one message share
+/// theirs. `None` for what has none (a command, a notice, an error).
+pub(super) fn source_of(item: &ConversationItem) -> Option<String> {
+    let id = |kind: &str, id: &str| (!id.is_empty()).then(|| format!("{kind}:{id}"));
+    match item {
+        ConversationItem::UserMessage {
+            uuid, receipt_uuid, ..
+        } => id("u", uuid.as_ref().or(receipt_uuid.as_ref())?),
+        ConversationItem::AssistantText {
+            text, message_id, ..
+        } => id(
+            "m",
+            message_id
+                .as_ref()
+                .filter(|_| !super::reactions::is_error(text))?,
+        ),
+        ConversationItem::AssistantQuestions { item_id, .. } => id("m", item_id.as_ref()?),
+        // Live thinking is counted within its message (`msg_x:0`).
+        ConversationItem::Reasoning { item_id, .. } => id("k", item_id.split(':').next()?),
+        ConversationItem::ToolUse { id: call, .. } => (!call.is_empty()).then(|| call_source(call)),
+        ConversationItem::ToolResult { tool_use_id, .. } => {
+            (!tool_use_id.is_empty()).then(|| result_source(tool_use_id))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn call_source(call: &str) -> String {
+    format!("t:{call}")
+}
+
+pub(super) fn result_source(call: &str) -> String {
+    format!("r:{call}")
+}
+
+/// `item` as a row of its chat.
+pub(super) fn row(id: u64, seq: u64, item: &ConversationItem) -> Result<Row> {
+    let (kind, at, body) = encode(item)?;
+    Ok(Row {
+        id,
+        seq,
+        kind,
+        at,
+        body,
+        source: source_of(item),
+    })
 }
 
 /// The item's stored kind, its time and its body.

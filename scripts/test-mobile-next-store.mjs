@@ -229,6 +229,20 @@ await settle(100);
 const again = callsOf('sessions.conversation').slice(before);
 check('refreshing a chat rereads its newest page', again.some((c) => c.params.limit === 50 && !c.params.sinceSeq && !c.params.beforeSeq),
   JSON.stringify(again.map((c) => c.params)));
+// The engine built the chat again, and it is as long as before.
+{
+  let said = 'half', epoch = 1;
+  reply('sessions.conversation', (p) => ({ seq: 900, epoch, first_seq: 1, window_first_seq: 1, items: p.sinceSeq ? [] : [{ kind: 'assistant_text', text: said }] }));
+  S.refreshConversation('d');
+  await settle(1_100);
+  said = 'half and whole'; epoch = 2;
+  await settle(16_000);
+  const shown = S.convOf('d').turns.map((t) => t.content).join();
+  check('a chat built again is read again, at the same length too', shown === said, shown);
+  reply('sessions.conversation', quiet);
+  S.refreshConversation('d');
+  await settle(1_100);
+}
 
 // 9. Both parent spellings name a parent.
 check('the engine spelling names a parent too', S.parentOf({ sessionId: 'w2', parent_session_id: 'mgr' }) === 'mgr'
@@ -386,6 +400,24 @@ check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'
   held = row({});
   S.refresh(); await settle(300);
   check('a whole row without a pull request has none', !('pullRequest' in S.sessions.get(id)));
+}
+
+// ── a chat deleted from History that a list still has ─────────────────────
+{
+  const id = 'dd', row = { sessionId: id, sparse: true, cwd: '/w', provider: 'claude', mode: 'stopped' };
+  reply('sessions.snapshots', () => ({ rows: [row], same: [], hashes: {} }));
+  reply('sessions.conversation', () => ({ session_id: id, seq: 2, first_seq: 1, window_first_seq: 1, items: [{ kind: 'user_message', text: 'hi' }, { kind: 'assistant_text', text: 'yo' }] }));
+  S.refresh(); await settle(300);
+  S.watchConversation(id); await settle(300);
+  const s = () => S.sessions.get(id);
+  check('a stopped chat can be resumed', S.turnsOf(s()).length === 2 && S.canResume(s()) && !S.isDeleted(s()));
+  reply('sessions.conversation', () => ({ session_id: id, seq: 0, first_seq: 0, items: [], deleted: true }));
+  S.watchConversation(''); S.watchConversation(id); await settle(300);
+  check('one deleted since is not offered for it', S.turnsOf(s()).length === 0 && S.isDeleted(s()) && !S.canResume(s()) && !S.isPaused(s()));
+  reply('sessions.conversation', () => ({ session_id: id, seq: 1, first_seq: 1, window_first_seq: 1, items: [{ kind: 'user_message', text: 'hi' }] }));
+  S.watchConversation(''); S.watchConversation(id); await settle(300);
+  check('one that is there again is', !S.isDeleted(s()) && S.canResume(s()));
+  S.watchConversation('');
 }
 
 // ── what a switched session carries on ────────────────────────────────────

@@ -592,6 +592,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "profiles.list"
             | "sessions.forDirectory"
             | "sessions.outside"
+            | "sessions.chatImport"
             | "plugins.list"
             | "plugins.tools"
             | "plugins.settings"

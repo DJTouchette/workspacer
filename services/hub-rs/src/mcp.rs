@@ -229,6 +229,7 @@ fn method(name: &str) -> Option<&'static str> {
         "get_snapshot" => "sessions.snapshot",
         "list_agents" => "sessions.snapshots",
         "get_conversation" => "sessions.conversation",
+        "search_conversations" => "sessions.search",
         "list_snapshots" => "sessions.snapshots",
         "get_transcript" => "sessions.transcript",
         "get_host_cwd" => "fs.cwd",
@@ -603,6 +604,13 @@ impl ServerHandler for Adapter {
             return Ok(CallToolResult::error(vec![Content::text(error)]).into());
         }
         let conversation = request.name == "get_conversation";
+        // A subagent's chat has a method of its own.
+        let method = if conversation && params["agentId"].as_str().is_some_and(|id| !id.is_empty())
+        {
+            workspacer_kernel::methods::SESSIONS_SUBAGENT_CONVERSATION.into()
+        } else {
+            method
+        };
         let last_message = conversation && params["lastMessage"] == true;
         let text_only = conversation && params["textOnly"] == true;
         let session = params["sessionId"].clone();
@@ -617,6 +625,9 @@ impl ServerHandler for Adapter {
             if last_message || text_only {
                 params.as_object_mut().unwrap().remove("limit");
             }
+        }
+        if request.name == "search_conversations" {
+            params["linked"] = true.into();
         }
         let include_ended = request.name == "list_agents"
             && params
@@ -847,6 +858,19 @@ impl ServerHandler for Adapter {
                 }
                 value
             };
+            // A place kept from before its engine counted the conversation as
+            // it does now: what came since cannot be told from it.
+            let since = params["sinceSeq"].as_u64();
+            let lost = conversation
+                && since.is_some_and(|since| value["seq"].as_u64().is_some_and(|seq| seq < since));
+            let value = if lost {
+                if let Some(params) = params.as_object_mut() {
+                    params.remove("sinceSeq");
+                }
+                client.call(&method, params.clone()).await?
+            } else {
+                value
+            };
             let value = if fleet {
                 fleet::merge(&client, &method, params, value).await
             } else {
@@ -863,6 +887,10 @@ impl ServerHandler for Adapter {
                 value
             };
             let mut value = conversation::reduce(value, last_message, text_only, newest);
+            if let (true, Some(reply)) = (lost, value.as_object_mut()) {
+                let note = "sinceSeq is past the end of this conversation, which was counted anew since: this answer is not limited to what came after it. Go on from this seq.";
+                reply.insert("note".into(), note.into());
+            }
             if last_message && value["seq"].is_u64() {
                 conversation::fell_short(&client, &method, &session, &mut value).await;
             }

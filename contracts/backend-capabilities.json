@@ -303,6 +303,8 @@
     "sessions.queueUpdate",
     "sessions.forget",
     "sessions.history",
+    "sessions.chatImport",
+    "sessions.importChats",
     "sessions.outside",
     "sessions.search",
     "sessions.find",
@@ -577,6 +579,14 @@
     "launch.continueOutside": {
       "authority": "launch.fork",
       "reason": "Rust continuation of a conversation started outside Workspacer: a fork like launch.fork, of a transcript the hub itself finds among the Claude and Codex accounts it knows. The caller names only a provider (claude or codex) and a conversation id; the folder, the account and the file come from what the hub finds, and permissionMode and skipPermissions are launch.spawn's own. The engine copies the conversation (--fork-session, thread/fork) and never resumes or writes the original; a copy that cannot be made is refused. Local callers only: refused for a peer hub and never forwarded."
+    },
+    "sessions.chatImport": {
+      "authority": "sessions.history",
+      "reason": "Rust state of the engine's saving of earlier sessions' chats from their transcripts: how many are saved, wait, have no transcript left or could not be read, the last with the session id and title sessions.history already lists. Takes no parameter and changes nothing."
+    },
+    "sessions.importChats": {
+      "authority": "sessions.history",
+      "reason": "Rust request to look through History again now, which the engine does by itself after a start: it saves the chats the transcripts of its own sessions hold. Takes no parameter, writes no transcript, starts no process, and answers like sessions.chatImport."
     },
     "sessions.outside": {
       "authority": "sessions.forDirectory",
@@ -1009,6 +1019,11 @@
     "sessions.moveCancel": {
       "authority": "launch.spawn",
       "reason": "Rust: cancel a move whose new session has not started, and remove what it made. moveId only selects the record. Only the user's own Full control clients may call it; linked hubs, plugins and agents are refused."
+    }
+  },
+  "droppedParameters": {
+    "sessions.transcript": {
+      "cwd": "It chose the folder under ~/.claude/projects to look for the transcript in. The answer comes from the saved chat now, which the session id alone names."
     }
   },
   "renamedMethods": {

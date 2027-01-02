@@ -9,7 +9,7 @@ use crate::{
     topology::federation::{bare, host_of},
 };
 use std::cmp::Reverse;
-use workspacer_kernel::search_text::Words;
+use workspacer_kernel::search_text::{Words, fold};
 
 /// Sessions the menu shows, and how many files are in view above them.
 pub const MENU_SESSIONS: usize = 5;
@@ -106,7 +106,7 @@ pub fn offers(
         names.get(first + 1) == Some(title)
     };
     if !words.is_empty() {
-        found.retain(|(_, title)| words.all_in(&title.to_lowercase()));
+        found.retain(|(_, title)| words.all_in(&fold(title)));
     }
     found.sort_by_key(|(s, _)| (s.stopped(), Reverse(s.telemetry.last_activity_ms)));
     found

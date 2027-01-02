@@ -123,6 +123,12 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     }
 }
 
+/// Where a stored summary keeps its read cursors. Those an older hub kept,
+/// under `cursors`, count a Claude or Codex conversation as its engine did
+/// before it saved them: they are not read, so the next summary reads the
+/// conversation from its start.
+const CURSORS: &str = "read_to";
+
 /// A stored summary's read cursors, well-formed only, at most
 /// [`MAX_SUMMARY_MEMBERS`].
 fn read_cursors(value: &Value) -> BTreeMap<String, u64> {
@@ -206,9 +212,9 @@ impl EventLog {
                     "members": members,
                     "seq": entry["seq"].as_i64().unwrap_or(0),
                 });
-                let cursors = read_cursors(&entry["cursors"]);
+                let cursors = read_cursors(&entry[CURSORS]);
                 if !cursors.is_empty() {
-                    kept["cursors"] = json!(cursors);
+                    kept[CURSORS] = json!(cursors);
                 }
                 Some((root.clone(), kept))
             })
@@ -333,7 +339,7 @@ impl EventLog {
             {
                 let mut summary = summary.clone();
                 if let Some(summary) = summary.as_object_mut() {
-                    summary.remove("cursors");
+                    summary.remove(CURSORS);
                 }
                 out.insert(root.to_owned(), summary);
             }
@@ -345,7 +351,7 @@ impl EventLog {
     pub fn cursors(&self, root: &str) -> BTreeMap<String, u64> {
         self.summaries
             .get(root)
-            .map(|s| read_cursors(&s["cursors"]))
+            .map(|s| read_cursors(&s[CURSORS]))
             .unwrap_or_default()
     }
 
@@ -362,13 +368,13 @@ impl EventLog {
                 merged.insert(member.clone(), *seq);
             }
         }
-        for (member, seq) in read_cursors(&summary["cursors"]) {
+        for (member, seq) in read_cursors(&summary[CURSORS]) {
             if merged.len() >= MAX_SUMMARY_MEMBERS {
                 break;
             }
             merged.entry(member).or_insert(seq);
         }
-        summary["cursors"] = json!(merged);
+        summary[CURSORS] = json!(merged);
         self.version += 1;
     }
 
@@ -452,7 +458,7 @@ impl EventLog {
         let cursors = self.cursors(root);
         let mut entry = json!({"text": text, "at": now, "members": union, "seq": seq});
         if !cursors.is_empty() {
-            entry["cursors"] = json!(cursors);
+            entry[CURSORS] = json!(cursors);
         }
         self.summaries.insert(root.to_owned(), entry);
         self.version += 1;
@@ -732,12 +738,19 @@ mod tests {
         let want = BTreeMap::from([("r".to_owned(), 7), ("w".to_owned(), 9)]);
         assert_eq!(log.cursors("r"), want);
         let (events, _) = log.since(0, 10);
-        assert!(log.summaries_for(&events)["r"].get("cursors").is_none());
+        assert!(log.summaries_for(&events)["r"].get(CURSORS).is_none());
         // Saved and loaded, malformed entries dropped.
         let mut value = log.to_value();
-        value["summaries"]["r"]["cursors"][""] = json!(1);
-        value["summaries"]["r"]["cursors"]["x"] = json!(-1);
+        value["summaries"]["r"][CURSORS][""] = json!(1);
+        value["summaries"]["r"][CURSORS]["x"] = json!(-1);
         assert_eq!(EventLog::load(&value, DAY).cursors("r"), want);
+        // One an older hub wrote is of other numbers.
+        let kept = value["summaries"]["r"].as_object_mut().unwrap();
+        let old = kept.remove(CURSORS).unwrap();
+        kept.insert("cursors".into(), old);
+        let old = EventLog::load(&value, DAY);
+        assert!(old.cursors("r").is_empty());
+        assert_eq!(old.summary("r").unwrap()["text"], "Going.");
     }
 
     #[test]

@@ -27,6 +27,8 @@
 //!   user's words in a message to the Lookout, which every client hides;
 //! - **agent messages** ([`agent_message`]): the line that names who wrote a
 //!   message one agent sends another, which every client shows as its sender;
+//! - **user requests** ([`user_request`]): which user messages are the user's
+//!   own words, and not the Hub's, a provider's or another agent's;
 //! - **attachments** ([`attachment`]): which files a message can carry, and
 //!   the names the Hub stores them under;
 //! - **sidebar** ([`sidebar`], [`model_name`]): the rules of the session list
@@ -59,6 +61,7 @@ pub mod attachment;
 mod codex_access;
 pub mod hub_blocks;
 mod ids;
+pub mod linked;
 pub mod model_name;
 mod project;
 mod protocol;
@@ -70,6 +73,7 @@ pub mod sidebar;
 mod transport;
 pub mod turn;
 pub mod usage;
+pub mod user_request;
 #[rustfmt::skip]
 pub mod vocabulary;
 

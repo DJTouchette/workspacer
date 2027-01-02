@@ -27,6 +27,7 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use super::port::Port;
 use super::updates::{conversation_item_at, now_rfc3339};
 use super::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, ModelInfo, UsageAcc};
 use crate::protocol::Signal;
@@ -537,10 +538,6 @@ impl super::adapter::ProviderAdapter for OpenCodeAdapter {
         )
     }
 
-    fn saves_chats(&self) -> bool {
-        true
-    }
-
     fn lists_models(&self) -> bool {
         true
     }
@@ -909,6 +906,14 @@ impl ServerNow {
             permissions: list(permissions),
         }
     }
+
+    /// When its last turn ended (epoch ms), and what went wrong in it.
+    fn turn_end(&self) -> Option<(i64, Option<AgentUpdate>)> {
+        let last = &self.messages.last().filter(|_| !self.busy)?["info"];
+        let at = last["time"]["completed"].as_i64();
+        let at = at.filter(|_| last["role"] == "assistant")?;
+        Some((at, failure(&last["error"])))
+    }
 }
 
 /// Put what the chat missed into it, each at its own time.
@@ -1100,6 +1105,7 @@ async fn run_session(
     let mut left_by_the_last = false;
     let (mut replayed, mut shows_left) = (None, None);
     let mut attach = None;
+    let mut starts_on = None;
     let mut child = match reattached {
         Some(r) => {
             left = r.unsent;
@@ -1114,7 +1120,10 @@ async fn run_session(
             r.server
         }
         None => match start_serve(session_id, &mut record).await {
-            Ok(child) => child,
+            Ok((child, port)) => {
+                starts_on = Some(port);
+                child
+            }
             Err(error) => {
                 super::failed_to_start(store, conv, session_id, "OpenCode", &error, rx).await;
                 return Err(error);
@@ -1182,6 +1191,7 @@ async fn run_session(
             }
         }
     };
+    drop(starts_on);
     let Joined {
         oc_id,
         is_new,
@@ -1318,8 +1328,29 @@ async fn run_session(
             }
         }
         outbox.heard_all(&now.messages, running);
+        // A turn that ended while nobody listened.
+        let ended = now.turn_end().filter(|(at, _)| {
+            replayed.is_some() && outbox.waiting().is_empty() && !store.knows_end(session_id, *at)
+        });
+        let past = ended.as_ref().map(|(at, _)| {
+            let past = store.reading_back(session_id);
+            past.happened_at(*at);
+            let begun = vec![AgentUpdate::Busy];
+            apply_updates(store, conv, session_id, begun, &mut cur_mode, &mut acc);
+            past
+        });
         let missed = taken.missed(&now.messages, now.busy);
         take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        if let Some((_, how)) = ended {
+            match how {
+                Some(AgentUpdate::Error(why)) => store.note_turn_fault(session_id, Some(&why)),
+                Some(_) => store.note_stop_asked(session_id),
+                None => {}
+            }
+            let over = vec![AgentUpdate::Idle];
+            apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
+        }
+        drop(past);
         for id in held.show(conv, session_id) {
             taken.sent(&id);
         }
@@ -1360,7 +1391,9 @@ async fn run_session(
         let _ = replayed.send(());
     }
 
+    let mut turns = super::yielding::Yielding::new();
     loop {
+        turns.let_others().await;
         let next = outbox.next();
         // Off the record first: what is on it was never sent.
         record.keep(session_id, &child, &outbox);
@@ -1693,22 +1726,10 @@ struct Reattached {
     replayed: tokio::sync::oneshot::Sender<()>,
 }
 
-/// A free loopback port. The server takes a second to bind it, and any program
-/// that connects somewhere meanwhile may be given one of the range systems
-/// hand out (from 32768 or 49152), so it is one below that.
-fn free_port() -> std::io::Result<u16> {
-    let bind = |port| std::net::TcpListener::bind(("127.0.0.1", port));
-    let some = || 20_000 + (uuid::Uuid::new_v4().as_u128() % 12_000) as u16;
-    let mut tries = std::iter::repeat_with(some).take(20);
-    match tries.find(|port| bind(*port).is_ok()) {
-        Some(port) => Ok(port),
-        None => Ok(bind(0)?.local_addr()?.port()),
-    }
-}
-
 /// Write the MCP registrations and start `opencode serve` on a free port:
 /// under an agent shim when shims are on (its record carries the port).
-async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Result<Serve> {
+/// The port is to be kept until the server listens.
+async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Result<(Serve, Port)> {
     let (cwd, bin, facade) = (
         record.cwd.clone(),
         record.bin.clone(),
@@ -1742,7 +1763,7 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
     }
 
     // Each managed session gets its own `opencode serve`.
-    let port = free_port().context("reserving a port for opencode serve")?;
+    let port = Port::pick().context("reserving a port for opencode serve")?;
 
     let mut command = Command::new(bin);
     command
@@ -1750,19 +1771,19 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
         .arg("--hostname")
         .arg("127.0.0.1")
         .arg("--port")
-        .arg(port.to_string())
+        .arg(port.number.to_string())
         .current_dir(cwd)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .scrub_host_authority()
         .no_console_window();
-    record.port = port;
+    record.port = port.number;
     if let Some(process) =
         crate::agent_shim::spawn_shimmed(&command, &record.engine(session_id, SHIM_SERVE)).await
     {
         if let Some(server) = Serve::shim(process) {
-            return Ok(server);
+            return Ok((server, port));
         }
     }
     let (child, tie) = crate::tied_child::spawn(&mut command)
@@ -1770,7 +1791,7 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
     if let Some(pid) = child.id() {
         crate::session_load::note_agent(session_id, pid);
     }
-    Ok(Serve::Local(child, tie))
+    Ok((Serve::Local(child, tie), port))
 }
 
 /// Reattach a shimmed `opencode serve` (and the attach TUI beside it, if it

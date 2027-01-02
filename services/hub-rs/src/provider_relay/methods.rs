@@ -87,6 +87,8 @@ const FULL: &[&str] = &[
     "sessions.recent",
     "sessions.history",
     "sessions.outside",
+    "sessions.chatImport",
+    "sessions.importChats",
     "sessions.search",
     "sessions.find",
     "sessions.forget",

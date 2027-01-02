@@ -100,7 +100,7 @@ const RECENT_SESSIONS: &str =
             s.requested_model_identity, s.requested_context_window,
             s.provider, s.transport,
             (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> ''),
-            s.last_turn, s.surfaced_at
+            s.last_turn, s.surfaced_at, s.subagents, s.earlier_transcripts
      FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1";
 
 impl Db {
@@ -167,11 +167,16 @@ impl Db {
         let conn = Connection::open(&path)
             .with_context(|| format!("opening sqlite at {}", path.display()))?;
         compact::prepare(&conn)?;
+        let may_have_deleted = compact::is_of_older_sqlite(&conn, &path);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         compact::configure(&conn)?;
         schema::migrate(&conn).context("running schema migrations")?;
+        let deleted = compact::older_deleted(&conn)?;
+        if may_have_deleted || deleted {
+            compact::ask_for_rebuild(&conn)?;
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path,
@@ -394,6 +399,18 @@ impl Db {
                     .get::<_, Option<String>>(15)?
                     .and_then(|raw| serde_json::from_str(&raw).ok()),
                 surfaced_at: r.get(16)?,
+                subagents: r
+                    .get::<_, Option<String>>(17)?
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default(),
+                may_be_anothers: history::may_be_anothers(
+                    r.get(18)?,
+                    r.get::<_, Option<String>>(8)?.as_deref(),
+                ),
+                earlier_transcripts: history::earlier_in(
+                    r.get(18)?,
+                    r.get::<_, Option<String>>(8)?.as_deref(),
+                ),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -661,6 +678,8 @@ pub struct RestoredSession {
     /// the session actually cost. `None` only for a session whose event log
     /// never carried a `transcript_path` — which is honestly unknown, not zero.
     pub transcript_path: Option<String>,
+    pub earlier_transcripts: Vec<String>,
+    pub may_be_anothers: bool,
     /// The Claude account this session billed against, as recorded at spawn.
     /// `Some("")` is the DEFAULT account — a real answer. `None` is genuinely
     /// unknown: a row written before schema v8, or a session the daemon did
@@ -678,6 +697,7 @@ pub struct RestoredSession {
     pub last_turn: Option<crate::session::state::TurnEnd>,
     /// See `SessionState::surfaced_at`; `None` on a row from before it.
     pub surfaced_at: Option<i64>,
+    pub subagents: Vec<crate::session::state::SubagentInfo>,
 }
 
 /// The facts about a session that only its SPAWN knows, carried into the

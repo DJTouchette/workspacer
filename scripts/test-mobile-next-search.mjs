@@ -48,6 +48,7 @@ function fakeBus(source) {
   const seqs = (items) => items.map((it, i) => ({ ...it, seq: i + 1 }));
   const chats = {
     long, short,
+    away: seqs([U('Look at the zebra', 1), A('The Café is open ' + pad, 2)]),
     old: seqs([U('It was flaky, long ago', 1), A('Old reply ' + pad, 2)]),
     turn: seqs([U('Start the job', 1), ...times(40, (i) => T('p' + i, 2)), A('The walrus ORIGINAL ' + pad, 10), ...times(20, (i) => A(`Step ${i} ${pad}`, 11)), U('Second question', 20), A('Later walrus elsewhere ' + pad, 21), ...times(8, (i) => [U('Q' + i, 30 + i), A(`R${i} ${pad}`, 30 + i)])]),
     worker: seqs([U('[fleet] session:boss (Boss) says:\nPlease do it', 1), A('The walrus is done ' + pad, 2), A('End ' + pad, 3)]),
@@ -65,7 +66,8 @@ function fakeBus(source) {
   w.__later = () => { w.__late = [hit('short', 'user', 'nothing much', 1)]; };
   w.__calls = []; w.__fail = {}; w.__hold = '';
   const hit = (session_id, kind, snippet, n, more) => ({ session_id, kind, snippet, cwd: '/w/a', ...(n ? { timestamp: iso(n) } : {}), ...more });
-  const answer = (method, p) => {
+  const answer = (asked, p) => {
+    const [, hub, method] = /^(?:hub:([^/]+)\/)?(.+)$/.exec(asked);
     const fail = w.__fail[method];
     if (fail) { delete w.__fail[method]; throw new Error(fail); }
     if (method === 'sessions.snapshots') return { rows, same: [], hashes: {} };
@@ -74,11 +76,24 @@ function fakeBus(source) {
       const to = p.beforeSeq ? p.beforeSeq - 1 : items.length, page = p.sinceSeq ? items.filter((it) => it.seq > p.sinceSeq) : items.slice(Math.max(0, to - (p.limit || 50)), to);
       return { seq: items.length, first_seq: 1, window_first_seq: page.length ? page[0].seq : 0, items: page, ...(p.beforeSeq ? { before: p.beforeSeq } : {}) };
     }
+    // Two linked machines, one of them off.
+    if (method === 'sessions.search' && p.query === 'cafe') return !p.linked
+      ? { query: p.query, results: [hit('short', 'user', 'a café here', 1, { item: 1, rank: 2 })], truncated: false, machines: [{ hub: 'studio', state: 'unasked' }, { hub: 'barn', state: 'unasked' }] }
+      : p.cursor ? { query: p.query, results: [hit('long', 'user', 'an older cafe', 1, { item: 9 }), hit('long', 'result', 'cafe.txt', 1, { item: 10 })], truncated: false, machines: [{ hub: 'studio', state: 'partly' }, { hub: 'barn', state: 'off' }] }
+        : { query: p.query, results: [hit('away', 'assistant', 'The Café is open', 2, { hub: 'studio', title: 'Away', item: 2, rank: 4, more: true }), hit('away', 'assistant', 'a cafe, says the subagent', 30, { hub: 'studio', title: 'Away', agent_id: 'kid', item: 31, rank: 3 }), hit('short', 'user', 'a café here', 1, { item: 1, rank: 2 })], truncated: true, next: 'more',
+          incomplete: { chats: 4, damaged: 1, importing: false }, machines: [{ hub: 'studio', state: 'ok' }, { hub: 'barn', state: 'off', error: 'not connected' }] };
+    if (method === 'sessions.subagentConversation' && hub === 'studio' && p.agentId === 'kid') return { seq: 60, first_seq: 1, hash: 'h',
+      items: seqs(times(30, (i) => [U(`Do ${i}`, i + 1), A(`${i === 29 ? 'a cafe, says' : 'Part'} ${i} ${pad}`, i + 1)])) };
+    if (method === 'sessions.history' && hub === 'studio') return { sessions: [{ sessionId: 'away', title: 'Away', cwd: '/w/s', provider: 'claude', mode: 'stopped' }], next: null };
+    if (method === 'sessions.history' && w.__linked && !p.query) return { sessions: [{ sessionId: 'gone', title: 'Gone here', cwd: '/w/a', provider: 'claude' }, ...(p.linked ? [{ sessionId: 'away', title: 'Away', cwd: '/w/s', provider: 'claude', hub: 'studio' }] : [])], next: null,
+      machines: p.linked ? [{ hub: 'studio', state: 'ok' }, { hub: 'barn', state: 'slow' }] : [{ hub: 'studio', state: 'unasked' }, { hub: 'barn', state: 'unasked' }] };
     if (method === 'sessions.search') return { query: p.query, scanned: 3, truncated: false, results:
-      p.query === 'nothing' ? w.__late || [] : p.query === 'proj-77' ? [hit('long', 'reference', 'PROJ-77', 90)] : p.query === 'walrus' ? [hit('long', 'tool', 'grep walrus', 60)]
+      p.query === 'nothing' ? w.__late || [] : p.query === 'proj-77' ? [hit('long', 'reference', 'PROJ-77', 90)] : p.query === 'walrus' ? [hit('long', 'assistant', 'grep walrus', 60)]
         : p.query === 'hello' ? [hit('short', 'user', 'Hello there')]
           : [hit('long', 'assistant', '… The Flaky **Test** is <b>here</b>.', 40), hit('short', 'user', 'a flaky thing in a long log', 1), hit('old', 'user', 'flaky, long ago', 1, { title: 'Old one' })] };
     if (method === 'sessions.history') return { sessions: p.query === 'old' ? [{ sessionId: 'old', title: 'Old one', cwd: '/w/a', provider: 'codex' }] : [], next: null };
+    if (method === 'sessions.chatImport') return w.__saving || { running: false, saved: 0, gone: 0, waiting: 0, failed: [], problem: null, summary: '' };
+    if (method === 'sessions.importChats') { w.__saving = { running: false, saved: 12, gone: 0, waiting: 0, failed: [], problem: null, summary: 'The chats of 12 sessions are saved.' }; return { ...w.__saving, running: true }; }
     if (method === 'launch.spawn') { rows.push({ ...rows[0], sessionId: 'old', label: 'old' }); return { sessionId: 'old' }; }
     if (method === 'sessionRead.get' && w.__read) return { at: w.__read };
     if (method === 'sessions.sendMessage') return p.sessionId === 'moved' ? { redirected: true, sessionId: 'short' } : {};
@@ -279,6 +294,16 @@ check(await said() === '', 'what is attached opens its chat, and is not looked f
 await page.evaluate(() => { location.hash = '#/history'; }); await page.waitForSelector('input[type="search"]');
 await page.fill('input', 'h'); await page.waitForTimeout(400);
 check((await calls('sessions.search')).every((c) => c.params.query.length > 1), 'one letter is not searched');
+check(/Type at least two characters to search in chats/.test(await page.evaluate(() => document.querySelector('[data-found]').textContent)), 'and the page says why');
+for (const one of ['搜', '👩', '❤\ufe0f']) {
+  await page.fill('input', one);
+  await waits((q) => window.__calls.some((c) => c.method === 'sessions.search' && c.params.query === q), one);
+}
+check(!/Type at least/.test(await page.evaluate(() => document.querySelector('[data-found]').textContent)), 'one that can be a word is searched');
+check(await page.evaluate(async () => {
+  const { placesOf, wordsIn } = await import('./js/search.js');
+  return JSON.stringify([placesOf('a re\u2011index', wordsIn('re-index')), placesOf('web\xadhook \u2764\ufe0f', wordsIn('webhook \u2764')), placesOf('a\u200bb', wordsIn('ab'))]);
+}) === '[[[2,10]],[[0,8],[9,11]],[[0,3]]]', 'kinds of hyphen and what cannot be seen do not matter');
 await page.fill('input', 'é'.repeat(300)); await waits(() => window.__calls.some((c) => c.method === 'sessions.search' && c.params.query.startsWith('é')));
 check(Buffer.byteLength((await calls('sessions.search')).at(-1).params.query) <= 200, 'a long query is cut to what the hub takes');
 
@@ -313,6 +338,59 @@ await shot('stopped');
 await page.fill('[data-input]', 'go on'); await page.click('[data-send] button');
 await waits(() => window.__calls.some((c) => c.method === 'launch.spawn'));
 check(JSON.stringify((await calls('launch.spawn')).map((c) => [c.params.resumeSessionId, c.params.provider])) === '[["old","codex"]]', 'a message to it resumes it as what it was');
+
+// ── the chats of earlier sessions, saved from their transcripts ────────────
+await page.evaluate(() => { window.__saving = { running: false, saved: 10, gone: 1, waiting: 0, problem: null, summary: '2 sessions could not be read.', failed: [{ session_id: 'x', title: 'Fix <the> login', why: 'permission denied' }, { session_id: 'y', title: 'Docs', why: 'gone' }] }; location.hash = '#/history'; });
+await page.waitForSelector('[data-import-again]');
+const told = await page.evaluate(() => document.querySelector('[data-import]').textContent);
+check(told.includes('2 sessions could not be read.') && told.includes('Fix <the> login: permission denied') && told.includes('Try again'), 'History says whose chat could not be saved, and why', told);
+await shot('saving');
+await page.click('[data-import-again]');
+await waits(() => !document.querySelector('[data-import-again]'));
+await waits(() => /Check again/.test(document.querySelector('[data-import]').textContent));
+check((await calls('sessions.importChats')).length === 1 && /The chats of 12 sessions are saved/.test(await page.evaluate(() => document.querySelector('[data-import]').textContent)), 'trying again follows it to its end');
+
+// ── what linked machines have ─────────────────────────────────────────────
+await page.evaluate(() => { location.hash = '#/history?q=cafe'; });
+await page.waitForSelector('[data-more-hits]');
+hits = await found();
+check(hits.length === 3 && /Away · on studio · .*more in this chat$/.test(hits[0]) && !/ on |more in/.test(hits[2]), 'a match on a linked machine says which', JSON.stringify(hits));
+const without = await page.evaluate(() => document.querySelector('[data-missing]').textContent);
+check(/^Not searched: barn \(not connected\)\. Some chats on this machine are damaged .* Some chats on this machine are still/.test(without), 'and a machine that was not searched is named', without);
+await shot('linked');
+await page.click('[data-more-hits]');
+await waits(() => document.querySelectorAll('[data-hit]').length === 4);
+check(await page.evaluate(() => !document.querySelector('[data-more-hits]')), 'further matches join them until there are none');
+check(await page.evaluate(() => document.querySelector('[data-missing]').textContent) === 'Not searched: barn (not connected). Only partly searched: studio (older version).', 'and how that page went is said', await page.evaluate(() => document.querySelector('[data-missing]').textContent));
+await page.click('[data-hit="1"]');
+await lands('a cafe, says 29', 'a match in a subagent’s chat opens there');
+check(await page.evaluate(() => location.hash) === '#/s/away/a/kid?on=studio' && (await calls('sessions.subagentConversation')).length === 0, 'on the machine it is on', await page.evaluate(() => location.hash));
+await shot('subagent');
+await page.click('[data-parent]');
+await waits(() => location.hash === '#/s/away?on=studio' && /Café is open/.test(document.querySelector('[data-tx]').textContent));
+check(true, 'and leads to its parent there');
+await page.evaluate(() => { location.hash = '#/history?q=cafe'; });
+await page.waitForSelector('[data-hit]');
+await page.click('[data-hit="0"]');
+await lands('The Café is open', 'it opens at the match, found without its accent');
+check((await calls('hub:studio/sessions.conversation')).length > 0 && await page.evaluate(() => !window.__calls.some((c) => c.method === 'sessions.conversation' && c.params.sessionId === 'away')), 'read from the machine it is on');
+check(await page.evaluate(() => location.hash) === '#/s/away?on=studio', 'a reload finds it there again', await page.evaluate(() => location.hash));
+await page.evaluate(() => { window.__linked = true; location.hash = '#/history'; });
+await page.waitForSelector('input[type="search"]'); await page.fill('input', '');
+await page.waitForSelector('[data-forget="away"]');
+const listed = await page.evaluate(() => [document.querySelector('[data-list]').textContent, document.querySelector('[data-without]').textContent]);
+check(/studio · s/.test(listed[0]) && /Gone here/.test(listed[0]) && /Not listed: barn \(did not answer in time\)/.test(listed[1]), 'History lists the sessions of linked machines under their names', JSON.stringify(listed));
+// Listed here, and deleted from another window since.
+await page.click('[data-open="gone"]');
+await waits(() => /not in History any more: it was deleted/.test(document.querySelector('[data-tx]')?.textContent || ''));
+check(await page.evaluate(() => !/resume/i.test(document.getElementById('app')?.textContent || document.body.textContent)), 'a chat deleted since says so and offers no resume');
+await shot('deleted');
+await page.evaluate(() => { location.hash = '#/history'; });
+await page.waitForSelector('[data-forget="away"]');
+page.once('dialog', (d) => d.accept());
+await page.click('[data-forget="away"]');
+await waits(() => window.__calls.some((c) => c.method === 'hub:studio/sessions.forget'));
+check((await calls('sessions.forget')).length === 0, 'and deletes one on the machine it is on');
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));

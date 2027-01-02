@@ -194,7 +194,7 @@ export function mount(root, ctx, params) {
   async function chooseResume() {
     // History is read when this picker needs it, not on every reconnect.
     if (!recentsFresh()) await loadRecents();
-    const rows = (recents || []).filter((r) => r && r.sessionId && r.cwd && (r.provider || 'claude') === st.provider && !sessions.has(r.sessionId)).slice(0, 30);
+    const rows = (recents || []).filter((r) => r && !r.hub && r.sessionId && r.cwd && (r.provider || 'claude') === st.provider && !sessions.has(r.sessionId)).slice(0, 30);
     const v = await pick('Continue a conversation', [
       { value: '', label: 'Start a new conversation', on: !st.resume },
       ...rows.map((r) => ({ value: r.sessionId, label: r.title || r.name || basename(r.cwd), detail: `${basename(r.cwd)} · ${when(r.updatedAt || r.startedAt)}`, on: st.resume && st.resume.id === r.sessionId })),

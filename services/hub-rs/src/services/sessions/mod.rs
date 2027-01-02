@@ -18,6 +18,7 @@
 //! `sessionTriage.*`, `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
+pub(crate) mod chat_import;
 pub mod discovery;
 pub(crate) mod fleet_hooks;
 pub(crate) mod forget;
@@ -44,7 +45,6 @@ pub(crate) mod sidebar;
 pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
-pub(crate) mod user_request;
 
 use crate::{
     Handle, Registrar,
@@ -201,8 +201,12 @@ pub(crate) async fn install(
                 eprintln!("turn checkpoint settings unavailable: {error:#}");
             }
         }
+        if let Some(engine) = host.engine.clone() {
+            chat_import::install(registrar, engine);
+        }
         if let Some(home) = host.home_dir.clone() {
-            discovery::install(registrar, home, host.engine.clone());
+            let outside = services.outside.clone();
+            discovery::install(registrar, home, host.engine.clone(), outside);
         }
         if let Some(outside) = services.outside.clone() {
             outside::install(registrar, outside);

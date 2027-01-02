@@ -267,6 +267,18 @@ impl Item {
             _ => return None,
         })
     }
+
+    /// Whether two reads tell of the same item of the same log.
+    fn same_as(&self, other: &Self) -> bool {
+        let epoch = |item: &Self| item.origin.map(|(epoch, _)| epoch);
+        // A stopped session's chat has none, and goes on when it is resumed.
+        let apart = epoch(self).zip(epoch(other)).is_some_and(|(a, b)| a != b);
+        !apart
+            && self.place == other.place
+            && self.kind == other.kind
+            && self.id == other.id
+            && self.message_id == other.message_id
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -522,6 +534,9 @@ pub struct Transcript {
     /// its first message, with nothing to `--resume`. An empty read alone
     /// never says so (a transcript only not found reads empty too).
     pub never_written: bool,
+    /// The engine said so of the last whole read: the session was deleted
+    /// from History.
+    pub deleted: bool,
     reactions: ReactionList,
 }
 
@@ -665,25 +680,40 @@ impl Transcript {
     /// first returned item (absent from daemons without paging, whose reads
     /// are complete). Older retained items exist while it exceeds `first_seq`;
     /// paging stops at the client budget, past which History owns the rest.
+    ///
+    /// What was read back to further up stays, before what this read holds.
     pub fn snapshot_page(
         &mut self,
-        snapshot: ConversationSnapshot,
+        mut snapshot: ConversationSnapshot,
         window_first_seq: Option<u64>,
         streaming: bool,
     ) {
         let first_seq = snapshot.first_seq.max(1);
-        let window_first_seq = window_first_seq.filter(|w| *w > first_seq);
-        // Only a window with older items behind it is worth holding.
-        let raw = window_first_seq.map(|_| snapshot.items.iter().cloned().map(Arc::new).collect());
+        let mut from = window_first_seq.unwrap_or(first_seq);
+        let mut raw: Vec<Arc<Item>> = Vec::new();
+        if self.wide
+            && let Some(held) = self.window_first_seq
+            && let Some(first) = snapshot.items.first().filter(|item| item.place.is_some())
+            && let Some(at) = self.raw.iter().position(|item| item.same_as(first))
+            && at > 0
+        {
+            raw = std::mem::take(&mut self.raw);
+            raw.truncate(at);
+            from = held;
+        }
+        raw.extend(snapshot.items.drain(..).map(Arc::new));
+        snapshot.items = raw.iter().map(|item| Item::clone(item)).collect();
         self.snapshot_for_transport(snapshot, streaming);
-        self.hold_window(raw, window_first_seq);
+        self.hold_window(raw, from, from > first_seq);
     }
 
-    fn hold_window(&mut self, raw: Option<Vec<Arc<Item>>>, window_first_seq: Option<u64>) {
-        self.has_older = !self.trimmed && window_first_seq.is_some();
-        if self.has_older {
-            self.raw = raw.unwrap_or_default();
-            self.window_first_seq = window_first_seq;
+    /// Hold the items the rows are of while there are older ones to put before
+    /// them, and those of a [`Self::widen`]ed chat for the next whole read.
+    fn hold_window(&mut self, raw: Vec<Arc<Item>>, window_first_seq: u64, has_older: bool) {
+        self.has_older = !self.trimmed && has_older;
+        if self.has_older || self.wide && !self.trimmed {
+            self.raw = raw;
+            self.window_first_seq = Some(window_first_seq);
         } else {
             self.raw = Vec::new();
             self.window_first_seq = None;
@@ -718,7 +748,8 @@ impl Transcript {
         }
         let Some(page_first) = window_first_seq.filter(|_| !page.items.is_empty()) else {
             // Nothing precedes the window after all.
-            self.hold_window(None, None);
+            let raw = std::mem::take(&mut self.raw);
+            self.hold_window(raw, before, false);
             self.revision += 1;
             return true;
         };
@@ -738,7 +769,7 @@ impl Transcript {
         self.seq = seq;
         // The page starts at `page_first`, so that is where the rows start.
         self.omitted = page_first > 1 || self.trimmed;
-        self.hold_window(Some(raw), Some(page_first).filter(|w| *w > first_seq));
+        self.hold_window(raw, page_first, page_first > first_seq);
         true
     }
 
@@ -1401,6 +1432,44 @@ mod tests {
             transcript.bytes,
             transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
         );
+    }
+
+    /// A chat read back to its first message, and then whole again by size: the
+    /// shorter read takes the place of what it holds only. Of another log, it
+    /// is all there is.
+    #[test]
+    fn a_shorter_read_of_a_chat_read_back_keeps_what_was_further_up() {
+        let page = |from: u64, to: u64, epoch: Option<u64>| {
+            let ids: Vec<u64> = (from..=to).collect();
+            let items = ids
+                .iter()
+                .map(|n| json!({"kind":"user_message","text":format!("m{n}")}));
+            let items: Vec<_> = items.collect();
+            let reply = json!({"seq":to,"first_seq":1,"item_ids":ids,"items":items,"epoch":epoch});
+            ConversationSnapshot::from_reply(reply).unwrap().0
+        };
+        let shown = |t: &Transcript| {
+            let text = |at: usize| t.rows[at].text.clone();
+            (t.rows.len(), text(0), text(t.rows.len() - 1))
+        };
+        let mut t = Transcript::default();
+        t.snapshot_page(page(7, 9, Some(1)), Some(7), false);
+        t.widen();
+        assert!(t.prepend_page(page(1, 6, Some(1)), 7, Some(1), false));
+        assert!(!t.has_older);
+        t.snapshot_page(page(5, 12, Some(1)), Some(5), false);
+        assert_eq!(shown(&t), (12, "m1".into(), "m12".into()));
+        assert!(!t.has_older);
+        // Stopped since: its chat has no live log.
+        t.snapshot_page(page(11, 12, None), Some(11), false);
+        assert_eq!(shown(&t), (12, "m1".into(), "m12".into()));
+        // Gone back to m8, and on from there.
+        t.snapshot_page(page(6, 8, None), Some(6), false);
+        assert_eq!(shown(&t), (8, "m1".into(), "m8".into()));
+        t.snapshot_page(page(6, 9, Some(2)), Some(6), false);
+        t.snapshot_page(page(7, 9, Some(3)), Some(7), false);
+        assert_eq!(shown(&t), (3, "m7".into(), "m9".into()));
+        assert!(t.has_older);
     }
 
     /// A held transcript of eight tool rows and a reply streamed as

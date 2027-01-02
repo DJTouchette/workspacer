@@ -1230,3 +1230,181 @@ fn the_composer_shows_a_message_of_many_lines_and_its_cursor() {
         rows(&mut app, w, h);
     }
 }
+
+// ── search in chats ──────────────────────────────────────────────────────────
+
+/// A match in a stopped session of a linked machine, which no list has.
+#[tokio::test]
+async fn a_match_opens_its_chat_at_the_message() {
+    use crate::app::AppMsg;
+    use crossterm::event::KeyCode;
+    let mut app = app_with_agents();
+    app.search = Some(Default::default());
+    for c in "zebra cafe".chars() {
+        app.handle_key(KeyCode::Char(c).into());
+    }
+    let hit = serde_json::json!({
+        "session_id": "past", "hub": "studio", "title": "Animals", "cwd": "/w", "seq": 40,
+        "snippet": "… and then the **zebra** went into the Café to wait",
+    });
+    app.apply_msg(AppMsg::Searched {
+        query: "zebra cafe".into(),
+        reply: Box::new(Ok(serde_json::json!({ "results": [hit] }))),
+        last: true,
+    });
+    let shown = joined(&mut app);
+    assert!(shown.contains("studio: Animals"), "{shown}");
+    app.handle_key(KeyCode::Enter.into());
+    assert_eq!(app.chat_session_id().as_deref(), Some("past"));
+    assert!(app.is_remote_session("past"), "read from its own machine");
+
+    let page = |from: u64, limit| {
+        let text = |seq: u64| match seq {
+            40 => format!(
+                "{} and then the **zebra** went into the Café to wait",
+                "word ".repeat(60)
+            ),
+            _ => format!("message {seq} of a zebra"),
+        };
+        let items = (from..=900).map(|seq| {
+            serde_json::json!({"kind": "assistant_text", "message_id": seq.to_string(), "text": text(seq)})
+        });
+        AppMsg::Transcript {
+            session_id: "past".into(),
+            snapshot: Box::new(serde_json::json!({
+                "items": items.collect::<Vec<_>>(), "seq": 900, "epoch": 1, "first_seq": 1, "window_first_seq": from,
+            })),
+            limit,
+        }
+    };
+    // The newest page does not reach it: as many as do are read, and a page more
+    // for what is said meanwhile.
+    app.apply_msg(page(501, 400));
+    assert!(!joined(&mut app).contains("into the Café to wait"));
+    assert_eq!(app.older_loading, Some(("past".to_string(), 1260)));
+    app.apply_msg(page(1, 1260));
+    let shown = joined(&mut app);
+    assert!(shown.contains("into the Café to wait"), "{shown}");
+    assert!(shown.contains("stopped"), "{shown}");
+    assert!(!app.chat_follow);
+    // Only once: the reader goes on from there.
+    app.chat_follow = true;
+    assert!(!joined(&mut app).contains("into the Café to wait"));
+}
+
+/// The same words are said again and again: a match is the one that was chosen,
+/// also among texts that follow each other, and after the chat was left.
+#[tokio::test]
+async fn a_match_in_a_chat_deleted_since_says_so_and_leaves_no_chat_to_resume() {
+    use crate::app::AppMsg;
+    use crossterm::event::KeyCode;
+    let mut app = app_with_agents();
+    app.search = Some(Default::default());
+    for c in "go on".chars() {
+        app.handle_key(KeyCode::Char(c).into());
+    }
+    let hit = serde_json::json!({
+        "session_id": "past", "title": "Animals", "cwd": "/w", "seq": 5, "item": 5,
+        "snippet": "go on",
+    });
+    app.apply_msg(AppMsg::Searched {
+        query: "go on".into(),
+        reply: Box::new(Ok(serde_json::json!({ "results": [hit] }))),
+        last: true,
+    });
+    app.handle_key(KeyCode::Enter.into());
+    assert_eq!(app.chat_session_id().as_deref(), Some("past"));
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "past".into(),
+        snapshot: Box::new(serde_json::json!({
+            "items": [], "item_ids": [], "seq": 0, "first_seq": 0, "deleted": true,
+        })),
+        limit: 400,
+    });
+    assert!(app.chat_session_id().is_none());
+    assert_eq!(app.toast(), Some("This session was deleted from History"));
+    assert!(!joined(&mut app).contains("Animals"));
+}
+
+#[tokio::test]
+async fn a_match_opens_at_its_own_message_and_not_at_another_with_the_same_words() {
+    use crate::app::AppMsg;
+    use crossterm::event::KeyCode;
+    let mut app = app_with_agents();
+    let item = |seq: u64| {
+        let said = |text: String| match seq % 4 {
+            1 => serde_json::json!({"kind": "user_message", "text": text}),
+            _ => {
+                serde_json::json!({"kind": "assistant_text", "message_id": seq.to_string(), "text": text})
+            }
+        };
+        match seq {
+            _ if seq.is_multiple_of(10) => said(format!("yes **go on** {seq}x")),
+            _ => said(format!("between {seq}x\n\n")),
+        }
+    };
+    let page = |to: u64, from: u64, limit| AppMsg::Transcript {
+        session_id: "past".into(),
+        snapshot: Box::new(serde_json::json!({
+            "items": (from..=to).map(item).collect::<Vec<_>>(),
+            "item_ids": (from..=to).collect::<Vec<_>>(),
+            "seq": to, "epoch": 1, "first_seq": 1, "window_first_seq": from,
+        })),
+        limit,
+    };
+    for seq in [60u64, 300, 70, 890, 900, 80] {
+        app.search = Some(Default::default());
+        for c in "go on".chars() {
+            app.handle_key(KeyCode::Char(c).into());
+        }
+        let hit = serde_json::json!({
+            "session_id": "past", "title": "Animals", "cwd": "/w", "seq": seq, "item": seq,
+            "snippet": "yes **go on**",
+        });
+        app.apply_msg(AppMsg::Searched {
+            query: "go on".into(),
+            reply: Box::new(Ok(serde_json::json!({ "results": [hit] }))),
+            last: true,
+        });
+        app.handle_key(KeyCode::Enter.into());
+        joined(&mut app);
+        // The chat was closed: it is read from its end again.
+        app.apply_msg(page(900, 501, 400));
+        joined(&mut app);
+        if seq < 501 {
+            let limit = 900 - seq as usize + 400;
+            assert_eq!(app.older_loading, Some(("past".to_string(), limit)));
+            app.apply_msg(page(900, seq.saturating_sub(399).max(1), limit));
+        }
+        let shown = joined(&mut app);
+        let says = format!("yes go on {seq}x");
+        assert!(shown.contains(&says), "{seq}: {shown}");
+        assert!(!app.chat_follow);
+        // Near the top, where there is enough below it.
+        let above = format!("between {}x", seq - 3);
+        assert!(seq > 880 || !shown.contains(&above), "{seq}: {shown}");
+        // The agent goes on, and the chat is read again: the message stays.
+        let limit = match seq {
+            ..501 => 900 - seq as usize + 400,
+            _ => 400,
+        };
+        for last in [905, 950, 990] {
+            app.apply_msg(page(
+                last,
+                (last + 1).saturating_sub(limit as u64).max(1),
+                limit,
+            ));
+            let again = joined(&mut app);
+            assert!(again.contains(&says), "{seq} at {last}: {again}");
+            let stays = again.find(&says) == shown.find(&says);
+            assert!(seq > 880 || stays, "{seq} at {last}: {again}");
+        }
+        // Not for a reader who went on.
+        app.chat_scroll += 40;
+        app.apply_msg(page(995, 996u64.saturating_sub(limit as u64).max(1), limit));
+        assert!(app.landing.is_none());
+        joined(&mut app);
+        app.handle_key(KeyCode::Esc.into());
+        assert!(app.chat_session_id().is_none(), "left");
+    }
+}

@@ -17,7 +17,7 @@ use crate::services::{
 use anyhow::{Result, anyhow, bail, ensure};
 use claudemon::{
     daemon::embedded::{Command, EmbeddedClient},
-    providers::codex_rollout::injected_context,
+    session::conversation::injected_context,
     session::transcript::{claude_project_dir_name, project_dir_name},
 };
 use serde::Deserialize;
@@ -69,6 +69,8 @@ struct File {
     provider: &'static str,
     id: String,
     path: PathBuf,
+    /// Where its beginning is.
+    first: PathBuf,
     modified: SystemTime,
     len: u64,
     root: usize,
@@ -208,7 +210,9 @@ impl Outside {
             anyhow!("that conversation was not found on this machine; it may have been deleted")
         })?;
         // Not the "continued already" case: that is the person's to repeat.
-        if self.launched(&file.id) || self.known(vec![file.id.clone()]).await?.contains(&file.id) {
+        if self.launched().contains(&file.id)
+            || self.known(vec![file.id.clone()]).await?.contains(&file.id)
+        {
             bail!("that conversation is already a session here; open it from History");
         }
         let service = self.clone();
@@ -283,6 +287,7 @@ impl Outside {
                     provider: root.provider,
                     id: id.to_owned(),
                     path: entry.path(),
+                    first: entry.path(),
                     modified: metadata.modified().ok()?,
                     len: metadata.len(),
                     root: index,
@@ -295,6 +300,24 @@ impl Outside {
                 .cmp(&a.at())
                 .then_with(|| (a.provider, &a.id).cmp(&(b.provider, &b.id)))
         });
+        // A Codex conversation that went back to an earlier message goes on in
+        // another file, `…-<id>_<another id>.jsonl`.
+        let begins = |file: &File| {
+            !file
+                .path
+                .to_string_lossy()
+                .contains(&format!("{}_", file.id))
+        };
+        let first: HashMap<String, PathBuf> = files
+            .iter()
+            .filter(|file| file.provider == "codex" && begins(file))
+            .map(|file| (file.id.clone(), file.path.clone()))
+            .collect();
+        for file in &mut files {
+            if let Some(first) = first.get(&file.id).filter(|_| file.provider == "codex") {
+                file.first.clone_from(first);
+            }
+        }
         // The same conversation in two accounts' folders is one row.
         let mut seen = HashSet::new();
         files.retain(|file| seen.insert((file.provider, file.id.clone())));
@@ -323,9 +346,25 @@ impl Outside {
             .collect())
     }
 
-    /// Whether this hub ever launched `id`, forgotten since or not.
-    fn launched(&self, id: &str) -> bool {
-        self.lifecycle.as_ref().is_some_and(|l| l.contains(id))
+    /// The ids of every session this hub ever launched, forgotten since or
+    /// not.
+    fn launched(&self) -> HashSet<String> {
+        let lifecycle = self.lifecycle.as_ref();
+        lifecycle.map_or_else(HashSet::new, |l| l.conversations())
+    }
+
+    /// Which of `ids` were sessions of this hub and were deleted from History:
+    /// that leaves the CLIs' own files.
+    pub(crate) async fn deleted(&self, ids: Vec<String>) -> Result<HashSet<String>> {
+        let launched = self.launched();
+        let mut gone: HashSet<_> = { ids.into_iter() }
+            .filter(|id| launched.contains(id))
+            .collect();
+        if !gone.is_empty() {
+            let known = self.known(gone.iter().cloned().collect()).await?;
+            gone.retain(|id| !known.contains(id));
+        }
+        Ok(gone)
     }
 
     /// The conversations not to list: sessions here, and those a session
@@ -346,6 +385,7 @@ impl Outside {
         let mut ids: Vec<String> = files.iter().map(|file| file.id.clone()).collect();
         ids.extend(copies.iter().map(|(_, copy, _)| copy.clone()));
         let known = self.known(ids).await?;
+        let launched = self.launched();
         // The latest copy still here (a deleted one gives its original back).
         let mut copied: HashMap<String, i64> = HashMap::new();
         for (original, copy, at) in copies {
@@ -358,7 +398,7 @@ impl Outside {
             .iter()
             .filter(|file| {
                 known.contains(&file.id)
-                    || self.launched(&file.id)
+                    || launched.contains(&file.id)
                     || copied.get(&file.id).is_some_and(|at| file.at() <= *at)
             })
             .map(|file| file.id.clone())
@@ -442,7 +482,7 @@ impl Outside {
             Some(head) => head,
             None => {
                 // One that cannot be opened now is asked again next time.
-                let reader = open(&file.path).ok()?;
+                let reader = open(&file.first).ok()?;
                 let head = match file.provider {
                     "claude" => {
                         let folder = file.path.parent()?.file_name()?.to_str()?;
@@ -490,9 +530,10 @@ fn claude_id(name: &str) -> Option<&str> {
     uuid::Uuid::parse_str(id).is_ok().then_some(id)
 }
 
-/// `rollout-<date>-<thread id>.jsonl`.
+/// `rollout-<date>-<thread id>.jsonl`, or `…-<thread id>_<another id>.jsonl`.
 fn codex_id(name: &str) -> Option<&str> {
     let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let stem = stem.split_once('_').map_or(stem, |(first, _)| first);
     let id = stem.get(stem.len().checked_sub(36)?..)?;
     uuid::Uuid::parse_str(id).is_ok().then_some(id)
 }
@@ -911,6 +952,15 @@ mod tests {
             400,
         );
         assert_eq!(ask(json!({})).await["conversations"][0]["title"], "renamed");
+        // It went back to an earlier message: the same one, in a newer file.
+        let newer = format!("rollout-2026-01-02T03-04-05-{}_{}.jsonl", id(3), id(4));
+        let meta = rollout.lines().next().unwrap();
+        transcript(&day, &newer, &format!("{meta}\n"), 500);
+        let all = ask(json!({})).await;
+        assert_eq!(ids(&all), [id(3), id(1), id(2)]);
+        assert_eq!(all["conversations"][0]["title"], "codex one");
+        let found = outside.find("codex", &id(3)).await.unwrap();
+        assert!(found.path.ends_with(&newer));
         // The profile a launch needs is the account the file is in.
         assert_eq!(
             outside

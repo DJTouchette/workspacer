@@ -8,11 +8,11 @@
 //! a [`ConversationDelta`]. The store (`Db::set_reaction`) keeps each one.
 //!
 //! It names its message by `message_id`: the provider's own id where there is
-//! one, so it means the same message in the live log and in a transcript
-//! replayed later. Where there is none (Codex, a message steered into a
-//! running Claude turn), the replay names the message differently; the
-//! reaction then finds it by its text and time, and is kept under the new id
-//! ([`ConversationStore::settle_reactions`]).
+//! one, so it means the same message in the live log and in a transcript read
+//! later. Where there is none (an older Codex, a message steered into a running
+//! Claude turn), or the reaction is from before chats were saved, the message
+//! has another name; the reaction then finds it by its text and time, and is
+//! kept under that ([`ConversationStore::settle_reactions`]).
 
 use std::hash::{Hash, Hasher};
 
@@ -126,10 +126,23 @@ fn opening(text: &str) -> String {
     text.trim().chars().take(MAX_TEXT).collect()
 }
 
+const ERROR: &str = "⚠️ Error";
+const ONE_MORE_ERROR: &str = "\n⚠️ Error";
+
 /// Whether `text` was said by the driver, not the agent: an error it put in
 /// the conversation. Nothing to react to.
-fn is_error(text: &str) -> bool {
-    text.starts_with("⚠️ Error")
+pub(super) fn is_error(text: &str) -> bool {
+    text.starts_with(ERROR)
+}
+
+/// What `item` says, if it is such an error. Of two in a row one item is made:
+/// what each says.
+pub(super) fn errors_in(item: &ConversationItem) -> impl Iterator<Item = &str> {
+    let text = match item {
+        ConversationItem::AssistantText { text, .. } => text.strip_prefix(ERROR),
+        _ => None,
+    };
+    text.into_iter().flat_map(|text| text.split(ONE_MORE_ERROR))
 }
 
 /// A message something can react to.

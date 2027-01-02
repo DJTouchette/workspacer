@@ -2,10 +2,11 @@
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{future::Future, path::Path, time::Duration};
+use workspacer_kernel::user_request::BRIEF_REQUEST;
 
 fn instruction(target: &Path) -> String {
     format!(
-        "Stop what you're doing and write a handoff brief to {} — another AI coding agent is about to take over this session and will read that file first. Create the file (markdown) with:\n1. The goal of this session, in one paragraph.\n2. State of the work: what's done and verified, what's in progress, what hasn't been started.\n3. Key files touched and why.\n4. Decisions and constraints your successor must respect (including approaches tried and rejected, and why).\n5. Gotchas or surprises you hit.\n6. The exact next step you would take.\nWrite only that file, then reply \"Handoff brief written.\" — do not continue any other work.",
+        "{BRIEF_REQUEST}{} — another AI coding agent is about to take over this session and will read that file first. Create the file (markdown) with:\n1. The goal of this session, in one paragraph.\n2. State of the work: what's done and verified, what's in progress, what hasn't been started.\n3. Key files touched and why.\n4. Decisions and constraints your successor must respect (including approaches tried and rejected, and why).\n5. Gotchas or surprises you hit.\n6. The exact next step you would take.\nWrite only that file, then reply \"Handoff brief written.\" — do not continue any other work.",
         target.display()
     )
 }
@@ -119,7 +120,7 @@ mod tests {
     fn target(message: &str) -> PathBuf {
         PathBuf::from(
             message
-                .strip_prefix("Stop what you're doing and write a handoff brief to ")
+                .strip_prefix(BRIEF_REQUEST)
                 .unwrap()
                 .split(" — another AI")
                 .next()
@@ -129,6 +130,12 @@ mod tests {
     async fn going_on() -> Option<String> {
         None
     }
+    #[test]
+    fn a_search_does_not_take_the_request_for_the_users_words() {
+        let text = instruction(Path::new("/h/a.md"));
+        assert!(workspacer_kernel::user_request::is_generated(&text));
+    }
+
     /// The one a session wrote itself, and one the summary model wrote of it.
     #[tokio::test]
     async fn a_deleted_sessions_briefs_go_and_no_others() -> Result<()> {

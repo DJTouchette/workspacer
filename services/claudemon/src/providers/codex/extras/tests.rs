@@ -52,7 +52,7 @@ fn notices(conv: &ConversationStore) -> Vec<String> {
 }
 
 #[test]
-fn review_items_become_notices_and_the_findings_assistant_text() {
+fn review_items_become_notices() {
     let entered = translate(
         "item/started",
         &json!({"item":{"type":"enteredReviewMode","id":"t9","review":"current changes"}}),
@@ -70,10 +70,8 @@ fn review_items_become_notices_and_the_findings_assistant_text() {
         "item/completed",
         &json!({"item":{"type":"exitedReviewMode","id":"t9","review":"Looks solid.\n\n- Prefer X — app.rs:10"}}),
     );
-    assert!(
-        matches!(&exited[..], [AgentUpdate::Notice(n), AgentUpdate::AssistantText(t)]
-        if n == "Codex review finished" && t.starts_with("Looks solid."))
-    );
+    // What it found comes as a message of its own.
+    assert!(matches!(&exited[..], [AgentUpdate::Notice(text)] if text == "Codex review finished"));
 }
 
 #[test]
@@ -83,7 +81,7 @@ fn a_completed_plan_item_is_rendered_and_deltas_are_not() {
         &json!({"item":{"type":"plan","id":"p","text":"1. Read\n2. Fix"}}),
     );
     assert!(
-        matches!(&done[..], [AgentUpdate::AssistantText(t)] if t.contains("**Proposed plan**") && t.ends_with("2. Fix"))
+        matches!(&done[..], [AgentUpdate::Message(id), AgentUpdate::AssistantText(t)] if id == "p" && t.contains("**Proposed plan**") && t.ends_with("2. Fix"))
     );
     assert!(translate("item/plan/delta", &json!({"itemId":"p","delta":"1."})).is_empty());
     assert!(translate(
@@ -96,7 +94,10 @@ fn a_completed_plan_item_is_rendered_and_deltas_are_not() {
         "item/completed",
         &json!({"item":{"type":"plan","id":"p","text":"do it"}}),
     );
-    assert_eq!(via_driver.len(), 1);
+    assert!(matches!(
+        &via_driver[..],
+        [AgentUpdate::Message(_), AgentUpdate::AssistantText(_)]
+    ));
 }
 
 #[test]

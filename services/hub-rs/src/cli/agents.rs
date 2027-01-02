@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use workspacer_kernel::{CodexAccess, methods};
+use workspacer_kernel::{CodexAccess, linked::Reach, methods, search_text::Words};
 
 /// Characters of an id shown, as many as tell the listed sessions apart.
 const SHORT: usize = 8;
@@ -95,6 +95,16 @@ pub struct LogsArgs {
     /// What its tools printed, too
     #[arg(long)]
     pub full: bool,
+}
+#[derive(Args, Debug)]
+pub struct SearchArgs {
+    /// Every word must be in the message. Words in quotes stay together:
+    /// 'the "flaky test"'
+    #[arg(required = true, value_name = "WORD")]
+    pub words: Vec<String>,
+    /// How many matches to print
+    #[arg(long, short = 'n', value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+    pub limit: u32,
 }
 #[derive(Args, Debug)]
 pub struct SendArgs {
@@ -1037,6 +1047,55 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
     Ok(0)
 }
 
+/// The messages with these words, the best match first, and what was not
+/// searched on `err`.
+pub(super) async fn search(
+    args: &CommandLine,
+    search: &SearchArgs,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<i32> {
+    let target = target::require(args).await?;
+    let query = search.words.join(" ");
+    let params = json!({"query": query, "limit": search.limit, "linked": true});
+    let reply = super::admin::ask(&target, methods::SESSIONS_SEARCH, params).await?;
+    if args.json {
+        print_json(out, &reply)?;
+        return Ok(0);
+    }
+    let text = |value: &Value| transcript::line(value.as_str().unwrap_or(""), 60);
+    let hits = reply["results"].as_array().map_or(&[][..], Vec::as_slice);
+    for hit in hits {
+        let place = [&hit["hub"], &hit["title"]].map(text);
+        let day = hit["timestamp"].as_str().and_then(|at| at.get(..10));
+        let mut about = vec![text(&hit["session_id"])];
+        about.extend(day.map(transcript::clean));
+        about.push(text(&hit["kind"]));
+        about.extend(place.into_iter().filter(|part| !part.is_empty()));
+        if hit["agent_id"].is_string() {
+            about.push(format!("subagent {}", text(&hit["agent_id"])));
+        }
+        if hit["more"] == true {
+            about.push("more in this chat".into());
+        }
+        writeln!(out, "{}", about.join("  "))?;
+        let said = hit["snippet"].as_str().unwrap_or("");
+        writeln!(out, "    {}", transcript::line(said, 400))?;
+    }
+    let missing = Reach::of(&reply).missing("searched");
+    if reply["truncated"] == true {
+        writeln!(
+            err,
+            "There are more: -n lists up to 100, and more words find fewer."
+        )?;
+    } else if hits.is_empty() && Words::new(&query).is_enough() {
+        writeln!(err, "Nothing found.")?;
+    }
+    if let Some(missing) = missing {
+        writeln!(err, "{}", transcript::clean(&missing))?;
+    }
+    Ok(0)
+}
 pub(super) async fn logs(
     args: &CommandLine,
     logs: &LogsArgs,

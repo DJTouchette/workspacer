@@ -240,6 +240,65 @@ fn is_archived_only_for_stopped_and_stale_sessions() {
     assert!(!state.is_archived(base + ARCHIVE_AFTER_SECONDS + 1));
 }
 
+/// Oldest first and each once, also where the first one known is not its own.
+#[test]
+fn a_session_keeps_the_transcripts_it_left_behind() {
+    let mut state = SessionState::new("s1".into(), None);
+    for to in ["s1", "s1", "a", "b", "a"] {
+        state.goes_on_in(&format!("/p/{to}.jsonl"));
+    }
+    assert_eq!(state.transcript_path.as_deref(), Some("/p/a.jsonl"));
+    assert_eq!(
+        state.earlier_transcripts,
+        ["/p/s1.jsonl", "/p/b.jsonl"].map(String::from)
+    );
+
+    let mut state = SessionState::new("s1".into(), None);
+    for to in ["a", "b"] {
+        state.goes_on_in(&format!("/p/{to}.jsonl"));
+    }
+    assert_eq!(state.earlier_transcripts, ["/p/a.jsonl"]);
+}
+
+#[test]
+fn a_transcript_that_may_be_anothers_is_left_for_good_unless_the_session_is_in_it() {
+    for (to, others) in [("s1", &[][..]), ("a", &["/p/s1.jsonl"])] {
+        let mut state = SessionState::new("s1".into(), None);
+        state.transcript_path = Some("/p/a.jsonl".into());
+        state.earlier_transcripts = vec!["/p/s1.jsonl".into()];
+        state.may_be_anothers = true;
+        state.goes_on_in(&format!("/p/{to}.jsonl"));
+        assert_eq!(state.earlier_transcripts, others);
+        assert!(!state.may_be_anothers);
+    }
+}
+
+#[test]
+fn a_session_whose_hook_names_its_first_transcript_was_not_in_the_other() {
+    for (event, to, others) in [
+        ("UserPromptSubmit", "s1", Some("/p/a.jsonl")),
+        ("SessionEnd", "s1", Some("/p/a.jsonl")),
+        // It may come back from there.
+        ("SessionStart", "s1", None),
+        ("UserPromptSubmit", "a", None),
+        ("UserPromptSubmit", "b", None),
+    ] {
+        let mut state = SessionState::new("s1".into(), None);
+        state.transcript_path = Some("/p/a.jsonl".into());
+        state.earlier_transcripts = vec!["/p/s1.jsonl".into()];
+        state.may_be_anothers = true;
+        let path = Value::String(format!("/p/{to}.jsonl"));
+        state.apply(&HookEvent {
+            event: event.into(),
+            session_id: "s1".into(),
+            cwd: None,
+            timestamp: None,
+            payload: [("transcript_path".into(), path)].into_iter().collect(),
+        });
+        assert_eq!(state.anothers_transcript.as_deref(), others, "{event} {to}");
+    }
+}
+
 #[test]
 fn captures_transcript_path_from_hook() {
     let mut state = SessionState::new("spawn-uuid".into(), Some("/tmp".into()));

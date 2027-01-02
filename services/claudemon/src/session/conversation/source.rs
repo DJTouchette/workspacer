@@ -43,12 +43,13 @@
 //!
 //! [`agent_shim::journal_lines`]: crate::agent_shim::journal_lines
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, TailLog};
+use super::{file, ConversationItem, ConversationStore, TailLog};
 
 #[cfg(test)]
 mod tests;
@@ -66,11 +67,15 @@ pub enum Step {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Cursor {
-    life: String,
+    pub(super) life: String,
     /// The chat's last sequence when this life began.
     pub(super) from: u64,
     said: u64,
     sent: u64,
+    /// How much of the provider's own files the chat holds (see
+    /// [`super::file`]). Not of one life.
+    #[serde(skip_serializing_if = "file::Place::is_none")]
+    pub(super) files: file::Place,
 }
 
 impl Cursor {
@@ -84,11 +89,28 @@ impl Cursor {
         serde_json::from_str(json).ok()
     }
 
+    /// Of no life yet, for a chat that holds its files up to `files`.
+    pub(super) fn of_files(files: file::Place) -> Self {
+        Self {
+            files,
+            ..Self::default()
+        }
+    }
+
     fn count(&mut self, step: Step) -> &mut u64 {
         match step {
             Step::Said => &mut self.said,
             Step::Sent => &mut self.sent,
         }
+    }
+}
+
+impl TailLog {
+    /// The last item of the turns that were over as the chat was brought in
+    /// order with its files.
+    fn settled_to(&self) -> u64 {
+        let cursor = self.saved.as_ref().and_then(|saved| saved.cursor.as_ref());
+        cursor.and_then(|cursor| cursor.files.at).unwrap_or(0)
     }
 }
 
@@ -110,6 +132,8 @@ struct Place {
     muted: bool,
     /// When it says the record being taken in happened.
     at: Option<String>,
+    /// The conversation it heard last, which is a file of its own.
+    conversation: Option<String>,
 }
 
 impl Source {
@@ -150,6 +174,7 @@ impl ConversationStore {
             step: None,
             muted: false,
             at: None,
+            conversation: None,
         };
         let mut had_messages = false;
         if let Some(mut log) = self.logs.get_mut(session_id) {
@@ -159,12 +184,15 @@ impl ConversationStore {
                 match &saved.cursor {
                     Some(cursor) if cursor.life == life => {
                         place.now.from = cursor.from;
+                        place.now.files = cursor.files.clone();
                         place.saved = Some(cursor.clone());
                         saved.life_from = cursor.from;
                         // The agent goes on with what it was saying.
                         log.sealed = false;
                     }
-                    _ => {
+                    before => {
+                        place.now.files =
+                            before.as_ref().map(|b| b.files.clone()).unwrap_or_default();
                         place.now.from = log.seq;
                         saved.life_from = log.seq;
                         saved.messages_before_life = saved.messages;
@@ -186,6 +214,25 @@ impl ConversationStore {
         }
     }
 
+    /// Whether the chat already held something of this life.
+    pub fn goes_on(&self) -> bool {
+        let source = self.source.as_ref();
+        source.is_some_and(|source| source.place().saved.is_some())
+    }
+
+    /// The chat holds this much of a life it never heard: it was read from the
+    /// provider's own file. Before the first record.
+    pub fn holds_already(&self, said: u64, sent: u64) {
+        if let Some(source) = &self.source {
+            let mut place = source.place();
+            place.saved = Some(Cursor {
+                said,
+                sent,
+                ..place.now.clone()
+            });
+        }
+    }
+
     /// A handle that adds nothing to the chat of `session_id`: for telling the
     /// rest of the engine again what the chat holds already.
     pub fn silent(&self, session_id: &str) -> ConversationStore {
@@ -195,6 +242,7 @@ impl ConversationStore {
             step: None,
             muted: true,
             at: None,
+            conversation: None,
         };
         Self {
             source: Some(Arc::new(Source {
@@ -247,6 +295,99 @@ impl ConversationStore {
     pub fn happened_at(&self, at: Option<String>) {
         if let Some(source) = &self.source {
             source.place().at = at;
+        }
+    }
+
+    /// The record being taken in is of this conversation of the agent's, each
+    /// of which has a file of its own.
+    pub fn is_in(&self, conversation: &str) {
+        if let Some(source) = &self.source {
+            let mut place = source.place();
+            if !place.muted && place.conversation.as_deref() != Some(conversation) {
+                place.conversation = Some(conversation.to_owned());
+                place.now.files.leaves_file();
+            }
+        }
+    }
+
+    /// The record being taken in is this one of the provider's own file, which
+    /// need not be read up to there any more.
+    pub fn heard(&self, record: &str) {
+        if let Some(source) = &self.source {
+            let mut place = source.place();
+            if !place.muted {
+                place.now.files.tip = Some(file::record_id(record));
+                place.now.files.at = self.last_item(&source.session_id);
+            }
+        }
+    }
+
+    /// The chat of `session_id` may lack what its files say before this, which
+    /// could not be read.
+    pub fn lacks_some(&self, session_id: &str) {
+        let Some(mut log) = self.logs.get_mut(session_id) else {
+            return;
+        };
+        if let Some(saved) = &mut log.saved {
+            saved.cursor.get_or_insert_default().files.lacks = true;
+            saved.cursor_saved = false;
+            self.save_soon(session_id, &mut log, None);
+        }
+    }
+
+    /// Whether a call is without a result of which the chat was not brought in
+    /// order with its files since: they may say what came of it.
+    pub fn has_loose_ends(&self, session_id: &str) -> bool {
+        let Some(log) = self.logs.get(session_id) else {
+            return false;
+        };
+        let since = log.item_ids.partition_point(|id| *id <= log.settled_to());
+        // By id those that were open then, and those since: a model may use an
+        // id again in the next turn.
+        let mut open = HashMap::<&str, (usize, usize)>::new();
+        for (at, item) in log.items.iter().enumerate() {
+            match item {
+                ConversationItem::ToolUse { id, .. } => {
+                    let (before, later) = open.entry(id).or_default();
+                    *(if at < since { before } else { later }) += 1;
+                }
+                ConversationItem::ToolResult { tool_use_id, .. } => {
+                    match open.entry(tool_use_id).or_default() {
+                        // It may be of either.
+                        (1.., 1..) => return true,
+                        (before, 0) => *before = before.saturating_sub(1),
+                        (0, later) => *later -= 1,
+                    }
+                }
+                _ => {}
+            }
+        }
+        open.values().any(|(_, later)| *later > 0)
+    }
+
+    /// Whether the chat has the user's message `text` since it was last brought
+    /// in order with its files.
+    pub fn has_sent(&self, session_id: &str, text: &str) -> bool {
+        let Some(log) = self.logs.get(session_id) else {
+            return false;
+        };
+        let since = log.item_ids.partition_point(|id| *id <= log.settled_to());
+        log.items[since..].iter().any(|item| {
+            matches!(item, ConversationItem::UserMessage { text: sent, .. } if sent.trim() == text.trim())
+        })
+    }
+
+    /// The id of the last item of the chat's log.
+    pub(super) fn last_item(&self, session_id: &str) -> Option<u64> {
+        self.logs.get(session_id)?.item_ids.last().copied()
+    }
+
+    /// The chat of `session_id` was read from its provider's files up to
+    /// `files`.
+    pub(super) fn reads_files(&self, session_id: &str, files: &file::Place) {
+        let source = self.source.as_ref();
+        if let Some(source) = source.filter(|source| source.session_id == session_id) {
+            source.place().now.files = files.clone();
         }
     }
 

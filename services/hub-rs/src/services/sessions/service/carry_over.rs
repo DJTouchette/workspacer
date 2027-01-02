@@ -189,3 +189,12 @@ enum Step {
     Queue,
     Tasks,
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_search_does_not_take_the_notice_for_the_users_words() {
+        let text = super::notice("A \"worker\"", "codex", "one", "two");
+        assert!(workspacer_kernel::user_request::is_generated(&text));
+    }
+}

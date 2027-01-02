@@ -398,8 +398,8 @@ pub struct Agent {
     #[serde(default)]
     pub last_event: Option<String>,
     /// Claude's transcript file for this session. Minus its `.jsonl` suffix this
-    /// is the session's artifact directory, where its subagent and workflow
-    /// progress is written (see [`crate::runs`]).
+    /// is the session's artifact directory, where its workflow progress is
+    /// written (see [`crate::runs`]).
     #[serde(default)]
     pub transcript_path: Option<String>,
     /// Token/cost/context/model as returned by claudemon's `/sessions` response.
@@ -529,6 +529,14 @@ pub struct Agent {
 #[serde(default, rename_all = "camelCase")]
 pub struct Child {
     #[serde(deserialize_with = "text")]
+    pub id: String,
+    #[serde(rename = "type", deserialize_with = "text")]
+    pub agent_type: String,
+    #[serde(deserialize_with = "text")]
+    pub description: String,
+    #[serde(deserialize_with = "text")]
+    pub last_tool_name: String,
+    #[serde(deserialize_with = "text")]
     pub status: String,
     #[serde(deserialize_with = "text")]
     pub task_type: String,
@@ -650,8 +658,12 @@ impl Agent {
         self.lookout && self.hub.is_some()
     }
 
-    /// Why this session is read-only here ([`Agent::read_only_here`]).
+    /// Why this session is read-only here ([`Agent::read_only_here`], or the
+    /// row of a subagent's chat).
     pub fn read_only_notice(&self) -> Option<String> {
+        if crate::app::subagent(self.session_id.as_str()).is_some() {
+            return Some("A subagent takes its instructions from its parent session.".into());
+        }
         let hub = self.hub.as_ref().filter(|_| self.read_only_here())?;
         let name = self
             .label
@@ -885,6 +897,16 @@ pub enum Part {
     },
 }
 
+/// A message in the turns: a part, and the bytes of its text that are the
+/// message. Texts that follow each other are one part, and the newest may not
+/// be one yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub turn: usize,
+    pub part: usize,
+    pub text: std::ops::Range<usize>,
+}
+
 /// One step of the agent's plan (Claude's `TodoWrite`, Codex's `update_plan`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanStep {
@@ -973,66 +995,6 @@ fn plan_from_item(item: &Value) -> Plan {
             .and_then(|u| u.as_str())
             .map(str::to_string),
     }
-}
-
-/// Flatten a conversation's turns into searchable lines for content search:
-/// non-empty text lines plus a compact `name summary result` line per tool.
-/// Each line is clipped and the total is capped so a huge transcript can't blow
-/// up the index.
-pub fn search_lines(turns: &[Turn]) -> Vec<String> {
-    const MAX_LINES: usize = 3000;
-    const MAX_LEN: usize = 200;
-    let clip = |s: &str| -> String { s.chars().take(MAX_LEN).collect() };
-    let mut out = Vec::new();
-    for t in turns {
-        for p in &t.parts {
-            match p {
-                Part::Text(s) => {
-                    for line in s.lines() {
-                        let l = line.trim();
-                        if !l.is_empty() {
-                            out.push(clip(l));
-                        }
-                    }
-                }
-                Part::Tool {
-                    name,
-                    summary,
-                    result,
-                    ..
-                } => {
-                    let mut s = format!("{name} {summary}");
-                    if let Some(r) = result {
-                        s.push(' ');
-                        s.push_str(r);
-                    }
-                    let s = s.trim();
-                    if !s.is_empty() {
-                        out.push(clip(s));
-                    }
-                }
-            }
-            if out.len() >= MAX_LINES {
-                return out;
-            }
-        }
-    }
-    out
-}
-
-/// Parse claudemon's `/conversation` payload (`{ items: [...] }`) into renderable
-/// turns. Items are a flat, `kind`-tagged stream (user_message / assistant_text
-/// / tool_use / tool_result / usage); consecutive same-role items coalesce into
-/// one turn, and a `tool_result` attaches back to its `tool_use` by id — so the
-/// parsed view shows tool *output*, not just the call (richer than the old
-/// transcript path).
-///
-/// `transport` is the session's wire transport (see [`Agent::transport`]) — see
-/// [`ConvFold`], which this is a one-shot wrapper around.
-pub fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
-    let mut fold = ConvFold::new(transport.is_stream());
-    fold.adopt_snapshot(v);
-    fold.into_turns()
 }
 
 /// A conversation folded *incrementally* — the state a delta feed needs.
@@ -1138,6 +1100,11 @@ impl ConvFold {
         }
     }
 
+    /// The first and last item it holds; `None` when it does not know the first.
+    pub fn window(&self) -> Option<(u64, u64)> {
+        Some((self.window_first?, self.seq))
+    }
+
     /// Whether the daemon retains history older than what this fold holds
     /// (the fold was seeded from the newest page of a longer log).
     pub fn has_older(&self) -> bool {
@@ -1158,25 +1125,6 @@ impl ConvFold {
     pub fn pending_text(&self) -> Option<&str> {
         let t = self.pending.trim();
         (!t.is_empty()).then_some(t)
-    }
-
-    /// Whether a tool call has produced its result yet.
-    ///
-    /// `false` for an id we've never seen at all, which is the honest answer for
-    /// a caller asking "is this finished?" — an unseen call is not a finished one.
-    pub fn tool_settled(&self, tool_use_id: &str) -> bool {
-        self.tool_loc
-            .get(tool_use_id)
-            .and_then(|&(ti, pi)| self.turns.get(ti).and_then(|t| t.parts.get(pi)))
-            .is_some_and(|p| {
-                matches!(
-                    p,
-                    Part::Tool {
-                        result: Some(_),
-                        ..
-                    }
-                )
-            })
     }
 
     /// Every file the session has changed, most recently touched first, with
@@ -1204,13 +1152,6 @@ impl ConvFold {
 
     pub fn plan(&self) -> Option<&Plan> {
         self.plan.as_ref().filter(|p| !p.is_empty())
-    }
-
-    /// Consume the fold for the one-shot case: commit the open run and hand
-    /// back the turns.
-    pub fn into_turns(mut self) -> Vec<Turn> {
-        self.flush_text();
-        self.turns
     }
 
     /// Adopt a full snapshot (`GET /sessions/:id/conversation`), discarding
@@ -1244,6 +1185,27 @@ impl ConvFold {
             (seq_of("window_first_seq"), seq_of("first_seq")),
             (Some(window), Some(first)) if window > first
         );
+    }
+
+    /// Where the item `id` of `snapshot` is in the turns folded from it.
+    pub fn place_in(&self, snapshot: &Value, id: u64) -> Option<Place> {
+        let ids = snapshot["item_ids"].as_array()?;
+        let at = ids.iter().position(|held| held.as_u64() == Some(id))?;
+        let items = snapshot["items"].as_array()?.get(..=at)?;
+        let mut until = Self::new(self.stream);
+        until.apply_items(items);
+        until.flush_text();
+        let turn = until.turns.len().checked_sub(1)?;
+        let part = until.turns[turn].parts.len().checked_sub(1)?;
+        let Part::Text(text) = &until.turns[turn].parts[part] else {
+            return None;
+        };
+        let said = items[at]["text"].as_str().unwrap_or(text).trim();
+        Some(Place {
+            turn,
+            part,
+            text: text.len().saturating_sub(said.len())..text.len(),
+        })
     }
 
     /// Apply one `conversation.delta` frame.
@@ -1760,6 +1722,14 @@ pub fn window_short(mins: Option<u64>) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// All turns of a `/conversation` answer, the open one too.
+    fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
+        let mut fold = ConvFold::new(transport.is_stream());
+        fold.adopt_snapshot(v);
+        fold.flush_text();
+        fold.turns
+    }
+
     fn edit_item(path: &str, old: &str, new: &str) -> Value {
         serde_json::json!({
             "kind": "tool_use", "id": format!("t-{path}-{old}"), "name": "Edit",
@@ -2016,7 +1986,20 @@ mod tests {
                     "input": { "file_path": "/w/b.rs" } }),
             ],
         );
-        assert!(!f.tool_settled("repl_1"));
+        let settled = |f: &ConvFold| {
+            let parts = f.turns().iter().flat_map(|turn| &turn.parts);
+            let result = |part: &Part| {
+                matches!(
+                    part,
+                    Part::Tool {
+                        result: Some(_),
+                        ..
+                    }
+                )
+            };
+            parts.filter(|part| result(part)).count()
+        };
+        assert_eq!(settled(&f), 0);
         f.apply_delta(
             7,
             false,
@@ -2045,7 +2028,7 @@ mod tests {
                 Some("body".into())
             ]
         );
-        assert!(f.tool_settled("repl_1") && f.tool_settled("repl_2"));
+        assert_eq!(settled(&f), 3);
     }
 
     /// A tool result can land in a later frame than its call, which is exactly

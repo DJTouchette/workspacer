@@ -14,7 +14,7 @@
 //! - [`ConversationStore::forget`] frees the log once it is on disk. Until
 //!   then, and as long as the disk refuses, the chat is read from memory.
 //! - A log lets go of its oldest items only when they are on disk, up to
-//!   [`MAX_UNSAVED_ITEMS`].
+//!   [`Most::unsaved`].
 //! - Reads ([`ConversationStore::snapshot_window`],
 //!   [`ConversationStore::whole_chat`]) go on into the store where the log
 //!   ends, and use only the store for a session with no log.
@@ -31,15 +31,18 @@ use anyhow::Context;
 use dashmap::DashMap;
 use time::OffsetDateTime;
 
+use super::decisions::time_of;
+use super::search::Index;
 use super::source::Cursor;
 use super::{
     stored, ConversationDelta, ConversationItem, ConversationStore, ConversationWindow, LogEpoch,
-    TailLog, MAX_CONVERSATION_ITEMS,
+    Most, TailLog, MAX_CONVERSATION_ITEMS,
 };
 use crate::providers::adapter::managed_adapter;
 use crate::session::summary_source::{project, SummarySource};
 use crate::session::{SessionMode, SessionState};
-use crate::store::chats::{is_damage, About, Batch, ChatDb, Head, Row, Select, Writer, Written};
+use crate::store::chats::index::{is_index_damage, PiecesLeft};
+use crate::store::chats::{is_damage, owner, About, Batch, ChatDb, Head, Select, Writer, Written};
 use crate::store::{history::HistoryFacts, Db};
 
 #[cfg(test)]
@@ -51,12 +54,13 @@ const WRITE_EVERY: Duration = Duration::from_millis(400);
 const RETRY_AT_MOST: Duration = Duration::from_secs(30);
 /// This many unwritten items in one log are written at once.
 const WRITE_NOW_ITEMS: usize = 1000;
-/// What a log holds at most while nothing can be written: beyond it, the
-/// oldest unsaved items are lost.
-const MAX_UNSAVED_ITEMS: usize = 4 * MAX_CONVERSATION_ITEMS;
 /// The first pause before a delete that is not finished is tried again; it
 /// doubles up to [`RETRY_AT_MOST`].
 const TIDY_AGAIN: Duration = Duration::from_secs(1);
+/// How long the engine's stop waits for the index thread to let go of the file.
+const INDEX_STOPS: Duration = Duration::from_secs(2);
+/// How much longer it waits for its chats while their file is written anew.
+const REWRITE_ENDS: Duration = Duration::from_secs(20);
 /// How often a [`ConversationStore::flush_chats`] asks again while a record
 /// is being taken in.
 const RECORD_WAIT: Duration = Duration::from_millis(5);
@@ -72,14 +76,20 @@ pub(super) struct Saved {
     pub(super) older: Option<u64>,
     /// Items from this id on are to be deleted from the store.
     cut: Option<u64>,
+    /// The same of a write that is under way.
+    cutting: Option<u64>,
     /// Items that changed where they stand, by id: they are written again.
     pub(super) changed: Vec<u64>,
     /// Waiting for the writer already.
     queued: bool,
     /// The session ended: the log goes once it is written.
-    ended: bool,
+    pub(super) ended: bool,
+    /// Until everything up to this sequence is in the store, nothing of the log
+    /// goes unsaved: it has what the store had, which is written anew, or a long
+    /// turn that came at once.
+    pub(super) holds_until: u64,
     /// Items were let go of unsaved, which was logged once.
-    lost: bool,
+    pub(super) lost: bool,
     /// A record of the source is being taken in: the log is not written until
     /// it is complete, so a record and its place in the source go together.
     pub(super) mid_record: bool,
@@ -89,6 +99,9 @@ pub(super) struct Saved {
     pub(super) cursor_saved: bool,
     /// The log's last sequence when the agent's present life began.
     pub(super) life_from: u64,
+    /// Only here while [`super::import`] adds to a chat nobody runs: it holds
+    /// no more than what is not written yet and the last few items.
+    pub(super) importing: bool,
     /// The chat holds something the user or the agent said; and did before
     /// the agent's present life.
     pub(super) messages: bool,
@@ -109,12 +122,15 @@ const DAMAGED: &str = "a chat can no longer be saved: the file with the saved ch
 impl Saved {
     /// How many of the `overflow` oldest items may go, and whether that loses
     /// any.
-    pub(super) fn evictable(&mut self, overflow: usize, seqs: &[u64]) -> (usize, bool) {
+    pub(super) fn evictable(&mut self, overflow: usize, seqs: &[u64], most: Most) -> (usize, bool) {
         if overflow == 0 {
             return (0, false);
         }
         let on_disk = seqs.partition_point(|seq| *seq <= self.seq);
-        let must = seqs.len().saturating_sub(MAX_UNSAVED_ITEMS);
+        let must = match self.seq < self.holds_until {
+            true => 0,
+            false => seqs.len().saturating_sub(most.unsaved()),
+        };
         let go = overflow.min(on_disk.max(must));
         if on_disk > 0 && go > 0 {
             self.older.get_or_insert(seqs[0]);
@@ -122,7 +138,7 @@ impl Saved {
         let loses = go > on_disk;
         if loses && !std::mem::replace(&mut self.lost, true) {
             tracing::error!(
-                kept = MAX_UNSAVED_ITEMS,
+                kept = most.unsaved(),
                 "a chat that cannot be saved has grown too long to hold: its oldest messages are lost"
             );
         }
@@ -133,12 +149,47 @@ impl Saved {
         self.cut = Some(self.cut.map_or(id, |cut| cut.min(id)));
     }
 
+    /// What the store has from this id on is not to be read: it is deleted, or
+    /// about to be.
+    pub(super) fn cut(&self) -> Option<u64> {
+        self.cut.into_iter().chain(self.cutting).min()
+    }
+
+    /// Everything up to this sequence is in the store.
+    pub(super) fn written(&self) -> u64 {
+        self.seq
+    }
+
+    /// This many of the newest items are held.
+    pub(super) fn keeps(&self, most: Most) -> usize {
+        if self.importing {
+            most.0.min(super::file::LAST_WORDS)
+        } else {
+            most.0
+        }
+    }
+
+    /// Everything up to this sequence can be read from the store by anybody.
+    fn stored(&self) -> u64 {
+        if self.given_up.is_some() {
+            return 0;
+        }
+        self.seq
+    }
+
     fn unwritten(&self, log_seq: u64) -> bool {
         self.given_up.is_none()
             && (log_seq > self.seq
                 || self.cut.is_some()
                 || !self.changed.is_empty()
                 || !self.cursor_saved)
+    }
+}
+
+impl TailLog {
+    /// Everything up to this sequence is in the store as well.
+    pub(super) fn stored_to(&self) -> u64 {
+        self.saved.as_ref().map_or(0, Saved::stored)
     }
 }
 
@@ -192,11 +243,12 @@ impl Bell {
 
 /// Writes the saved logs, on a thread of its own.
 pub(super) struct Saver {
-    db: ChatDb,
+    pub(super) db: ChatDb,
     /// `state.db`: which sessions were deleted from History.
     state: Db,
     logs: Arc<DashMap<String, TailLog>>,
     bell: Arc<Bell>,
+    pub(super) index: Index,
 }
 
 impl Drop for Saver {
@@ -210,12 +262,12 @@ enum Gain {
     Nothing,
     /// A record is being taken in: later.
     MidRecord,
-    Items(Gathered),
+    Items(Box<Gathered>),
 }
 
 /// What a log had to write, taken under its lock and written outside of it.
 struct Gathered {
-    session_id: String,
+    key: String,
     provider: Option<String>,
     cwd: Option<String>,
     anew: bool,
@@ -225,25 +277,27 @@ struct Gathered {
     changed: Vec<u64>,
     cursor: Option<Cursor>,
     items: Vec<(u64, u64, ConversationItem)>,
+    /// They are read from a file, and may be old.
+    imported: bool,
 }
 
 impl Gathered {
     fn batch(&self) -> Batch {
         let rows = self.items.iter().filter_map(|(id, seq, item)| {
-            let (kind, at, body) = stored::encode(item)
+            stored::row(*id, *seq, item)
                 .inspect_err(|err| tracing::error!(?err, "an item could not be stored"))
-                .ok()?;
-            let (id, seq) = (*id, *seq);
-            Some(Row {
-                id,
-                seq,
-                kind,
-                at,
-                body,
-            })
+                .ok()
         });
+        let said_at = || {
+            let last = self.items.iter().rev();
+            let at = last.filter_map(|(_, _, item)| time_of(item)).next()?;
+            Some((at.unix_timestamp_nanos() / 1_000_000) as i64)
+        };
+        let (session_id, agent_id) = owner(&self.key);
         Batch {
-            session_id: self.session_id.clone(),
+            session_id: session_id.to_owned(),
+            agent_id: agent_id.to_owned(),
+            said_at: self.imported.then(said_at).flatten(),
             provider: self.provider.clone(),
             cwd: self.cwd.clone(),
             anew: self.anew,
@@ -269,11 +323,13 @@ impl Saver {
             state,
             logs,
             bell: bell.clone(),
+            index: Index::default(),
         });
         let weak = Arc::downgrade(&saver);
         std::thread::Builder::new()
             .name("chat-writer".into())
             .spawn(move || Self::run(&weak, &bell))?;
+        saver.start_index()?;
         Ok(saver)
     }
 
@@ -325,7 +381,7 @@ impl Saver {
         }
     }
 
-    fn tidy_in(&self, pause: Duration) {
+    pub(super) fn tidy_in(&self, pause: Duration) {
         let mut signal = self.bell.lock();
         let at = Instant::now() + pause;
         signal.tidy_at = Some(signal.tidy_at.map_or(at, |was| was.min(at)));
@@ -360,13 +416,22 @@ impl Saver {
             // It was replaced by a new one, or somebody was faster.
             return Ok(());
         }
-        writer.delete(session)?;
+        let deleted = match writer.delete(session) {
+            Err(err)
+                if is_damage(&err)
+                    && !err.is::<PiecesLeft>()
+                    && self.renew_damaged_index(&mut writer) =>
+            {
+                writer.delete(session)
+            }
+            deleted => deleted,
+        };
         let emptied = writer.empty_log();
         drop(writer);
         if !emptied {
             self.tidy_in(TIDY_AGAIN);
         }
-        Ok(())
+        deleted
     }
 
     /// The deleted chat of `session` is gone: it need not be remembered.
@@ -376,9 +441,14 @@ impl Saver {
         }
     }
 
-    /// Whatever failed, `err` may say that the file is damaged.
-    fn note_damage(&self, err: &anyhow::Error) {
-        if !is_damage(err) {
+    /// Whatever failed, `err` may say that the chats are damaged. Where only
+    /// their index is, all of them can be read.
+    pub(super) fn note_damage(&self, err: &anyhow::Error) {
+        if err.is::<PiecesLeft>() {
+            tracing::warn!(?err, "a deleted chat is not all gone from the disk");
+            return;
+        }
+        if !is_damage(err) || is_index_damage(err) {
             return;
         }
         let mut signal = self.bell.lock();
@@ -404,7 +474,7 @@ impl Saver {
         let (mut gathered, mut left_out) = (Vec::new(), Vec::new());
         for session in sessions {
             match self.gather(&session) {
-                Gain::Items(gain) => gathered.push(gain),
+                Gain::Items(gain) => gathered.push(*gain),
                 Gain::MidRecord => left_out.push(session),
                 Gain::Nothing => {}
             }
@@ -416,16 +486,23 @@ impl Saver {
         } else {
             writer.save(&batches)
         };
+        let saved = match saved {
+            // A damaged index must not keep the chats from being saved.
+            Err(err) if is_damage(&err) && self.renew_damaged_index(&mut writer) => {
+                writer.save(&batches)
+            }
+            saved => saved,
+        };
         let result = match saved {
-            // One damaged chat must not keep the others from being saved.
+            // Nor must one damaged chat keep the others.
             Err(err) if is_damage(&err) => {
                 self.note_damage(&err);
-                self.save_each(&mut writer, &batches, &mut damaged)
+                self.save_each(&mut writer, &gathered, &batches, &mut damaged)
             }
             result => result,
         };
         let refused = |gain: &Gathered| {
-            let is = |sessions: &[String]| sessions.contains(&gain.session_id);
+            let is = |keys: &[String]| keys.contains(&gain.key);
             if is(&damaged) {
                 Some(DAMAGED)
             } else {
@@ -442,6 +519,13 @@ impl Saver {
             for session in &written.replaced {
                 self.is_deleted(session);
                 self.tidy_in(Duration::ZERO);
+            }
+            if gathered.iter().any(|gain| gain.cut.is_some()) {
+                // What was taken back is still in the write-ahead log.
+                self.tidy_in(Duration::ZERO);
+            }
+            if !gathered.is_empty() {
+                self.index.written();
             }
         });
         let mut signal = self.bell.lock();
@@ -460,7 +544,7 @@ impl Saver {
                     tracing::error!("{problem}; they are held in memory and tried again");
                 }
                 signal.failing = Some(problem);
-                let sessions = gathered.into_iter().map(|gain| gain.session_id);
+                let sessions = gathered.into_iter().map(|gain| gain.key);
                 signal.waiting.extend(sessions);
             }
         }
@@ -469,30 +553,31 @@ impl Saver {
         result.is_ok()
     }
 
-    /// Write every batch by itself. `damaged` gets the sessions whose chat is
-    /// in a damaged part of the file.
+    /// Write every batch by itself. `damaged` gets the keys of the chats that
+    /// are in a damaged part of the file.
     fn save_each(
         &self,
         writer: &mut Writer<'_>,
+        gathered: &[Gathered],
         batches: &[Batch],
         damaged: &mut Vec<String>,
     ) -> anyhow::Result<Written> {
         let mut all = Written::default();
-        for batch in batches {
+        for (gain, batch) in gathered.iter().zip(batches) {
             match writer.save(std::slice::from_ref(batch)) {
                 Ok(written) => {
                     all.refused.extend(written.refused);
                     all.replaced.extend(written.replaced);
                 }
-                Err(err) if is_damage(&err) => damaged.push(batch.session_id.clone()),
+                Err(err) if is_damage(&err) => damaged.push(gain.key.clone()),
                 Err(err) => return Err(err),
             }
         }
         Ok(all)
     }
 
-    fn gather(&self, session_id: &str) -> Gain {
-        let Some(mut log) = self.logs.get_mut(session_id) else {
+    fn gather(&self, key: &str) -> Gain {
+        let Some(mut log) = self.logs.get_mut(key) else {
             return Gain::Nothing;
         };
         let log = &mut *log;
@@ -522,28 +607,31 @@ impl Saver {
                 )
             })
             .collect();
-        Gain::Items(Gathered {
-            session_id: session_id.to_owned(),
+        saved.cutting = saved.cut.take();
+        Gain::Items(Box::new(Gathered {
+            key: key.to_owned(),
             provider: saved.provider.clone(),
             cwd: saved.cwd.clone(),
             anew: saved.anew,
+            imported: saved.importing,
             seq: log.seq,
-            cut: saved.cut.take(),
+            cut: saved.cutting,
             changed,
             cursor: saved.cursor.clone().filter(|_| !saved.cursor_saved),
             items,
-        })
+        }))
     }
 
     /// `gain` was written, or not: say so to its log, and let the log go if
     /// that was the last it was kept for. `refused`: it never will be.
     fn settle(&self, gain: &Gathered, written: bool, refused: Option<&'static str>) {
-        let gone = self.logs.remove_if_mut(&gain.session_id, |_, log| {
+        let gone = self.logs.remove_if_mut(&gain.key, |_, log| {
             let Some(saved) = &mut log.saved else {
                 return false;
             };
+            saved.cutting = None;
             if let Some(why) = refused {
-                tracing::error!(session = %gain.session_id, "{why}");
+                tracing::error!(session = %owner(&gain.key).0, "{why}");
                 saved.given_up = Some(why);
                 return saved.ended;
             }
@@ -613,10 +701,20 @@ impl Saver {
         }
     }
 
+    /// How the saved chat `key` stands, if there is one.
+    pub(super) fn head(&self, key: &str) -> Option<Head> {
+        match owner(key) {
+            (session_id, "") => self.db.head(session_id),
+            (session_id, agent_id) => self.db.child_head(session_id, agent_id).ok()?,
+        }
+    }
+
     /// The selected items of a saved chat, oldest first; `None` when there is
     /// no such chat. An error is a chat that is there and cannot be read.
-    fn part(&self, session_id: &str, select: Select) -> anyhow::Result<Option<(Head, Part)>> {
-        let read = self.db.read(session_id, select).inspect_err(|err| {
+    pub(super) fn part(&self, key: &str, select: Select) -> anyhow::Result<Option<(Head, Part)>> {
+        let (session_id, agent_id) = owner(key);
+        let read = self.db.read(session_id, agent_id, select);
+        let read = read.inspect_err(|err| {
             tracing::error!(session = %session_id, ?err, "a saved chat could not be read");
             self.note_damage(err);
         });
@@ -695,10 +793,10 @@ fn history_of(about: About) -> HistoryFacts {
 
 /// Consecutive items of a chat.
 #[derive(Debug, Clone, Default)]
-struct Part {
-    items: Vec<ConversationItem>,
-    ids: Vec<u64>,
-    seqs: Vec<u64>,
+pub(super) struct Part {
+    pub(super) items: Vec<ConversationItem>,
+    pub(super) ids: Vec<u64>,
+    pub(super) seqs: Vec<u64>,
 }
 
 impl Part {
@@ -722,6 +820,20 @@ pub struct SavedChat {
     messages_before_life: bool,
 }
 
+impl SavedChat {
+    /// Whether it holds what the agent of `life` said, as far as that was
+    /// saved.
+    pub fn heard(&self, life: &str) -> bool {
+        self.cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.life == life)
+    }
+
+    pub fn last_seq(&self) -> u64 {
+        self.head.seq
+    }
+}
+
 /// Everything there is of a chat; see [`ConversationStore::whole_chat`].
 pub struct WholeChat {
     pub seq: u64,
@@ -735,7 +847,7 @@ fn name_of(session_id: &str, head: &Head) -> u64 {
     "saved chat name v1".hash(&mut hasher);
     session_id.hash(&mut hasher);
     head.hash(&mut hasher);
-    // As `idle_name`: a JavaScript reader compares it exactly.
+    // 53 bits, so a JavaScript reader compares it exactly.
     hasher.finish() & ((1u64 << 53) - 1)
 }
 
@@ -752,13 +864,12 @@ impl ConversationStore {
     /// it has no session for are listed in History again.
     pub fn save_chats_in(&self, path: &Path, state: &Db) {
         let opened = ChatDb::open(path).and_then(|db| {
-            db.leave_alone(|provider| {
-                managed_adapter(&provider.into()).is_some_and(|adapter| adapter.saves_chats())
-            })?;
+            db.leave_alone(|provider| managed_adapter(&provider.into()).is_some())?;
             let noted: HashSet<String> = state.deleted_sessions()?.into_iter().collect();
             for session in &noted {
                 db.hide(session, true);
             }
+            self.all_imports.known(db.import_notes()?);
             let saver = Saver::start(db, state.clone(), self.logs.clone())?;
             if let Err(err) = saver.restore_history(&noted) {
                 tracing::warn!(
@@ -782,7 +893,7 @@ impl ConversationStore {
         let _ = self.chats.set(chats);
     }
 
-    fn saver(&self) -> Option<&Arc<Saver>> {
+    pub(super) fn saver(&self) -> Option<&Arc<Saver>> {
         match self.chats.get()? {
             Chats::Open(saver) => Some(saver),
             Chats::Unavailable(_) => None,
@@ -830,11 +941,38 @@ impl ConversationStore {
         self.saver().is_none_or(|saver| saver.flush(timeout, true))
     }
 
+    /// Whether the log of `key` can take in more of a file without losing what
+    /// is not written yet. One that is never written has no such limit.
+    pub(crate) fn has_room(&self, key: &str) -> bool {
+        self.logs.get(key).is_none_or(|log| {
+            let saved = log.saved.as_ref();
+            let Some(saved) = saved.filter(|saved| saved.given_up.is_none()) else {
+                return true;
+            };
+            let written = log.item_seqs.partition_point(|seq| *seq <= saved.seq);
+            log.item_seqs.len() - written < log.most.unsaved() / 2
+        })
+    }
+
+    pub(super) fn lost_any(&self, key: &str) -> bool {
+        let log = self.logs.get(key);
+        log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.lost))
+    }
+
+    /// The engine is going to stop: nothing waits for a rewrite of the file any
+    /// more, so what its agents say until they end is on disk at once.
+    pub fn stop_rewriting(&self) {
+        if let Some(saver) = self.saver() {
+            saver.db.stop_rewriting();
+        }
+    }
+
     /// The engine is stopping: write what is left and save nothing more
     /// (blocking). `agents_stay`: agents keep running for the next engine,
     /// which reads a record that was only half taken in again.
     pub fn close_chats(&self, agents_stay: bool, timeout: Duration) {
         let Some(saver) = self.saver() else { return };
+        self.imports_stop();
         if !agents_stay {
             for mut log in self.logs.iter_mut() {
                 if let Some(saved) = &mut log.saved {
@@ -842,11 +980,18 @@ impl ConversationStore {
                 }
             }
         }
-        if !saver.flush(timeout, !agents_stay) {
+        // Its second half cannot be given up.
+        let more = match saver.db.stop_rewriting() {
+            true => REWRITE_ENDS,
+            false => Duration::ZERO,
+        };
+        if !saver.flush(timeout + more, !agents_stay) {
             tracing::error!("the engine stops with something of its chats not saved");
         }
         saver.bell.lock().closed = true;
         saver.bell.1.notify_all();
+        saver.index.close();
+        saver.index.wait_closed(INDEX_STOPS);
     }
 
     // ── Opening and ending a session ─────────────────────────────────────
@@ -854,26 +999,32 @@ impl ConversationStore {
     /// Read the end of `session_id`'s saved chat for [`Self::open_chat`]
     /// (blocking). `None` when it has none.
     pub fn load_chat(&self, session_id: &str) -> Option<SavedChat> {
+        self.load_end(session_id, self.most.0)
+    }
+
+    /// The same with only the last `limit` items.
+    pub(super) fn load_end(&self, session_id: &str, limit: usize) -> Option<SavedChat> {
         let saver = self.saver()?;
         if let Err(err) = saver.db.writer().refresh(session_id) {
             tracing::error!(session = %session_id, ?err, "a saved chat could not be looked up");
             saver.note_damage(&err);
         }
-        self.read_end(session_id)
+        self.read_end(session_id, limit)
     }
 
-    fn read_end(&self, session_id: &str) -> Option<SavedChat> {
+    fn read_end(&self, session_id: &str, limit: usize) -> Option<SavedChat> {
         let saver = self.saver()?;
-        saver.db.head(session_id)?;
+        saver.head(session_id)?;
         let select = Select {
             since: None,
             before: None,
             below: None,
-            limit: MAX_CONVERSATION_ITEMS,
+            limit,
         };
         let (head, end) = saver.part(session_id, select).ok()??;
         let facts = || -> anyhow::Result<_> {
-            let cursor = saver.db.cursor(session_id)?;
+            let (session_id, agent_id) = owner(session_id);
+            let cursor = saver.db.cursor(session_id, agent_id)?;
             let cursor = cursor.and_then(|json| Cursor::from_json(&json));
             let from = cursor.as_ref().map_or(0, |cursor| cursor.from);
             Ok((
@@ -907,13 +1058,37 @@ impl ConversationStore {
         cwd: Option<&str>,
         chat: Option<SavedChat>,
     ) {
+        let _step = self.all_imports.step();
         self.deleted.remove(session_id);
+        self.all_imports.deleting.remove(session_id);
+        self.open_log(session_id, provider, cwd, chat, false);
+        self.add_missing_decisions(session_id);
+    }
+
+    /// All after `from` in the chat just opened is of the agent's present life.
+    pub fn life_goes_on(&self, session_id: &str, from: u64) {
+        let mut log = self.logs.get_mut(session_id);
+        if let Some(saved) = log.as_mut().and_then(|log| log.saved.as_mut()) {
+            saved.life_from = from;
+        }
+    }
+
+    /// `importing`: nobody runs it, and nobody is told.
+    pub(super) fn open_log(
+        &self,
+        session_id: &str,
+        provider: &str,
+        cwd: Option<&str>,
+        chat: Option<SavedChat>,
+        importing: bool,
+    ) {
         let Some(saver) = self.saver() else { return };
         // One of the same id that was deleted and is still in the file goes
         // with this one's first write, and its note after that.
-        let anew = saver.db.is_hidden(session_id);
+        let owner = owner(session_id).0;
+        let anew = saver.db.is_hidden(owner);
         if !anew {
-            saver.is_deleted(session_id);
+            saver.is_deleted(owner);
         }
         let delta = {
             let mut entry = self.logs.entry(session_id.to_string()).or_default();
@@ -924,6 +1099,7 @@ impl ConversationStore {
             if !held {
                 *log = self.log_to_append_to(session_id);
             }
+            log.most = self.most;
             log.opened = true;
             log.sealed = true;
             log.epoch = LogEpoch::default();
@@ -935,11 +1111,13 @@ impl ConversationStore {
             saved.cwd = cwd.filter(|cwd| !cwd.is_empty()).map(str::to_owned);
             saved.anew |= anew;
             saved.ended = false;
+            saved.importing = importing;
             saved.mid_record = false;
-            // Written to since it was loaded, by a life that had just ended.
+            // Written to since it was loaded, by a life that had just ended or
+            // an import.
             let loaded = chat.as_ref().map(|chat| chat.head);
-            let chat = if !held && saver.db.head(session_id) != loaded {
-                self.read_end(session_id)
+            let chat = if saver.head(session_id) != loaded {
+                self.read_end(session_id, saved.keeps(log.most))
             } else {
                 chat
             };
@@ -949,8 +1127,11 @@ impl ConversationStore {
                     saved.messages = chat.messages;
                     saved.messages_before_life = chat.messages_before_life;
                 }
-                // What the log holds already is as new or newer.
-                let below = log.item_ids.first().copied().unwrap_or(u64::MAX);
+                // What the log holds already is as new or newer, and what it
+                // took back may still be in the store.
+                let held_from = log.item_ids.first().copied();
+                let below = held_from.into_iter().chain(saved.cut()).min();
+                let below = below.unwrap_or(u64::MAX);
                 let mut end = chat.end;
                 let keep = end.ids.partition_point(|id| *id < below);
                 end.items.truncate(keep);
@@ -963,10 +1144,9 @@ impl ConversationStore {
                 }
                 .after(end);
                 (log.items, log.item_ids, log.item_seqs) = (whole.items, whole.ids, whole.seqs);
-                saved.older = chat
-                    .head
-                    .first_seq
-                    .filter(|first| log.item_seqs.first().is_none_or(|held| first < held));
+                let first = chat.head.first_seq.filter(|first| *first < below);
+                saved.older =
+                    first.filter(|first| log.item_seqs.first().is_none_or(|held| first < held));
                 log.let_go_of_oldest();
             }
             let log_seq = log.seq;
@@ -985,10 +1165,9 @@ impl ConversationStore {
                 reactions: None,
             })
         };
-        if let Some(delta) = delta {
+        if let Some(delta) = delta.filter(|_| !importing) {
             let _ = self.tx.send(delta);
         }
-        self.add_missing_decisions(session_id);
     }
 
     /// The log of a saved session ends: it goes once it is written. `false`
@@ -1030,11 +1209,15 @@ impl ConversationStore {
     /// down after its session ended goes on with the saved chat; only the store
     /// has the rest, and the log goes again once this is written.
     pub(super) fn log_to_append_to(&self, session_id: &str) -> TailLog {
-        let head = self.saver().and_then(|saver| saver.db.head(session_id));
+        let head = self.saver().and_then(|saver| saver.head(session_id));
         let Some(head) = head else {
-            return TailLog::default();
+            return TailLog {
+                most: self.most,
+                ..TailLog::default()
+            };
         };
         TailLog {
+            most: self.most,
             seq: head.seq,
             opened: true,
             sealed: true,
@@ -1083,12 +1266,24 @@ impl ConversationStore {
             conv: self.clone(),
             session: session_id.to_owned(),
             log: None,
+            done: false,
             open: false,
         };
+        let _step = self.all_imports.step();
+        self.all_imports.deleting.insert(session_id.to_owned(), ());
         let Some(saver) = self.saver() else {
             return deletion;
         };
-        if saver.db.head(session_id).is_none() && !self.is_saved(session_id) {
+        // Its subagents' chats, which an import may be adding to.
+        let before = self.logs.len();
+        self.logs
+            .retain(|key, _| key == session_id || owner(key).0 != session_id);
+        let had_children = self.logs.len() < before;
+        let is_there = had_children
+            || self.is_saved(session_id)
+            || saver.head(session_id).is_some()
+            || saver.db.has_any(session_id).unwrap_or(true);
+        if !is_there {
             return deletion;
         }
         deletion.open = true;
@@ -1104,7 +1299,7 @@ impl ConversationStore {
     /// Whether a chat of `session_id` is saved, whether or not it has a log.
     pub fn has_saved(&self, session_id: &str) -> bool {
         self.saver()
-            .and_then(|saver| saver.db.head(session_id))
+            .and_then(|saver| saver.head(session_id))
             .is_some_and(|head| head.first_seq.is_some())
     }
 
@@ -1112,7 +1307,7 @@ impl ConversationStore {
     /// earlier read's [`ConversationWindow::idle_epoch`] only when that read
     /// served what one now would.
     pub(crate) fn saved_name(&self, session_id: &str) -> Option<u64> {
-        let head = self.saver()?.db.head(session_id)?;
+        let head = self.saver()?.head(session_id)?;
         head.first_seq?;
         Some(name_of(session_id, &head))
     }
@@ -1241,7 +1436,7 @@ impl ConversationStore {
             .saturating_sub(end - start);
         let older = l.saved.as_ref().is_some_and(|saved| saved.older.is_some());
         // The sequence before the log's first item: `since` may lie past it.
-        let ends_at = l.item_ids.first().map_or(l.seq, |id| id - 1);
+        let ends_at = l.held_from() - 1;
         if !older || missing == 0 || start > 0 || since.is_some_and(|since| since >= ends_at) {
             return Memory::Whole(window);
         }
@@ -1269,7 +1464,7 @@ impl ConversationStore {
                     .saved
                     .as_ref()
                     .is_some_and(|saved| saved.older.is_some());
-                let below = log.item_ids.first().copied().unwrap_or(log.seq + 1);
+                let below = log.held_from();
                 (
                     log.seq,
                     log.items.clone(),
@@ -1372,6 +1567,7 @@ pub struct Deletion {
     session: String,
     /// Its log, with what may not be on disk yet.
     log: Option<TailLog>,
+    done: bool,
     /// To be called off when dropped.
     open: bool,
 }
@@ -1414,12 +1610,16 @@ impl Deletion {
             }
         };
         self.open = false;
+        self.done = true;
         Ok(deleted)
     }
 }
 
 impl Drop for Deletion {
     fn drop(&mut self) {
+        if !self.done {
+            self.conv.all_imports.deleting.remove(&self.session);
+        }
         if !self.open {
             return;
         }
@@ -1477,6 +1677,7 @@ impl ConversationStore {
         // A write that has begun ends first.
         let _writer = saver.db.writer();
         saver.bell.lock().closed = true;
+        saver.index.close();
     }
 
     /// The writing connection, held: nothing is saved meanwhile.
