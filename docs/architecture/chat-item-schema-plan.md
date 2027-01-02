@@ -195,6 +195,12 @@ from the cases file; their changed-files part needs 2 to finish.
 | 6 | Desktop cards; drop its own parsers | `native/src/conversation/{boards,presentation}.rs`, `sessions/child_agents.rs` |
 | 7 | `/m-next` cards; the terminal app's line and Changes pane; the timeline plugin's file list. Not `/m` or `/remote`. | `m-next/js/views/transcript.js` and the bundle, `tui/src/types.rs`, `transcript-timeline/ui/index.html` |
 
+**Built (pull request 7).** A card on `/m-next` shows once: a board or an agent that the page would
+also guess from a tool call is drawn at that call. The hub's item for an agent names no call and can
+come before the call's result, so until then its label finds the call. The desktop's rules for
+changed files hold on the phone too (`m-next/js/changes.js`); the terminal app's are in
+`tui/src/changes.rs`. Both keep a parser for old chats and old engines.
+
 Hooks in 1, so 2 and 3 do not collide:
 
 - **After a tool result** (`Derive::of_result`): gets the call and its result, failed ones too, and

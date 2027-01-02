@@ -293,6 +293,11 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   sources, so run it with `--write` after ANY edit under `m-next/`; that needs
   `bun`, the check only Node (each bundle's first line hashes its sources). On
   a merge conflict in a generated file, take either side and rerun it.
+- Items for what an agent made (`board`, `pull_request`, `ticket`, `agent`,
+  `file`) hang on the turn they came after (`t.made` in `js/store.js`), so they
+  never split a streamed message. `madeIn` (`js/views/transcript.js`) pairs them
+  with the tool call that made them; `js/changes.js` puts a `folder` file, which
+  can land behind the next message, in its turn by time.
 - `scripts/test-mobile-next-transcript.mjs` covers Simplified chat
   (`js/views/transcript.js`). The choice is the hub's `ui.simpleChat`
   (`js/simple.js`; `localStorage` keeps a copy; on unless switched off). Its
