@@ -308,8 +308,15 @@ where
         } else if !is_old {
             // After the last one shown.
             let last = hits.iter().rev().find(|(_, of, _)| *of == ix);
+            // None was: from where it began, which holds when that was. One that
+            // starts anew puts what is said meanwhile before what is to come.
+            // (That place is after the references, if the page has any.)
+            let has_references =
+                { left.iter() }.any(|(_, of, hit)| *of == ix && hit["kind"] == "reference");
+            let began = page.reply["from"].as_str().filter(|_| !has_references);
             let from = last.and_then(|(_, _, hit)| hit["cursor"].as_str());
-            next.go_on(page, from.unwrap_or(&page.from).to_owned());
+            let from = from.or(began).unwrap_or(&page.from);
+            next.go_on(page, from.to_owned());
         }
     }
     reply["machines"] = machines.into();

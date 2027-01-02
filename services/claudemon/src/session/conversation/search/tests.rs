@@ -744,6 +744,73 @@ fn a_chat_that_an_import_adds_to_between_the_pages_is_not_left_out() {
     assert_eq!(old, 1);
 }
 
+/// A chat shows its best three, and what is new in it ranks above what was there.
+/// Neither that nor what an import adds may take the place of a match that is
+/// still to come.
+#[test]
+fn what_a_chat_says_or_gets_between_the_pages_does_not_hide_its_older_match() {
+    // Where the rest takes more pages, and where it is all on the next one.
+    for limit in [2, 5] {
+        older_matches_come(limit);
+    }
+}
+
+fn older_matches_come(limit: usize) {
+    let says_now = |text: &str| ConversationItem::AssistantText {
+        text: text.into(),
+        message_id: None,
+        timestamp: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .ok(),
+        error: None,
+    };
+    let conv = engine(&file());
+    let mut transcript = Transcript::new();
+    transcript.says("u1", "needle in the old one");
+    transcript.import(&conv, "imported");
+    open(&conv, "busy");
+    conv.push("busy", vec![says_now("needle in the busy one")]);
+    written(&conv);
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 0..5 {
+        let id = format!("s{n}");
+        open(&conv, &id);
+        conv.push(&id, vec![says_now("needle")]);
+    }
+    index_all(&conv);
+    let words = Words::new("needle");
+    let page = |from| conv.search(&words, from, limit, &Stop::default()).unwrap();
+    let texts = |found: &Found| -> Vec<String> {
+        found.hits.iter().map(|hit| hit.snippet.clone()).collect()
+    };
+    let first = page(None);
+    let mut seen = texts(&first);
+    assert!(seen.iter().all(|text| text == "needle"), "{seen:?}");
+    std::thread::sleep(Duration::from_millis(20));
+    for n in 0..4 {
+        // Of one chat all in a row would be one message.
+        conv.push("busy", vec![says_now("needle"), user("go on")]);
+        transcript.says(&format!("v{n}"), "needle");
+    }
+    transcript.import(&conv, "imported");
+    let mut from = first.next;
+    while let Some(place) = from {
+        // Saved or not yet, it is the same.
+        let found = page(Some(place));
+        seen.extend(texts(&found));
+        from = found.next;
+    }
+    for old in ["needle in the old one", "needle in the busy one"] {
+        assert_eq!(
+            seen.iter().filter(|text| *text == old).count(),
+            1,
+            "{seen:?}"
+        );
+    }
+    let of_busy = look(&conv, "needle").hits.into_iter();
+    assert_eq!(of_busy.filter(|hit| hit.session_id == "busy").count(), 3);
+}
+
 #[test]
 fn a_chat_that_goes_on_all_the_time_is_indexed_too() {
     let path = file();

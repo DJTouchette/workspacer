@@ -905,6 +905,59 @@ fn api_error_row_gets_the_shared_agent_error_marker() {
     }
 }
 
+#[test]
+fn an_api_error_has_the_same_id_whenever_its_row_is_read() {
+    let row = |uuid: Option<&str>, at: &str| {
+        let mut row = json!({
+            "type": "assistant", "isApiErrorMessage": true, "timestamp": at,
+            "message": {"id": "m", "role": "assistant", "content": [
+                {"type": "text", "text": " rate limited "},
+                {"type": "text", "text": "try later"}
+            ]}
+        });
+        if let Some(uuid) = uuid {
+            row["uuid"] = json!(uuid);
+        }
+        row
+    };
+    let errors = |row: &serde_json::Value| -> Vec<ChatError> {
+        let items = items_from_row(row, ApiErrorMarking::Tailer).into_iter();
+        let errors = items.map(|item| match item {
+            ConversationItem::AssistantText {
+                error: Some(error),
+                message_id: None,
+                timestamp: Some(_),
+                ..
+            } => *error,
+            other => panic!("{other:?}"),
+        });
+        errors.collect()
+    };
+    let named = errors(&row(Some("u1"), "2026-01-02T03:04:05Z"));
+    let told: Vec<_> = named
+        .iter()
+        .map(|error| (error.id.as_str(), error.message.as_str(), error.scope))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("u1", "rate limited", ErrorScope::Turn),
+            ("u1:1", "try later", ErrorScope::Turn)
+        ]
+    );
+    let unnamed = row(None, "2026-01-02T03:04:05Z");
+    assert_eq!(errors(&unnamed), errors(&unnamed));
+    let later = errors(&row(None, "2026-01-02T03:04:06Z"));
+    assert_ne!(errors(&unnamed)[0].id, later[0].id);
+    assert_ne!(errors(&unnamed)[0].id, errors(&unnamed)[1].id);
+
+    let driven = items_from_row(&unnamed, ApiErrorMarking::Driver);
+    assert!(driven.iter().all(
+        |item| matches!(item, ConversationItem::AssistantText { text, error: None, .. }
+            if !text.contains("Error"))
+    ));
+}
+
 #[tokio::test]
 async fn the_tailer_marks_api_errors_only_where_no_driver_does() {
     // ITEM 5 of the credit-balance review: `spawn_tailer` tails ANY session

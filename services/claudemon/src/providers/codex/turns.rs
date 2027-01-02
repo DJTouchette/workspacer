@@ -954,7 +954,7 @@ impl TurnInput {
             }
             Inflight::ModelSwitch => {
                 tracing::warn!(session = %session_id, error = %err, "codex thread/settings/update failed");
-                vec![AgentUpdate::Error(format!(
+                vec![AgentUpdate::SideError(format!(
                     "codex thread/settings/update failed: {msg}"
                 ))]
             }
@@ -962,7 +962,7 @@ impl TurnInput {
                 tracing::warn!(session = %session_id, error = %err, "codex turn/interrupt refused");
                 // Refused because the turn already ended is not a failure.
                 if self.turns.active.is_some() {
-                    vec![AgentUpdate::Error(format!(
+                    vec![AgentUpdate::SideError(format!(
                         "codex turn/interrupt failed: {msg}"
                     ))]
                 } else {

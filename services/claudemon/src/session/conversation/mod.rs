@@ -11,6 +11,7 @@
 
 mod amend;
 mod beside;
+pub mod changed_files;
 mod claude_file;
 mod codex_file;
 mod decisions;
@@ -655,6 +656,8 @@ pub struct ConversationStore {
     source: Option<Arc<source::Source>>,
     most: Most,
     derive: beside::Derive,
+    /// Per session, the folder it runs in: a tool may name a file by it.
+    folders: Arc<DashMap<String, String>>,
 }
 
 impl ConversationStore {
@@ -681,6 +684,7 @@ impl ConversationStore {
             source: None,
             most: Most::default(),
             derive: beside::Derive::default(),
+            folders: Arc::default(),
         }
     }
 
@@ -1009,13 +1013,15 @@ impl ConversationStore {
         })
     }
 
-    /// Whether the log ends in the error `why`, as a driver reports one.
+    /// Whether the log ends in the error `why`, as a driver reports one of a
+    /// turn.
     pub fn ends_in_error(&self, session_id: &str, why: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
                 beside::last_said(&log.items),
-                Some(ConversationItem::AssistantText { text, message_id: None, .. })
+                Some(ConversationItem::AssistantText { text, message_id: None, error, .. })
                     if text.ends_with(&format!("{why}\n"))
+                        && error.as_ref().is_none_or(|e| e.scope == ErrorScope::Turn)
             )
         })
     }
@@ -1173,6 +1179,7 @@ impl ConversationStore {
         self.preambles.remove(session_id);
         self.decisions.remove(session_id);
         self.writing.remove(session_id);
+        self.folders.remove(session_id);
     }
 }
 

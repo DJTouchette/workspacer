@@ -1052,7 +1052,9 @@ fn lost_messages(
     known: impl Fn(&str) -> bool,
 ) -> usize {
     let items = conv.snapshot(session_id).unwrap_or_default().1;
-    let last = items.iter().rev().map_while(|item| match item {
+    // What the turn before changed can land behind them.
+    let said = items.iter().rev().filter(|item| item.linked().is_none());
+    let last = said.map_while(|item| match item {
         ConversationItem::UserMessage { message_id, .. } => message_id.as_deref(),
         _ => None,
     });
