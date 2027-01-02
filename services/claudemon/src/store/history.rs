@@ -1214,7 +1214,9 @@ pub fn went_on(db: &Db, id: &str) -> bool {
             .optional()?;
         Ok(found.unwrap_or(false))
     };
-    matches!(db.history_row(id), Ok(Some(row)) if (row.provider() == "claude" && row.tool_calls > 0) || row.copy.is_some())
+    // The calls of any other provider count those it was copied with.
+    let called = |row: &HistoryRow| row.tool_calls > 0 && row.provider() == "claude";
+    matches!(db.history_row(id), Ok(Some(row)) if called(&row) || row.copy.is_some())
         || finished().unwrap_or(false)
 }
 

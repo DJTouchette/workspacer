@@ -770,6 +770,10 @@ impl App {
                     .get(session_id.as_str())
                     .is_some_and(|fold| fold.stands_at(&snapshot));
                 if current {
+                    if let Some(fold) = self.folds.get_mut(session_id.as_str()) {
+                        // They come and go without a new item.
+                        fold.set_reactions(&snapshot["reactions"]);
+                    }
                     if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
                         self.retire_echo();
                         self.seek_landing(session_id.as_str(), &snapshot);

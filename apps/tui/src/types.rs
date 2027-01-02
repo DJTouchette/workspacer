@@ -1113,6 +1113,19 @@ pub struct ConvFold {
     epoch: Option<u64>,
     /// First sequence of the window last adopted.
     window_first: Option<u64>,
+    /// Where each message is, by its id.
+    messages: HashMap<String, (usize, usize)>,
+    /// The ids of the messages in `pending`.
+    pending_messages: Vec<String>,
+    reactions: Vec<Reaction>,
+}
+
+/// One reaction on a message, left by the `user` or the `agent`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Reaction {
+    message_id: String,
+    by: String,
+    emoji: String,
 }
 
 impl ConvFold {
@@ -1133,7 +1146,32 @@ impl ConvFold {
             older: false,
             epoch: None,
             window_first: None,
+            messages: HashMap::new(),
+            pending_messages: Vec::new(),
+            reactions: Vec::new(),
         }
+    }
+
+    /// Take the session's reactions (`{version, items}`), all there are.
+    pub fn set_reactions(&mut self, list: &Value) {
+        let reactions = Vec::deserialize(&list["items"]).unwrap_or_default();
+        if reactions != self.reactions {
+            self.reactions = reactions;
+            self.commits += 1;
+        }
+    }
+
+    /// The reactions on the message in this part of a turn, or on the open
+    /// assistant text, each with who left it.
+    pub fn reactions_on(&self, part: Option<(usize, usize)>, agent: &str) -> String {
+        let is_on = |id: &String| match part {
+            Some(part) => self.messages.get(id) == Some(&part),
+            None => self.pending_messages.contains(id),
+        };
+        let on = self.reactions.iter().filter(|left| is_on(&left.message_id));
+        let who = |by: &str| if by == "user" { "you" } else { agent }.to_owned();
+        let named = on.map(|left| format!("{} {}", left.emoji, who(&left.by)));
+        named.collect::<Vec<_>>().join("  ")
     }
 
     /// Whether `snapshot` holds exactly what this fold already does: the same
@@ -1226,6 +1264,7 @@ impl ConvFold {
         if let Some(items) = items {
             self.apply_items(items);
         }
+        self.set_reactions(&v["reactions"]);
         // Take the snapshot's own `seq`. The item count is NOT it: the daemon
         // folds streamed assistant-text fragments into one retained item while
         // `seq` keeps counting every fragment, so on any stream session the two
@@ -1313,6 +1352,8 @@ impl ConvFold {
         self.seen_items.clear();
         self.tool_loc.clear();
         self.seen_tool_ids.clear();
+        self.messages.clear();
+        self.pending_messages.clear();
         self.files = crate::changes::Log::default();
         self.seq = 0;
         // The plan deliberately survives a reset: it is last-write-wins session
@@ -1347,9 +1388,11 @@ impl ConvFold {
             return;
         }
         let text = std::mem::take(&mut self.pending);
+        let ids = std::mem::take(&mut self.pending_messages);
         let text = text.trim();
         if !text.is_empty() {
-            self.push(Role::Assistant, Part::Text(text.to_string()));
+            let at = self.push(Role::Assistant, Part::Text(text.to_string()));
+            self.messages.extend(ids.into_iter().map(|id| (id, at)));
         }
         for item in std::mem::take(&mut self.held) {
             self.push(Role::Assistant, Part::Item(item));
@@ -1368,7 +1411,7 @@ impl ConvFold {
                         continue;
                     }
                     self.files.message(item);
-                    match workspacer_kernel::agent_message::agent_message(text) {
+                    let at = match workspacer_kernel::agent_message::agent_message(text) {
                         Some(message) => self.push_from(
                             Role::User,
                             Some(message.sender()),
@@ -1376,6 +1419,9 @@ impl ConvFold {
                         ),
                         None => self.push(Role::User, Part::Text(text.to_string())),
                     };
+                    if let Some(id) = item["message_id"].as_str() {
+                        self.messages.insert(id.to_owned(), at);
+                    }
                 }
                 "assistant_text" => {
                     let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
@@ -1390,6 +1436,10 @@ impl ConvFold {
                         self.flush_text();
                     }
                     self.pending_id = id.map(str::to_owned);
+                    let id = id.unwrap_or_default();
+                    if !id.is_empty() && self.pending_messages.iter().all(|held| held != id) {
+                        self.pending_messages.push(id.to_owned());
+                    }
                     if self.stream {
                         // Never trim or drop a fragment — whitespace-only tokens
                         // are the joining glue between words.
@@ -1826,6 +1876,39 @@ mod tests {
         // Codex `shell` sends the command as argv, not a string.
         let input = serde_json::json!({ "command": ["bash", "-c", "ls -la"] });
         assert_eq!(tool_summary(Some(&input)), "bash -c ls -la");
+    }
+
+    #[test]
+    fn a_reaction_is_on_the_message_it_names() {
+        let mut f = ConvFold::new(true);
+        f.adopt_snapshot(&serde_json::json!({
+            "seq": 3,
+            "items": [
+                { "kind": "user_message", "text": "hi", "message_id": "u1" },
+                { "kind": "assistant_text", "text": "hel", "message_id": "m1" },
+                { "kind": "assistant_text", "text": "lo", "message_id": "m1" },
+            ],
+            "reactions": { "version": "1", "items": [
+                { "message_id": "u1", "by": "agent", "emoji": "👍" },
+                { "message_id": "gone", "by": "user", "emoji": "👎" },
+            ]},
+        }));
+        assert_eq!(f.reactions_on(Some((0, 0)), "codex"), "👍 codex");
+        assert_eq!(f.reactions_on(None, "codex"), "");
+        // On the answer that is still the end of the chat, then under it.
+        let commits = f.commits();
+        let list =
+            serde_json::json!({ "items": [{ "message_id": "m1", "by": "user", "emoji": "🎉" }] });
+        f.set_reactions(&list);
+        assert!(f.commits() > commits, "what is drawn is drawn again");
+        assert_eq!(f.reactions_on(Some((0, 0)), "codex"), "");
+        assert_eq!(f.reactions_on(None, "codex"), "🎉 you");
+        f.apply_delta(
+            4,
+            false,
+            &[serde_json::json!({ "kind": "user_message", "text": "more" })],
+        );
+        assert_eq!(f.reactions_on(Some((1, 0)), "codex"), "🎉 you");
     }
 
     fn frag(text: &str) -> Value {

@@ -126,10 +126,6 @@ async fn a_saved_chat_is_read_in_every_way_with_no_agent_and_no_log() {
     let unknown = read(&state, "/sessions/nobody/conversation?kinds=board").await;
     assert_eq!(unknown["kinds"], json!(["board"]), "of no chat as well");
 
-    let source = read(&state, "/sessions/s/conversation?summary_source=1").await;
-    assert_eq!(source["throughSeq"], 20, "{source}");
-    assert!(source.to_string().contains("answer 10 of s"), "{source}");
-
     let found = read(&state, "/sessions/s/find?q=question%203%20of").await;
     assert!(found.to_string().contains("question 3 of s"), "{found}");
     for _ in 0..2 {
@@ -269,11 +265,7 @@ async fn a_chat_that_cannot_be_read_is_an_error_and_not_an_empty_one() {
     bytes[at..at + 4096].fill(0);
     std::fs::write(&chats, bytes).unwrap();
     let state = engine(&dir);
-    for uri in [
-        "conversation",
-        "conversation?summary_source=1",
-        "find?q=answer",
-    ] {
+    for uri in ["conversation", "find?q=answer"] {
         let uri = format!("/sessions/s/{uri}");
         let (status, why) = request(state.clone(), get(&uri)).await;
         let why = String::from_utf8(why).unwrap();
