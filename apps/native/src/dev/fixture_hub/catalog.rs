@@ -444,6 +444,7 @@ pub struct Catalog {
     /// Saved project links (`projectLinks.set`), as `project-links.json`.
     links: Vec<Value>,
     tickets: super::tickets::Tickets,
+    chats: super::saved_chats::SavedChats,
 }
 
 impl Catalog {
@@ -512,6 +513,7 @@ impl Catalog {
             overloaded: None,
             heaviest: Vec::new(),
             tickets: Default::default(),
+            chats: Default::default(),
             links: vec![json!({"localPath": NATIVE, "peer": PEER_MAC,
                 "peerPath": MAC_NATIVE, "createdAt": now - 3 * DAY})],
         };
@@ -525,6 +527,9 @@ impl Catalog {
     /// `live` is the fixture's `sessions.snapshots` rows.
     pub fn call(&mut self, method: &str, params: &Value, live: &[Value]) -> Option<Value> {
         if let Some(answer) = self.tickets.call(method, params) {
+            return Some(answer.unwrap_or_else(|error| json!({"ok": false, "error": error})));
+        }
+        if let Some(answer) = self.chats.call(method, params) {
             return Some(answer.unwrap_or_else(|error| json!({"ok": false, "error": error})));
         }
         // A forwarded read: the linked peers answer for their own machine.

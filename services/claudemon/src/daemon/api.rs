@@ -297,6 +297,23 @@ pub(crate) fn valid_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// [`forget_session`] for the engine itself.
+pub(super) async fn forget(
+    store: SessionStore,
+    conv: ConversationStore,
+    db: Db,
+    id: String,
+) -> StatusCode {
+    let done = forget_session(
+        State(store),
+        State(conv),
+        State(db),
+        axum::extract::Path(id),
+    )
+    .await;
+    done.into_response().status()
+}
+
 pub fn router(state: ApiState) -> Router {
     router_with_host(state, None)
 }
@@ -335,6 +352,15 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/history/known", post(crate::daemon::outside::post_known))
         .route("/chats/import", get(super::chat_import::get_status))
         .route("/chats/import", post(super::chat_import::post_start))
+        .route("/chats/retention", get(super::retention::get_status))
+        .route("/chats/retention", post(super::retention::post_agree))
+        .route("/chats/retention/work", get(super::retention::get_work))
+        .route(
+            "/chats/retention/preview",
+            post(super::retention::post_preview),
+        )
+        .route("/chats/backup", post(super::retention::post_backup))
+        .route("/chats/backup/import", post(super::retention::post_import))
         .route("/search", get(get_search))
         .route("/sessions/:id/input", post(post_input))
         .route("/sessions/:id/message", post(post_message))

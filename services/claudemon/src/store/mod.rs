@@ -10,6 +10,7 @@ pub mod chats;
 mod compact;
 mod forgotten;
 pub mod history;
+pub mod kept;
 pub mod schema;
 mod unsent;
 

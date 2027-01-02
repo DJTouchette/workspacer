@@ -252,6 +252,10 @@ const READERS: &[(&str, &str)] = &[
         "services/claudemon/src/session/store/registry.rs",
         "a field of the row",
     ),
+    (
+        "services/claudemon/src/store/kept.rs",
+        "leaves it out of a backup",
+    ),
     ("services/claudemon/src/store/mod.rs", "a column"),
     ("services/claudemon/src/store/schema.rs", "a column"),
     (
