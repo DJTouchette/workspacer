@@ -495,11 +495,10 @@ impl Retention {
         may_go(&self.store, &self.conv, &self.db, &due.session, due.used_at)
     }
 
-    /// Whether the chat of `id` has all that its agent said, also when somebody
-    /// went on with it outside of Workspacer.
+    /// Whether the chat of `id` has all that its agent said, as far as anybody
+    /// can tell, also when somebody went on with it outside of Workspacer.
     async fn is_up_to_date(&self, id: &str) -> bool {
-        let brought = super::chat_import::bring_up(&self.conv, &self.db, id, self.store.get(id));
-        brought.await.is_ok()
+        super::chat_import::bring_up_to_let_go(&self.conv, &self.db, id, self.store.get(id)).await
     }
 
     fn copies(&self) -> MutexGuard<'_, HashMap<String, (PathBuf, Copied)>> {
@@ -760,7 +759,10 @@ impl Retention {
         // Also of one that is here: a kill may have come in between.
         let facts = back.facts(session)?;
         let reactions = match facts {
-            Some(facts) => self.db.bring_back_facts(session, &facts)?,
+            Some(facts) => {
+                self.db
+                    .bring_back_facts(session, &facts, super::chat_import::find_again)?
+            }
             None => None,
         };
         if let Some(reactions) = reactions {
