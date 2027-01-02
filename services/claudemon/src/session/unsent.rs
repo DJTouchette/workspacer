@@ -262,7 +262,22 @@ impl OnTheWay {
                 message.step = step;
                 self.write(message);
             }
+            // The prompts before it that the agent has not begun with come first.
+            let is_typed = |m: &&Message| m.step == Step::Typed && m.id != id;
+            let before = kept.messages.iter().filter(is_typed);
+            let before = before.filter_map(|m| Some(kept.since.get(&m.id)?.1 + 1));
+            let prompts = before.max().unwrap_or_default().max(prompts);
             kept.since.insert(id.to_owned(), (Instant::now(), prompts));
+        });
+    }
+
+    /// It waits for nothing any more: [`watch`] tells about it.
+    pub(super) fn never_goes(&self, id: &str) {
+        self.kept(|kept| {
+            if let Some(message) = kept.messages.iter_mut().find(|message| message.id == id) {
+                message.stint = Some(String::new());
+                self.write(message);
+            }
         });
     }
 
@@ -366,13 +381,14 @@ fn shown(item: &ConversationItem) -> Option<Shown> {
     }
 }
 
-/// An agent's terminal changes tabs and line ends, and the first message may
-/// have the session's instructions before it.
+/// `text` without what an agent's terminal changes: tabs and line ends.
+pub(super) fn plain(text: &str) -> String {
+    let kept = |c: &char| !c.is_whitespace() && !c.is_control();
+    text.chars().filter(kept).collect()
+}
+
+/// The first message may have the session's instructions before it.
 fn same(shown: &str, sent: &str) -> bool {
-    let plain = |text: &str| -> String {
-        let kept = |c: &char| !c.is_whitespace() && !c.is_control();
-        text.chars().filter(kept).collect()
-    };
     plain(shown) == plain(sent) || shown.trim().ends_with(&format!("\n\n{}", sent.trim()))
 }
 
@@ -696,6 +712,23 @@ mod tests {
             message_id: None,
             timestamp: rfc3339_of_ms(at),
         }
+    }
+
+    #[test]
+    fn each_message_typed_waits_for_a_prompt_of_its_own() {
+        let way = Unsent::default().of("s");
+        way.begins(true);
+        for id in ["1", "2", "3"] {
+            way.add(Some(id.into()), id, || None);
+        }
+        let prompts = |id: &str| way.kept(|kept| kept.since[id].1).unwrap();
+        way.type_in("1", "1", 4);
+        way.type_in("2", "2", 4);
+        assert_eq!((prompts("1"), prompts("2")), (4, 5));
+        way.got("1");
+        way.got("2");
+        way.type_in("3", "3", 6);
+        assert_eq!(prompts("3"), 6);
     }
 
     #[test]

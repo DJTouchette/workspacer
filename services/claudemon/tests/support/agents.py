@@ -7,7 +7,7 @@ the engine reads it. Turn n of a conversation is a text of WORDS words, a
 tool call, and a second text; conversations are remembered on disk, so one that
 is continued goes on counting.
 """
-import base64, datetime, glob, hashlib, http.server, json, os, queue, re, socket, struct, sys, threading, time, uuid
+import base64, datetime, glob, hashlib, http.server, json, os, queue, re, select, socket, struct, sys, threading, time, uuid
 
 WORDS = 40
 HOME = os.environ['HOME']
@@ -179,7 +179,16 @@ def typed(inbox, interrupt=None, chat=None):
         data = os.read(0, 4096)
         if not data:
             return
-        typed += data
+        if chat and os.path.exists(HOME + '/hangs'):
+            hangs()
+            if select.select([0], [], [], 0)[0]:
+                data += os.read(0, 4096)
+        if b'\x15' in data:
+            os.write(1, b'\x1b[K')
+            if b'\x1b[200~' in data:
+                # Read with what is behind it a Ctrl-U does nothing.
+                data = data.replace(b'\x15', b'')
+        typed += data.replace(b'\x05', b'')
         if interrupt and b'\x03' in typed:
             typed = typed.replace(b'\x03', b'')
             interrupt.set()
@@ -535,7 +544,7 @@ def claude_terminal():
                 chat.branch()
                 hook('SessionStart', source='fork')
             elif prompt.startswith('/compact'):
-                hook('PreCompact', trigger='manual')
+                hook('PreCompact', trigger='manual', custom_instructions=prompt[len('/compact '):])
                 if prompt == '/compact':
                     chat.compact()
                     hook('SessionStart', source='compact')

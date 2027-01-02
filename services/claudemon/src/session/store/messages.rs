@@ -520,6 +520,9 @@ impl SessionStore {
                 return false;
             };
             let dropped = q.remove(drop_index);
+            if let Some(uuid) = &dropped.uuid {
+                self.unsent.of(session_id).never_goes(uuid);
+            }
             tracing::warn!(
                 session_id,
                 dropped = %dropped.text.chars().take(80).collect::<String>(),
@@ -540,16 +543,6 @@ impl SessionStore {
 
     pub(super) fn flush_epoch_is(&self, session_id: &str, epoch: u64) -> bool {
         self.flush_epochs.get(session_id).map(|e| *e) == Some(epoch)
-    }
-
-    /// Record that a client wrote raw bytes to this session (terminal
-    /// keystrokes, picker answers). Called by the `/input` and `/answer`
-    /// handlers so an in-flight verify ladder knows the composer is no longer
-    /// exclusively ours and stands down.
-    pub fn note_client_input(&self, session_id: &str, bytes: &[u8]) {
-        self.composer_gets(session_id, bytes);
-        self.client_input_at
-            .insert(session_id.to_string(), tokio::time::Instant::now());
     }
 
     /// Whether the session's TUI has bracketed paste *explicitly* disabled.
@@ -767,16 +760,9 @@ impl SessionStore {
         bytes.extend_from_slice(b"\x1b[200~");
         bytes.extend_from_slice(body.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~\r");
-        self.composer_entered(session_id);
-        if handle
-            .tx
-            .send(WrapperMessage::Input {
-                bytes: B64.encode(&bytes),
-            })
-            .is_err()
-        {
-            return MessageOutcome::WrapperGone;
+        match self.write_message(session_id, &handle, body, &bytes) {
+            true => MessageOutcome::Sent,
+            false => MessageOutcome::WrapperGone,
         }
-        MessageOutcome::Sent
     }
 }

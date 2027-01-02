@@ -2790,7 +2790,11 @@ async fn a_claude_terminal_that_was_interrupted_takes_the_next_message() {
         engine.at_its_prompt().await;
         let row = engine.get(&format!("/sessions/{SESSION}")).await;
         assert_eq!(row["last_turn"]["outcome"], "stopped", "{how}: {row}");
+        // It may not read at once what is typed.
+        std::fs::write(home.join("hangs"), "").unwrap();
         sends(&engine, "ask 2").await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        std::fs::remove_file(home.join("hangs")).unwrap();
         shows(&engine, "said 2 after").await;
         engine.at_its_prompt().await;
         engine.kill();
@@ -3215,6 +3219,46 @@ async fn what_waits_for_a_stopped_claude_is_told() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_waits_for_a_stopped_claude_terminal_is_told() {
     waiting_at_a_stop(TERMINAL).await;
+}
+
+/// Two messages are typed together, and it ends in the turn of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_claude_terminal_did_not_come_to_is_told() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    let hold = home.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "please 1").await;
+    shows(&engine, "t1-a1 ").await;
+    sends(&engine, "please 2").await;
+    sends(&engine, "please 3").await;
+    std::fs::remove_file(&hold).unwrap();
+    shows(&engine, "t1-b1 ").await;
+    std::fs::write(&hold, "").unwrap();
+    shows(&engine, "t2-a1 ").await;
+    engine.stop().await;
+    shows(&engine, "Claude may not have got the last message").await;
+    assert_eq!(asked(&engine).await, ["please 1", "please 2", "please 3"]);
+    assert_eq!(turns_run(home), 2);
+    engine.kill();
+}
+
+/// More messages wait than are kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_gave_its_place_to_a_later_one_is_told() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "please 1").await;
+    shows(&engine, "t1-a1 ").await;
+    for n in 0..33 {
+        sends(&engine, &format!("more {n}")).await;
+    }
+    shows(&engine, "Claude did not get the last message").await;
+    assert_eq!(asked(&engine).await, ["please 1", "more 0"]);
+    engine.kill();
 }
 
 #[tokio::test(flavor = "multi_thread")]

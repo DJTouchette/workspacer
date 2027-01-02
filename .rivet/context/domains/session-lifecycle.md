@@ -136,7 +136,9 @@ each second at `<config>/sessions/<pid>.json`, where Claude says itself whether
 it rests. Only `idle` or `shell` (a shell of its goes on in the background) for a
 second and since the last hook of a turn ends one: `busy` also covers subagents
 that go on behind the answer, and a word that is not known or a file that cannot
-be read ends nothing. How it ended is in the last row of the transcript: an
+be read ends nothing, nor does a second Claude in the same conversation while the
+first is not at rest. Claude before 2.1.172 writes no `statusUpdatedAt`: none of
+its ends are found here. How it ended is in the last row of the transcript: an
 interruption marker, an API error or an `end_turn`; of a `/compact`, which fires
 nothing after `PreCompact` when it fails, in what it prints. Interrupted before a
 word was said, both leave no row. It still goes through the hook-owned state path
@@ -144,11 +146,13 @@ rather than clearing a managed/federated decision unconditionally.
 
 Without a row Claude puts the prompt (or `/compact `) back into its
 composer, and what is pasted next would stand behind it. So `clear_put_back`
-(`session/store/composer.rs`) rubs it out with Ctrl-U before the queue is typed,
-but only where this engine saw all input of the terminal since its last prompt
-and nobody typed: a person's draft is never rubbed out. After a restart of the
-engine, and in a wrapper's own terminal, that is not known; there the next
-message goes behind what Claude put back until Claude took one prompt again.
+(`session/store/composer.rs`) rubs it out with Ctrl-U before the queue is typed
+(and waits until Claude draws: read together with a paste the keys do nothing),
+but only if it is a message that this engine typed: the prompt that Claude's hook
+named was exactly that, so no draft stood beside it, and no key was pressed since.
+What a person typed is never rubbed out, also not to correct it. An engine that
+did not type the prompt itself, and one that does not see all keys (a wrapper's
+own terminal), leave it there, and the next message goes behind it.
 
 ## Pending decisions: feed ownership and request ownership
 

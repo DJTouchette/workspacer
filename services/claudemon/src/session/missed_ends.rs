@@ -3,7 +3,8 @@
 //! Without this its row would say that it works for good, and what is sent to
 //! it would wait.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -13,6 +14,7 @@ use super::conversation::{items_from_row, ApiErrorMarking, ConversationItem};
 use super::prompt_cache::{now_ms, row_timestamp_ms};
 use super::state::{HookEvent, SessionMode, SessionState, Transport};
 use super::store::SessionStore;
+use crate::agent_shim::shim::process_alive;
 
 /// How long Claude is at rest when a turn is over. Its hook may take that long
 /// to arrive, and between a subagent's end and what follows it rests too.
@@ -44,12 +46,20 @@ pub(crate) async fn watch(store: SessionStore) {
                 && state.transport == Transport::Pty
                 && is_working(state.mode)
         };
-        for state in store.list_where(working) {
-            let (id, heard) = (state.session_id.clone(), state.heard_at);
-            let read = tokio::task::spawn_blocking(move || missed(&state, now_ms()));
-            if let Ok(Some(end)) = read.await {
-                store.end_missed(&id, heard, end);
-            }
+        let at_work = store.list_where(working);
+        if at_work.is_empty() {
+            continue;
+        }
+        let read = tokio::task::spawn_blocking(move || {
+            let mut said = Said::default();
+            let missed = |state: SessionState| {
+                let end = missed(&state, &mut said, now_ms())?;
+                Some((state, end))
+            };
+            at_work.into_iter().filter_map(missed).collect::<Vec<_>>()
+        });
+        for (state, end) in read.await.unwrap_or_default() {
+            store.end_missed(&state.session_id, state.heard_at, end);
         }
     }
 }
@@ -57,7 +67,7 @@ pub(crate) async fn watch(store: SessionStore) {
 /// How the turn ended that `state` says still runs, if it did. Only Claude
 /// itself knows that it did: what it said last can be the end of an answer
 /// whose subagents are still at work.
-fn missed(state: &SessionState, now: i64) -> Option<End> {
+fn missed(state: &SessionState, said: &mut Said, now: i64) -> Option<End> {
     let transcript = Path::new(state.transcript_path.as_deref()?);
     let heard = match state.parent_turn_ended {
         // The end of another turn than the one that left subagents at work.
@@ -65,7 +75,7 @@ fn missed(state: &SessionState, now: i64) -> Option<End> {
         true => state.heard_at + 1_000,
         false => state.heard_at,
     };
-    let rests = at_rest_since(transcript)?;
+    let rests = said.at_rest_since(transcript)?;
     if rests <= heard || now - rests < SETTLES_MS {
         return None;
     }
@@ -141,23 +151,56 @@ fn end_of(row: &Value) -> Option<(i64, End)> {
     Some((at, end))
 }
 
-/// Since when the Claude that writes `transcript` is at rest, as it says beside
-/// its transcripts for each of its processes.
-fn at_rest_since(transcript: &Path) -> Option<i64> {
-    let conversation = transcript.file_stem()?.to_str()?;
-    let processes = transcript.ancestors().nth(3)?.join("sessions");
-    let said = std::fs::read_dir(processes).ok()?.flatten();
-    let said = said.filter(|file| file.path().extension().is_some_and(|end| end == "json"));
-    let said = said
-        .filter_map(|file| serde_json::from_slice::<Value>(&std::fs::read(file.path()).ok()?).ok());
-    let of_it = said.filter(|process| process["sessionId"] == conversation);
-    let last = of_it.max_by_key(|process| process["statusUpdatedAt"].as_i64())?;
-    match last["status"].as_str()? {
-        // With `shell` one of its shells goes on in the background.
-        "idle" | "shell" => last["statusUpdatedAt"].as_i64(),
-        // `busy` with its own work or a subagent's, `waiting` for an answer, or
-        // a word that is not known here.
-        _ => None,
+/// What Claude says of each of its processes, beside the transcripts of each of
+/// its config folders, read once.
+#[derive(Default)]
+struct Said(HashMap<PathBuf, Vec<Process>>);
+
+struct Process {
+    conversation: String,
+    status: String,
+    since: i64,
+    pid: Option<u32>,
+}
+
+impl Process {
+    fn read(file: &Path) -> Option<Self> {
+        let said: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        Some(Self {
+            conversation: said["sessionId"].as_str()?.to_owned(),
+            status: said["status"].as_str()?.to_owned(),
+            since: said["statusUpdatedAt"].as_i64()?,
+            pid: file.file_stem().and_then(|pid| pid.to_str()?.parse().ok()),
+        })
+    }
+
+    /// With `shell` one of its shells goes on in the background. It is `busy`
+    /// with its own work or a subagent's, and `waiting` for an answer; another
+    /// word is not known here.
+    fn rests(&self) -> bool {
+        matches!(self.status.as_str(), "idle" | "shell")
+    }
+}
+
+impl Said {
+    /// Since when the Claude that writes `transcript` is at rest. Two can be in
+    /// one conversation, and a file stays when its process was killed.
+    fn at_rest_since(&mut self, transcript: &Path) -> Option<i64> {
+        let conversation = transcript.file_stem()?.to_str()?;
+        let folder = transcript.ancestors().nth(3)?.join("sessions");
+        let processes = self.0.entry(folder).or_insert_with_key(|folder| {
+            let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+            let files = files.map(|file| file.path());
+            let files = files.filter(|file| file.extension().is_some_and(|end| end == "json"));
+            files.filter_map(|file| Process::read(&file)).collect()
+        });
+        let of_it = processes.iter().filter(|p| p.conversation == conversation);
+        let works = |p: &Process| !p.rests() && p.pid.is_some_and(process_alive);
+        if of_it.clone().any(works) {
+            return None;
+        }
+        let last = of_it.max_by_key(|process| process.since)?;
+        last.rests().then_some(last.since)
     }
 }
 
@@ -225,6 +268,11 @@ mod tests {
         (config, state)
     }
 
+    /// [`missed`] with the files as they are now.
+    fn ended(state: &SessionState, now: i64) -> Option<End> {
+        missed(state, &mut Said::default(), now)
+    }
+
     /// What the process `pid` of Claude's says of itself.
     fn says(config: &tempfile::TempDir, pid: u32, of: &str, status: &str, after: i64) {
         let processes = config.path().join("sessions");
@@ -259,7 +307,7 @@ mod tests {
             let rows = [(10, row), (20, child.clone()), (30, other.clone())];
             let (config, state) = at_work(&rows);
             says(&config, 1, "c", "idle", 30);
-            assert_eq!(missed(&state, HEARD + 2_000), Some(end));
+            assert_eq!(ended(&state, HEARD + 2_000), Some(end));
         }
     }
 
@@ -268,14 +316,14 @@ mod tests {
         let end = said("done", "end_turn");
         let (config, state) = at_work(&[(-10, end.clone())]);
         says(&config, 1, "c", "idle", -10);
-        assert_eq!(missed(&state, HEARD + 60_000), None);
+        assert_eq!(ended(&state, HEARD + 60_000), None);
         let (config, mut state) = at_work(&[(10, end)]);
         says(&config, 1, "c", "idle", 10);
-        assert_eq!(missed(&state, HEARD + 500), None);
-        assert!(missed(&state, HEARD + 2_000).is_some());
+        assert_eq!(ended(&state, HEARD + 500), None);
+        assert!(ended(&state, HEARD + 2_000).is_some());
         // It was heard, and waits for a subagent.
         state.parent_turn_ended = true;
-        assert_eq!(missed(&state, HEARD + 60_000), None);
+        assert_eq!(ended(&state, HEARD + 60_000), None);
     }
 
     #[test]
@@ -283,31 +331,64 @@ mod tests {
         // Its answer is over, and its subagents may be at work.
         let (config, mut state) = at_work(&[(10, said("done", "end_turn"))]);
         let now = HEARD + 5_000;
-        assert_eq!(missed(&state, now), None);
+        assert_eq!(ended(&state, now), None);
         says(&config, 1, "another", "idle", 100);
         // One that is gone by now.
         says(&config, 2, "c", "idle", -100);
-        assert_eq!(missed(&state, now), None);
+        assert_eq!(ended(&state, now), None);
         for status in ["busy", "waiting", "anything new"] {
             says(&config, 3, "c", status, 20);
-            assert_eq!(missed(&state, now), None, "{status}");
+            assert_eq!(ended(&state, now), None, "{status}");
         }
         for half in ["", "{\"sessionId\":\"c\",\"status\":\"idle\""] {
             std::fs::write(config.path().join("sessions/3.json"), half).unwrap();
-            assert_eq!(missed(&state, now), None);
+            assert_eq!(ended(&state, now), None);
         }
         // A shell of its may go on.
         for status in ["idle", "shell"] {
             says(&config, 3, "c", status, 100);
             let end = Some(End::Said("done".into()));
-            assert_eq!(missed(&state, now), end, "{status}");
+            assert_eq!(ended(&state, now), end, "{status}");
         }
         // What it asks is not answered by the next message.
         let transcript = state.transcript_path.as_deref().unwrap();
         std::fs::write(transcript, "").unwrap();
-        assert_eq!(missed(&state, now), Some(End::TakenBack));
+        assert_eq!(ended(&state, now), Some(End::TakenBack));
         state.mode = SessionMode::Approval;
-        assert_eq!(missed(&state, now), None);
+        assert_eq!(ended(&state, now), None);
+    }
+
+    #[test]
+    fn a_second_claude_at_rest_does_not_end_the_turn_of_the_first() {
+        let (config, state) = at_work(&[(10, said("done", "end_turn"))]);
+        let lives = std::process::id();
+        // Nothing has such a pid.
+        let gone = u32::MAX >> 1;
+        for (other, status, ends) in [
+            (lives, "busy", false),
+            (lives, "waiting", false),
+            (lives, "anything new", false),
+            (lives, "shell", true),
+            (gone, "busy", true),
+        ] {
+            let _ = std::fs::remove_dir_all(config.path().join("sessions"));
+            says(&config, other, "c", status, 20);
+            says(&config, 1, "c", "idle", 100);
+            let ended = ended(&state, HEARD + 5_000).is_some();
+            assert_eq!(ended, ends, "{status}");
+        }
+    }
+
+    #[test]
+    fn what_claude_says_is_read_once_for_all_terminals() {
+        let (config, state) = at_work(&[(10, said("done", "end_turn"))]);
+        says(&config, 1, "c", "idle", 100);
+        let mut once = Said::default();
+        let now = HEARD + 5_000;
+        assert!(missed(&state, &mut once, now).is_some());
+        says(&config, 1, "c", "idle", 4_900);
+        assert!(missed(&state, &mut once, now).is_some());
+        assert!(ended(&state, now).is_none());
     }
 
     fn prints(tag: &str, text: &str) -> Value {
@@ -332,11 +413,11 @@ mod tests {
             let (config, mut state) = at_work(&[(10, asks("compact")), (10, row)]);
             says(&config, 1, "c", "idle", 20);
             (state.compacting, state.compact_asked) = (true, true);
-            assert_eq!(missed(&state, HEARD + 500), None);
-            assert_eq!(missed(&state, HEARD + 2_000), Some(end));
+            assert_eq!(ended(&state, HEARD + 500), None);
+            assert_eq!(ended(&state, HEARD + 2_000), Some(end));
             // It goes on for as long as Claude says so.
             says(&config, 1, "c", "busy", 20);
-            assert_eq!(missed(&state, HEARD + 2_000), None);
+            assert_eq!(ended(&state, HEARD + 2_000), None);
         }
     }
 
@@ -355,12 +436,12 @@ mod tests {
         (state.compacting, state.compact_asked) = (true, true);
         for (status, after) in [("idle", -10), ("busy", 5)] {
             says(&config, 1, "c", status, after);
-            assert_eq!(missed(&state, HEARD + 60_000), None);
+            assert_eq!(ended(&state, HEARD + 60_000), None);
         }
         // Interrupted, it prints nothing.
         says(&config, 1, "c", "idle", 2_000);
-        assert_eq!(missed(&state, HEARD + 2_500), None);
-        assert_eq!(missed(&state, HEARD + 3_000), Some(End::TakenBack));
+        assert_eq!(ended(&state, HEARD + 2_500), None);
+        assert_eq!(ended(&state, HEARD + 3_000), Some(End::TakenBack));
     }
 
     #[test]

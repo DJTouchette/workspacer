@@ -2,123 +2,147 @@
 //!
 //! A turn that is interrupted before Claude said a word leaves its prompt
 //! there, and so does a `/compact`. What is pasted next stands behind it and is
-//! sent as one message with it, so it is taken out before. What a person typed
-//! there never is, and Claude puts nothing back where a draft stands.
+//! sent as one message with it. So it is taken out before, but only where it is
+//! certain that all of it was typed here: what a person typed never is.
 
 use std::time::Duration;
 
 use super::*;
+use crate::session::unsent::plain;
 
-/// The line before the cursor (Ctrl-U). An empty composer and a turn at work
-/// ignore it; Ctrl-C or a second Esc could end Claude or open its rewind list.
-const RUB_OUT: u8 = 0x15;
-/// Claude does nothing for 64 in one write.
-const AT_ONCE: usize = 20;
-const WRITES: usize = 3;
+/// What empties the composer: to the end of the line (Ctrl-E), and then the
+/// lines before the cursor (Ctrl-U), of which Claude takes no 64 in one write.
+/// An empty composer and a turn at work ignore them; Ctrl-C or a second Esc
+/// could end Claude or open its rewind list.
+const TO_THE_END: &[u8] = &[0x05];
+const RUB_OUT: &[u8] = &[0x15; 20];
+const KEYS: [&[u8]; 4] = [TO_THE_END, RUB_OUT, RUB_OUT, RUB_OUT];
 const BETWEEN_WRITES: Duration = Duration::from_millis(20);
+/// How long Claude may take to draw after them, and what it is given then.
+const DRAWS: Duration = Duration::from_secs(5);
 const BEFORE_THE_MESSAGE: Duration = Duration::from_millis(50);
 
 /// The composer of a terminal whose input all comes through this engine.
 #[derive(Default)]
-pub(super) struct Composer {
-    /// A person's draft may stand there.
-    typed: bool,
-    /// It was entered, and no hook has told yet that Claude took it.
-    entered: bool,
-    /// Claude put the last prompt back.
-    put_back: bool,
-}
-
-impl Composer {
-    fn enter(&mut self) {
-        self.entered |= std::mem::take(&mut self.typed);
-    }
+pub(super) enum Composer {
+    /// A person may have something there, or has sent something from there.
+    #[default]
+    Unknown,
+    /// This message was typed here last.
+    Typed(String),
+    /// Claude began with just that message: nothing else stood there.
+    Begun,
+    /// Claude put it back.
+    PutBack,
 }
 
 impl SessionStore {
-    /// An agent's terminal begins. One that an earlier engine launched
-    /// (`is_new` false) may have a draft that only that engine saw.
-    pub(crate) fn composer_begins(&self, session_id: &str, is_new: bool) {
-        let composer = Composer {
-            typed: !is_new,
-            ..Composer::default()
-        };
-        self.pty.composers.insert(session_id.to_owned(), composer);
+    /// A Claude terminal is launched here, or taken over from an earlier engine.
+    pub(crate) fn composer_begins(&self, session_id: &str) {
+        let unknown = Composer::default();
+        self.pty.composers.insert(session_id.to_owned(), unknown);
     }
 
-    /// A client wrote `bytes` to the terminal.
-    pub(super) fn composer_gets(&self, session_id: &str, bytes: &[u8]) {
-        let asks = |state: SessionState| {
-            matches!(state.mode, SessionMode::Approval | SessionMode::Question)
-        };
-        // An Enter that answers what Claude asks leaves a draft where it is.
-        let answers = self.get(session_id).is_some_and(asks);
+    /// Write what a client sent to the terminal (keystrokes, answers to what
+    /// Claude asks), and remember it: an in-flight verify ladder then knows that
+    /// the composer is no longer exclusively ours and stands down. `false` when
+    /// the terminal is gone.
+    pub(crate) fn write_client_input(
+        &self,
+        session_id: &str,
+        handle: &WrapperHandle,
+        bytes: &[u8],
+    ) -> bool {
+        // Held until it is written, so that nothing typed here comes between.
+        let mut composer = self.pty.composers.get_mut(session_id);
+        if let Some(composer) = composer.as_deref_mut().filter(|_| is_typing(bytes)) {
+            *composer = Composer::Unknown;
+        }
+        let bytes = B64.encode(bytes);
+        if handle.tx.send(WrapperMessage::Input { bytes }).is_err() {
+            return false;
+        }
+        drop(composer);
+        self.client_input_at
+            .insert(session_id.to_string(), tokio::time::Instant::now());
+        true
+    }
+
+    /// Paste a message into the terminal, of which `bytes` are the keys.
+    pub(super) fn write_message(
+        &self,
+        session_id: &str,
+        handle: &WrapperHandle,
+        message: &str,
+        bytes: &[u8],
+    ) -> bool {
+        let mut composer = self.pty.composers.get_mut(session_id);
+        if let Some(composer) = composer.as_deref_mut() {
+            *composer = Composer::Typed(message.to_owned());
+        }
+        let bytes = B64.encode(bytes);
+        handle.tx.send(WrapperMessage::Input { bytes }).is_ok()
+    }
+
+    /// Claude began with `prompt`, as its hook tells.
+    pub(super) fn composer_sent(&self, session_id: &str, prompt: &str) {
         let Some(mut composer) = self.pty.composers.get_mut(session_id) else {
             return;
         };
-        match bytes.strip_suffix(b"\r").filter(|_| !answers) {
-            Some(line) => {
-                composer.typed |= is_typing(line);
-                composer.enter();
-            }
-            None => composer.typed |= is_typing(bytes),
-        }
+        *composer = match std::mem::take(&mut *composer) {
+            Composer::Typed(message) if plain(&message) == plain(prompt) => Composer::Begun,
+            // It waits behind this one, or stands in one message with a draft.
+            Composer::Typed(message) => Composer::Typed(message),
+            _ => Composer::Unknown,
+        };
     }
 
-    /// A message is typed and entered here.
-    pub(super) fn composer_entered(&self, session_id: &str) {
-        if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
-            composer.enter();
-        }
-    }
-
-    /// Claude began with what was entered.
-    pub(super) fn composer_sent(&self, session_id: &str) {
-        if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
-            (composer.entered, composer.put_back) = (false, false);
-        }
-    }
-
-    /// Claude put the prompt back there, if nothing else stands there.
+    /// Claude put the prompt back that it began with last.
     pub(crate) fn composer_put_back(&self, session_id: &str) {
         if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
-            composer.put_back = true;
+            if matches!(*composer, Composer::Begun) {
+                *composer = Composer::PutBack;
+            }
         }
     }
 
-    /// Take out what Claude put back, if it is certain that it is all there is.
+    /// Take out what Claude put back, if it was typed here. Read at once with
+    /// the message behind them the keys do nothing, so it waits until Claude
+    /// draws, which it does also where there was nothing to take out.
     pub(super) async fn clear_put_back(&self, session_id: &str) {
-        for _ in 0..WRITES {
-            if !self.rub_out(session_id) {
+        for (at, keys) in KEYS.iter().enumerate() {
+            if at > 0 {
+                tokio::time::sleep(BETWEEN_WRITES).await;
+            }
+            if !self.rub_out(session_id, keys) {
                 return;
             }
-            tokio::time::sleep(BETWEEN_WRITES).await;
+        }
+        let output = self.pty.bytes_tx.get(session_id).map(|tx| tx.subscribe());
+        if let Some(mut output) = output {
+            let _ = tokio::time::timeout(DRAWS, output.recv()).await;
         }
         tokio::time::sleep(BEFORE_THE_MESSAGE).await;
-        if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
-            composer.put_back = false;
-        }
     }
 
-    /// Whether there was something to rub out. The lock is held until it is
-    /// written: what is typed from then on comes behind it.
-    fn rub_out(&self, session_id: &str) -> bool {
+    /// Write `keys` if there is something to take out. The lock is held until it
+    /// is written: what is typed from then on comes behind it.
+    fn rub_out(&self, session_id: &str, keys: &[u8]) -> bool {
         let Some(handle) = self.wrapper(session_id) else {
             return false;
         };
-        let Some(composer) = self.pty.composers.get_mut(session_id) else {
-            return false;
-        };
-        if !composer.put_back || composer.typed || composer.entered {
+        let composer = self.pty.composers.get_mut(session_id);
+        if !matches!(composer.as_deref(), Some(Composer::PutBack)) {
             return false;
         }
-        let bytes = B64.encode([RUB_OUT; AT_ONCE]);
+        let bytes = B64.encode(keys);
         handle.tx.send(WrapperMessage::Input { bytes }).is_ok()
     }
 }
 
-/// Whether a composer may hold something of `bytes`: all but what a terminal
-/// answers by itself, the mouse, Esc, Ctrl-C and the keys that move about.
+/// Whether `bytes` may change what stands in a composer, or the line that its
+/// cursor is in: all but what a terminal answers by itself, the mouse, Esc,
+/// Ctrl-C, and a step to the left or right.
 fn is_typing(mut bytes: &[u8]) -> bool {
     while !bytes.is_empty() {
         let Some(rest) = after_no_typing(bytes) else {
@@ -134,14 +158,14 @@ fn after_no_typing(bytes: &[u8]) -> Option<&[u8]> {
     match bytes {
         [0x03, rest @ ..] => Some(rest),
         [0x1b] | [0x1b, 0x1b, ..] => Some(&bytes[1..]),
-        [0x1b, b'O', b'A'..=b'D' | b'F' | b'H', rest @ ..] => Some(rest),
+        [0x1b, b'O', b'C' | b'D', rest @ ..] => Some(rest),
         [0x1b, b'[', b'M', _, _, _, rest @ ..] => Some(rest),
         [0x1b, b'[', rest @ ..] => {
             let end = rest.iter().position(|byte| (0x40..0x7f).contains(byte))?;
             let (code, key) = (&rest[..end], rest[end]);
             let no_typing = match key {
-                // Arrows, Home, End, the focus, the mouse, and where the cursor is.
-                b'A'..=b'D' | b'F' | b'H' | b'I' | b'O' | b'M' | b'm' | b'R' => true,
+                // Left, right, the focus, the mouse, and where the cursor is.
+                b'C' | b'D' | b'I' | b'O' | b'M' | b'm' | b'R' => true,
                 // Shift-Tab, and what the terminal is, how large, and in which mode.
                 b'Z' | b'c' | b'n' | b't' | b'y' => true,
                 b'~' => matches!(code, b"5" | b"6"),
@@ -168,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_that_write_nothing_and_what_a_terminal_answers_are_no_typing() {
+    fn what_a_terminal_answers_by_itself_is_no_typing() {
         let reports = [
             "\x1b[I",
             "\x1b[O",
@@ -181,14 +205,7 @@ mod tests {
             "\x1bP>|a terminal\x1b\\",
         ];
         let keys = [
-            "",
-            "\x1b",
-            "\x1b\x1b",
-            "\x03",
-            "\x1b[A",
-            "\x1bOB",
-            "\x1b[1;5C",
-            "\x1b[27u",
+            "", "\x1b", "\x1b\x1b", "\x03", "\x1b[5~", "\x1b[27u", "\x1b[D", "\x1bOC",
         ];
         for bytes in reports.iter().chain(&keys) {
             assert!(!is_typing(bytes.as_bytes()), "{bytes:?}");
@@ -197,11 +214,15 @@ mod tests {
             "a",
             "ü",
             "\x7f",
+            "\r",
             "\n",
+            "\\\r",
             "\x1b\r",
             "\x16",
             "\x19",
-            "\x1b[Aa",
+            "\x1b[A",
+            "\x1bOH",
+            "\x1b[1;5H",
             "\x1b[97u",
             "\x1b[200~",
             "\x1b[3~",
@@ -211,55 +232,65 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_draft_stands_there_until_claude_began_with_it() {
+    /// A terminal launched here; `>` in a step is a message typed here, `=` the
+    /// prompt that Claude began with, and all else what a person typed.
+    fn is_cleared(steps: &[&str]) -> bool {
         let store = SessionStore::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        store.register_wrapper("a", "/work", WrapperHandle { tx });
-        // A terminal of which not all input is seen.
-        store.composer_put_back("a");
-        assert!(!store.rub_out("a"));
-
-        store.composer_begins("a", true);
-        let is_clear = |store: &SessionStore| {
-            store.composer_put_back("a");
-            store.rub_out("a")
-        };
-        assert!(is_clear(&store));
-        for (typed, clear, clear_once_sent) in [
-            ("\x1b", true, true),
-            ("dra", false, false),
-            ("ft", false, false),
-            ("\r", false, true),
-            ("one\r", false, true),
-            ("one\rtwo", false, false),
-        ] {
-            store.composer_gets("a", typed.as_bytes());
-            assert_eq!(is_clear(&store), clear, "{typed:?}");
-            store.composer_sent("a");
-            assert_eq!(is_clear(&store), clear_once_sent, "{typed:?}");
+        let handle = WrapperHandle { tx };
+        store.register_wrapper("a", "/work", handle.clone());
+        store.composer_begins("a");
+        for step in steps {
+            match step.split_at(1) {
+                (">", message) => assert!(store.write_message("a", &handle, message, b"")),
+                ("=", prompt) => store.composer_sent("a", prompt),
+                _ => assert!(store.write_client_input("a", &handle, step.as_bytes())),
+            }
         }
-        // What is there goes with the next message from here.
-        store.composer_entered("a");
-        assert!(!is_clear(&store));
-        store.composer_sent("a");
-        assert!(is_clear(&store));
-        // An engine that did not see its beginning.
-        store.composer_begins("a", false);
-        assert!(!is_clear(&store));
+        store.composer_put_back("a");
+        store.rub_out("a", RUB_OUT)
     }
 
     #[test]
-    fn an_answer_does_not_enter_the_draft_beside_it() {
+    fn only_a_message_that_was_typed_here_and_stood_alone_is_taken_out() {
+        for steps in [
+            &[">one", "=one"][..],
+            // As Claude's terminal took it, and interrupted there.
+            &[">a\tb\r\nc", "=a    b\nc", "\x1b"],
+            // Claude took all that stood there before.
+            &["draft", ">one", "=draftone", ">two", "=two"],
+        ] {
+            assert!(is_cleared(steps), "{steps:?}");
+        }
+        for steps in [
+            &[][..],
+            &[">one"],
+            &["mine", "\r", "=mine"],
+            // One message with a draft.
+            &["abc", ">one", "=abcone"],
+            // A prompt that waits in Claude, and a draft of two lines behind it.
+            &[">one", "=one", "Q1\r", "first line", "\x1b\r", "=Q1"],
+            &["Q1", "\r", "first line", "\\\r", "=Q1"],
+            &[">one", "=one", "\x1b[A"],
+            &[">one", "x", "=one"],
+            // The first of two that were typed together.
+            &[">one", ">two", "=one"],
+            // Claude went on with something else.
+            &[">one", "=one", "=two"],
+        ] {
+            assert!(!is_cleared(steps), "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_of_which_not_all_input_is_seen_is_left_alone() {
         let store = SessionStore::new();
         let (tx, _rx) = mpsc::unbounded_channel();
-        store.register_wrapper("a", "/work", WrapperHandle { tx });
-        store.composer_begins("a", true);
-        store.composer_gets("a", b"draft");
-        store.states.get_mut("a").unwrap().mode = SessionMode::Approval;
-        store.composer_gets("a", b"\r");
-        store.composer_sent("a");
+        let handle = WrapperHandle { tx };
+        store.register_wrapper("a", "/work", handle.clone());
+        store.write_message("a", &handle, "one", b"");
+        store.composer_sent("a", "one");
         store.composer_put_back("a");
-        assert!(!store.rub_out("a"));
+        assert!(!store.rub_out("a", RUB_OUT));
     }
 }
