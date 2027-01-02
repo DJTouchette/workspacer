@@ -256,6 +256,55 @@ async fn what_git_takes_for_a_rename_is_split_where_a_tool_named_a_half() {
     }
 }
 
+/// Claude writes a file under another name beside it first (2.1.358), and a
+/// snapshot may be taken just then.
+#[tokio::test]
+async fn files_that_claude_writes_on_the_way_are_not_told() {
+    const NEXT: &str = ".tmp.15532.14c8c687a041";
+    let long = "line\n".repeat(40);
+    let next = |name: &str| format!("{name}{NEXT}");
+
+    // It was there as the turn began, and became the file.
+    for (by_tool, left) in [(true, &[][..]), (false, &["added new.txt"])] {
+        let fx = Fixture::new();
+        fx.write(&next("new.txt"), &long);
+        let (store, conv) = agent(&fx.top);
+        turn_of(&store, || {
+            std::fs::rename(fx.top.join(next("new.txt")), fx.top.join("new.txt")).unwrap();
+            if by_tool {
+                calls(&conv, "Write", fx.top.join("new.txt").to_str().unwrap());
+            }
+        })
+        .await;
+        assert_eq!(told(&conv, &fx.top), left, "{by_tool}");
+    }
+
+    let fx = Fixture::new();
+    fx.write(&next("a.txt"), "another\n");
+    fx.write("old.txt.tmp.15532.1767323430123", "an older version's\n");
+    fx.write("mine.tmp.1", "no\n");
+    let (store, conv) = agent(&fx.top);
+    turn_of(&store, || {
+        remove(&fx, &next("a.txt"));
+        remove(&fx, "old.txt.tmp.15532.1767323430123");
+        remove(&fx, "mine.tmp.1");
+        fx.write(&next("b.txt"), "is being written\n");
+    })
+    .await;
+    assert_eq!(told(&conv, &fx.top), ["deleted mine.tmp.1"]);
+
+    // What it was to take the place of is gone.
+    let fx = Fixture::new();
+    fx.write("long.txt", &long);
+    let (store, conv) = agent(&fx.top);
+    turn_of(&store, || {
+        remove(&fx, "long.txt");
+        fx.write(&next("long.txt"), &long);
+    })
+    .await;
+    assert_eq!(told(&conv, &fx.top), ["deleted long.txt"]);
+}
+
 #[tokio::test]
 async fn a_command_after_a_tool_has_the_last_word_on_what_is_gone() {
     let fx = Fixture::new();

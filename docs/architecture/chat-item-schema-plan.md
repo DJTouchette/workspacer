@@ -74,6 +74,8 @@ Rules:
   output, except that of a command that creates a pull request.
 - **Repeats:** one item per pull request or ticket per chat, and another when the action gets
   stronger (mentioned, attached, created).
+- **A bare ticket key** (`ENG-12`) is Jira's or Linear's. The hub links it only where its project is in
+  `tickets.jira.projects`, or Jira says it has the ticket.
 - **Field types:** shipped native apps decode a whole page into one typed struct
   (`apps/native/src/conversation/transcript.rs:20`). A numeric `id`, or an object in `summary` or
   `content`, fails the whole page.
@@ -155,6 +157,7 @@ needed.
   its `timestamp`, which is of the turn it belongs to.
 - What a subagent edited is in its parent's chat as `folder`, where the checkpoint saw it. Its own
   chat is imported, so it has the tool calls and no `file` items.
+- The files Claude writes on the way (`<file>.tmp.<pid>.<hex>`) are left out.
 - `unknown` is an honest answer: Pi and OpenCode do not say whether a write made the file.
 - A patch that failed half way counts as failed. The folder shows the files it did change.
 - Real samples of every provider's calls are in `session/conversation/testdata/file-edits.json`, but
