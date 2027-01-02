@@ -104,7 +104,7 @@ pub(super) fn now() -> Option<String> {
         .ok()
 }
 
-fn at(timestamp: Option<&String>) -> Option<time::OffsetDateTime> {
+pub(super) fn at(timestamp: Option<&String>) -> Option<time::OffsetDateTime> {
     time::OffsetDateTime::parse(timestamp?, &time::format_description::well_known::Rfc3339).ok()
 }
 
@@ -119,6 +119,19 @@ fn named_call(raw: &Value) -> Option<String> {
 }
 
 impl Decision {
+    /// What was said with it, for a search: the questions with their answers,
+    /// and the user's note to a refusal.
+    pub(super) fn words(&self) -> String {
+        let asked = self.questions.iter().flat_map(|asked| {
+            let header = asked.header.iter();
+            header.chain([&asked.question]).chain(&asked.answer)
+        });
+        // Nobody wrote why a rule refused.
+        let note = (self.note.iter()).filter(|_| self.outcome != Outcome::Blocked);
+        let words: Vec<&str> = asked.chain(note).map(String::as_str).collect();
+        words.join("\n")
+    }
+
     /// `decision` on the approval `card`; `None` when it is a question.
     pub fn of_approval(card: &Pending, decision: &ManagedDecision) -> Option<Self> {
         let Pending::Approval { tool, summary, raw } = card else {

@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use super::super::import::tests::{said, Transcript};
 use super::super::saving::tests::{engine, file, LONG};
+use super::super::search::tests::{index_all_for_good, search_differs};
 use super::super::ConversationStore;
 use super::terminal_tests::terminal;
 use super::*;
@@ -172,6 +173,11 @@ impl Walk {
         } else {
             assert_eq!(chat, self.said, "{:?}", self.what);
         }
+        // Sometimes what comes next meets an index that has it all.
+        if self.dice.below(3) == 0 {
+            index_all_for_good(&self.engine.1);
+        }
+        assert_eq!(search_differs(&self.engine.1, "s"), None, "{:?}", self.what);
         self.unread = None;
     }
 

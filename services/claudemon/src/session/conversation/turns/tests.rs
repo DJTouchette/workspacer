@@ -233,6 +233,29 @@ fn a_message_that_was_being_written_has_its_links_once_its_turn_is_in_order() {
 }
 
 #[test]
+fn a_message_that_was_being_written_has_its_links_where_it_is_moved_to() {
+    use crate::session::conversation::beside::tests::result;
+    let m = || vec![said("m", "On o/r#2")];
+    // It is the last one only now.
+    let heard = vec![vec![sent("u"), tool("a")], m(), vec![result("a", "1")]];
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "1"),
+        said("m", "On o/r#2"),
+    ];
+    let settled = settled_with_links(heard, &all);
+    assert_eq!(settled.matches("@o/r#2").count(), 1, "{settled}");
+    assert!(settled.ends_with("\"On o/r#2 @o/r#2"), "{settled}");
+    // Something is missing on both sides of it.
+    let all = [sent("u"), tool("a"), said("m", "On o/r#2"), tool("b")];
+    assert_eq!(
+        settled_with_links(vec![vec![sent("u")], m()], &all),
+        ">u !a \"On o/r#2 @o/r#2 !b"
+    );
+}
+
+#[test]
 fn a_call_with_the_id_of_another_has_what_follows_from_it() {
     use crate::session::conversation::beside::tests::result;
     let all = [

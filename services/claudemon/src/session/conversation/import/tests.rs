@@ -1310,9 +1310,10 @@ fn what_codex_told_the_model_is_not_the_users_message() {
         json!({"type": "session_meta", "payload": {"id": "t", "cwd": "/w"}}),
         says("<environment_context>\n<cwd>/w</cwd>"),
         says("one"),
-        says("<turn_aborted>\nThe user interrupted the previous turn"),
-        says("<skill>\n<name>tidy</name>"),
-        says("<subagent_notification>\n{}"),
+        says("<turn_aborted>\nThe user interrupted the previous turn\n</turn_aborted>"),
+        says("<skill>\n<name>tidy</name>\n</skill>"),
+        says("<subagent_notification>\n{}\n</subagent_notification>"),
+        says("<skill> is a tag, why?"),
         says("two"),
     ];
     let dir = Scratch::new();
@@ -1323,7 +1324,8 @@ fn what_codex_told_the_model_is_not_the_users_message() {
     let reader = || Box::new(super::super::CodexFile::new(false)) as Box<dyn FileReader>;
     let done = conv.import_chat("s", "codex", &path, reader, &History::default());
     done.unwrap();
-    assert_eq!(said(&conv, "s"), ["> one", "> two"]);
+    let users = ["> one", "> <skill> is a tag, why?", "> two"];
+    assert_eq!(said(&conv, "s"), users);
 }
 
 /// Codex 0.80 wrote neither ids nor turns, and a message before its event.

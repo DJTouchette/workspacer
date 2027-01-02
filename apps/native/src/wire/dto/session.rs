@@ -1297,19 +1297,33 @@ impl crate::requests::Reply for crate::sessions::history::HistoryList {
             .or_else(|| reply.get("sessions").and_then(Value::as_array))?;
         let rows = rows
             .iter()
-            .map(|row| {
+            .filter_map(|row| {
+                // One of a linked machine is keyed as its live row is.
+                let linked = row["hub"].as_str().filter(|host| !host.is_empty());
+                let linked = match linked {
+                    None => None,
+                    Some(host) => {
+                        let mut row = row.clone();
+                        row.as_object_mut()?.remove("hub");
+                        Some(crate::topology::federation::qualify_row(host, row)?)
+                    }
+                };
+                let row = linked.as_ref().unwrap_or(row);
                 let mut session = Session::default();
                 merge_session_row(&mut session, row);
-                crate::sessions::history::HistoryRow {
+                Some(crate::sessions::history::HistoryRow {
                     session,
                     updated_at: row["updatedAt"].as_i64().unwrap_or(0),
                     hidden: row["hidden"] == true,
-                }
+                })
             })
             .collect();
+        let reach = workspacer_kernel::linked::Reach::of(reply);
         Some(Self {
             paged: reply["history"] == true,
             query: reply["query"].as_str().unwrap_or("").to_owned(),
+            linked: reach.asked(),
+            missing: reach.missing("listed"),
             next: reply["next"]
                 .as_str()
                 .filter(|s| !s.is_empty())

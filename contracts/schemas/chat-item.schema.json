@@ -122,7 +122,7 @@
       "x-stored": "assistant_notice",
       "x-wire": "assistant_text",
       "x-writers": "Engine: drivers, hooks",
-      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp", "search"],
+      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp"],
       "type": "object",
       "required": ["kind", "text", "notice"],
       "properties": {
@@ -147,7 +147,7 @@
       "x-stored": "tool_use",
       "x-wire": "tool_use",
       "x-writers": "Engine: each driver and file reader",
-      "x-readers": ["desktop", "m-next", "tui", "juno", "search", "handoff"],
+      "x-readers": ["desktop", "m-next", "tui", "juno", "handoff"],
       "type": "object",
       "required": ["kind", "id", "name", "input"],
       "properties": {
@@ -174,7 +174,7 @@
       "x-stored": "tool_result",
       "x-wire": "tool_result",
       "x-writers": "Engine: each driver and file reader",
-      "x-readers": ["desktop", "m-next", "tui", "juno", "search", "handoff"],
+      "x-readers": ["desktop", "m-next", "tui", "juno", "handoff"],
       "type": "object",
       "required": ["kind", "tool_use_id", "content", "is_error"],
       "properties": {
@@ -261,7 +261,7 @@
       "x-stored": "command_output",
       "x-wire": "command_output",
       "x-writers": "Engine: Claude's file",
-      "x-readers": ["desktop", "m-next", "tui", "search"],
+      "x-readers": ["desktop", "m-next", "tui"],
       "type": "object",
       "required": ["kind", "output"],
       "properties": {
@@ -323,7 +323,7 @@
       "x-stored": "decision",
       "x-wire": "decision",
       "x-writers": "Engine: the card that was answered, and refusals by rule",
-      "x-readers": ["desktop", "m-next"],
+      "x-readers": ["desktop", "m-next", "search"],
       "type": "object",
       "required": ["kind", "subject", "outcome"],
       "properties": {

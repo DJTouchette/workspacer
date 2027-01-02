@@ -448,6 +448,8 @@ async fn run_controlled(
         result = &mut api_task => result.context("API listener task failed").and_then(|r| r.context("API listener failed")),
         _ = shutdown => Ok(()),
     };
+    // First, as the agents below take a while.
+    conv_for_shutdown.stop_rewriting();
     // Stop ingress first, then release managed drivers and kill/reap PTYs.
     // The embedded owner drops its dedicated runtime after this returns,
     // cancelling all daemon workers and dropping kill-on-drop provider children.

@@ -529,12 +529,7 @@ pub async fn fetch_remote_conversation(
     limit: usize,
     tx: UnboundedSender<AppMsg>,
 ) {
-    let read = bus
-        .call(
-            &format!("hub:{hub}/{}", methods::SESSIONS_CONVERSATION),
-            json!({ "sessionId": session_id, "limit": limit }),
-        )
-        .await;
+    let read = crate::claudemon::hub_conversation(&bus, Some(&hub), &session_id, limit).await;
     let _ = tx.send(match read {
         Ok(snapshot) => AppMsg::Transcript {
             session_id: session_id.into(),

@@ -44,7 +44,9 @@ use super::file::{
 };
 use super::import::{History, PART_BYTES};
 use super::stored::{self, source_of};
-use super::{reactions, ConversationDelta, ConversationItem, ConversationStore, LogEpoch, TailLog};
+use super::{
+    beside, reactions, ConversationDelta, ConversationItem, ConversationStore, LogEpoch, TailLog,
+};
 use crate::session::launch_preamble::SEPARATOR;
 use crate::store::chats::{owner, Select};
 
@@ -399,7 +401,10 @@ impl ConversationStore {
         items.append(&mut later);
         were.append(&mut were_later);
         let before = &since.items[..same];
-        let ends = self.derive_new(key, before, (&mut items, &mut were), ends);
+        let last = since.items.iter().rposition(|item| item.linked().is_none());
+        let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
+        let writes = last.filter(|_| is_writing).map(|at| since.ids[at]);
+        let ends = self.derive_new(key, before, (&mut items, &mut were), ends, writes);
         let over = match over {
             0 => None,
             over if over <= same => Some(since.ids[over - 1]),
@@ -469,7 +474,10 @@ impl ConversationStore {
             log.extend_bounded(items.iter().cloned(), first_of);
             // What an agent writes goes on behind what was last before.
             log.sealed = sealed || !as_was;
-            log.beside.writing &= as_was;
+            // Nor is it written on if the file has it whole, or something behind.
+            if let Some(last) = items.iter().rposition(|item| item.linked().is_none()) {
+                log.beside.writing &= were[last] != 0 && beside::is_streamed(&items[last]);
+            }
             self.save_soon(key, &mut log, Some(&items));
             let changed = from.is_some();
             (changed || added > 0).then(|| ConversationDelta {

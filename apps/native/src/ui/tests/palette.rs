@@ -176,6 +176,33 @@ fn ctrl_k_can_start_a_new_agent_or_open_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn one_character_says_why_no_message_is_found_unless_it_can_be_a_word(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    ready_workspace(&workspace, &mut visual);
+    visual.simulate_keystrokes("ctrl-k");
+    for (typed, is_asked) in [("§", false), ("搜", true)] {
+        visual.simulate_keystrokes("backspace");
+        effects(&mut commands);
+        visual.simulate_input(typed);
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        visual.update(|window, _| window.clear_debug_bounds());
+        refresh(&mut visual);
+        let asked = effects(&mut commands).iter().any(|c| {
+            matches!(
+                c,
+                Command::Request(ContextRequest::Sessions(SessionsRequest::Search { .. }))
+            )
+        });
+        assert_eq!(asked, is_asked, "{typed}");
+        let told = visual.debug_bounds("omni-missing").is_some();
+        assert_eq!(told, !is_asked, "{typed}");
+    }
+}
+
+#[gpui::test]
 fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1400.), px(900.)));
@@ -192,7 +219,7 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
     assert!(
         effects(&mut commands).iter().any(|c| matches!(
             c,
-            Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query }))
+            Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query, linked: false }))
                 if query == "flaky parser"
         )),
         "the palette asks the hub what was said"
@@ -201,15 +228,18 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
     let reply = json!({"query": "flaky parser", "results": [
         {"session_id": "b", "cwd": "/repo", "kind": "user",
          "snippet": "please fix the flaky parser test"},
-        {"session_id": "old-1", "cwd": "/w/api", "title": "Parser rewrite",
+        {"session_id": "old-1", "cwd": "/w/api", "title": "Parser rewrite", "provider": "copilot",
          "kind": "assistant", "snippet": "…the flaky parser was the cache"},
-    ]});
+        {"session_id": "s9", "hub": "studio", "cwd": "/w", "kind": "user", "item": 4,
+         "snippet": "flaky parser there"},
+    ], "machines": [{"hub": "studio", "state": "ok"}, {"hub": "barn", "state": "slow"}]});
     let search = |visual: &mut VisualTestContext, number| {
         request_state(
             &workspace,
             visual,
             ContextRequest::Sessions(SessionsRequest::Search {
                 query: "flaky parser".into(),
+                linked: true,
             }),
             number,
             reply.clone(),
@@ -219,6 +249,9 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
     search(&mut visual, 31);
     assert!(visual.debug_bounds("omni-item-message-0-b").is_some());
     assert!(visual.debug_bounds("omni-item-message-1-old-1").is_some());
+    let there = "omni-item-message-2-hub:studio/s9";
+    assert!(visual.debug_bounds(there).is_some());
+    assert!(visual.debug_bounds("omni-missing").is_some());
 
     // A session in the sidebar is selected.
     click(&mut visual, "omni-item-message-0-b");
@@ -245,6 +278,7 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
         opened.iter().any(|c| matches!(
             c,
             Command::OpenRecent(s) if s.id == "old-1" && s.cwd.as_str() == "/w/api" && s.label == "Parser rewrite"
+                && s.provider == Provider::Copilot
         )),
         "{} commands",
         opened.len()
@@ -295,7 +329,7 @@ fn ctrl_k_finds_a_session_by_a_pasted_id_and_asks_about_ticket_keys(cx: &mut Tes
     visual.run_until_parked();
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query }))
+        Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query, linked: false }))
             if query == "PROJ-7"
     )));
 }

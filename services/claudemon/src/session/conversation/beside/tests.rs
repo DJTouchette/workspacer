@@ -432,6 +432,27 @@ fn a_message_the_last_engine_heard_to_its_end_has_its_links_without_a_replay() {
 }
 
 #[test]
+fn a_message_goes_on_though_its_agent_is_said_to_rest() {
+    let conv = a_chat();
+    let sessions = crate::session::SessionStore::new();
+    sessions.register_managed("s", "/w", "opencode");
+    assert_eq!(sessions.get("s").unwrap().mode, SessionMode::Input);
+    for piece in ["On o/r#1", "2"] {
+        conv.push("s", vec![says(piece)]);
+        conv.end_what_rests(&sessions);
+        conv.end_what_rests(&sessions);
+    }
+    assert_eq!(chat(&conv), ["\"On o/r#12"]);
+    assert!(conv.is_quiet("s", Duration::ZERO));
+    let long_ago = std::time::Instant::now().checked_sub(QUIET).unwrap();
+    let mut log = conv.logs.get_mut("s").unwrap();
+    log.beside.quiet.as_mut().unwrap().1 = long_ago;
+    drop(log);
+    conv.end_what_rests(&sessions);
+    assert_eq!(chat(&conv), ["\"On o/r#12", "@o/r#12"]);
+}
+
+#[test]
 fn what_waits_in_a_replay_is_kept_when_the_engine_stops_in_it() {
     let path = file();
     let (conv, source) = engine_on(&path);

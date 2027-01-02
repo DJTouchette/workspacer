@@ -72,6 +72,9 @@ pub struct PageHeader {
     /// [`crate::conversation::transcript::Transcript::never_written`]).
     #[serde(default, deserialize_with = "super::decode::exactly_true")]
     pub never_written: bool,
+    /// The session neither runs nor is in History any more.
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    pub deleted: bool,
 }
 
 impl PageHeader {

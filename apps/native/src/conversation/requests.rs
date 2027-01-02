@@ -25,10 +25,12 @@ pub enum Request {
         parts: Vec<crate::kernel::SessionId>,
     },
     /// Everywhere the conversation of `session` and its earlier `parts` says
-    /// `query`, whether or not it is loaded.
+    /// `query`, whether or not it is loaded. The message `item` of `session`
+    /// is named even if too many came after it.
     Find {
         session: crate::kernel::SessionId,
         parts: Vec<crate::kernel::SessionId>,
+        item: Option<u64>,
         query: String,
     },
 }
@@ -61,8 +63,13 @@ impl Policy for Request {
 }
 
 impl Request {
-    async fn find_in(backend: &Backend, session: &str, query: &str) -> Result<Value> {
-        let params = json!({"sessionId":session,"query":query});
+    async fn find_in(
+        backend: &Backend,
+        session: &str,
+        query: &str,
+        item: Option<u64>,
+    ) -> Result<Value> {
+        let params = json!({"sessionId":session,"query":query,"item":item});
         backend.call(methods::SESSIONS_FIND, params).await
     }
 
@@ -91,20 +98,21 @@ impl Request {
             Self::Find {
                 session,
                 parts,
+                item,
                 query,
             } => {
                 let mut found = Vec::new();
                 for part in parts {
                     // One that cannot be read (deleted, or on a machine that
                     // is off) hides none of the rest.
-                    let part = Self::find_in(backend, part.as_str(), query).await;
+                    let part = Self::find_in(backend, part.as_str(), query, None).await;
                     found.push(
                         part.unwrap_or_else(
                             |_| json!({"matches":[],"total":0,"older_omitted":true}),
                         ),
                     );
                 }
-                found.push(Self::find_in(backend, session.as_str(), query).await?);
+                found.push(Self::find_in(backend, session.as_str(), query, *item).await?);
                 Ok(json!({"found":found}))
             }
             Self::SubagentHistory { session, agent } => {

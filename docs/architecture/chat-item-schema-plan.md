@@ -199,6 +199,8 @@ For 2 and 3:
 - "One item per pull request or ticket per chat" is not enforced by the hooks. 3 has to look at
   the chat, saved part included.
 - A link at the very end of an interrupted message may be cut short.
+- Search (#234) is an index of what was said now. For 3 to have titles, keys, paths and labels in
+  it, `said` in `session/conversation/search.rs` has to give the new kinds words.
 
 Also:
 

@@ -23,6 +23,11 @@ use super::reactions::is_error;
 use super::{goes_on, ConversationDelta, ConversationItem, ConversationStore, TailLog};
 use crate::session::{SessionMode, SessionStore};
 use crate::store::chats::owner;
+use std::time::{Duration, Instant};
+
+/// An agent that is said to rest may still be writing for this long after its
+/// last word: some drivers say what it does only after that.
+const QUIET: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -57,6 +62,8 @@ pub(super) struct Beside {
     /// A driver tells again what the chat has: whether it ends in the middle of
     /// a message is known only after that.
     replaying: bool,
+    /// Up to where the log was when it was looked at last, and since when.
+    quiet: Option<(u64, Instant)>,
     /// What goes behind it then.
     pub(super) waiting: Vec<ConversationItem>,
 }
@@ -82,7 +89,7 @@ pub(super) fn last_said(items: &[ConversationItem]) -> Option<&ConversationItem>
 }
 
 /// Whether more of `item` may come. An error is whole.
-fn is_streamed(item: &ConversationItem) -> bool {
+pub(super) fn is_streamed(item: &ConversationItem) -> bool {
     match item {
         ConversationItem::AssistantText { text, error, .. } => error.is_none() && !is_error(text),
         ConversationItem::Reasoning { .. } => true,
@@ -195,13 +202,24 @@ impl ConversationStore {
             let (session_id, subagent) = owner(&key);
             let rests = match sessions.get(session_id).map(|state| state.mode) {
                 None | Some(SessionMode::Stopped) => true,
-                Some(SessionMode::Input) => subagent.is_empty(),
+                Some(SessionMode::Input) => subagent.is_empty() && self.is_quiet(&key, QUIET),
                 Some(_) => false,
             };
             if rests {
                 self.end_message(&key, true);
             }
         }
+    }
+
+    /// Whether nothing came into the log `key` `during` the time up to now, as
+    /// far as it was asked before.
+    fn is_quiet(&self, key: &str, during: Duration) -> bool {
+        self.logs.get_mut(key).is_some_and(|mut log| {
+            let now = (log.seq, Instant::now());
+            let quiet = log.beside.quiet.filter(|(seq, _)| *seq == log.seq);
+            log.beside.quiet = quiet.or(Some(now));
+            quiet.is_some_and(|(_, since)| since.elapsed() >= during)
+        })
     }
 
     /// Put in what waits, whatever is being written. `is_whole`: that is over.
@@ -411,6 +429,8 @@ impl ConversationStore {
     /// gets one for everything that is added. What of it the chat has already
     /// stays as it is: a result the file tells otherwise, or a message it has
     /// whole, is there instead of the one that was heard, whose links are kept.
+    /// `writing`: the id of the message that was being written, whose links are
+    /// owed if something comes behind it now.
     /// Gives the number of items that the first `ends` are then.
     pub(super) fn derive_new(
         &self,
@@ -418,16 +438,16 @@ impl ConversationStore {
         before: &[ConversationItem],
         (items, were): (&mut Vec<ConversationItem>, &mut Vec<u64>),
         mut ends: usize,
+        writing: Option<u64>,
     ) -> usize {
-        if self.is_importing(key) || !were.contains(&0) {
+        if self.is_importing(key) || items.is_empty() {
             return ends;
         }
         let (mut all, mut all_were) = (Vec::with_capacity(items.len()), Vec::new());
         // What is put behind the message that was being written says it is over.
-        let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
-        let last = last_said(before).filter(|last| is_writing && is_streamed(last));
-        let mut new = items.iter().zip(&*were).filter(|(_, was)| **was == 0);
-        if last.is_some() && new.any(|(item, _)| is_next(last, item)) {
+        let is_before = writing.is_some_and(|id| !were.contains(&id));
+        let last = last_said(before).filter(|last| is_before && is_streamed(last));
+        if last.is_some() && items.iter().any(|item| is_next(last, item)) {
             if let Some(message) = message_in(before.iter().rev()) {
                 let mut links = self.derived(key, &message, [].iter());
                 let behind = before.iter().rev().take_while(|item| !is_streamed(item));
@@ -442,9 +462,14 @@ impl ConversationStore {
         for (at, was) in were.iter().enumerate() {
             let item = &items[at];
             let mut follows = Vec::new();
-            if *was == 0 {
+            let is_over = Some(*was) == writing
+                && items[at + 1..].iter().any(|next| is_next(Some(item), next));
+            if *was == 0 || is_over {
                 let earlier = all.iter().rev().chain(before.iter().rev());
-                follows = self.derived(key, item, earlier.clone());
+                let message =
+                    is_over.then(|| message_in([item].into_iter().chain(earlier.clone())));
+                let whole = message.flatten();
+                follows = self.derived(key, whole.as_ref().unwrap_or(item), earlier.clone());
                 if let ConversationItem::ToolResult { tool_use_id, .. } = item {
                     // Only of this call: another one may have the same id.
                     let is_other = |item: &&ConversationItem| !matches!(item, ConversationItem::ToolUse { id, .. } if id == tool_use_id);

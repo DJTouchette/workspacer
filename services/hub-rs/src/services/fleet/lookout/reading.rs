@@ -5,10 +5,10 @@
 //! returns has been redacted: [`Reading::redacted`] masks credentials before
 //! any of it is rendered for a model or shown.
 use super::{SUMMARY_MESSAGE, clip};
-pub use crate::services::sessions::user_request::is_user_request;
 use crate::{client::Client, services::sessions::live_controls::summary::redact};
 use serde_json::{Value, json};
 use std::time::Duration;
+pub use workspacer_kernel::user_request::is_user_request;
 use workspacer_kernel::{
     chat_item::{Pieces, ends_reply},
     methods,
