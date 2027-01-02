@@ -155,6 +155,8 @@ fn received(root: &Path, id: &str) -> Vec<Value> {
 async fn run(root: PathBuf) {
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
+    // As the hub names it: a Mac's temporary folder is behind a link.
+    let project = std::fs::canonicalize(project).unwrap();
     // A repository, so a launch can take a worktree.
     std::fs::write(project.join("README"), "fixture\n").unwrap();
     for args in [
