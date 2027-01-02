@@ -29,3 +29,6 @@ Not Down: 22 of 22 without a shell, but with a background shell at work Down lea
 Ctrl+U and the next message in one read: the Ctrl+U do nothing (`cursor.py stalled`, 3 of 3). So wait until Claude has drawn (`redraw.py`, 6 of 6 with stalls up to 3 s).
 
 `children.py`: in a terminal the status is busy while a background subagent works, shell while only a background shell does. Headless: idle with a shell, busy with a subagent. One run each.
+
+**Best way found (`wait_first.py`), replaces the ones above:** one write of Ctrl+E and 20 Ctrl+U; wait until Claude has drawn (watch from before that write); 2 x 20 Ctrl+U and 3 x 20 Ctrl+K, each 30 ms behind the one before; 120 ms; then the message. 48 of 48, 0.27 to 0.32 s beyond the time Claude stood still (0, 0.5 and 3 s), cursor at the end, left, up, home. Without the Ctrl+E also 48 of 48, but it can wait for the whole limit: Ctrl+U at the start of the text draws nothing.
+More than about 60 keys read at once do nothing (60 Ctrl+U with 60 Ctrl+K, 120 Ctrl+U). Through the engine, 60 line breaks were seen in such a case.
