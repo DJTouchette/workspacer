@@ -1,6 +1,6 @@
 //! How long this machine keeps its chats and the tool output in them
 //! (`chats.retention`, `chats.setRetention`), and backups of them
-//! (`chats.backup`, `chats.importBackup`).
+//! (`chats.backup`, `chats.importBackup`), with the saved notes ([`notes`]).
 //!
 //! The engine does the work: it knows each chat's age and what the user
 //! agreed to. It asks the hub, as its [`Host`], what the settings say, which
@@ -39,6 +39,7 @@ use std::{
 use workspacer_kernel::methods;
 
 mod drafts;
+mod notes;
 mod words;
 
 /// What the engine does with the chats now: `backup`, `import`, `expiry` or
@@ -230,6 +231,7 @@ struct Service {
     engine: Ask,
     keeper: Arc<Keeper>,
     changing: tokio::sync::Mutex<()>,
+    notes: notes::Notes,
 }
 
 impl Service {
@@ -246,7 +248,10 @@ impl Service {
         let wish = read(&self.keeper.config);
         let now = chrono::Utc::now().timestamp_millis();
         let broken = wish.as_ref().err().map(String::as_str);
-        let summary = words::summary(status, broken, now);
+        let mut summary = words::summary(status, broken, now);
+        if let (Some(lines), Some(line)) = (summary.as_array_mut(), self.notes.told()) {
+            lines.push(line);
+        }
         // What is in effect, when the settings cannot be read.
         let mut reply = section(&wish.unwrap_or_else(|_| in_force(status).unwrap_or_default()));
         let held = &status["held"];
@@ -255,7 +260,7 @@ impl Service {
             true => Value::Null,
             false => json!({"chats": held["chats"], "toolOutputs": held["tool_outputs"]}),
         };
-        reply["going"] = json!(!status["work"].is_null());
+        reply["going"] = json!(!status["work"].is_null() || self.notes.at_work());
         reply["summary"] = summary;
         reply
     }
@@ -358,7 +363,9 @@ impl Service {
             "Choose the folder that the backup is written to."
         );
         let asked = Some(json!({"folder": folder}));
-        Ok(self.reply(&self.ask("POST", "/chats/backup", asked).await?))
+        let status = self.ask("POST", "/chats/backup", asked).await?;
+        self.notes.back_up(folder.into()).await?;
+        Ok(self.reply(&status))
     }
 
     async fn import(&self, path: &str) -> Result<Value> {
@@ -366,6 +373,9 @@ impl Service {
             Path::new(path).is_absolute(),
             "Choose the backup file to import."
         );
+        if self.notes.import(path.into()).await? {
+            return self.state().await;
+        }
         let asked = Some(json!({"path": path}));
         Ok(self.reply(&self.ask("POST", "/chats/backup/import", asked).await?))
     }
@@ -434,6 +444,7 @@ pub(super) fn install(registrar: &mut crate::Registrar, services: &Services, exp
         }),
         keeper,
         changing: Default::default(),
+        notes: notes::Notes::new(services.memory.as_ref().map(|memory| memory.db().clone())),
     });
     route(
         registrar,

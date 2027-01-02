@@ -218,3 +218,54 @@ async fn an_old_chat_goes_to_a_backup_and_comes_back() {
     drop(client);
     backend.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_takes_the_saved_notes_to_another_computer() {
+    let _engine = crate::ENGINE.lock().await;
+    let (lost, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = |dir: &tempfile::TempDir| {
+        let root = dir.path().canonicalize().unwrap();
+        for folder in ["home", "config", "data", "backups"] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+        }
+        root
+    };
+    let (lost, new) = (root(&lost), root(&new));
+    let note = json!({"id":"n1","key":"tone","text":"The walrus likes short answers",
+        "at":1,"provider":"claude","sessionId":"s"});
+    let notes = json!({"version":2,"notes":[note]}).to_string();
+    std::fs::write(lost.join("data/project-memory.json"), notes).unwrap();
+
+    let (backend, client) = start(&lost).await;
+    let backups = lost.join("backups");
+    let asked = json!({"folder":backups});
+    // The engine may still be looking for earlier chats.
+    until("it is backed up", async || {
+        let _ = client.call("chats.backup", asked.clone()).await;
+        let told = client.call("chats.retention", json!({})).await.unwrap();
+        told["summary"].to_string().contains("1 note in")
+    })
+    .await;
+    drop(client);
+    backend.shutdown().await.unwrap();
+
+    let files = std::fs::read_dir(&backups).unwrap().flatten();
+    let file = files
+        .map(|file| file.path())
+        .find(|path| path.to_string_lossy().contains("workspacer-notes-"))
+        .unwrap();
+    let (backend, client) = start(&new).await;
+    for told in ["1 note added", "0 notes added, 1 already here"] {
+        let state = client
+            .call("chats.importBackup", json!({"path":file}))
+            .await;
+        let state = state.unwrap();
+        assert!(state["summary"].to_string().contains(told), "{state}");
+        assert_eq!(state["going"], false);
+        let list = client.call("memory.list", json!({})).await.unwrap();
+        assert_eq!(list["user"].as_array().unwrap().len(), 1, "{list}");
+        assert!(list.to_string().contains("walrus likes short"), "{list}");
+    }
+    drop(client);
+    backend.shutdown().await.unwrap();
+}
