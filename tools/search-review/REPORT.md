@@ -1,6 +1,61 @@
 # Chat search review: speed, size, deleting, going back a version
 
-Newest first: the full disk again, round 2, round 1.
+Newest first: round 3, the full disk again, round 2, round 1.
+
+# Round 3, the last: `2b71ebff1` (pull request #234)
+
+**Nothing that must be fixed.** Engine built from the pull request's head, on Linux.
+
+## Small, not in the way of a merge
+
+**More memory than in round 2.** Same data, both builds on the same day:
+
+| Most memory | `46100a6b3` (round 2) | `2b71ebff1` |
+|---|---|---|
+| First indexing of 1.46 GB (`bench.py ... index`) | 150 MB | 266 and 298 MB |
+| Import of 1.35 GB and index (`upgrade.py`) | 217 MB | 372 and 390 MB |
+
+`5e6338462` has it too (325 MB while indexing). It does not grow: 3,466 rounds of opening,
+listing and searching stay between 138 and 189 MB, and 127 MB are left after 20 s of quiet
+(`memgrow.py`). The cause was not found; fewer malloc arenas explain only a part (132-158 MB).
+
+Still there from round 1: another program that holds `chats.db` for more than 2 s at a
+start keeps saved chats away until the next one (also in `8f8d6ba2d`), and searches take
+turns (4 at once: 302 ms for three common words, 88 ms for one alone in round 2).
+
+## Fixed since round 2
+
+- **Full disk:** the room is given back. 8 runs of `fulldisk.py` (0.2, 0.5, 0.8 and 1.5 times
+  the file's size free; the temporary file on the same disk or another; ext4 and tmpfs): in
+  7 the rewrite ran out of room, 4-52 MB were free after it, every delete worked, 21 of 21
+  starts worked. In the eighth there was room enough. Nothing lost.
+- **Search inside one chat** is as fast as in `8f8d6ba2d`: 60,000 items 0.45-0.67 s (there
+  0.52-0.62), 20,000 items 0.16-0.29 s (0.17-0.21), 1,419 items 18-48 ms (17-24). Only two
+  words that are in many messages still take up to twice as long in the smaller chats.
+
+## Held up
+
+- **`state.db` written anew after an older version (new, `statedb.py`, 87 MB):** under a second,
+  some 5 s after the start; history answers within 360 ms meanwhile. 1.7 million deleted
+  words in it before, 0 after. Killed 8 times in the middle: nothing lost, done at the next
+  start. Without room: a warning, 20 MB stay free, done once there is room. A delete by
+  `8f8d6ba2d` after that is noticed and the file written anew once more.
+- **Deletes:** 0 bytes left in 4 import runs, 2 streamed runs, and all other cases (60 of 100
+  neighbours, reader open, damaged index, while indexing). Killed 12 times: whole or gone.
+- **`chats.db` written anew, 1.59 GB:** 8.8 s, the app as fast as before (p95 25 ms to send, 60 ms to
+  search); only a delete waits. Killed 8 times (286 MB): nothing lost, integrity ok after.
+- **First indexing** 31-34 s; **import** of 2,000 transcripts 52-55 s (53 s in round 2).
+- **Searches:** mostly 25-30 ms p50 alone, 286 ms for the first with nothing cached; 37 / 111 ms
+  (p50 / p95) while 8 agents write. 4.76 ms CPU and 13.2 KB per saved item (4.44 and 11.5).
+- **60,000 items:** sending 7-10 ms.
+- **Going back** to `8f8d6ba2d` and `d86be390` and forward, killed while indexing (6 times), full
+  disk, locked, read-only, missing tables, damaged pages, two engines: as before.
+
+## Not tested
+
+macOS, Windows, slow disks, power loss, real agent CLIs, the desktop app, the terminal client,
+`/m-next`, linked machines; the hub not since round 1. `chats.db` or `state.db` from a released
+version on a real machine.
 
 # The full disk again: `5e6338462`
 

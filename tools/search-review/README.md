@@ -33,3 +33,5 @@ through a hub, and `sqlite_gap.py` checks SQLite by itself.
 (time, kill, full disk).
 `fulldisk.py` does the same without room, with SQLite's temporary file on the same disk
 or another.
+`statedb.py` watches `state.db` being written anew after an older version, and `memgrow.py`
+whether memory keeps growing.
