@@ -208,11 +208,19 @@ pub(super) async fn get_session(
                     .into_response();
                 }
                 let mut v = row.to_json();
+                let children = children_of(&db, &row).await;
                 let unused =
                     tokio::task::spawn_blocking(move || crate::session::evidence::row_unused(&row))
                         .await
                         .unwrap_or(false);
                 if let Some(obj) = v.as_object_mut() {
+                    let (of_runs, own): (Vec<_>, Vec<_>) =
+                        { children.into_iter() }.partition(|sub| sub.workflow_run.is_some());
+                    for (key, some) in [("subagents", own), ("workflow_agents", of_runs)] {
+                        if !some.is_empty() {
+                            obj.insert(key.into(), json!(some));
+                        }
+                    }
                     obj.insert("archived".into(), Value::Bool(archived));
                     if unused {
                         obj.insert("never_written".into(), Value::Bool(true));
@@ -223,6 +231,26 @@ pub(super) async fn get_session(
             None => (StatusCode::NOT_FOUND, "session not found").into_response(),
         },
     }
+}
+
+/// The subagents of a session that is only in History: those that its row has,
+/// and with them the agents of its workflow runs if it is from before a row
+/// had any.
+async fn children_of(
+    db: &Db,
+    row: &crate::store::history::HistoryRow,
+) -> Vec<crate::session::state::SubagentInfo> {
+    let (read, id) = (db.clone(), row.id.clone());
+    let known = tokio::task::spawn_blocking(move || read.subagents_of(&id)).await;
+    let mut known = known.ok().and_then(Result::ok).unwrap_or_default();
+    let mut state = crate::daemon::chat_import::state_of(row);
+    if state.provider.is_claude() && known.iter().all(|sub| sub.workflow_run.is_none()) {
+        state.subagents = known.clone();
+        let found = crate::session::claude_subagents::artifacts(&state).await;
+        let of_runs = found.into_iter().filter(|sub| sub.workflow_run.is_some());
+        known.extend(of_runs);
+    }
+    known
 }
 
 #[cfg(test)]
@@ -872,6 +900,43 @@ mod tests {
             json!([{ "id": "h", "name": "Stop", "event": "Stop", "started_at": 7 }])
         );
         assert!(body.get("mcp_servers").is_none());
+    }
+
+    /// One that only History knows says which agents it had, also those of a
+    /// workflow run from before its row had any.
+    #[tokio::test]
+    async fn a_session_only_history_knows_lists_its_agents() {
+        let state = test_state();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("projects");
+        crate::session::transcript::allow_root(&root);
+        let main = root.join("-work/s.jsonl");
+        let run = main.with_extension("").join("subagents/workflows/wf_1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(&main, "").unwrap();
+        let said = json!({"type": "assistant", "timestamp": "2026-01-02T03:04:05Z",
+            "message": {"content": [{"type": "text", "text": "looking"}]}});
+        std::fs::write(run.join("agent-ran.jsonl"), format!("{said}\n")).unwrap();
+
+        let mut past = crate::session::SessionState::new("s".into(), Some("/work".into()));
+        past.provider = "claude".into();
+        past.transcript_path = Some(main.to_string_lossy().into_owned());
+        let own = crate::session::state::SubagentInfo::new("own", "Explore", 1);
+        past.subagents = vec![own];
+        let facts = crate::store::history::HistoryFacts::from_state(&past);
+        state.db.record_history(&[(facts, true)]).unwrap();
+
+        let (status, body) = request(state.clone(), get("/sessions/s")).await;
+        assert_eq!(status, StatusCode::OK);
+        let row: Value = serde_json::from_slice(&body).unwrap();
+        let ids = |key: &str| -> Vec<Value> {
+            let all = row[key].as_array().cloned().unwrap_or_default();
+            all.iter().map(|sub| sub["id"].clone()).collect()
+        };
+        assert_eq!(ids("subagents"), ["own"], "{row}");
+        assert_eq!(ids("workflow_agents"), ["ran"]);
+        assert_eq!(row["workflow_agents"][0]["workflowRun"], "wf_1");
+        assert_eq!(row["workflow_agents"][0]["status"], "complete");
     }
 
     /// A session the idle shutdown stopped still says so once a week in

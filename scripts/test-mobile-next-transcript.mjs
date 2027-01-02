@@ -58,6 +58,9 @@ const key = /data-toggle="([^"]*)"/.exec(many)[1];
 assert.equal([...flowCard(agentsOf(9), flow, new Set([key])).matchAll(/data-agent=/g)].length, 9);
 assert.equal(flowCard(agentsOf(2), { ...flow, output: 'it failed' }), '');
 assert.equal(flowCard([]), '');
+// Resumed, it is on the last of its calls alone.
+const again = render([user, says('', flow), says('', { ...flow, id: 'w2' })], { simple: false, s: { sessionId: 's', cwd: '/p', workflowAgents: agentsOf(1) } });
+assert.equal(again.filter((b) => b.includes('data-child-open')).length, 1);
 
 // One line for the turn, then its reply.
 const turn = [user, says('I will look first.', read), says('Now the edit.', edit), says('Now the tests.', bash), says('All done.')];

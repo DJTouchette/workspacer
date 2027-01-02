@@ -70,7 +70,7 @@ type Mark = (
     Option<String>,
     Option<(crate::session::state::TurnOutcome, i64)>,
     Option<i64>,
-    Vec<(String, SubagentStatus)>,
+    Vec<(String, SubagentStatus, bool)>,
     Vec<String>,
     Option<Used>,
 );
@@ -85,7 +85,7 @@ fn mark(state: &SessionState) -> Mark {
         state.last_turn.as_ref().map(|turn| (turn.outcome, turn.at)),
         state.surfaced_at,
         { state.subagents.iter() }
-            .map(|sub| (sub.id.clone(), sub.status))
+            .map(|sub| (sub.id.clone(), sub.status, sub.workflow_run.is_some()))
             .collect(),
         state.earlier_transcripts.clone(),
         (state.status_line.as_ref())

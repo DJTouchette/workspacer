@@ -302,7 +302,10 @@ pub(crate) fn list_children(
         return;
     };
     let id = state.session_id.clone();
-    if conv.children_listed.insert(id, ()).is_some() {
+    let stamp = std::fs::metadata(&path).and_then(|meta| Ok((meta.len(), meta.modified()?)));
+    // One that cannot be read now may be later, or went on elsewhere.
+    let Ok(stamp) = stamp else { return };
+    if conv.children_listed.insert(id, stamp) == Some(stamp) {
         return;
     }
     let sessions = sessions.clone();

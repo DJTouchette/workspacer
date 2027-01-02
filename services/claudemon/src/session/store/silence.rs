@@ -27,7 +27,8 @@ fn on_its_own(state: &SessionState, now: i64) -> bool {
         && !state
             .subagents
             .iter()
-            .any(|child| child.status == SubagentStatus::Running)
+            // A workflow run goes on behind the turn.
+            .any(|child| child.status == SubagentStatus::Running && child.workflow_run.is_none())
         && state.provider_status.active_hooks.is_empty()
         && state.resting_until.is_none_or(|until| until <= now)
 }

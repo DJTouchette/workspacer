@@ -646,7 +646,7 @@ pub struct ConversationStore {
     /// their cards.
     children_scanned: Arc<DashMap<String, std::time::Instant>>,
     /// Sessions at rest whose children were looked for since the engine began.
-    children_listed: Arc<DashMap<String, ()>>,
+    children_listed: Arc<DashMap<String, (u64, std::time::SystemTime)>>,
     /// Sessions whose chat is being imported: one import at a time each.
     imports: import::Holds,
     all_imports: Arc<import::All>,

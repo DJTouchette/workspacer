@@ -17,11 +17,12 @@ use std::time::{Duration, SystemTime};
 const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CACHED_JOURNALS: usize = 256;
 
-/// How long an agent that writes nothing still counts as at work when nothing
-/// says that its run is. A stream names its runs; of a terminal's only the
-/// files tell, and a command can take minutes.
-const QUIET_IN_STREAM: Duration = Duration::from_secs(30);
-const QUIET_IN_TERMINAL: Duration = Duration::from_secs(10 * 60);
+/// How long an agent that writes nothing still counts as at work. One that
+/// failed or was skipped has no result, and its run goes on without it; but a
+/// command can take ten minutes. One that writes after all is at work again.
+const QUIET: Duration = Duration::from_secs(12 * 60);
+/// The same in a stream that has no run at work. A terminal does not say.
+const QUIET_WITHOUT_A_RUN: Duration = Duration::from_secs(30);
 
 /// Whether `name` is one Claude gives the folder of a run.
 pub(super) fn is_run(name: &str) -> bool {
@@ -72,7 +73,7 @@ impl Run {
         let was = (child.status, child.completed_at);
         let last = said.last.unwrap_or_else(|| unix_ms(said.at));
         let (cut_off, at) = &state.cut_off_agents;
-        let was_over = was.1.max(Some(*at).filter(|_| cut_off.contains(&child.id)));
+        let was_over = was.1.max(cut_off.contains(&child.id).then_some(*at));
         // A run that is resumed goes on in the files it has.
         let went_on = was_over.is_none_or(|at| last > at);
         let is_over = said.is_done
@@ -80,7 +81,7 @@ impl Run {
             || self.ended.is_some_and(|ended| ended >= said.at)
             || state.mode == SessionMode::Stopped
             || was.0 == SubagentStatus::Complete && !went_on
-            || !is_run_at_work(state, said.at);
+            || !may_be_at_work(state, said.at);
         if is_over {
             child.status = SubagentStatus::Complete;
             if was.0 != SubagentStatus::Complete || went_on {
@@ -93,14 +94,15 @@ impl Run {
     }
 }
 
-fn is_run_at_work(state: &SessionState, said: SystemTime) -> bool {
-    let quiet = match state.transport {
-        Transport::Stream => QUIET_IN_STREAM,
-        _ => QUIET_IN_TERMINAL,
-    };
+fn may_be_at_work(state: &SessionState, said: SystemTime) -> bool {
     let mut tasks = state.background_task_list.iter();
-    tasks.any(|task| task.task_type == "local_workflow" && task.is_running())
-        || said.elapsed().is_ok_and(|silent| silent < quiet)
+    let has_a_run = tasks.any(|task| task.task_type == "local_workflow" && task.is_running());
+    let quiet = match state.transport {
+        Transport::Stream if !has_a_run => QUIET_WITHOUT_A_RUN,
+        _ => QUIET,
+    };
+    // A stamp ahead of the clock is not silence.
+    said.elapsed().map_or(true, |silent| silent < quiet)
 }
 
 fn unix_ms(at: SystemTime) -> i64 {
@@ -269,14 +271,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_silent_agent_is_at_work_for_as_long_as_its_run_is() {
+    async fn a_silent_agent_is_at_work_while_its_run_may_be_but_not_for_ever() {
         let session = Session::new();
         let folder = session.run("wf_1-a");
         speaks(&folder, "a", None);
-        let old = SystemTime::now() - Duration::from_secs(60);
         let path = folder.join("agent-a.jsonl");
         let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(old).unwrap();
+        let silent_for = |secs| {
+            let at = SystemTime::now() - Duration::from_secs(secs);
+            file.set_modified(at).unwrap();
+        };
+        silent_for(60);
         let mut state = session.state();
         state.transport = Transport::Pty;
         assert_eq!(at_work(&state).await, is(&[("a", true)]));
@@ -285,6 +290,9 @@ mod tests {
         let task = crate::session::background_tasks::BackgroundTask::new("w", "local_workflow", 1);
         state.background_task_list = vec![task];
         assert_eq!(at_work(&state).await, is(&[("a", true)]));
+        // It failed, or it is of a run of long ago.
+        silent_for(3600);
+        assert_eq!(at_work(&state).await, is(&[("a", false)]));
     }
 
     #[tokio::test]
@@ -321,6 +329,21 @@ mod tests {
         assert_eq!(listed.len(), MAX_CHILDREN + 1);
         assert!(listed.iter().all(|sub| sub.id != "w9"));
         assert!(listed.iter().any(|sub| sub.id == "new"));
+
+        // One that is known to be at work stays, however many wrote since.
+        let mut state = store.get("s").unwrap();
+        let quiet = state.subagents.iter_mut().find(|sub| sub.id == "w20");
+        let quiet = quiet.unwrap();
+        (quiet.status, quiet.completed_at) = (SubagentStatus::Running, None);
+        state.transcript_path = Some(path.clone());
+        for n in 0..MAX_CHILDREN {
+            speaks(&folder, &format!("later{n}"), Some("end_turn"));
+        }
+        let found = artifacts(&state).await;
+        assert!(found.iter().any(|sub| sub.id == "w20"));
+        for n in 0..MAX_CHILDREN {
+            std::fs::remove_file(folder.join(format!("agent-later{n}.jsonl"))).unwrap();
+        }
 
         let row = serde_json::to_value(crate::session::snapshot::SessionSnapshot::from_state(
             &store.get("s").unwrap(),
@@ -364,7 +387,7 @@ mod tests {
         // Root may read everything.
         let mains = [session.main.clone()];
         assert!(!is_a_child_shut(&mains));
-        let shut = std::fs::Permissions::from_mode(0);
+        let shut = std::fs::Permissions::from_mode(0o0);
         std::fs::set_permissions(folder.join("agent-a.jsonl"), shut).unwrap();
         if std::fs::File::open(folder.join("agent-a.jsonl")).is_err() {
             assert!(is_a_child_shut(&mains));

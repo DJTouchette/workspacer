@@ -729,8 +729,9 @@ type SummaryCache = std::collections::HashMap<PathBuf, ChildSummary>;
 static SUMMARIES: std::sync::LazyLock<std::sync::Mutex<SummaryCache>> =
     std::sync::LazyLock::new(Default::default);
 /// Each entry carries its fold's dedup sets, so this is lower than a cache of
-/// bare summaries would need; a parent has at most [`MAX_CHILDREN`].
-const MAX_CACHED_SUMMARIES: usize = 1024;
+/// bare summaries would need; a parent has at most [`MAX_CHILDREN`], and as
+/// many of its workflow runs.
+const MAX_CACHED_SUMMARIES: usize = 2048;
 
 async fn read_summary(path: &Path) -> Result<std::sync::Arc<RowSummary>> {
     let metadata = tokio::fs::metadata(path).await?;
@@ -789,7 +790,9 @@ async fn read_summary(path: &Path) -> Result<std::sync::Arc<RowSummary>> {
     let summary = entry.summary.clone();
     let mut cache = SUMMARIES.lock().unwrap();
     if cache.len() >= MAX_CACHED_SUMMARIES {
-        cache.clear();
+        // Any one of them: with all gone, the next look would read all again.
+        let one = cache.keys().next().cloned();
+        one.and_then(|one| cache.remove(&one));
     }
     cache.insert(path.to_owned(), entry);
     Ok(summary)
@@ -851,7 +854,8 @@ async fn children_in(folder: &ChildDir, state: &SessionState) -> Vec<SubagentInf
     children
 }
 
-/// The agents of the workflow runs, those that wrote last first.
+/// The agents of the workflow runs: those at work, and then those that wrote
+/// last.
 async fn children_of_runs(folder: &ChildDir, state: &SessionState) -> Vec<SubagentInfo> {
     let Some(base) = folder.directory.parent() else {
         return Vec::new();
@@ -867,7 +871,13 @@ async fn children_of_runs(folder: &ChildDir, state: &SessionState) -> Vec<Subage
         }
         runs.push((run, folder));
     }
-    all.sort_by(|a, b| b.cmp(a));
+    let at_work: std::collections::HashSet<_> = (state.subagents.iter())
+        .filter(|sub| sub.status == SubagentStatus::Running)
+        .map(|sub| sub.id.as_str())
+        .collect();
+    all.sort_by_cached_key(|(said, run, id)| {
+        std::cmp::Reverse((at_work.contains(id.as_str()), *said, *run, id.clone()))
+    });
     all.truncate(MAX_CHILDREN);
     let used: std::collections::BTreeSet<_> = all.iter().map(|(_, run, _)| *run).collect();
     let mut read = std::collections::HashMap::new();

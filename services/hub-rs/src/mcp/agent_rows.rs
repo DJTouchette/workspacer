@@ -29,6 +29,8 @@ const OMITS: &[&str] = &[
     "sparse",
     "transcript_path",
     "updated_at",
+    // A run can have a hundred.
+    "workflowAgents",
 ];
 
 /// The hub's row carries most engine fields twice, as the engine spells them

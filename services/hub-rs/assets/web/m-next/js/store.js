@@ -1347,8 +1347,18 @@ async function findPast() {
   else {
     sessions.set(id, { sessionId: id, ...(hub ? { hub } : {}), past: true, mode: 'stopped', cwd: r.cwd, provider: r.provider || 'claude', transport: r.transport,
       name: r.title || r.name, model: r.model, lastActivity: r.updatedAt || r.startedAt, parentSessionId: r.parentSessionId });
+    childrenOfPast(id, hub);
     settleConversation();
   }
+  changed(id);
+}
+/** The history row does not say which subagents it had. */
+async function childrenOfPast(id, hub) {
+  let row;
+  try { row = await call(`${hub ? `hub:${hub}/` : ''}sessions.snapshot`, { sessionId: id }); } catch { return; /* an older hub */ }
+  const held = sessions.get(id);
+  if (!row || !held || !held.past) return;
+  sessions.set(id, { ...held, subagents: row.subagents, workflowAgents: row.workflowAgents });
   changed(id);
 }
 /** The next poll of the open chat. `soon`: something moved (its snapshot

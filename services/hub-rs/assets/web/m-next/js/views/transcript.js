@@ -388,12 +388,14 @@ export function workflowRun(tc) {
   const m = /^\s*Run ID:\s*(wf_[\w-]+)/m.exec(tc.output || '') || /"run_?[iI]d"\s*:\s*"([^"\\]+)"/.exec(tc.output || '');
   return m ? m[1] : '';
 }
+/** The call that shows a run's agents: the last, where it was resumed. */
+const runCalls = (turns) => new Map(turns.flatMap((t) => t.toolCalls || []).map((tc) => [workflowRun(tc), tc]));
 /** A run's agents that are shown without asking for all. */
 const RUN_SHOWS = 6;
 /** Workflow: its run's agents, those at work first when there are many; ''
  *  while it has none, or the phone knows of none. */
-function runHtml(tc, s, key, open) {
-  const run = workflowRun(tc), agents = run ? runAgentsOf(s).filter((c) => c.workflowRun === run) : [];
+function runHtml(tc, s, key, open, calls) {
+  const run = workflowRun(tc), agents = run && calls.get(run) === tc ? runAgentsOf(s).filter((c) => c.workflowRun === run) : [];
   if (!agents.length) return '';
   const working = agents.filter(childActive), all = open.has(key) || agents.length <= RUN_SHOWS;
   const shown = all ? agents : [...working, ...agents.filter((c) => !childActive(c)).reverse()].slice(0, RUN_SHOWS);
@@ -607,7 +609,7 @@ export function transcriptBlocks(turns, ctx) {
     return onlyReacted(turns.slice(at, next < 0 ? turns.length : next));
   };
   const recorded = ctx.recorded ? placeTurns(ctx.recorded.turns, turns) : new Map();
-  const made = madeIn(turns), anchors = new Map();
+  const made = madeIn(turns), runs = runCalls(turns), anchors = new Map();
   // What the chat says each turn changed, by `group`; `carried` is of the part
   // before, when a message was sent into a turn that is recorded as one.
   const byTurn = toldFiles(turns);
@@ -795,7 +797,7 @@ export function transcriptBlocks(turns, ctx) {
         out.push(html);
         continue;
       }
-      const run = runHtml(tc, s, `${s.sessionId}:run:${tc.id || i}`, open);
+      const run = runHtml(tc, s, `${s.sessionId}:run:${tc.id || i}`, open, runs);
       if (run) {
         flushWork();
         folds.push({ at: out.length, shows: denials([tc]) });

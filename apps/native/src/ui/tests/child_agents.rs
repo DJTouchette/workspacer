@@ -918,6 +918,55 @@ fn clearing_a_child_takes_its_own_children_along(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_run_that_was_resumed_shows_its_agents_once_and_few_of_many(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    let agents: Vec<_> = (0..40)
+        .map(|n| {
+            serde_json::json!({"id": format!("w{n}"), "type": "workflow-subagent", "workflowRun": "wf_1",
+                "status": if n == 3 { "running" } else { "complete" }, "startedAt": 1000 + n})
+        })
+        .collect();
+    Arc::make_mut(&mut view.sessions.roster)[0]
+        .merge(&serde_json::json!({"provider":"claude","workflowAgents": agents}));
+    let call = |id: &str| {
+        [
+            Item {
+                kind: "tool_use".into(),
+                id: id.into(),
+                name: "Workflow".into(),
+                input: serde_json::json!({"script":"…"}),
+                ..Default::default()
+            },
+            Item {
+                kind: "tool_result".into(),
+                tool_use_id: id.into(),
+                content: "Workflow launched in background.\nRun ID: wf_1\n".into(),
+                ..Default::default()
+            },
+        ]
+    };
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 4,
+        first_seq: 1,
+        items: [call("first"), call("again")].concat(),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        let agents = &this.child_ui.agents;
+        assert!(agents.of_run("wf_1", "first").is_none());
+        assert_eq!(agents.of_run("wf_1", "again").unwrap().len(), 40);
+    });
+    // The one at work, and the latest.
+    assert!(visual.debug_bounds("child-agent-w3").is_some());
+    assert!(visual.debug_bounds("child-agent-w39").is_some());
+    assert!(visual.debug_bounds("child-agent-w0").is_none());
+}
+
+#[gpui::test]
 fn the_card_of_a_workflow_lists_its_runs_agents_which_open(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("a");

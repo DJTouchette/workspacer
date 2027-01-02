@@ -865,7 +865,10 @@ pub(super) async fn get_subagent_conversation(
     let mut problem = None;
     if let Some(state) = &state {
         // Without a file the driver puts what the child says into its chat.
-        if listed && session_adapter(state).chat_file(true).is_some() {
+        // Of Claude's not all are listed: a workflow run can have many.
+        if (listed || state.provider.is_claude())
+            && session_adapter(state).chat_file(true).is_some()
+        {
             let brought = crate::daemon::chat_import::bring_up_child(&conv, state, &agent_id).await;
             problem = brought.err();
         }

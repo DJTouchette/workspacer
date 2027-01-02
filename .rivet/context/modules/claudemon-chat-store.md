@@ -448,15 +448,19 @@ has the label and the phase, `journal.jsonl` says `started` and `result` of each
 `<session>/workflows/wf_<run>.json` comes when the run ends. Their chats are saved as those of any
 subagent, all of them, and go with the session. They are in `state.subagents` with `workflow_run`,
 but the snapshot has them apart, in `workflow_agents` (`workflowAgents` to clients), so that the
-sidebar and an older client do not take them for subagents. Only the 128 that wrote last are
-listed, beside the 128 of its own; the chat of another still opens by its id.
-- An agent is done by its `result`, by an `end_turn`, by its run's end, or when nothing says that
-  its run is still at work: a `local_workflow` task, else that it wrote lately.
+sidebar and an older client do not take them for subagents. Only 128 are listed, beside the 128
+of its own: those at work, then those that wrote last. The chat of another still opens by its id.
+- An agent is done by its `result`, by an `end_turn` or by its run's end. One that failed or was
+  skipped has none of these, so silence ends it too: 12 minutes, or 30 seconds in a stream that
+  has no `local_workflow` task at work. One that writes after all is at work again.
 - A resume of a run keeps the run's id, its folder and the id of an agent that was cut off, which
   then writes again: its last row is later than its end, so it is opened again.
 - After an engine restart beside a live process, those that were at work are again
   (`cut_off_agents`, `is_still_running`).
-- A stopped session's folders are looked through once, when its chat is opened (`list_children`).
+- A stopped session's folders are looked through when its chat is opened (`list_children`), and
+  again only if its transcript changed. Of a session that only History has, `GET /sessions/:id`
+  gives both lists (`children_of`); the apps ask for them when it is opened from History.
+- A resumed run has two Workflow calls in the chat. Its agents are on the last one's card.
 - Such an agent has neither the Agent nor the Workflow tool, so it has no agents of its own.
 - Their tokens are in no usage figure: `usage_inputs` and the hub's analytics read only
   `subagents/*.jsonl`.

@@ -480,7 +480,7 @@ pub(crate) fn find_again(state: &SessionState, path: &str) -> Option<String> {
 }
 
 /// The stopped session that `row` of History is about.
-fn state_of(row: &HistoryRow) -> SessionState {
+pub(crate) fn state_of(row: &HistoryRow) -> SessionState {
     let cwd = (!row.cwd.is_empty()).then(|| row.cwd.clone());
     let mut state = SessionState::new(row.id.clone(), cwd);
     state.provider = Provider::from(row.provider());

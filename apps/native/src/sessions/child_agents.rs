@@ -289,8 +289,16 @@ pub struct ChildAgents {
     pub unanchored: Vec<ChildAgent>,
     /// The agents of the session's workflow runs, by the run.
     pub by_run: BTreeMap<String, Vec<ChildAgent>>,
+    /// The Workflow call that shows them, by the run: the last one in view,
+    /// where it was resumed.
+    pub run_calls: BTreeMap<String, String>,
 }
 impl ChildAgents {
+    /// The agents that the card of the Workflow call `tool` of `run` shows.
+    pub fn of_run(&self, run: &str, tool: &str) -> Option<&Vec<ChildAgent>> {
+        let shows = self.run_calls.get(run).is_some_and(|call| call == tool);
+        self.by_run.get(run).filter(|_| shows)
+    }
     /// The provider's own: each with a chat that opens by its id.
     pub fn of_provider(&self) -> impl Iterator<Item = &ChildAgent> {
         let by_call = self.by_tool.values().chain(self.by_run.values());
@@ -413,6 +421,12 @@ pub fn project<'a>(
         };
         if tool.id.is_empty() {
             continue;
+        }
+        if tool.category() == "Workflow"
+            && let Some(run) = tool.workflow_run_id()
+            && out.by_run.contains_key(&run)
+        {
+            out.run_calls.insert(run, tool.id.clone());
         }
         if tool.category() != "Subagent" {
             continue;
