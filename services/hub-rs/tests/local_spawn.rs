@@ -832,6 +832,16 @@ async fn run(root: PathBuf) {
     assert_eq!((&rest["seq"], &rest["since"]), (&json!(2), &json!(1)));
     assert_eq!(rest["items"].as_array().unwrap().len(), 1);
     assert_eq!(rest["items"][0]["text"], "child fixture result");
+    // Or only the kinds it asks for.
+    let said = client
+        .call(
+            "sessions.subagentConversation",
+            json!({"sessionId":codex_id,"agentId":"fixture-codex-child","kinds":["user_message"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(said["kinds"], json!(["user_message"]), "{said}");
+    assert_eq!(said["items"], json!([conversation["items"][0]]), "{said}");
     for params in [
         json!({"sessionId":codex_id,"agentId":"hidden-codex-child"}),
         json!({"sessionId":codex_id}),
