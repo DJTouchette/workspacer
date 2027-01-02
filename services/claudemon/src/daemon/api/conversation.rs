@@ -833,7 +833,7 @@ pub(super) async fn get_conversation(
 }
 
 /// Parsed conversation for one provider-owned child agent: its saved chat,
-/// brought up to the child's own transcript first. A child is asked for through
+/// brought up to the child's own transcript first, where it has one. A child is asked for through
 /// its parent: the one on record in its snapshot, or with a saved chat.
 /// With `?since=N` a reader that holds the items up to sequence N gets only
 /// the ones after it, and the reply echoes `since`. It is left out, and the
@@ -861,11 +861,8 @@ pub(super) async fn get_subagent_conversation(
         .is_some_and(|state| state.subagents.iter().any(|sub| sub.id == agent_id));
     let mut problem = None;
     if let Some(state) = &state {
-        let adapter = session_adapter(state);
-        if adapter.chat_file(true).is_none() {
-            return refuse("subagent conversation is unavailable for this provider");
-        }
-        if listed {
+        // Without a file the driver puts what the child says into its chat.
+        if listed && session_adapter(state).chat_file(true).is_some() {
             let brought = crate::daemon::chat_import::bring_up_child(&conv, state, &agent_id).await;
             problem = brought.err();
         }

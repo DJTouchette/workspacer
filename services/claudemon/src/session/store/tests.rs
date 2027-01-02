@@ -3194,6 +3194,29 @@ fn subagent_updates_upsert_rows_and_drive_background_count() {
 /// parent read as working forever and its working→idle edge (the "worker
 /// finished" wake) never fired.
 ///
+/// An engine before the session a task runs in was known listed the call too.
+#[test]
+fn a_subagent_listed_by_its_call_gives_way_to_the_subagent() {
+    let store = SessionStore::new();
+    store.register_managed("m1", "/repo", "opencode");
+    let row = |id: &str, call: Option<&str>| SubagentUpdate {
+        id: id.into(),
+        agent_type: Some("general".into()),
+        status: SubagentStatus::Running,
+        description: None,
+        tool_use_id: call.map(str::to_owned),
+        model: None,
+        last_tool_name: None,
+        last_tool_summary: None,
+    };
+    store.apply_subagent_update("m1", row("prt_1", Some("prt_1")));
+    store.apply_subagent_update("m1", row("prt_2", Some("prt_2")));
+    store.apply_subagent_update("m1", row("ses_1", Some("prt_1")));
+    let listed = store.get("m1").unwrap().subagents;
+    let ids: Vec<&str> = listed.iter().map(|sub| sub.id.as_str()).collect();
+    assert_eq!(ids, ["prt_2", "ses_1"]);
+}
+
 /// The parent's own turn ending is the reconciliation point: a subagent row
 /// is scoped to the tool call that spawned it, and a tool call cannot
 /// outlive its turn.

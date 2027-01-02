@@ -12,8 +12,10 @@
 mod amend;
 mod beside;
 pub mod changed_files;
+mod children;
 mod claude_file;
 mod codex_file;
+mod counts;
 mod decisions;
 mod doubles;
 mod file;
@@ -44,6 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+use super::evidence::SessionUse;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
@@ -435,6 +438,8 @@ struct TailLog {
     opened: bool,
     /// The log is saved as it grows (see [`saving`]).
     saved: Option<saving::Saved>,
+    /// What was counted as it entered the log (see [`counts`]).
+    used: SessionUse,
     /// What comes next is from another life of the agent than the last item:
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
@@ -652,6 +657,8 @@ pub struct ConversationStore {
     decisions: Arc<DashMap<String, Vec<Decision>>>,
     /// See [`Self::set_decision_store`].
     decision_store: Arc<std::sync::OnceLock<KeepDecision>>,
+    /// See [`Self::set_use_store`].
+    use_store: Arc<std::sync::OnceLock<counts::KeepUse>>,
     /// Per session, the reactions on its messages: all the store holds, so
     /// they are known for a session with no live log too.
     reactions: Arc<DashMap<String, Vec<Reaction>>>,
@@ -692,6 +699,7 @@ impl ConversationStore {
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
             decision_store: Default::default(),
+            use_store: Default::default(),
             reactions: Arc::new(DashMap::new()),
             writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
@@ -923,19 +931,17 @@ impl ConversationStore {
         let fresh = self.seq(session_id) == 0 && !self.has_saved(session_id);
         self.restore_decisions(session_id, &mut items, fresh);
         let writing = self.writing.get(session_id).map(|id| id.clone());
-        let delta = {
+        let (owner, child) = crate::store::chats::owner(session_id);
+        let (delta, used) = {
             let mut log = self
                 .logs
                 .entry(session_id.to_string())
                 .or_insert_with(|| self.log_to_append_to(session_id));
             // Looked at under the log's lock: a delete takes it after the mark.
-            if self
-                .deleted
-                .contains_key(crate::store::chats::owner(session_id).0)
-            {
+            if self.deleted.contains_key(owner) {
                 drop(log);
                 self.logs
-                    .remove_if(session_id, |_, _| self.deleted.contains_key(session_id));
+                    .remove_if(session_id, |_, _| self.deleted.contains_key(owner));
                 return;
             }
             let reset = log.seq == 0;
@@ -964,17 +970,26 @@ impl ConversationStore {
                 log.extend_bounded(items.iter().cloned(), &numbers);
             }
             log.sealed = false;
+            let before = counts::numbers(&log.used);
             self.save_soon(session_id, &mut log, Some(&items));
-            ConversationDelta {
+            let used = (counts::numbers(&log.used) != before).then(|| log.used.clone());
+            let delta = ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
                 epoch: log.epoch.0,
                 reset,
                 items,
                 reactions: None,
-            }
+            };
+            (delta, used)
         };
-        let _ = self.tx.send(delta);
+        if let Some(used) = used {
+            self.tell_use(session_id, &used);
+        }
+        // A subagent's chat is read, not followed.
+        if child.is_empty() {
+            let _ = self.tx.send(delta);
+        }
     }
 
     /// The tool call `call` of the agent's present life was put in the chat
@@ -1078,7 +1093,7 @@ impl ConversationStore {
         if self.replays_what_is_saved(session_id) {
             return false;
         }
-        let delta = {
+        let (delta, used) = {
             let Some(mut log) = self.logs.get_mut(session_id) else {
                 return false;
             };
@@ -1120,6 +1135,8 @@ impl ConversationStore {
             if results.is_empty() && items.is_empty() {
                 return true;
             }
+            // The others were counted as they came.
+            log.count(&items);
             let items = self.with_derived(session_id, &log.items, items);
             let mut items: Vec<_> = results.into_iter().chain(items).collect();
             self.keep_first(session_id, &mut log, kept);
@@ -1127,15 +1144,17 @@ impl ConversationStore {
             let numbers = log.number(items.len() + behind.len());
             log.extend_bounded(items.into_iter().chain(behind), &numbers);
             self.save_soon(session_id, &mut log, None);
-            ConversationDelta {
+            let delta = ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
                 epoch: log.epoch.0,
                 reset: true,
                 items: log.items.clone(),
                 reactions: None,
-            }
+            };
+            (delta, log.used.clone())
         };
+        self.tell_use(session_id, &used);
         let _ = self.tx.send(delta);
         true
     }
@@ -1148,7 +1167,7 @@ impl ConversationStore {
     /// and its numbers go on from where they were: they name its items for good.
     pub fn truncate_before_user(&self, session_id: &str, uuid: &str) -> bool {
         let at = |items: &[ConversationItem]| Some(items_before_user(items, uuid)?.len());
-        self.cut(session_id, at).is_some()
+        self.cut(session_id, false, at).is_some()
     }
 
     /// Say something before the user's message `message_id` that became known
@@ -1156,19 +1175,21 @@ impl ConversationStore {
     /// again. At the end if the log has no such message.
     pub(crate) fn before_message(&self, session_id: &str, message_id: &str, say: impl FnOnce()) {
         let is_it = |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { message_id: Some(id), .. } if id == message_id);
-        let later = self.cut(session_id, |items| items.iter().position(is_it));
+        let later = self.cut(session_id, true, |items| items.iter().position(is_it));
         say();
         let Some((later, writing, waiting)) = later else {
             return;
         };
         self.end_message(session_id, true);
-        let delta = self.logs.get_mut(session_id).and_then(|mut log| {
+        let back = self.logs.get_mut(session_id).map(|mut log| {
             // What follows from these is among them.
             let delta = self.let_in(session_id, &mut log, later);
             log.beside.writing = writing;
             log.beside.waiting = waiting;
-            delta
+            (delta, log.used.clone())
         });
+        let Some((delta, used)) = back else { return };
+        self.tell_use(session_id, &used);
         if let Some(delta) = delta {
             self.broadcast(delta);
         }
@@ -1176,15 +1197,20 @@ impl ConversationStore {
 
     /// Cut a log before the item `at` names. Returns what it loses, whether
     /// that ends in a message that is being written, and what waited for it.
+    /// `again`: what it loses enters again, and is not to count twice.
     fn cut(
         &self,
         session_id: &str,
+        again: bool,
         at: impl FnOnce(&[ConversationItem]) -> Option<usize>,
     ) -> Option<(Vec<ConversationItem>, bool, Vec<ConversationItem>)> {
         let (delta, lost) = {
             let mut log = self.logs.get_mut(session_id)?;
             let kept = at(&log.items)?;
             let lost = log.items[kept..].to_vec();
+            if again {
+                log.uncount(&lost);
+            }
             let writing = std::mem::take(&mut log.beside.writing);
             let waiting = std::mem::take(&mut log.beside.waiting);
             let delta = self.keep_first(session_id, &mut log, kept);
@@ -1229,6 +1255,7 @@ impl ConversationStore {
     /// read from the store from then on; one with something not written yet
     /// keeps its log until it is. Of any other nothing is left here.
     pub fn forget(&self, session_id: &str) {
+        self.forget_children(session_id);
         // An import lets go of its log itself.
         if self.is_importing(session_id) {
             return;

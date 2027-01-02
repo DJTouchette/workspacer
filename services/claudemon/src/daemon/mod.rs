@@ -269,6 +269,8 @@ async fn run_controlled(
     conv.restore_reactions(db.reactions());
     let kept = db.clone();
     conv.set_decision_store(move |id, decision| kept.record_decision(id, decision));
+    let counted = store.clone();
+    conv.set_use_store(move |id, used| counted.counted_in_chat(id, used));
     {
         let (conv, db) = (conv.clone(), db.clone());
         let chats = crate::store::chats::beside(&cfg.db_path);

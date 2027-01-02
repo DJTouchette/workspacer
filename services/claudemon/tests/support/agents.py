@@ -5,7 +5,8 @@ Each says what its real CLI says (OpenCode 1.19, Pi 1.12, Copilot 1.0.129,
 Claude 2.1.358, Codex 0.180, or 0.132 where there is a file `old`), as far as
 the engine reads it. Turn n of a conversation is a text of WORDS words, a
 tool call, and a second text; conversations are remembered on disk, so one that
-is continued goes on counting.
+is continued goes on counting. OpenCode and Copilot have a subagent do some of
+it when a prompt says `delegate`; its words are `t<n>-ka<m>` and `t<n>-kb<m>`.
 """
 import base64, datetime, glob, hashlib, http.server, json, os, queue, re, select, socket, struct, sys, threading, time, uuid
 
@@ -102,11 +103,35 @@ def copilot():
             event('assistant.message_delta', {'messageId': id, 'deltaContent': word})
         event('assistant.message', {'messageId': id, 'content': whole(turn, part), 'toolRequests': tools})
 
+    def subagent(task, call):
+        # Each frame of its own says whose it is.
+        id = 'f00d0000-0000-4000-8000-%012d' % turn
+        def event(kind, data):
+            line({'type': kind, 'data': data, 'agentId': id, 'id': str(uuid.uuid4()), 'timestamp': now()})
+        about = {'toolCallId': call, 'agentName': 'general-purpose', 'agentDisplayName': 'looker'}
+        event('subagent.started', {**about, 'agentDescription': 'look', 'agentType': 'general-purpose'})
+        event('user.message', {'content': task, 'messageId': str(uuid.uuid4())})
+        event('assistant.turn_start', {'turnId': '0'})
+        said = 'k%da' % turn
+        for word in words(turn, 'ka'):
+            event('assistant.message_delta', {'messageId': said, 'deltaContent': word})
+        event('assistant.message', {'messageId': said, 'content': whole(turn, 'ka')})
+        event('tool.execution_start', {'toolCallId': 'call_0', 'toolName': 'bash', 'arguments': {'command': 'pwd'}})
+        work()
+        event('tool.execution_complete', {'toolCallId': 'call_0', 'success': True, 'result': {'content': 'k-out-%d' % turn}})
+        event('assistant.message', {'messageId': 'k%db' % turn, 'content': whole(turn, 'kb')})
+        event('subagent.completed', {**about, 'totalToolCalls': 1})
+
     call = 'call_%d' % turn
     request = {'command': 'ls'}
     event('session.start', {'sessionId': option('--session-id')})
     event('user.message', {'content': option('-p'), 'messageId': str(uuid.uuid4())})
     message('m%da' % turn, 'a', [{'toolCallId': call, 'name': 'bash', 'arguments': request}])
+    if 'delegate' in option('-p'):
+        given = {'prompt': 'task %d' % turn, 'description': 'look'}
+        event('tool.execution_start', {'toolCallId': 'task_%d' % turn, 'toolName': 'task', 'arguments': given})
+        subagent('task %d' % turn, 'task_%d' % turn)
+        event('tool.execution_complete', {'toolCallId': 'task_%d' % turn, 'success': True, 'result': {'content': 'task-out-%d' % turn}})
     event('tool.execution_start', {'toolCallId': call, 'toolName': 'bash', 'arguments': request})
     work()
     event('tool.execution_complete', {'toolCallId': call, 'success': True, 'result': {'content': 'out-%d' % turn}})
@@ -704,12 +729,57 @@ def opencode():
             keep(session)
             publish('message.updated', sessionID=session, info=info)
 
+    def idle(session):
+        with lock:
+            busy.discard(session)
+        publish('session.status', sessionID=session, status={'type': 'idle'})
+        publish('session.idle', sessionID=session)
+
+    def subagent(parent, turn, of):
+        """A session of its own, which the call names once it is there."""
+        call, start = new_id('prt'), ms()
+        given = {'description': 'look', 'prompt': 'task %d' % turn, 'subagent_type': 'general'}
+        tool = dict(type='tool', tool='task', callID='call_0')
+        part(parent, of, call, **tool, state={'status': 'pending', 'input': {}, 'raw': ''})
+        session, asked = new_id('ses'), new_id('msg')
+        info = {'id': session, 'parentID': parent, 'title': 'look (@general subagent)', 'agent': 'general'}
+        with lock:
+            chats[session] = []
+            keep(session)
+            with open(HOME + '/opencode-children', 'a') as file:
+                file.write(json.dumps(info) + '\n')
+            busy.add(session)
+            publish('session.created', sessionID=session, info=info)
+        then = {'input': given, 'metadata': {'parentSessionId': parent, 'sessionId': session}, 'title': 'look'}
+        part(parent, of, call, **tool, state={'status': 'running', 'time': {'start': start}, **then})
+        message(session, 'user', asked)
+        part(session, asked, new_id('prt'), type='text', text='task %d' % turn)
+        mine, id = reply(session, turn, 'ka', asked), new_id('prt')
+        does = dict(type='tool', tool='bash', callID='call_0')
+        then_does = {'input': {'command': 'pwd'}, 'time': {'start': ms()}}
+        part(session, mine, id, **does, state={'status': 'running', **then_does})
+        work()
+        part(session, mine, id, **does, state={'status': 'completed', 'output': 'k-out-%d' % turn, **then_does})
+        end(session, mine)
+        end(session, reply(session, turn, 'kb', asked))
+        idle(session)
+        part(parent, of, call, **tool, state={'status': 'completed', 'output': 'task-out-%d' % turn,
+                                              'time': {'start': start, 'end': ms()}, **then})
+
+    def children(parent):
+        if not os.path.exists(HOME + '/opencode-children'):
+            return []
+        with open(HOME + '/opencode-children') as file:
+            return [info for info in map(json.loads, file) if info['parentID'] == parent]
+
     def run():
         while True:
             session, asked = inbox.get()
             turn = remembered('opencode')
             request = {'command': 'ls'}
             of = reply(session, turn, 'a', asked)
+            if 'delegate' in json.dumps(next(m for m in chat(session) if m['info']['id'] == asked)):
+                subagent(session, turn, of)
             # Some models count their calls anew every turn.
             tool = dict(type='tool', tool='bash', callID='call_0')
             id, start = new_id('prt'), ms()
@@ -729,10 +799,7 @@ def opencode():
             end(session, of)
             end(session, reply(session, turn, 'b', asked))
             if inbox.empty():
-                with lock:
-                    busy.discard(session)
-                publish('session.status', sessionID=session, status={'type': 'idle'})
-                publish('session.idle', sessionID=session)
+                idle(session)
             # It titles the first message a little later.
             publish('message.updated', sessionID=session, info=chat(session)[0]['info'])
 
@@ -778,6 +845,9 @@ def opencode():
             elif path[0] == 'session' and path[2:] == ['message']:
                 with lock:
                     self.answer(chat(path[1]))
+            elif path[0] == 'session' and path[2:] == ['children']:
+                with lock:
+                    self.answer(children(path[1]))
             else:
                 self.answer({'id': path[-1]})
 

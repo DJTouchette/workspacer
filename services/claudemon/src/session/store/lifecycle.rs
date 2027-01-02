@@ -768,6 +768,9 @@ impl SessionStore {
         let now = now_millis();
         let state = {
             let mut entry = self.states.get_mut(session_id)?;
+            // An engine that did not know whom a call started listed the call.
+            (entry.subagents)
+                .retain(|s| s.id == update.id || Some(&s.id) != update.tool_use_id.as_ref());
             if let Some(sub) = entry.subagents.iter_mut().find(|s| s.id == update.id) {
                 if let Some(agent_type) = update.agent_type {
                     sub.agent_type = agent_type;

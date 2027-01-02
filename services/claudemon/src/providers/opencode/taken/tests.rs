@@ -466,19 +466,21 @@ fn what_the_server_adds_after_a_turn_is_no_work() {
     );
 }
 
-/// Its `task` call and the session that runs in are one subagent.
+/// The server died with the subagent: its list says for good that it runs.
 #[test]
-fn what_a_child_session_does_moves_the_row_of_the_call_that_started_it() {
-    let mut taken = Taken::default();
-    let state = json!({ "status": "running", "input": { "description": "look" },
-        "metadata": { "sessionId": "ses_child", "parentSessionId": SES } });
-    let call = json!({ "type": "tool", "tool": "task", "callID": "call_1", "state": state });
-    let updates = taken.event(&part("msg_1", "prt_1", call));
-    let row = updates.iter().find_map(|update| match update {
-        AgentUpdate::Subagent(row) => Some(row.id.as_str()),
-        _ => None,
-    });
-    assert_eq!(row, Some(taken.row_of("ses_child")));
-    // One that no call is known to have started has a row of its own.
-    assert_eq!(taken.row_of("ses_other"), "ses_other");
+fn a_task_nobody_works_on_any_more_is_not_running() {
+    let state = json!({ "status": "running", "input": {}, "metadata": { "sessionId": "ses_2" } });
+    let task = json!({ "type": "tool", "tool": "task", "callID": "call_0", "state": state });
+    let events = [message("msg_2", "assistant"), part("msg_2", "prt_1", task)];
+    for (busy, status) in [
+        (true, SubagentStatus::Running),
+        (false, SubagentStatus::Complete),
+    ] {
+        let missed = Taken::default().missed(&list(&events), busy);
+        let found = missed.iter().find_map(|(update, _)| match update {
+            AgentUpdate::Subagent(sub) => Some((sub.id.as_str(), sub.status)),
+            _ => None,
+        });
+        assert_eq!(found, Some(("ses_2", status)));
+    }
 }

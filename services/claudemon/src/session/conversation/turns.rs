@@ -449,7 +449,7 @@ impl ConversationStore {
             of_over,
             ..
         } = changes;
-        let delta = {
+        let (delta, used) = {
             let Some(mut log) = self.logs.get_mut(key) else {
                 return true;
             };
@@ -457,11 +457,15 @@ impl ConversationStore {
                 return false;
             }
             let sealed = log.sealed;
+            let before = log.used.clone();
             if let Some(from) = from {
                 if let Some(saved) = log.saved.as_mut() {
                     saved.cut_from(from);
                     saved.older = saved.older.filter(|older| *older < from);
                 }
+                // `items` are there instead.
+                let same = since.ids.partition_point(|id| *id < from);
+                log.uncount(&since.items[same..]);
                 let kept = log.item_ids.partition_point(|id| *id < from);
                 self.keep_first(key, &mut log, kept);
             }
@@ -507,16 +511,19 @@ impl ConversationStore {
             log.beside.writing &= last.is_none_or(|at| were[at] != 0)
                 && !(items[behind..].iter()).any(|item| beside::is_next(message, item));
             self.save_soon(key, &mut log, Some(&items));
+            log.used.at_least(before);
             let changed = from.is_some();
-            (changed || !items.is_empty()).then(|| ConversationDelta {
+            let delta = (changed || !items.is_empty()).then(|| ConversationDelta {
                 session_id: key.to_owned(),
                 seq: log.seq,
                 epoch: log.epoch.0,
                 reset: changed,
                 items: if changed { log.items.clone() } else { items },
                 reactions: None,
-            })
+            });
+            (delta, log.used.clone())
         };
+        self.tell_use(key, &used);
         if let Some(delta) = delta {
             self.broadcast(delta);
         }

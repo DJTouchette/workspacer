@@ -90,6 +90,15 @@ CREATE TABLE IF NOT EXISTS reading (
     far   INTEGER NOT NULL
 );";
 
+/// Columns of `chats` added to version 1 later. An engine from before leaves
+/// them as they are, so a chat can hold more than they say.
+const ADDED_COLUMNS: [&str; 2] = [
+    // All ever said to the agent and all its tool calls, also those a cut took
+    // out of the chat.
+    "prompts INTEGER",
+    "tool_calls INTEGER",
+];
+
 /// An item stored without an id of the provider's.
 pub struct Unnamed {
     pub id: u64,
@@ -128,6 +137,8 @@ pub struct Batch {
     /// Everything from this id on was taken back.
     pub cut: Option<u64>,
     pub cursor: Option<String>,
+    /// How many prompts and tool calls it ever had, if that changed.
+    pub used: Option<(u64, u64)>,
     pub rows: Vec<Row>,
 }
 
@@ -221,7 +232,8 @@ pub struct About {
     pub created_at: i64,
     pub updated_at: i64,
     pub prompts: u64,
-    /// The stored body of the first of them.
+    pub tool_calls: u64,
+    /// The stored body of the first prompt.
     pub first_prompt: Option<String>,
 }
 
@@ -312,7 +324,7 @@ impl ChatDb {
         }
         refuse_a_log_without_its_database(path)?;
         only_the_owner_reads(path)?;
-        let write = connect(path)?;
+        let mut write = connect(path)?;
         if pragma(&write, "page_count")? == 0 {
             write.pragma_update(None, "auto_vacuum", 2)?;
         }
@@ -327,6 +339,7 @@ impl ChatDb {
             ))?;
         }
         write.execute_batch(ADDED)?;
+        add_columns(&mut write)?;
         write.execute_batch(aging::SCHEMA)?;
         // The chats are there without it, as on a full disk.
         let index = index::open(&write)
@@ -683,8 +696,10 @@ impl ChatDb {
         let found = lock(&self.read)
             .prepare_cached(
                 "SELECT provider, cwd, created_at, updated_at,
-                        (SELECT COUNT(*) FROM items
-                          WHERE chat = c.rowid AND kind = 'user_message'),
+                        MAX(COALESCE(prompts, 0), (SELECT COUNT(*) FROM items
+                          WHERE chat = c.rowid AND kind = 'user_message')),
+                        MAX(COALESCE(tool_calls, 0), (SELECT COUNT(*) FROM items
+                          WHERE chat = c.rowid AND kind = 'tool_use')),
                         (SELECT body FROM items
                           WHERE chat = c.rowid AND kind = 'user_message' ORDER BY id LIMIT 1)
                    FROM chats c WHERE session_id = ?1 AND agent_id = ''",
@@ -697,7 +712,8 @@ impl ChatDb {
                     created_at: r.get(2)?,
                     updated_at: r.get(3)?,
                     prompts: r.get::<_, i64>(4)? as u64,
-                    first_prompt: r.get(5)?,
+                    tool_calls: r.get::<_, i64>(5)? as u64,
+                    first_prompt: r.get(6)?,
                 })
             })
             .optional()?;
@@ -776,6 +792,13 @@ impl Writer<'_> {
                     ],
                     |r| r.get(0),
                 )?;
+            if let Some((prompts, tool_calls)) = batch.used {
+                tx.prepare_cached(
+                    "UPDATE chats SET prompts = MAX(COALESCE(prompts, 0), ?2),
+                        tool_calls = MAX(COALESCE(tool_calls, 0), ?3) WHERE rowid = ?1",
+                )?
+                .execute(params![chat, number(prompts), number(tool_calls)])?;
+            }
             if there.is_some() && batch.said_at.is_some() {
                 let last: Option<i64> = tx
                     .prepare_cached("SELECT MAX(id) FROM items WHERE chat = ?1")?
@@ -1101,6 +1124,29 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+fn add_columns(conn: &mut Connection) -> Result<()> {
+    fn missing(conn: &Connection) -> Result<Vec<&'static str>> {
+        let mut there = conn.prepare("SELECT name FROM pragma_table_info('chats')")?;
+        let there = there.query_map([], |r| r.get::<_, String>(0))?;
+        let there = there.collect::<rusqlite::Result<Vec<_>>>()?;
+        let name = |column: &str| column.split(' ').next().map(str::to_owned);
+        let missing = ADDED_COLUMNS.into_iter();
+        Ok(missing
+            .filter(|column| !there.iter().any(|held| Some(held) == name(column).as_ref()))
+            .collect())
+    }
+    if missing(conn)?.is_empty() {
+        return Ok(());
+    }
+    // Another engine may be at it too.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for column in missing(&tx)? {
+        tx.execute_batch(&format!("ALTER TABLE chats ADD COLUMN {column}"))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn pragma(conn: &Connection, name: &str) -> rusqlite::Result<i64> {
     conn.pragma_query_value(None, name, |r| r.get(0))
 }
@@ -1320,6 +1366,48 @@ mod tests {
         assert_eq!(db.head("a"), Some(before));
         assert_eq!(db.head("b"), None);
         assert_eq!(db.read("a", "", ALL).unwrap().unwrap().1.len(), 2);
+    }
+
+    #[test]
+    fn a_chat_of_an_earlier_engine_is_counted_by_what_it_holds() {
+        let path = crate::testtmp::db_path("chats");
+        let mut said = batch("a", 1..=3, "a");
+        said.rows[0].kind = "user_message".into();
+        said.rows[1].kind = "tool_use".into();
+        {
+            let db = ChatDb::open(&path).unwrap();
+            db.writer().save(&[said]).unwrap();
+            let before = "ALTER TABLE chats DROP COLUMN prompts;
+                          ALTER TABLE chats DROP COLUMN tool_calls;";
+            db.writer().connection().execute_batch(before).unwrap();
+        }
+        // Opened twice: the columns are added once.
+        drop(ChatDb::open(&path).unwrap());
+        let db = ChatDb::open(&path).unwrap();
+        let counts = |db: &ChatDb| {
+            let about = db.about("a").unwrap().unwrap();
+            (about.prompts, about.tool_calls)
+        };
+        assert_eq!(counts(&db), (1, 1));
+        // What was cut is counted still, and a total never falls.
+        for used in [(4, 7), (2, 8)] {
+            let more = Batch {
+                session_id: "a".into(),
+                seq: 3,
+                cut: Some(2),
+                used: Some(used),
+                ..Batch::default()
+            };
+            db.writer().save(&[more]).unwrap();
+        }
+        assert_eq!(counts(&db), (4, 8));
+        // An engine from before went on with it, and left the totals alone.
+        let mut more = batch("a", 4..=9, "a");
+        more.rows
+            .iter_mut()
+            .for_each(|row| row.kind = "user_message".into());
+        db.writer().save(&[more]).unwrap();
+        assert_eq!(counts(&db), (7, 8));
     }
 
     #[test]

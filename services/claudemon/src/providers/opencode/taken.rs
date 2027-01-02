@@ -15,7 +15,7 @@ use super::translate;
 use crate::providers::updates::rfc3339_of_ms;
 use crate::providers::{cut_short, AgentUpdate};
 use crate::session::conversation::ConversationItem;
-use crate::session::state::PlanStep;
+use crate::session::state::{PlanStep, SubagentStatus};
 
 #[derive(Debug, Default)]
 struct Text {
@@ -50,8 +50,6 @@ pub(super) struct Taken {
     over: bool,
     /// Messages whose tokens were counted.
     counted: HashSet<String>,
-    /// The sessions its `task` calls run in, and those calls.
-    tasks: HashMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -98,12 +96,6 @@ impl Taken {
     /// sent.
     pub(super) fn sent(&mut self, id: &str) {
         self.users.insert(id.to_owned());
-    }
-
-    /// The subagent row of the child session `child`: that of the call that
-    /// started it, once the call has said so.
-    pub(super) fn row_of<'a>(&'a self, child: &'a str) -> &'a str {
-        self.tasks.get(child).map_or(child, String::as_str)
     }
 
     pub(super) fn has_message(&self, id: &str) -> bool {
@@ -291,13 +283,6 @@ impl Taken {
         let Some(call) = part["id"].as_str() else {
             return updates;
         };
-        if let Some(child) = state["metadata"]["sessionId"].as_str() {
-            let row = updates.iter().find_map(|update| match update {
-                AgentUpdate::Subagent(row) => Some(row.id.clone()),
-                _ => None,
-            });
-            self.tasks.extend(row.map(|row| (child.to_owned(), row)));
-        }
         let is_plan = updates.iter().any(|u| matches!(u, AgentUpdate::Plan(_)));
         let known = self.tools.contains_key(call);
         let done = self.tools.entry(call.to_owned()).or_default();
@@ -394,6 +379,12 @@ impl Taken {
         // From here on nothing is told again.
         self.plans.clear();
         self.errors.clear();
+        // A call of a server that died is running in its list for good.
+        for (update, _) in missed.iter_mut().filter(|_| !busy) {
+            if let AgentUpdate::Subagent(sub) = update {
+                sub.status = SubagentStatus::Complete;
+            }
+        }
         if at_work.is_none() {
             self.over = true;
             self.cut = None;

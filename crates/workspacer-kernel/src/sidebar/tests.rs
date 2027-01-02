@@ -160,6 +160,13 @@ fn a_clear_lasts_until_the_child_works_again() {
     assert!(!list::session_cleared(&child, Some(&mark)));
     assert!(clear_lifted(&child, false, &mark));
 
+    // Cleared when nobody counted its agent's calls. They are counted later.
+    child.tools = 0;
+    let mark = ClearMark::of_session(&child, 10);
+    child.tools = 7;
+    assert!(list::session_cleared(&child, Some(&mark)));
+    assert!(!clear_lifted(&child, false, &mark));
+
     let mut marks = BTreeMap::new();
     for n in 0..=MAX_CLEARED as i64 {
         let mark = ClearMark::of_subagent(None, None, n);

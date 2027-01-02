@@ -37,10 +37,11 @@ use super::links::StoredNames;
 use super::search::Index;
 use super::source::Cursor;
 use super::{
-    stored, ConversationDelta, ConversationItem, ConversationStore, ConversationWindow, LogEpoch,
-    Most, TailLog, MAX_CONVERSATION_ITEMS,
+    counts, stored, ConversationDelta, ConversationItem, ConversationStore, ConversationWindow,
+    LogEpoch, Most, TailLog, MAX_CONVERSATION_ITEMS,
 };
 use crate::providers::adapter::managed_adapter;
+use crate::session::evidence::SessionUse;
 use crate::session::{SessionMode, SessionState};
 use crate::store::chats::index::{is_index_damage, PiecesLeft};
 use crate::store::chats::{
@@ -114,6 +115,8 @@ pub(super) struct Saved {
     /// the agent's present life.
     pub(super) messages: bool,
     pub(super) messages_before_life: bool,
+    /// How much of [`TailLog::used`] is in the store.
+    used: (u64, u64),
     /// Where the session runs.
     cwd: Option<String>,
     /// The chat is a new one, whatever the store still holds under its id.
@@ -280,6 +283,7 @@ pub(super) struct Saver {
     /// `state.db`: which sessions were deleted from History.
     pub(super) state: Db,
     logs: Arc<DashMap<String, TailLog>>,
+    use_store: Arc<std::sync::OnceLock<counts::KeepUse>>,
     bell: Arc<Bell>,
     pub(super) index: Index,
 }
@@ -309,6 +313,7 @@ struct Gathered {
     /// See [`Saved::changed`].
     changed: Vec<u64>,
     cursor: Option<Cursor>,
+    used: Option<SessionUse>,
     items: Vec<(u64, u64, ConversationItem)>,
     /// They are read from a file, and may be old.
     imported: bool,
@@ -337,6 +342,7 @@ impl Gathered {
             seq: self.seq,
             cut: self.cut,
             cursor: self.cursor.as_ref().map(Cursor::to_json),
+            used: self.used.as_ref().map(counts::numbers),
             rows: rows.collect(),
         }
     }
@@ -347,6 +353,7 @@ impl Saver {
         db: ChatDb,
         state: Db,
         logs: Arc<DashMap<String, TailLog>>,
+        use_store: Arc<std::sync::OnceLock<counts::KeepUse>>,
     ) -> std::io::Result<Arc<Self>> {
         let bell = Arc::new(Bell::default());
         // What the last engine left to do.
@@ -355,13 +362,18 @@ impl Saver {
             db,
             state,
             logs,
+            use_store,
             bell: bell.clone(),
             index: Index::default(),
         });
         let weak = Arc::downgrade(&saver);
+        let uncounted = weak.clone();
         std::thread::Builder::new()
             .name("chat-writer".into())
             .spawn(move || Self::run(&weak, &bell))?;
+        std::thread::Builder::new()
+            .name("chat-counts".into())
+            .spawn(move || Self::count_earlier(&uncounted))?;
         saver.start_index()?;
         Ok(saver)
     }
@@ -601,6 +613,14 @@ impl Saver {
             self.settle(gain, result.is_ok(), refused(gain));
         }
         drop(writer);
+        if result.is_ok() {
+            // Sessions that run were told as it was said.
+            for gain in &gathered {
+                if let Some(used) = &gain.used {
+                    self.tell_use(&gain.key, used);
+                }
+            }
+        }
         let result = result.map(|written| {
             for session in &written.replaced {
                 self.is_deleted(session);
@@ -704,6 +724,7 @@ impl Saver {
             cut: saved.cutting,
             changed,
             cursor: saved.cursor.clone().filter(|_| !saved.cursor_saved),
+            used: (counts::numbers(&log.used) != saved.used).then(|| log.used.clone()),
             items,
         }))
     }
@@ -731,6 +752,9 @@ impl Saver {
             }
             saved.anew = false;
             saved.seq = saved.seq.max(gain.seq);
+            if let Some(used) = &gain.used {
+                saved.used = counts::numbers(used);
+            }
             saved.cursor_saved |= saved.cursor == gain.cursor;
             let done = saved.ended && !saved.unwritten(log.seq);
             log.let_go_of_oldest();
@@ -825,6 +849,54 @@ impl Saver {
         Ok(Some((head, part)))
     }
 
+    /// What the saved chat of `session_id` says it was used for (blocking).
+    /// Not its row: after a kill that may count what was never written, and is
+    /// heard again.
+    fn used(&self, session_id: &str) -> Option<SessionUse> {
+        let about = self.db.about(session_id).inspect_err(
+            |err| tracing::error!(session = %session_id, ?err, "a saved chat could not be counted"),
+        );
+        Some(counts::of_chat(&about.ok()??))
+    }
+
+    /// Hand on the totals of the chat `key`: to the session's row here, or
+    /// with none to its row in History.
+    fn tell_use(&self, key: &str, used: &SessionUse) {
+        let (session_id, child) = owner(key);
+        // A subagent's are not its session's.
+        if !child.is_empty() {
+            return;
+        }
+        let here = (self.use_store.get()).is_none_or(|keep| keep(session_id, used));
+        if !here {
+            if let Err(err) = self.state.raise_use(session_id, used) {
+                tracing::warn!(session = %session_id, ?err, "a session's prompts were not noted");
+            }
+        }
+    }
+
+    /// Sessions with a chat from before its prompts were counted: what the
+    /// chat says goes into their rows.
+    fn count_earlier(saver: &Weak<Self>) {
+        let sessions = saver.upgrade().map(|saver| saver.state.never_prompted());
+        let sessions = match sessions {
+            Some(Ok(sessions)) => sessions,
+            Some(Err(err)) => {
+                tracing::warn!(?err, "sessions with no prompt were not looked for");
+                return;
+            }
+            None => return,
+        };
+        for session in sessions {
+            let Some(saver) = saver.upgrade() else { return };
+            if saver.head(&session).is_some() {
+                if let Some(used) = saver.used(&session) {
+                    saver.tell_use(&session, &used);
+                }
+            }
+        }
+    }
+
     /// The items of these `kinds` with their ids in `ids`, of the chat `key`;
     /// `None` if it cannot be read.
     pub(super) fn of_kinds(
@@ -877,12 +949,7 @@ impl Saver {
 
 /// The row of a stopped session, from what its chat says.
 fn history_of(about: About) -> HistoryFacts {
-    let first = (about.first_prompt.as_deref())
-        .and_then(|body| stored::decode("user_message", body).ok())
-        .and_then(|item| match item {
-            ConversationItem::UserMessage { text, .. } => Some(text),
-            _ => None,
-        });
+    let used = counts::of_chat(&about);
     let at = |ms: i64| OffsetDateTime::from_unix_timestamp(ms / 1000);
     let mut state = SessionState::new(about.session_id, about.cwd);
     state.mode = SessionMode::Stopped;
@@ -891,8 +958,8 @@ fn history_of(about: About) -> HistoryFacts {
     }
     // The chat does not say what it ran on.
     state.transport_assumed = true;
-    state.first_prompt = first;
-    state.user_prompts = about.prompts;
+    (state.user_prompts, state.tool_calls) = counts::numbers(&used);
+    state.first_prompt = used.first_prompt;
     if let (Ok(started), Ok(updated)) = (at(about.created_at), at(about.updated_at)) {
         (state.started_at, state.updated_at) = (started, updated);
     }
@@ -926,6 +993,7 @@ pub struct SavedChat {
     cursor: Option<Cursor>,
     messages: bool,
     messages_before_life: bool,
+    used: SessionUse,
 }
 
 impl SavedChat {
@@ -983,7 +1051,8 @@ impl ConversationStore {
                 db.hide(session, true);
             }
             self.all_imports.known(db.import_notes()?);
-            let saver = Saver::start(db, state.clone(), self.logs.clone())?;
+            let (logs, use_store) = (self.logs.clone(), self.use_store.clone());
+            let saver = Saver::start(db, state.clone(), logs, use_store)?;
             if let Err(err) = saver.restore_history(&noted) {
                 tracing::warn!(
                     ?err,
@@ -1168,6 +1237,7 @@ impl ConversationStore {
             cursor,
             messages,
             messages_before_life,
+            used: saver.used(session_id).unwrap_or_default(),
         })
     }
 
@@ -1221,11 +1291,13 @@ impl ConversationStore {
         self.end_message(session_id, false);
         // One of the same id that was deleted and is still in the file goes
         // with this one's first write, and its note after that.
-        let owner = owner(session_id).0;
+        let (owner, child) = owner(session_id);
+        let is_own = child.is_empty();
         let anew = saver.db.is_hidden(owner);
         if !anew {
             saver.is_deleted(owner);
         }
+        let used;
         let mut put = Vec::new();
         let delta = {
             let mut entry = self.logs.entry(session_id.to_string()).or_default();
@@ -1239,7 +1311,7 @@ impl ConversationStore {
                 put = std::mem::take(&mut log.items);
                 put.retain(|item| item.linked().is_some_and(|linked| linked.via == Via::Hub));
                 put.append(&mut log.beside.waiting);
-                *log = self.log_to_append_to(session_id);
+                *log = self.log_after(session_id, saver.head(session_id));
             }
             if importing {
                 // For when the chat is there.
@@ -1276,6 +1348,7 @@ impl ConversationStore {
                     // Something was added to the chat while nobody ran it.
                     saved.cursor = chat.cursor;
                 }
+                counts::raise(&mut log.used, chat.used);
                 // What the log holds already is as new or newer, and what it
                 // took back may still be in the store.
                 let held_from = log.item_ids.first().copied();
@@ -1299,6 +1372,7 @@ impl ConversationStore {
                 log.let_go_of_oldest();
             }
             let log_seq = log.seq;
+            used = log.used.clone();
             if let Some(saved) = &mut log.saved {
                 saved.life_from = log_seq;
                 if saved.unwritten(log_seq) {
@@ -1314,10 +1388,11 @@ impl ConversationStore {
                 reactions: None,
             })
         };
+        self.tell_use(session_id, &used);
         if importing {
             return;
         }
-        if let Some(delta) = delta {
+        if let Some(delta) = delta.filter(|_| is_own) {
             let _ = self.tx.send(delta);
         }
         self.know_names(session_id);
@@ -1354,6 +1429,11 @@ impl ConversationStore {
         is_saved
     }
 
+    /// Where the session of the log `session_id` runs.
+    pub(super) fn cwd_of(&self, session_id: &str) -> Option<String> {
+        self.logs.get(session_id)?.saved.as_ref()?.cwd.clone()
+    }
+
     /// Whether `session_id`'s log is being saved.
     pub fn is_saved(&self, session_id: &str) -> bool {
         self.logs
@@ -1365,7 +1445,18 @@ impl ConversationStore {
     /// down after its session ended goes on with the saved chat; only the store
     /// has the rest, and the log goes again once this is written.
     pub(super) fn log_to_append_to(&self, session_id: &str) -> TailLog {
-        let head = self.saver().and_then(|saver| saver.head(session_id));
+        let Some(saver) = self.saver() else {
+            return self.log_after(session_id, None);
+        };
+        let mut log = self.log_after(session_id, saver.head(session_id));
+        if log.opened {
+            log.used = saver.used(session_id).unwrap_or_default();
+        }
+        log
+    }
+
+    /// An empty log that goes on after the saved chat `head`.
+    fn log_after(&self, session_id: &str, head: Option<Head>) -> TailLog {
         let before = self.before.get();
         let before = before.filter(|before| before.sessions.contains(owner(session_id).0));
         let counts_from = before.map_or(0, |before| before.numbers);
@@ -1403,6 +1494,7 @@ impl ConversationStore {
         log: &mut TailLog,
         pushed: Option<&[ConversationItem]>,
     ) {
+        log.count(pushed.unwrap_or_default());
         let (Some(saver), Some(saved)) = (self.saver(), &mut log.saved) else {
             return;
         };
@@ -1426,7 +1518,7 @@ impl ConversationStore {
         let mut deletion = Deletion {
             conv: self.clone(),
             session: session_id.to_owned(),
-            log: None,
+            logs: Vec::new(),
             done: false,
             open: false,
         };
@@ -1436,10 +1528,17 @@ impl ConversationStore {
             return deletion;
         };
         // Its subagents' chats, which an import may be adding to.
-        let before = self.logs.len();
-        self.logs
-            .retain(|key, _| key == session_id || owner(key).0 != session_id);
-        let had_children = self.logs.len() < before;
+        let children: Vec<String> = (self.logs.iter())
+            .filter(|log| log.key() != session_id && owner(log.key()).0 == session_id)
+            .map(|log| log.key().clone())
+            .collect();
+        let had_children = !children.is_empty();
+        let children = children.iter().filter_map(|key| self.logs.remove(key));
+        // One that is being imported is read again.
+        deletion.logs.extend(children.filter(|(_, log)| {
+            let saved = log.saved.as_ref();
+            saved.is_some_and(|saved| !saved.importing)
+        }));
         let is_there = had_children
             || self.is_saved(session_id)
             || saver.head(session_id).is_some()
@@ -1450,7 +1549,7 @@ impl ConversationStore {
         deletion.open = true;
         self.deleted.insert(session_id.to_owned(), ());
         let saved = |_: &String, log: &TailLog| log.saved.is_some();
-        deletion.log = self.logs.remove_if(session_id, saved).map(|(_, log)| log);
+        deletion.logs.extend(self.logs.remove_if(session_id, saved));
         saver.db.hide(session_id, false);
         deletion
     }
@@ -1702,8 +1801,8 @@ impl ConversationStore {
 pub struct Deletion {
     conv: ConversationStore,
     session: String,
-    /// Its log, with what may not be on disk yet.
-    log: Option<TailLog>,
+    /// Its log and its subagents', with what may not be on disk yet.
+    logs: Vec<(String, TailLog)>,
     done: bool,
     /// To be called off when dropped.
     open: bool,
@@ -1780,20 +1879,21 @@ impl Drop for Deletion {
             }
             return;
         }
-        let Some(mut log) = self.log.take() else {
-            return;
-        };
-        let seq = log.seq;
-        let Some(saved) = &mut log.saved else { return };
-        saved.ended = true;
-        saved.mid_record = false;
-        saved.queued = false;
-        if seq == 0 || !saved.unwritten(seq) {
-            return;
-        }
-        if let dashmap::Entry::Vacant(place) = self.conv.logs.entry(self.session.clone()) {
-            saver.queue(&self.session, saved, true);
-            place.insert(log);
+        for (key, mut log) in self.logs.drain(..) {
+            let seq = log.seq;
+            let Some(saved) = &mut log.saved else {
+                continue;
+            };
+            saved.ended = true;
+            saved.mid_record = false;
+            saved.queued = false;
+            if seq == 0 || !saved.unwritten(seq) {
+                continue;
+            }
+            if let dashmap::Entry::Vacant(place) = self.conv.logs.entry(key) {
+                saver.queue(place.key(), saved, true);
+                place.insert(log);
+            }
         }
     }
 }

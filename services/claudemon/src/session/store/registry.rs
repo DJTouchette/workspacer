@@ -1055,6 +1055,27 @@ impl SessionStore {
         self.publish_soon(session_id);
     }
 
+    /// [`Self::raise_use`] by what the session's chat was counted to hold.
+    /// Claude's driver and hooks count for themselves. `false` when there is no
+    /// such row.
+    pub fn counted_in_chat(
+        &self,
+        session_id: &str,
+        used: &crate::session::evidence::SessionUse,
+    ) -> bool {
+        let provider = self
+            .states
+            .get(session_id)
+            .map(|state| state.provider.clone());
+        if provider
+            .as_ref()
+            .is_some_and(|provider| !provider.is_claude())
+        {
+            self.raise_use(session_id, used);
+        }
+        provider.is_some()
+    }
+
     /// The CLI of this life of `session_id` exited before it wrote anything
     /// of a new conversation, and why. Said with the row's stop, which the
     /// caller publishes next.
