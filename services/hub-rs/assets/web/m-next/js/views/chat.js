@@ -570,11 +570,11 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
   }
   /** Open or close a turn's work, with its line held where it was tapped. */
   function toggleTurn(button) {
-    const key = button.dataset.toggle, top = button.getBoundingClientRect().top, was = total;
+    const key = button.dataset.toggle, top = button.getBoundingClientRect().top, hid = hiddenBlocks;
     open.has(key) ? open.delete(key) : open.add(key);
     renderTranscript();
     // What opened must not push its own line out of the window of blocks.
-    if (pin.pinned && hiddenBlocks && total > was) { shown += total - was; renderTranscript(); }
+    if (hiddenBlocks > hid) { shown += hiddenBlocks - hid; renderTranscript(); }
     const line = [...tx.querySelectorAll('.workline > button')].find((b) => b.dataset.toggle === key);
     if (line) { scroll.scrollTop += line.getBoundingClientRect().top - top; pin.sync(); }
     lookAsk();

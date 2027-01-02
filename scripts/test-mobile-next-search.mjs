@@ -64,7 +64,9 @@ function fakeBus(source) {
   const alike = (i, a) => [U(`Ask ${i}`, i), ...T('k' + i, i), A(a, i + 1 / 6)];
   chats.alike = seqs(times(140, (i) => alike(i, i === 60 ? 'walrus sixty' : `Answer ${i}`)));
   rows.find((r) => r.sessionId === 'alike').mode = 'responding'; // read often
-  rows.at(-1).continuesFrom = 'alike';
+  // It goes on from one with a turn of much work near its end.
+  rows.at(-1).continuesFrom = 'before';
+  chats.before = seqs(times(66, (i) => [U(`Before ${i}`, i), ...(i === 60 ? times(45, (k) => [A(`Step ${k}`, i), ...T(`b${k}`, i)]) : T('b' + i, i)), A(`Ended ${i}`, i + 1 / 6)]));
   chats.goes = seqs(times(60, (i) => alike(i, `Went on ${i}`)));
   const w = window;
   w.__turns = (from, n) => { chats.alike = seqs([...chats.alike, ...times(n, (i) => alike(from + i, `Answer ${from + i}`))]); };
@@ -299,12 +301,25 @@ check(atMost - await drawnNow() > 150, 'and is no longer drawn back at the end',
 await page.evaluate(() => { location.hash = '#/s/goes'; });
 await waits(() => document.querySelector('[data-tx]')?.textContent.includes('Went on 59'));
 let most = 0, last = await drawnNow();
-for (let n = 0; n < 40 && !await page.evaluate(() => document.querySelector('[data-tx]').textContent.includes('Answer 203')); n++) {
+for (let n = 0; n < 40 && !await page.evaluate(() => document.querySelector('[data-tx]').textContent.includes('Ended 65')); n++) {
   await page.evaluate(() => { document.querySelector('[data-scroll]').scrollTop = 0; });
   await page.waitForTimeout(150);
   const now = await drawnNow(); most = Math.max(most, now - last); last = now;
 }
-check(await page.evaluate(() => document.querySelector('[data-tx]').textContent.includes('Answer 203')) && most < 100, 'the earlier part is not drawn all at once', `${most}`);
+check(await page.evaluate(() => document.querySelector('[data-tx]').textContent.includes('Ended 65')) && most < 100, 'the earlier part is not drawn all at once', `${most}`);
+// Work opened there does not push its own line away.
+await waits(() => { document.querySelector('[data-scroll]').scrollTop = 0; return document.querySelector('[data-tx]').textContent.includes('Before 60'); });
+const tapped = await page.evaluate(() => {
+  const scroll = document.querySelector('[data-scroll]'), all = [...document.querySelector('[data-tx]').children];
+  const line = all[all.findIndex((el) => el.textContent.includes('Before 60')) + 1];
+  scroll.scrollTop += line.getBoundingClientRect().top - 400;
+  return line.className;
+});
+await page.waitForTimeout(300);
+const closed = await page.evaluate(() => { const b = [...document.querySelectorAll('[data-tx] > *')].find((el) => el.textContent.includes('Before 60')).nextElementSibling.querySelector('button'); window.__key = b.dataset.toggle; const top = b.getBoundingClientRect().top; b.click(); return top; });
+await page.waitForTimeout(300);
+const opened = await page.evaluate(() => { const b = [...document.querySelectorAll('.workline > button')].find((el) => el.dataset.toggle === window.__key); return b && b.getBoundingClientRect().top; });
+check(/workline/.test(tapped) && opened !== null && Math.abs(opened - closed) < 2, 'a turn of it that is opened keeps its line', `${tapped}, ${closed}, ${opened}`);
 check(await page.evaluate(async () => {
   // Which element is which: blocks leave and join at either end, and between.
   const { patchBlocks } = await import('./js/ui.js');
