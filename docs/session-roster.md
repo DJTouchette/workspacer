@@ -225,8 +225,8 @@ seen, including hidden (archived) ones, which are labelled as such.
   a transcript that only grew has the new part appended to its copy), and
   records the original path. Before a resume, if the provider's original
   file is missing, claudemon restores the copy to the original path. A chat
-  that was never saved is read from the copy. Copies are deleted only by an
-  explicit delete from History. This is for Claude and Codex, which resume from
+  that was never saved is read from the copy. Copies are deleted only by a
+  delete from History. This is for Claude and Codex, which resume from
   their own files.
 - **Saved chats.** Every chat is saved as it happens in
   `chats.db`, beside claudemon's `state.db`, and read from there once the session
@@ -253,7 +253,8 @@ seen, including hidden (archived) ones, which are labelled as such.
   deletes by itself, at its next start and every half minute, unless the
   session was started again meanwhile. Deleting a linked machine's session also
   clears this hub's own marks for it. It is the only way anything leaves
-  History. Clients ask for confirmation first.
+  History: clients ask for confirmation first, and a chat older than the user
+  set chats to be kept goes this way by itself (`daemon/retention.rs`).
 - **A deleted session that runs again** (in a terminal, or under an older hub
   after a rollback) is a new row: the analytics remembers its id and when it
   was deleted, and only what it uses after that counts. The same goes for the
