@@ -498,6 +498,15 @@ impl Thresholds {
         }
         state.moved.insert(old.into(), new.into());
     }
+    /// The sessions that watch or are watched, and those with a report to read.
+    pub(crate) fn taking_part(&self) -> std::collections::BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        let watches = state.watches.values();
+        let watches = watches
+            .flat_map(|watch| [&watch.watcher_session_id, &watch.session_id].map(Clone::clone));
+        let told = state.notices.iter().map(|notice| notice.watcher.clone());
+        watches.chain(told).collect()
+    }
     #[cfg(test)]
     pub(crate) fn watchers(&self) -> Vec<String> {
         let state = self.state.lock().unwrap();
@@ -901,11 +910,17 @@ pub(crate) fn install(
     built.wakes = services.wakes.clone();
     if let Some(directory) = services.configured_dir() {
         let now = chrono::Utc::now().timestamp_millis();
+        let path = directory.join("fleet-watches.json");
+        services.wanted.add_file("the watches", path);
         built.persist(directory.join("fleet-watches.json"), now);
     }
     if let Some(lookout) = &services.lookout {
         lookout.attach_watches(service.clone());
     }
+    let watches = service.clone();
+    services
+        .wanted
+        .add("the watches", move || Ok(watches.taking_part()));
     let hub = services.handle.clone();
     let handler = service.clone();
     registrar.handler(methods::FLEET_NOTIFY_WHEN, move |_, params| {
@@ -1300,6 +1315,8 @@ mod tests {
     fn armed(service: &Thresholds) {
         let params = json!({"sessionId":"worker","notifySessionId":"juno","on":["finished"]});
         service.arm(&params, now()).unwrap();
+        let wanted = service.taking_part();
+        assert!(wanted.contains("worker"), "{wanted:?}");
     }
     #[tokio::test]
     async fn watches_and_untold_reports_survive_a_restart() {

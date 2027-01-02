@@ -57,6 +57,17 @@ pub(crate) fn install(
     services: &Services,
 ) -> (Option<Task>, Option<Task>) {
     registrar.enter(Context::Scheduling);
+    if let Some(queue) = services.work_queue.clone() {
+        services.wanted.add("the work queue", move || {
+            let items = queue.snapshot().into_iter();
+            let open = items.filter(|item| !item.is_terminal());
+            Ok(open.map(|item| item.session_id).collect())
+        });
+    }
+    if let Some(jobs) = &services.jobs {
+        let jobs = jobs.service.clone();
+        services.wanted.add("the jobs", move || jobs.sessions());
+    }
     let queue_task = services
         .work_queue
         .clone()

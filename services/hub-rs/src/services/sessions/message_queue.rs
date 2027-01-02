@@ -511,6 +511,18 @@ impl Queues {
             .map(|(id, _)| id.clone())
             .collect()
     }
+    /// Sessions with something that is not sent, or may not be, or that are to
+    /// carry on by themselves.
+    pub fn unsent(&self) -> std::collections::BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        let unsent = state.iter().filter(|(_, queue)| {
+            !queue.entries.is_empty()
+                || queue.in_flight.is_some()
+                || queue.uncertain.is_some()
+                || queue.at_reset.is_some()
+        });
+        unsent.map(|(id, _)| id.clone()).collect()
+    }
     /// Sessions with any queue record.
     pub fn sessions(&self) -> Vec<String> {
         self.state.lock().unwrap().keys().cloned().collect()
@@ -1796,6 +1808,14 @@ mod tests {
         assert_eq!(report["id"], "q-1");
         assert_eq!(report["text"], "one");
         assert_eq!(texts(&restarted, "s1"), ["two"]);
+        // A queue that is only paused holds nothing.
+        let paused = Queue {
+            paused: true,
+            ..Default::default()
+        };
+        let held = restarted.state.lock().unwrap().insert("s2".into(), paused);
+        assert!(held.is_none());
+        assert_eq!(restarted.unsent(), ["s1".to_owned()].into());
         assert!(
             restarted
                 .flush("s1", &row("input"), deliverer(&log, Delivery::Sent))
