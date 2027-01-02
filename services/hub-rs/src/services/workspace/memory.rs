@@ -1,6 +1,6 @@
 //! Shared memory: short notes that the agents Workspacer launches share,
-//! whichever Provider runs them, in `<data>/project-memory.json`. A note is
-//! about one project, or about the user and then read in every project.
+//! whichever Provider runs them, in the hub's `memory.db` ([`MemoryDb`]). A note
+//! is about one project, or about the user and then read in every project.
 //!
 //! Off unless `agents.sharedMemory` is on. The launch then gives the agent the
 //! notes and the `memory_*` tools and turns its Provider's own memory off
@@ -10,21 +10,24 @@
 //!   on the project its launch wrote in its credential record ([`Access`]),
 //!   never on one it names. The user's own clients read and delete all.
 //! - **What is kept.** [`secrets::find`] refuses a note that seems to hold a
-//!   password or key. A replaced or forgotten note is gone from the file.
+//!   password or key. A replaced or forgotten note is gone from the database,
+//!   its index and the JSON files of earlier hubs.
 //! - **Writers.** The hub is the only one, one change at a time; a change
 //!   counts once it is stored. Two agents replacing one note: the second is
 //!   told it is gone.
+use super::memory_db::{self, MemoryDb, files};
 use crate::{
     Caller, Registrar, auth,
-    services::platform::{atomic_json, blocking, paths, secrets},
+    services::platform::{blocking, paths, secrets},
 };
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
 };
 use workspacer_kernel::methods;
 
@@ -99,7 +102,8 @@ impl Note {
             Some(_) => NoteScope::Project,
         }
     }
-    /// Whether a session in `project` may read and change it.
+    /// Whether a session in `project` may read and change it. [`APPLIES`] says
+    /// the same to the database.
     fn applies_in(&self, project: &str) -> bool {
         self.project.as_deref().is_none_or(|own| own == project)
     }
@@ -115,46 +119,193 @@ pub struct Access {
     pub provider: String,
 }
 
-/// The version of the file with notes about the user in it. Version 1 had only
-/// projects' notes; a hub that knows no other leaves a newer file alone.
-const VERSION: u32 = 2;
+/// The file hubs before `memory.db` kept these notes in, and the newest version
+/// of it: 1 had only projects' notes.
+pub const JSON_FILE: &str = "project-memory.json";
+const JSON_VERSION: u64 = 2;
 
-/// The file as stored.
-#[derive(Default, Serialize, Deserialize)]
-struct Stored {
-    version: u32,
-    notes: Vec<Note>,
-}
+const INDEX: &str = "shared_index";
+const COLUMNS: &str = "id, key, text, project, at, provider, session_id";
+/// The notes a session in the project `?1` may read and change.
+const APPLIES: &str = "(project IS NULL OR project = ?1)";
 
 pub struct Memory {
-    path: PathBuf,
+    db: Arc<MemoryDb>,
     /// The credential store sessions' [`Access`] is read from.
     tokens: PathBuf,
     /// Whether `agents.sharedMemory` is on now.
     enabled: Box<dyn Fn() -> bool + Send + Sync>,
-    /// Oldest first; the reason instead when the file could not be read and
-    /// so must not be written over.
-    notes: Mutex<Result<Vec<Note>, String>>,
 }
 
-/// The notes in the file at `path`. One that does not parse is moved aside,
-/// so that the next write does not lose it.
-fn read(path: &Path) -> Result<Vec<Note>, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.to_string()),
-    };
-    match serde_json::from_slice::<Stored>(&bytes) {
-        Ok(stored) if (1..=VERSION).contains(&stored.version) => Ok(stored.notes),
-        Ok(stored) => Err(format!("it has the unknown version {}", stored.version)),
-        Err(error) => {
-            let aside = path.with_extension(format!("json.unreadable-{}", now()));
-            tracing::warn!(%error, aside = %aside.display(), "the shared memory was unreadable and starts empty");
-            std::fs::rename(path, &aside).map_err(|error| error.to_string())?;
-            Ok(Vec::new())
+fn note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: row.get(0)?,
+        key: row.get(1)?,
+        text: row.get(2)?,
+        project: row.get(3)?,
+        at: row.get(4)?,
+        provider: row.get(5)?,
+        session_id: row.get(6)?,
+    })
+}
+
+/// The notes `which` selects, the last one saved first.
+fn select(conn: &Connection, which: &str, with: impl rusqlite::Params) -> Result<Vec<Note>> {
+    let mut notes = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM shared_notes WHERE {which} ORDER BY n DESC"
+    ))?;
+    let notes = notes.query_map(with, note_row)?;
+    Ok(notes.collect::<rusqlite::Result<_>>()?)
+}
+
+fn insert(conn: &Connection, note: &Note) -> Result<()> {
+    conn.prepare_cached(&format!(
+        "INSERT INTO shared_notes ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+    ))?
+    .execute(params![
+        note.id,
+        note.key,
+        note.text,
+        note.project,
+        note.at,
+        note.provider,
+        note.session_id
+    ])?;
+    let text = memory_db::folded(&[Some(&note.key), Some(&note.text)]);
+    memory_db::index(conn, INDEX, conn.last_insert_rowid(), &text)
+}
+
+fn exists(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM shared_notes WHERE id = ?1")?
+        .exists([id])?)
+}
+
+fn new_id(conn: &Connection) -> Result<String> {
+    loop {
+        let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+        if !exists(conn, &id)? {
+            return Ok(id);
         }
     }
+}
+
+/// [`JSON_FILE`] as it is taken in.
+const JSON: files::Reader = files::Reader {
+    look: |value| match (value["version"].as_u64(), value["notes"].is_array()) {
+        (Some(version), _) if version > JSON_VERSION => {
+            files::Look::Unknown(format!("it has the unknown version {version}"))
+        }
+        (_, true) => files::Look::Good,
+        (_, false) => files::Look::Damaged("it has no notes".into()),
+    },
+    ids: |value| {
+        json_notes(value)
+            .filter_map(|note| Note::deserialize(note).ok())
+            .map(|note| note.id)
+            .filter(|id| !id.is_empty())
+            .collect()
+    },
+    merge,
+    settle: Some(|conn, value, seen| {
+        let Some(notes) = value["notes"].as_array_mut() else {
+            return Ok(false);
+        };
+        let before = notes.len();
+        let mut times: BTreeMap<String, usize> = BTreeMap::new();
+        for id in notes.iter().filter_map(|note| note["id"].as_str()) {
+            *times.entry(id.to_owned()).or_default() += 1;
+        }
+        let mut kept = Vec::with_capacity(before);
+        for note in std::mem::take(notes) {
+            let id = note["id"].as_str().filter(|id| !id.is_empty());
+            let gone = match (Note::deserialize(&note), id) {
+                // By what it says where its id cannot tell.
+                (Ok(note), None) => !is_kept(conn, &note)?,
+                (Ok(note), Some(id)) if times[id] > 1 => !is_kept(conn, &note)?,
+                // One that was edited here stays as it is.
+                (Ok(note), Some(id)) if seen.ever.contains(id) => {
+                    !exists(conn, id)? && !is_kept(conn, &note)?
+                }
+                (Err(_), Some(id)) if seen.ever.contains(id) => !exists(conn, id)?,
+                _ => false,
+            };
+            if !gone {
+                kept.push(note);
+            }
+        }
+        *notes = kept;
+        Ok(notes.len() != before)
+    }),
+};
+
+/// Whether `note` is there, under whichever id.
+fn is_kept(conn: &Connection, note: &Note) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM shared_notes WHERE key = ?1 AND text = ?2 AND project IS ?3 AND at = ?4",
+        )?
+        .exists(params![note.key, note.text, note.project, note.at])?)
+}
+
+fn json_notes(value: &Value) -> impl Iterator<Item = &Value> {
+    value["notes"].as_array().into_iter().flatten()
+}
+
+/// A note is never changed, so its id says all: one this hub never saw in the
+/// file is new, and one it saw there last time and no longer finds was replaced
+/// or forgotten by the earlier hub that wrote the file since.
+fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<files::Merged> {
+    let mut merged = files::Merged::default();
+    let mut there = std::collections::BTreeSet::new();
+    for note in json_notes(value) {
+        let Ok(mut note) = Note::deserialize(note) else {
+            // Not forgotten, whatever it is.
+            there.extend(note["id"].as_str().map(str::to_owned));
+            merged.unread += 1;
+            continue;
+        };
+        there.insert(note.id.clone());
+        if seen.ever.contains(&note.id) {
+            continue;
+        }
+        if note.id.is_empty() {
+            if is_kept(conn, &note)? {
+                continue;
+            }
+            note.id = new_id(conn)?;
+        } else if exists(conn, &note.id)? {
+            // The same one twice, or another under an id that was given twice.
+            let same = select(conn, "id = ?1", [&note.id])?
+                .into_iter()
+                .any(|known| known == note);
+            if same {
+                continue;
+            }
+            note.id = new_id(conn)?;
+        }
+        insert(conn, &note)?;
+    }
+    for id in seen.last.iter().filter(|id| !there.contains(*id)) {
+        for note in select(conn, "id = ?1", [id])? {
+            remove(conn, id)?;
+            merged.gone.push((note.key, note.text));
+        }
+    }
+    Ok(merged)
+}
+
+/// Delete a note, wherever it may be read; the caller has checked who asks.
+fn remove(conn: &Connection, id: &str) -> Result<bool> {
+    let n: Option<i64> = conn
+        .prepare_cached("DELETE FROM shared_notes WHERE id = ?1 RETURNING n")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    if let Some(n) = n {
+        memory_db::unindex(conn, INDEX, n)?;
+        memory_db::gone_for_good(conn)?;
+    }
+    Ok(n.is_some())
 }
 
 fn now() -> i64 {
@@ -167,56 +318,67 @@ fn one_line(text: &str) -> String {
 }
 
 impl Memory {
+    /// The notes kept in the hub's data folder `dir`.
     pub fn open(
-        path: PathBuf,
+        dir: &Path,
         tokens: PathBuf,
         enabled: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let notes = read(&path);
-        if let Err(error) = &notes {
-            tracing::warn!(%error, "the shared memory is unavailable");
-        }
+        Self::over(MemoryDb::at(dir), tokens, enabled)
+    }
+
+    fn over(
+        db: Arc<MemoryDb>,
+        tokens: PathBuf,
+        enabled: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        db.take_in(files::Source::new(JSON_FILE, JSON));
         Arc::new(Self {
-            path,
+            db,
             tokens,
             enabled: Box::new(enabled),
-            notes: Mutex::new(notes),
         })
     }
 
-    fn with<T>(&self, read: impl FnOnce(&[Note]) -> T) -> Result<T> {
-        match &*self.notes.lock().unwrap_or_else(PoisonError::into_inner) {
-            Ok(notes) => Ok(read(notes)),
-            Err(error) => bail!("the shared memory cannot be read: {error}"),
-        }
+    fn read<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        blocking(|| {
+            self.db.has_taken_in(JSON_FILE)?;
+            self.db.read(read)
+        })
     }
 
-    /// Make `change` and keep it only once it is stored.
-    fn change<T>(&self, change: impl FnOnce(&mut Vec<Note>) -> Result<T>) -> Result<T> {
-        let mut held = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
-        let notes = match &mut *held {
-            Ok(notes) => notes,
-            Err(error) => bail!("the shared memory cannot be read: {error}"),
-        };
-        let mut next = notes.clone();
-        let made = change(&mut next)?;
-        if next != *notes {
-            let stored = serde_json::to_value(Stored {
-                version: VERSION,
-                notes: next.clone(),
+    /// Make `change`, which also returns the note it takes away, if any. What
+    /// is left of that elsewhere goes with it.
+    fn change<T>(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<(T, Option<Note>)>,
+    ) -> Result<T> {
+        blocking(|| {
+            self.db.has_taken_in(JSON_FILE)?;
+            let (made, gone) = self.db.write(|conn| {
+                let (made, gone) = change(conn)?;
+                if let Some(note) = &gone {
+                    // Before the change counts: a note that is said to be gone is.
+                    self.db.blank_leftovers(JSON_FILE, &note.key, &note.text)?;
+                    remove(conn, &note.id)?;
+                }
+                Ok((made, gone.is_some()))
             })?;
-            blocking(|| atomic_json(&self.path, &stored, true))
-                .context("the shared memory could not be saved")?;
-            *notes = next;
-        }
-        Ok(made)
+            if gone {
+                self.db.settle_files();
+            }
+            Ok(made)
+        })
     }
 
     /// The text a launch in `cwd` starts with, and the project it is about.
     /// An error means the agent should keep its Provider's own memory.
     pub async fn opening(&self, cwd: &Path) -> Result<(String, String)> {
         let project = project(cwd).await?;
-        let notes = self.with(|notes| render(notes, &project))?;
+        let mut notes = self.read(|conn| select(conn, APPLIES, [&project]))?;
+        // Oldest first.
+        notes.reverse();
+        let notes = render(&notes, &project);
         Ok((project, format!("{GUIDE}\n\n{notes}")))
     }
 
@@ -262,41 +424,45 @@ impl Memory {
             NoteScope::Project => Some(access.project.clone()),
         };
         let supersedes = call.supersedes.as_deref().map(str::trim).unwrap_or("");
-        self.change(|notes| {
-            let mine = |note: &&Note| note.project == about;
+        self.change(|conn| {
             // An update may also move a note between the two scopes.
-            let replaced = |note: &Note| note.id == supersedes && note.applies_in(&access.project);
-            let same: Vec<Value> = notes
-                .iter()
-                .filter(mine)
-                .filter(|note| note.key == key && note.id != supersedes)
-                .map(Note::for_agent)
-                .collect();
+            let replaced = select(
+                conn,
+                &format!("{APPLIES} AND id = ?2"),
+                [&access.project, supersedes],
+            )?
+            .pop();
+            let same: Vec<Note> = select(
+                conn,
+                "project IS ?1 AND key = ?2 AND id <> ?3",
+                params![about, key, supersedes],
+            )?;
             // The same call again (an agent that lost the answer).
-            if let Some(kept) = notes
-                .iter()
-                .filter(mine)
-                .find(|note| note.key == key && note.text == text && note.id != supersedes)
-                .map(|note| note.id.clone())
-            {
+            if let Some(kept) = same.iter().rfind(|note| note.text == text) {
                 // What it meant to replace goes all the same.
-                notes.retain(|note| !replaced(note));
-                return Ok(json!({"id": kept, "saved": false, "note": "This is already saved."}));
+                let answer =
+                    json!({"id": kept.id, "saved": false, "note": "This is already saved."});
+                return Ok((answer, replaced));
             }
-            if !supersedes.is_empty() {
-                let Some(old) = notes.iter().position(replaced) else {
-                    bail!(
-                        "there is no note {supersedes:?} here: another agent may have replaced or forgotten it. Look again with memory_recall.{}",
-                        if same.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" Notes with this key now: {}", Value::from(same))
-                        }
-                    );
-                };
-                notes.remove(old);
+            // Oldest first.
+            let same: Vec<Value> = same.iter().rev().map(Note::for_agent).collect();
+            if !supersedes.is_empty() && replaced.is_none() {
+                bail!(
+                    "there is no note {supersedes:?} here: another agent may have replaced or forgotten it. Look again with memory_recall.{}",
+                    if same.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" Notes with this key now: {}", Value::from(same))
+                    }
+                );
             }
-            if notes.iter().filter(mine).count() >= MAX_NOTES {
+            let mut kept: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM shared_notes WHERE project IS ?1")?
+                .query_row([&about], |r| r.get(0))?;
+            if replaced.as_ref().is_some_and(|note| note.project == about) {
+                kept -= 1;
+            }
+            if kept >= MAX_NOTES as i64 {
                 bail!(
                     "there are already {MAX_NOTES} notes about {}. Forget or supersede ones that are no longer needed first.",
                     match call.scope {
@@ -305,21 +471,19 @@ impl Memory {
                     }
                 );
             }
-            let id = loop {
-                let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
-                if !notes.iter().any(|note| note.id == id) {
-                    break id;
-                }
-            };
-            notes.push(Note {
-                id: id.clone(),
-                key: key.clone(),
-                text: text.clone(),
-                project: about.clone(),
-                at: now(),
-                provider: access.provider.clone(),
-                session_id: session.to_owned(),
-            });
+            let id = new_id(conn)?;
+            insert(
+                conn,
+                &Note {
+                    id: id.clone(),
+                    key: key.clone(),
+                    text: text.clone(),
+                    project: about.clone(),
+                    at: now(),
+                    provider: access.provider.clone(),
+                    session_id: session.to_owned(),
+                },
+            )?;
             let mut answer = json!({"id": id, "saved": true});
             if !same.is_empty() {
                 answer["sameKey"] = Value::from(same);
@@ -327,7 +491,7 @@ impl Memory {
                     "Other notes have this key. If yours replaces one, forget the old one."
                 );
             }
-            Ok(answer)
+            Ok((answer, replaced))
         })
     }
 
@@ -340,70 +504,81 @@ impl Memory {
             .split(|c: char| !c.is_alphanumeric())
             .filter(|word| !word.is_empty())
             .collect();
-        self.with(|notes| {
-            let mut found: Vec<(usize, &Note)> = notes
-                .iter()
-                .rev()
-                .filter(|note| note.applies_in(&access.project))
-                .map(|note| {
-                    let text = format!("{} {}", note.key, note.text).to_lowercase();
-                    let hits = words.iter().filter(|word| text.contains(**word)).count();
-                    (hits, note)
-                })
-                .filter(|(hits, _)| *hits > 0 || words.is_empty())
-                .collect();
-            found.sort_by_key(|(hits, _)| std::cmp::Reverse(*hits));
-            let more = found.len().saturating_sub(FOUND);
-            let mut answer = json!({
-                "notes": found.iter().take(FOUND).map(|(_, note)| note.for_agent()).collect::<Vec<_>>(),
-            });
-            if more > 0 {
-                answer["more"] = json!(more);
-            }
-            answer
-        })
+        let notes = self.read(|conn| match memory_db::any_of(&words) {
+            Some(any) => select(
+                conn,
+                &format!("{APPLIES} AND n IN (SELECT rowid FROM {INDEX} WHERE {INDEX} MATCH ?2)"),
+                [&access.project, &any],
+            ),
+            None => select(conn, APPLIES, [&access.project]),
+        })?;
+        let mut found: Vec<(usize, &Note)> = notes
+            .iter()
+            .map(|note| {
+                let text = memory_db::folded(&[Some(&note.key), Some(&note.text)]);
+                let hits = words.iter().filter(|word| text.contains(**word)).count();
+                (hits, note)
+            })
+            .filter(|(hits, _)| *hits > 0 || words.is_empty())
+            .collect();
+        found.sort_by_key(|(hits, _)| std::cmp::Reverse(*hits));
+        let more = found.len().saturating_sub(FOUND);
+        let mut answer = json!({
+            "notes": found.iter().take(FOUND).map(|(_, note)| note.for_agent()).collect::<Vec<_>>(),
+        });
+        if more > 0 {
+            answer["more"] = json!(more);
+        }
+        Ok(answer)
     }
 
     /// `memory.forget`: `project` is `None` for the user, who may delete any.
     fn forget(&self, project: Option<&str>, id: &str) -> Result<Value> {
-        self.change(|notes| {
-            let before = notes.len();
-            notes.retain(|note| note.id != id || project.is_some_and(|p| !note.applies_in(p)));
-            if notes.len() == before {
+        self.change(|conn| {
+            let note = select(conn, "id = ?1", [id])?
+                .pop()
+                .filter(|note| project.is_none_or(|project| note.applies_in(project)));
+            if note.is_none() {
                 bail!("there is no note {id:?}");
             }
-            Ok(json!({"forgotten": id}))
+            Ok((json!({"forgotten": id}), note))
         })
     }
 
     /// `memory.list`: the notes about the user, then by project, newest first.
     fn list(&self, project: Option<&str>) -> Result<Value> {
-        self.with(|notes| {
-            let mut projects: Vec<(&str, Vec<&Note>)> = Vec::new();
-            let mut places: BTreeMap<&str, usize> = BTreeMap::new();
-            let mut user = Vec::new();
-            for note in notes.iter().rev() {
-                let Some(about) = note.project.as_deref() else {
-                    user.push(note);
-                    continue;
-                };
-                if project.is_some_and(|project| project != about) {
-                    continue;
-                }
-                let place = *places.entry(about).or_insert_with(|| {
-                    projects.push((about, Vec::new()));
-                    projects.len() - 1
-                });
-                projects[place].1.push(note);
-            }
-            json!({
-                "user": user,
-                "projects": projects
-                    .into_iter()
-                    .map(|(project, notes)| json!({"project": project, "notes": notes}))
-                    .collect::<Vec<_>>(),
-            })
-        })
+        let notes = self.read(|conn| match project {
+            Some(project) => select(conn, APPLIES, [project]),
+            None => select(conn, "TRUE", []),
+        })?;
+        let mut projects: Vec<(&str, Vec<&Note>)> = Vec::new();
+        let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut user = Vec::new();
+        for note in &notes {
+            let Some(about) = note.project.as_deref() else {
+                user.push(note);
+                continue;
+            };
+            let place = *places.entry(about).or_insert_with(|| {
+                projects.push((about, Vec::new()));
+                projects.len() - 1
+            });
+            projects[place].1.push(note);
+        }
+        let mut answer = json!({
+            "user": user,
+            "projects": projects
+                .into_iter()
+                .map(|(project, notes)| json!({"project": project, "notes": notes}))
+                .collect::<Vec<_>>(),
+        });
+        // For the user: what of the notes is not here, or not gone.
+        if project.is_none()
+            && let Some(problem) = blocking(|| self.db.problem(&[JSON_FILE]))
+        {
+            answer["problem"] = problem.into();
+        }
+        Ok(answer)
     }
 }
 

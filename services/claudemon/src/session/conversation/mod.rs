@@ -10,6 +10,7 @@
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
 mod amend;
+mod beside;
 mod claude_file;
 mod codex_file;
 mod decisions;
@@ -18,10 +19,12 @@ mod file;
 mod follow;
 mod idle;
 mod import;
+mod linked;
 mod reactions;
 mod replay;
 mod rows;
 mod saving;
+mod search;
 mod source;
 mod stored;
 mod tail;
@@ -50,12 +53,19 @@ pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use file::{record_id, FileReader, Record, TakenBack};
 pub use follow::{Following, News, ReadsAlong};
 pub use import::{History, Imported};
+pub use linked::{
+    By, ChatError, ErrorScope, FileChange, Link, Linked, Opens, PullRequestAction, TicketAction,
+    Via, Who,
+};
 pub use reactions::{Message, Reacted, Reaction, ReactionList, Reactor, Refused, WireReaction};
 pub use replay::{items_before_user, replay_transcript_plan, transcript_parent_of};
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, ApiErrorMarking};
 pub(crate) use saving::Memory;
 pub use saving::{Deleted, SavedChat, WholeChat};
+#[cfg(test)]
+pub(crate) use search::tests::{index_all_for_good, search_differs};
+pub(crate) use search::{said, Found, Hit, Place, Stop};
 pub use source::Step;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
@@ -132,6 +142,14 @@ pub enum ConversationItem {
         message_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
+        /// Set when this tells of an error. Such a text is whole: no other is
+        /// added to it, nor it to another.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "linked::known_error"
+        )]
+        error: Option<Box<ChatError>>,
     },
     /// Assistant text that also asks the user questions WITHOUT blocking the
     /// turn — Codex's `request_user_input_async` (an `agentMessage` item with
@@ -265,6 +283,58 @@ pub enum ConversationItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
+    /// A page an agent published.
+    Board {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        revision: u64,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// A pull request an agent made, or one that was attached to the session or
+    /// mentioned in a message. Whether it is open is not kept here.
+    PullRequest {
+        /// `owner/name`.
+        repo: String,
+        number: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        action: PullRequestAction,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// The same for an issue in Jira, Linear or GitHub.
+    Ticket {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        action: TicketAction,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// A file that changed.
+    File {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_path: Option<String>,
+        change: FileChange,
+        /// Other agents worked in the folder too: it may have been one of them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shared: bool,
+        /// On the last one of many: how many more there were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<u64>,
+        #[serde(flatten)]
+        linked: Linked,
+    },
+    /// Another agent was started from this chat.
+    Agent {
+        label: String,
+        provider: String,
+        #[serde(flatten)]
+        linked: Linked,
+    },
 }
 
 /// One non-blocking question inside [`ConversationItem::AssistantQuestions`]
@@ -358,6 +428,8 @@ struct TailLog {
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
     most: Most,
+    /// See [`beside`].
+    beside: beside::Beside,
 }
 
 /// How many items a log holds: [`MAX_CONVERSATION_ITEMS`], but in tests.
@@ -394,6 +466,11 @@ impl TailLog {
     /// Whether there is a log to read here: one merely opened is not.
     fn begun(&self) -> bool {
         self.seq > 0 || !self.opened
+    }
+
+    /// Nobody runs it: it is being read from its files.
+    fn is_importing(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| saved.importing)
     }
 
     /// Items of the chat below this id are only in the store.
@@ -488,35 +565,41 @@ impl TailLog {
     }
 }
 
-/// Add `item` to the message or thought `last`, if it goes on there.
-fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
-    match (item, last) {
+/// Whether `item` is more of the message or thought `last`.
+fn goes_on(last: &ConversationItem, item: &ConversationItem) -> bool {
+    use ConversationItem as I;
+    match (last, item) {
         (
-            ConversationItem::AssistantText {
-                text, message_id, ..
-            },
-            ConversationItem::AssistantText {
-                text: prev,
-                message_id: prev_id,
+            I::AssistantText {
+                message_id: last,
+                error: None,
                 ..
             },
-        ) if message_id == prev_id => {
-            prev.push_str(text);
-            true
-        }
-        (
-            ConversationItem::Reasoning { item_id, text, .. },
-            ConversationItem::Reasoning {
-                item_id: prev_id,
-                text: prev,
+            I::AssistantText {
+                message_id,
+                error: None,
                 ..
             },
-        ) if item_id == prev_id => {
-            prev.push_str(text);
-            true
-        }
+        ) => last == message_id,
+        (I::Reasoning { item_id: last, .. }, I::Reasoning { item_id, .. }) => last == item_id,
         _ => false,
     }
+}
+
+/// Add `item` to the message or thought `last`, if it goes on there.
+fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
+    use ConversationItem as I;
+    if !goes_on(last, item) {
+        return false;
+    }
+    if let (
+        I::AssistantText { text: so_far, .. } | I::Reasoning { text: so_far, .. },
+        I::AssistantText { text, .. } | I::Reasoning { text, .. },
+    ) = (last, item)
+    {
+        so_far.push_str(text);
+    }
+    true
 }
 
 /// Stores a decision made on a session.
@@ -565,6 +648,7 @@ pub struct ConversationStore {
     /// (see [`source`]).
     source: Option<Arc<source::Source>>,
     most: Most,
+    derive: beside::Derive,
 }
 
 impl ConversationStore {
@@ -589,6 +673,7 @@ impl ConversationStore {
             deleted: Arc::new(DashMap::new()),
             source: None,
             most: Most::default(),
+            derive: beside::Derive::default(),
         }
     }
 
@@ -776,7 +861,11 @@ impl ConversationStore {
     ///
     /// Never waits for the disk: a saved log is written behind it.
     pub fn push(&self, session_id: &str, mut items: Vec<ConversationItem>) {
-        if items.is_empty() || self.replays_what_is_saved(session_id) {
+        if items.is_empty() {
+            return;
+        }
+        if self.replays_what_is_saved(session_id) {
+            self.heard_again(session_id, &items);
             return;
         }
         if let Some(at) = self.said_at() {
@@ -805,6 +894,7 @@ impl ConversationStore {
             let at = (log.epoch.0, log.seq);
             let last = log.items.last().filter(|_| !log.sealed);
             reactions::name_live(&mut items, writing.as_deref(), last, at);
+            self.add_beside(session_id, &mut log, &mut items);
             let first_of = log.seq + 1;
             log.seq += items.len() as u64;
             // The delta broadcast below is unchanged either way — live clients
@@ -873,11 +963,11 @@ impl ConversationStore {
         true
     }
 
-    /// Whether the log ends in assistant text, which more would fold into.
+    /// Whether assistant text is the last that was said, which more would go on.
     pub fn ends_in_assistant_text(&self, session_id: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
-                log.items.last(),
+                beside::last_said(&log.items),
                 Some(ConversationItem::AssistantText { .. })
             )
         })
@@ -898,7 +988,7 @@ impl ConversationStore {
     pub fn ends_in_error(&self, session_id: &str, why: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
             matches!(
-                log.items.last(),
+                beside::last_said(&log.items),
                 Some(ConversationItem::AssistantText { text, message_id: None, .. })
                     if text.ends_with(&format!("{why}\n"))
             )
@@ -908,7 +998,8 @@ impl ConversationStore {
     /// Whether `notice` is among the notices that the log ends in.
     pub fn ends_in_notice(&self, session_id: &str, notice: &str) -> bool {
         self.logs.get(session_id).is_some_and(|log| {
-            let notices = log.items.iter().rev().map_while(|item| match item {
+            let said = log.items.iter().rev().filter(|i| i.linked().is_none());
+            let notices = said.map_while(|item| match item {
                 ConversationItem::AssistantNotice { text, .. } => Some(text),
                 _ => None,
             });
@@ -939,8 +1030,10 @@ impl ConversationStore {
             };
             let waits =
                 |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { .. });
-            let is_result =
-                |item: &ConversationItem| matches!(item, ConversationItem::ToolResult { .. });
+            // With what came of them.
+            let is_result = |item: &ConversationItem| {
+                matches!(item, ConversationItem::ToolResult { .. }) || item.linked().is_some()
+            };
             let end = log.items.iter().rev();
             let end = end.take_while(|item| is_it(item) || waits(item) || is_result(item));
             let mut end = log
@@ -956,6 +1049,7 @@ impl ConversationStore {
             if results.is_empty() && items.is_empty() {
                 return true;
             }
+            let items = self.with_derived(session_id, &log.items, items);
             let items: Vec<_> = results.into_iter().chain(items).collect();
             self.keep_first(session_id, &mut log, kept);
             let first = log.seq + 1;
@@ -989,6 +1083,8 @@ impl ConversationStore {
             let Some(kept) = items_before_user(&log.items, uuid) else {
                 return false;
             };
+            // What waits is of what goes.
+            log.beside.cut();
             self.keep_first(session_id, &mut log, kept.len())
         };
         let _ = self.tx.send(delta);
@@ -1034,6 +1130,7 @@ impl ConversationStore {
         if self.is_importing(session_id) {
             return;
         }
+        self.end_message(session_id, false);
         if !self.end_saved(session_id) && self.logs.remove(session_id).is_some() {
             crate::memory::release_soon();
         }

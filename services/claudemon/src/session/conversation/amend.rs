@@ -62,11 +62,17 @@ impl ConversationStore {
             let Some(at) = since.items.iter().position(is_next) else {
                 return put(new, 0);
             };
-            let items = [result.clone()].into_iter();
+            let mut items = vec![result.clone()];
+            if !self.is_importing(key) {
+                items = self.with_derived(key, &since.items[..at], items);
+            }
+            let mut were = vec![0; items.len()];
+            items.extend_from_slice(&since.items[at..]);
+            were.extend_from_slice(&since.ids[at..]);
             let changes = Changes {
                 from: Some(since.ids[at]),
-                items: items.chain(since.items[at..].iter().cloned()).collect(),
-                were: [0].iter().chain(&since.ids[at..]).copied().collect(),
+                items,
+                were,
                 as_was: true,
                 over: None,
                 writing: None,
@@ -146,8 +152,12 @@ impl ConversationStore {
                 over: None,
                 writing: None,
             };
+            let ends_earlier = !changes.as_was;
             let place = self.saved_place(key).unwrap_or_default();
             if self.change(key, &since, changes, &place) {
+                if let Some(mut log) = self.logs.get_mut(key).filter(|_| ends_earlier) {
+                    log.beside.cut();
+                }
                 return;
             }
         }

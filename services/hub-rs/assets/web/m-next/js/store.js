@@ -6,6 +6,7 @@
 //
 // Views never call the bus for data directly; they read here and call
 // `changed()` listeners via `onChange`.
+import { askEverywhere, missing } from './everywhere.js';
 import { bus, call, can, isOperator, on as onBus, setFirstReads, machines, machineKey, machineName, linkFor, ownMethod } from './bus.js';
 import { basename, hash, errText, userWords } from './util.js';
 import { rowOf, sidebarRead } from './sidebar.js';
@@ -322,7 +323,7 @@ async function reseedPeer(name) {
     readOn.set(name, on);
     if (upToDate(name)) wasRead(name);
     for (const [id, h] of [...sessionHub]) {
-      if (h === name && !seen.has(id)) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); }
+      if (h === name && !seen.has(id) && !openPast(id)) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); }
     }
   } catch { if (!upToDate(name)) readAgain(name); }
   changed();
@@ -338,14 +339,14 @@ async function seedMachine(m) {
   const list = await call(ownMethod(key, 'federation.peers'), {}).catch(() => null);
   if (!Array.isArray(list) || !m.connected) return;
   const named = new Map(list.filter((p) => p && p.name).map((p) => [`${key}:${p.name}`, p]));
-  for (const [id, h] of [...sessionHub]) if (h !== key && machineKey(h) === key && !named.has(h)) forgetRow(id);
+  for (const [id, h] of [...sessionHub]) if (h !== key && machineKey(h) === key && !named.has(h) && !openPast(id)) forgetRow(id);
   for (const h of [...offlineHubs.keys()]) if (h !== key && machineKey(h) === key && !named.has(h)) offlineHubs.delete(h);
   await Promise.all([...named].map(([hub, p]) => {
     if (p.connected) {
       offlineHubs.delete(hub);
       if (!toldDirectly(hub)) return reseedPeer(hub);
       // Read from itself since: what only the link still tells of is gone.
-      if (upToDate(linkedAs.get(hub))) for (const [id, h] of [...sessionHub]) if (h === hub) forgetRow(id);
+      if (upToDate(linkedAs.get(hub))) for (const [id, h] of [...sessionHub]) if (h === hub && !openPast(id)) forgetRow(id);
       return null;
     }
     if (!offlineHubs.has(hub)) offlineHubs.set(hub, Date.parse(p.lastSeen || '') || 0);
@@ -354,6 +355,8 @@ async function seedMachine(m) {
   settleConversation();
   changed();
 }
+/** The open chat is of a session in no list (findPast): none speaks for it. */
+const openPast = (id) => id === watching && (!sessions.has(id) || !!sessions.get(id).past);
 function forgetRow(id) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); ownersMoved++; }
 onBus('other', (m) => {
   const mine = (hub) => machineKey(hub) === m.key;
@@ -513,15 +516,18 @@ export const restingLeft = (s) => {
   const until = s && (s.restingUntil ?? s.resting_until);
   return isWorking(s) && typeof until === 'number' ? Math.max(0, until - Date.now()) : 0;
 };
+/** Deleted from History, as its chat said when it was read: a list read before
+ *  that still has it. */
+export const isDeleted = (s) => !isLive(s) && !!conv.get(s.sessionId)?.deleted;
 /** Stopped by the host closing rather than ended: resumable from the composer.
  *  A linked machine's row says so itself: `kept` is this hub's own set. */
 export const isPaused = (s) =>
-  !!s && !isLive(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
+  !!s && !isLive(s) && !isDeleted(s) && (hubOf(s) ? s.paused === true : kept.has(s.sessionId) && !ended.has(s.sessionId)) && RESUMABLE.has(s.provider || 'claude');
 /** The providers whose conversation the hub can resume (native's `resumable`). */
 const RESUMABLE = new Set(['claude', 'codex', 'antigravity', 'acp']);
 /** A stopped session of one of them can be resumed by sending. Copilot too,
  *  though it is never paused: a stopped one is started again only on request. */
-export const canResume = (s) => !!s && !isLive(s) && (RESUMABLE.has(s.provider || 'claude') || s.provider === 'copilot') && !!s.cwd;
+export const canResume = (s) => !!s && !isLive(s) && !isDeleted(s) && (RESUMABLE.has(s.provider || 'claude') || s.provider === 'copilot') && !!s.cwd;
 export const providerOf = (s) => (s && s.provider) || 'claude';
 
 /** What a session is doing, in the words the session list uses. The snapshot
@@ -1066,10 +1072,22 @@ export async function loadConfig() {
 // History (docs/session-roster.md §5). sessions.history pages every session
 // the hub has ever seen; an older hub only has the in-memory sessions.recent.
 export let historyAvailable = false;  // the first page came from sessions.history
-export let historyNext = null;        // cursor for older rows, or null
-export let historySearch = null;      // {query, rows}: the hub's own matches
+export let historyNext = null;        // what asks for older rows, or null
+export let historySearch = null;      // {query, rows, missing}: the hub's own matches
+export let historyMissing = '';       // which machines the list goes without
 const HISTORY_PAGE = 200;
 const historyRows = (page) => (page && Array.isArray(page.sessions) ? page.sessions : null);
+/** The rows of every machine that answered, each once; one of another machine
+ *  has that in `hub`. Null when this hub's answer is none (an older hub). */
+function historyOf(answer) {
+  const rows = new Map();
+  for (const [key, page] of answer.rows) {
+    const some = historyRows(page);
+    if (!some) { if (key) continue; return null; }
+    for (const r of some) if (r && r.sessionId && !rows.has(r.sessionId)) rows.set(r.sessionId, key ? { ...r, hub: key } : r);
+  }
+  return [...rows.values()];
+}
 /** History rows are a page of 200; only screens that show them hold this
  *  (History, New agent), and only then does a reconnect read them again. */
 let recentsHolds = 0, recentsAt = 0;
@@ -1083,16 +1101,20 @@ export function holdRecents() {
 export async function loadRecents() {
   if (can('sessions.history')) {
     try {
-      const page = await call('sessions.history', { limit: HISTORY_PAGE });
-      const rows = historyRows(page);
-      if (rows) {
+      const show = (answer) => {
+        const rows = historyOf(answer);
+        if (!rows) return false;
         recents = rows;
         recentsAt = Date.now();
-        historyNext = (page && typeof page.next === 'string' && page.next) || null;
+        historyNext = answer.next;
+        historyMissing = missing(answer, 'listed');
         historyAvailable = true;
         changed();
-        return;
-      }
+        return true;
+      };
+      // Rows of other machines that are listed do not go while they are asked.
+      const first = recents.some((r) => r && r.hub) ? undefined : show;
+      if (show(await askEverywhere('sessions.history', { limit: HISTORY_PAGE }, { first }))) return;
     } catch { /* an older hub: fall back below */ }
   }
   historyAvailable = false;
@@ -1103,16 +1125,17 @@ export async function loadRecents() {
 }
 // One more page of the unfiltered list; dropped if a refresh replaced it.
 export async function loadOlderHistory() {
-  const cursor = historyNext;
-  if (!historyAvailable || !cursor) return null;
+  const next = historyNext;
+  if (!historyAvailable || !next) return null;
   try {
-    const page = await call('sessions.history', { limit: HISTORY_PAGE, cursor });
-    const rows = historyRows(page);
+    const answer = await askEverywhere('sessions.history', { limit: HISTORY_PAGE }, { next });
+    const rows = historyOf(answer);
     if (!rows) return 'invalid history page';
-    if (historyNext !== cursor) return null;
+    if (historyNext !== next) return null;
     const known = new Set(recents.map((r) => r && r.sessionId));
     recents = recents.concat(rows.filter((r) => r && r.sessionId && !known.has(r.sessionId)));
-    historyNext = (typeof page.next === 'string' && page.next) || null;
+    historyNext = answer.next;
+    historyMissing = missing(answer, 'listed');
     changed();
     return null;
   } catch (err) { return errText(err); }
@@ -1123,21 +1146,23 @@ export async function searchHistory(query) {
   const q = String(query || '').trim();
   if (!historyAvailable || !q) return;
   try {
-    const rows = historyRows(await call('sessions.history', { limit: HISTORY_PAGE, query: q }));
-    if (rows) { historySearch = { query: q, rows }; changed(); }
+    const show = (answer) => {
+      const rows = historyOf(answer);
+      if (rows) { historySearch = { query: q, rows, missing: missing(answer, 'searched') }; changed(); }
+    };
+    show(await askEverywhere('sessions.history', { limit: HISTORY_PAGE, query: q }, { first: show }));
   } catch { /* the page's own search still applies */ }
 }
-/** The history row of `id`, whichever page it is on; null when there is none. */
-export async function historyRow(id) {
-  const held = [...recents, ...(historySearch ? historySearch.rows : [])].find((r) => r && r.sessionId === id);
-  return held || (historyRows(await call('sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
+/** The history row of `id` on `hub`, whichever page it is on; null when there is none. */
+async function historyRow(id, hub) {
+  return (historyRows(await call(hub ? `hub:${hub}/sessions.history` : 'sessions.history', { limit: 5, query: id })) || []).find((r) => r && r.sessionId === id) || null;
 }
 // Delete a stopped session from history for good (row, events, transcript
 // copy). The hub refuses a live one. Returns an error string, or null.
-export async function forgetSession(id) {
+export async function forgetSession(id, hub = '') {
   let failed = null;
   try {
-    await call('sessions.forget', { sessionId: id });
+    await call(hub ? `hub:${hub}/sessions.forget` : 'sessions.forget', { sessionId: id });
   } catch (err) {
     failed = errText(err);
     // Deleted, with something more to tell.
@@ -1273,16 +1298,20 @@ function settleConversation() {
   if (!st.loaded && !st.inflight) fetchConv(watching);
 }
 /** Poll the conversation of the open chat (one at a time). */
-export function watchConversation(id) {
+export function watchConversation(id, hub = '') {
   if (watching && watching !== id) {
     const st = conv.get(watching);
     if (st) { clearTimeout(st.timer); st.timer = null; }
-    if (sessions.get(watching)?.past) sessions.delete(watching);
+    if (sessions.get(watching)?.past || !sessions.has(watching)) { sessions.delete(watching); sessionHub.delete(watching); }
   }
   watching = id || '';
+  // One in no list is read where it was found.
+  if (id && hub && !sessions.has(id)) sessionHub.set(id, hub);
   pastMissing = '';
   if (id) { fetchConv(id); findPast(); }
 }
+/** What a chat that was deleted says in place of its messages. */
+export const DELETED = 'This session is not in History any more: it was deleted.';
 /** The open chat's id, when no list and no history has it. */
 export let pastMissing = '';
 /** The open chat is of a session in no list: it stopped long since. The
@@ -1292,13 +1321,15 @@ async function findPast() {
   const id = watching;
   if (!id || !seeded || sessions.has(id) || !can('sessions.history')) return;
   let r;
-  try { r = await historyRow(id); } catch { return; /* the next list read asks again */ }
+  const hub = sessionHub.get(id) || '';
+  // Asked anew: it may have been deleted since a list showed it.
+  try { r = await historyRow(id, hub); } catch { return; /* the next list read asks again */ }
   if (watching !== id || sessions.has(id)) return;
   // One that runs is on its way in a list.
   if (r && r.mode && r.mode !== 'stopped') return;
   if (!r) pastMissing = id;
   else {
-    sessions.set(id, { sessionId: id, past: true, mode: 'stopped', cwd: r.cwd, provider: r.provider || 'claude', transport: r.transport,
+    sessions.set(id, { sessionId: id, ...(hub ? { hub } : {}), past: true, mode: 'stopped', cwd: r.cwd, provider: r.provider || 'claude', transport: r.transport,
       name: r.title || r.name, model: r.model, lastActivity: r.updatedAt || r.startedAt, parentSessionId: r.parentSessionId });
     settleConversation();
   }
@@ -1404,6 +1435,7 @@ async function fetchConv(id) {
       st.hasOlder = items.length > 0 && st.windowFirst > first && st.items.length < CONV_MAX && st.turns.length < MAX_TURNS;
     } else if (full) {
       st.items = items;
+      st.deleted = !!r && r.deleted === true;
       st.windowFirst = windowFirst;
       refold(id, st, s);
       st.hasOlder = windowFirst > first && st.turns.length < MAX_TURNS &&
@@ -1535,13 +1567,13 @@ export function applyItems(st, items, s) {
       if (!text) continue;
       const last = st.turns[st.turns.length - 1], messageId = it.message_id || '';
       // Another message is a turn of its own, reacted to on its own.
-      if (streaming && last && !last.notice && it.notice !== true && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
+      if (streaming && last && !last.notice && it.notice !== true && !last.error && !it.error && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
         if (at) { last.begunAt = last.begunAt || last.timestamp; last.timestamp = at; }
       } else {
         const same = told('assistant', text, at, messageId);
-        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }) });
+        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }), ...(it.error && { error: true }) });
         else if (at) same.timestamp = at;
       }
     } else if (kind === 'tool_use') {

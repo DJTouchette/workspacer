@@ -71,6 +71,21 @@ pub(crate) fn two_turn_rows() -> Vec<Value> {
     ]
 }
 
+/// How long this thread has worked so far. The time that passes meanwhile tells
+/// as much of the tests that run beside it: 7 seconds of work took 35.
+pub(crate) fn worked() -> std::time::Duration {
+    #[cfg(unix)]
+    {
+        let clock = nix::time::ClockId::CLOCK_THREAD_CPUTIME_ID;
+        clock.now().unwrap().into()
+    }
+    #[cfg(not(unix))]
+    {
+        static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        BEGAN.get_or_init(std::time::Instant::now).elapsed()
+    }
+}
+
 /// What a transcript says, as an import reads it.
 pub(crate) fn chat_in(path: &str) -> Vec<ConversationItem> {
     let mut file = ClaudeFile::new(false, ApiErrorMarking::Tailer);
@@ -409,6 +424,7 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
                 text: "chunk".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -439,6 +455,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "hi".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert!(conv.snapshot("s1").is_some(), "log present after push");
@@ -451,6 +468,7 @@ fn push_then_forget_reclaims_the_log() {
             text: "again".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     assert_eq!(conv.snapshot("s1").map(|(seq, _)| seq), Some(1));
@@ -518,6 +536,7 @@ fn push_bounds_the_in_memory_log() {
             text: format!("m{i}"),
             message_id: None,
             timestamp: None,
+            error: None,
         })
         .collect();
     conv.push("s", items);
@@ -586,6 +605,56 @@ fn injected_meta_user_rows_are_dropped() {
             "expected {content:?} to be filtered out"
         );
     }
+}
+
+/// The user's own XML, and a tag copied out of a transcript to ask about it.
+#[test]
+fn a_message_that_is_not_all_the_clis_is_the_users() {
+    for content in [
+        "<command-line>make zqaax</command-line>",
+        "<command-name-list>a</command-name-list>",
+        "<local-command-runner>make</local-command-runner>",
+        "<command-args>-v</command-args>",
+        "<skill-format>true</skill-format>",
+        "<command-name>/x</command-name><command-line>make</command-line>",
+        "<command-name>/clear</command-name> shows up, why?",
+        "<system-reminder>be kind</system-reminder> why <b>this</b>",
+        "<local-command-stdout>done</local-command-stdout>\nwhat is <this>",
+        "<task-notification>x</task-notification> and </task-notification>",
+    ] {
+        let row = json!({ "type": "user", "message": { "role": "user", "content": content } });
+        let items = items_from_row(&row, ApiErrorMarking::Tailer);
+        assert!(
+            matches!(&items[..], [ConversationItem::UserMessage { text, .. }] if text == content),
+            "{content}: {items:?}"
+        );
+    }
+}
+
+#[test]
+fn a_slash_command_between_reminders_stays_in_the_chat() {
+    let content = "<system-reminder>not <command-name>/y</command-name></system-reminder>\n<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>-v</command-args>\n<skill-format>true</skill-format>\n<system-reminder>y</system-reminder>";
+    let row = json!({ "type": "user", "message": { "role": "user", "content": content } });
+    let items = items_from_row(&row, ApiErrorMarking::Tailer);
+    assert!(
+        matches!(&items[..], [ConversationItem::SlashCommand { name, args: Some(args), .. }] if name == "x" && args == "-v"),
+        "{items:?}"
+    );
+}
+
+/// Such a row is always the CLI's, whatever a newer one puts beside the command.
+#[test]
+fn a_system_rows_command_is_read_beside_what_is_not_known() {
+    let row = json!({
+        "type": "system",
+        "subtype": "local_command",
+        "content": "<command-name>/x</command-name>\n<mood>calm</mood>",
+    });
+    let items = items_from_row(&row, ApiErrorMarking::Tailer);
+    assert!(
+        matches!(&items[..], [ConversationItem::SlashCommand { name, .. }] if name == "x"),
+        "{items:?}"
+    );
 }
 
 #[test]
@@ -1375,6 +1444,7 @@ fn streamed_assistant_text_folds_into_one_item() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1397,6 +1467,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "before".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1414,6 +1485,7 @@ fn a_tool_use_between_chunks_ends_the_run() {
             text: "after".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     let (_, items) = conv.snapshot("s1").expect("log present");
@@ -1429,6 +1501,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
             text: "reply".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1457,6 +1530,7 @@ fn a_multi_item_batch_is_appended_whole() {
             text: "one".into(),
             message_id: None,
             timestamp: None,
+            error: None,
         }],
     );
     conv.push(
@@ -1466,11 +1540,13 @@ fn a_multi_item_batch_is_appended_whole() {
                 text: "two".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
             ConversationItem::AssistantText {
                 text: "three".into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             },
         ],
     );
@@ -1490,6 +1566,7 @@ fn each_chunk_is_still_broadcast_as_its_own_delta() {
                 text: chunk.into(),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1583,6 +1660,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
                 text: format!("chunk{i}"),
                 message_id: None,
                 timestamp: None,
+                error: None,
             }],
         );
     }
@@ -1723,6 +1801,7 @@ fn assistant(text: &str) -> ConversationItem {
         text: text.into(),
         message_id: None,
         timestamp: None,
+        error: None,
     }
 }
 
@@ -2211,6 +2290,7 @@ fn replayed_logs_get_their_decisions_back() {
         text: text.into(),
         message_id: None,
         timestamp: at(when),
+        error: None,
     };
     let items = vec![
         said("running", "00"),

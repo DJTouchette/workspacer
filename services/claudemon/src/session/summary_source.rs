@@ -149,6 +149,7 @@ mod tests {
                 text: format!("{i}:{}", "\"\\😀".repeat(2000)),
                 message_id: None,
                 timestamp: None,
+                error: None,
             });
             items.push(ConversationItem::ToolResult {
                 tool_use_id: "x".into(),

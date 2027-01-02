@@ -753,6 +753,7 @@ impl FileReader for ChildFile {
                         text: text.to_owned(),
                         message_id: Some(format!("agy-sub-text-{index}")),
                         timestamp,
+                        error: None,
                     });
                 }
             }
@@ -889,6 +890,7 @@ mod tests {
         let path = transcript_path_in(tmp.path(), "child").unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(child_transcript(tmp.path(), "child"), None);
+        let chat = crate::session::conversation::child_chat("s", "child");
         for whole in 0..steps.len() {
             let chats = tmp.path().join(format!("{whole}.db"));
             let conv = crate::session::ConversationStore::new();
@@ -903,11 +905,17 @@ mod tests {
                 std::fs::write(&path, &text).unwrap();
                 let path = child_transcript(tmp.path(), "child").unwrap();
                 let reader = || Box::<ChildFile>::default() as Box<dyn FileReader>;
-                conv.import_chat("s", "antigravity", &path, reader, &Default::default())
+                conv.import_chat(&chat, "antigravity", &path, reader, &Default::default())
                     .unwrap();
             }
-            let chat = conv.snapshot_window("s", None, None, None).unwrap();
+            let chat = conv.snapshot_window(&chat, None, None, None).unwrap();
             assert_eq!(json!(chat.items), said, "read from {whole} on");
+            for (words, found) in [("looks good", 1), ("parser", 1), ("checking", 0)] {
+                let words = workspacer_kernel::search_text::Words::new(words);
+                let hits = (conv.search(&words, None, 30, &Default::default())).unwrap();
+                let of: Vec<_> = hits.hits.iter().map(|hit| &hit.agent_id).collect();
+                assert_eq!(of, vec![&Some("child".to_string()); found]);
+            }
         }
     }
 

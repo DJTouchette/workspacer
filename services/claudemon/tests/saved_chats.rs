@@ -62,6 +62,20 @@ fn shim() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// A port that is still free when the next engine asks for it again: below the
+/// ones a system gives to whoever asks for any.
+fn port_to_keep() -> u16 {
+    static TRIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let tried = TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port =
+            20_000 + ((std::process::id().wrapping_mul(61).wrapping_add(tried)) % 10_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 struct Engine {
     /// `None` for one inside this process.
     process: Option<Child>,
@@ -88,10 +102,7 @@ impl Engine {
     async fn start(home: &Path, shim: &Path) -> Engine {
         // A terminal goes on telling the port that it was started with.
         let known = home.join("hook-port");
-        let hooks = std::fs::read_to_string(&known).unwrap_or_else(|_| {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap().port().to_string()
-        });
+        let hooks = std::fs::read_to_string(&known).unwrap_or_else(|_| port_to_keep().to_string());
         std::fs::write(&known, &hooks).unwrap();
         let log = home.join("engine.log");
         let before = std::fs::read(&log).map_or(0, |log| log.len());
@@ -215,6 +226,33 @@ impl Engine {
         }
         let (ok, said) = self.post("/sessions/spawn-managed", body).await;
         assert!(ok, "{said}");
+    }
+
+    /// Whether a search finds this session by `words`.
+    async fn finds(&self, words: &str) -> bool {
+        self.finds_in(SESSION, words).await
+    }
+
+    async fn finds_in(&self, session: &str, words: &str) -> bool {
+        let found = self.get(&format!("/search?q={words}")).await;
+        let hits = found["results"].as_array().cloned().unwrap_or_default();
+        hits.iter().any(|hit| hit["session_id"] == session)
+    }
+
+    /// Whether a search finds the turns in the chat of `session`, which says
+    /// `said`, and none that it went back on.
+    async fn search_agrees(&self, session: &str, said: &[(String, String)]) {
+        for n in 1..=7 {
+            let asked = format!("please {n}");
+            let wanted = said
+                .iter()
+                .any(|(kind, text)| kind == "user_message" && text.contains(&asked));
+            let words = format!("%22please%20{n}%22");
+            self.until(&format!("search finds turn {n}: {wanted}"), async |e| {
+                e.finds_in(session, &words).await == wanted
+            })
+            .await;
+        }
     }
 
     /// A terminal with Claude in it, as session `id`.
@@ -371,6 +409,11 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
     engine
         .until("half a reply", async |e| e.words(1).await >= WORDS / 4)
         .await;
+    engine
+        .until("it is found while it is said", async |e| {
+            e.finds("count%20please").await && e.finds("t1-w20").await
+        })
+        .await;
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     engine
@@ -406,8 +449,10 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     assert_eq!(engine.chat().await, said);
-    let found = engine.get("/search?q=t2-w150").await;
-    assert_eq!(found["results"][0]["session_id"], SESSION, "{found}");
+    for said in ["t1-w199", "t2-w150", "and%20again"] {
+        let until = format!("{said} is found");
+        engine.until(&until, async |e| e.finds(said).await).await;
+    }
     let (ok, brief) = engine
         .post(&format!("/sessions/{SESSION}/handoff"), json!({}))
         .await;
@@ -428,10 +473,95 @@ async fn a_chat_survives_its_agent_its_engine_and_ends_with_its_delete() {
     engine.session("/forget", json!({})).await;
     assert!(engine.chat().await.is_empty());
     assert!(!in_the_files(home, "count, please"));
+    assert!(!engine.finds("count%20please").await);
     engine.kill();
     let engine = Engine::start(home, &shim).await;
     assert!(engine.chat().await.is_empty());
+    assert!(!engine.finds("count%20please").await);
     engine.kill();
+}
+
+/// Chats another build wrote are made searchable after the start. The engine is
+/// killed again and again while it does that, and goes on from where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn chats_from_before_the_index_are_found_whatever_kills_the_engine() {
+    let Some(shim) = shim() else {
+        eprintln!("skipping: build crates/workspacer-shim with --bins first");
+        return;
+    };
+    const CHATS: usize = 200;
+    let tmp = home();
+    let home = tmp.path();
+    Engine::start(home, &shim).await.kill();
+    let db = rusqlite::Connection::open(home.join("data/chats.db")).unwrap();
+    let text = |chat: usize, n: usize| {
+        let filler: String = (0..1500).map(|w| format!("w{} ", w * n + chat)).collect();
+        json!({ "text": format!("marker{chat} {filler}") }).to_string()
+    };
+    db.execute_batch("BEGIN").unwrap();
+    for chat in 0..CHATS {
+        db.execute(
+            "INSERT INTO chats (session_id, seq, revision, created_at, updated_at)
+             VALUES (?1, 10, 1, ?2, ?2)",
+            rusqlite::params![format!("old-{chat}"), 1_700_000_000_000 + chat as i64],
+        )
+        .unwrap();
+        let row = db.last_insert_rowid();
+        for id in 1..=10 {
+            db.execute(
+                "INSERT INTO items (chat, id, seq, kind, body)
+                 VALUES (?1, ?2, ?2, 'assistant_text', ?3)",
+                rusqlite::params![row, id as i64, text(chat, id)],
+            )
+            .unwrap();
+        }
+    }
+    db.execute_batch("COMMIT").unwrap();
+    let left = || -> i64 {
+        let sql = "SELECT COUNT(*) FROM chats WHERE rowid NOT IN (SELECT chat FROM search_chats)";
+        db.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+
+    let (mut kills, mut before) = (0, i64::MAX);
+    loop {
+        let engine = Engine::start(home, &shim).await;
+        let now = left();
+        assert!(now <= before, "{now} chats left after {before}");
+        if now == 0 {
+            break;
+        }
+        engine
+            .until("it goes on", async |_| left() + 20 <= now || now <= 20)
+            .await;
+        before = now;
+        kills += 1;
+        engine.kill();
+        if now <= 20 {
+            break;
+        }
+    }
+    assert!(kills > 1, "too quick to be killed at it");
+    let engine = Engine::start(home, &shim).await;
+    engine
+        .until("everything is searchable", async |e| {
+            let found = e.get("/search?q=marker7").await;
+            found.get("results").is_some() && found.get("incomplete").is_none()
+        })
+        .await;
+    for chat in (0..CHATS).step_by(23) {
+        let found = engine.get(&format!("/search?q=marker{chat}")).await;
+        let of: std::collections::BTreeSet<_> = found["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["session_id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(of, [format!("old-{chat}")].into(), "{found}");
+    }
+    let sound: String = db
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sound, "ok");
 }
 
 /// The engine inside the app: an update restart leaves the agent at work, and
@@ -697,6 +827,7 @@ async fn reads(engine: &Engine, said: &[(String, String)]) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     is(engine, said).await;
+    engine.search_agrees(SESSION, said).await;
 }
 
 async fn is(engine: &Engine, said: &[(String, String)]) {
@@ -1285,6 +1416,8 @@ async fn a_terminals_clear_compaction_and_rewind_are_in_the_chat_once() {
         engine
             .until("it is still so", async |e| kinds(&e.chat().await) == said)
             .await;
+        // A rewind shows with the next prompt.
+        assert_eq!(engine.finds("t2-b3").await, n <= 1, "{step}");
     }
     sends(&engine, "/clear").await;
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -2244,6 +2377,7 @@ async fn a_fork_begins_with_the_part_of_its_source(agent: Agent) {
         engine
             .until("the fork answers", async |e| e.chat_of(id).await == wanted)
             .await;
+        engine.search_agrees(id, &wanted).await;
     }
     assert_eq!(engine.chat().await, source);
     engine.stop().await;

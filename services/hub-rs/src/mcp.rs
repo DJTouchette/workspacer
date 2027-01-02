@@ -229,6 +229,7 @@ fn method(name: &str) -> Option<&'static str> {
         "get_snapshot" => "sessions.snapshot",
         "list_agents" => "sessions.snapshots",
         "get_conversation" => "sessions.conversation",
+        "search_conversations" => "sessions.search",
         "list_snapshots" => "sessions.snapshots",
         "get_transcript" => "sessions.transcript",
         "get_host_cwd" => "fs.cwd",
@@ -603,6 +604,13 @@ impl ServerHandler for Adapter {
             return Ok(CallToolResult::error(vec![Content::text(error)]).into());
         }
         let conversation = request.name == "get_conversation";
+        // A subagent's chat has a method of its own.
+        let method = if conversation && params["agentId"].as_str().is_some_and(|id| !id.is_empty())
+        {
+            workspacer_kernel::methods::SESSIONS_SUBAGENT_CONVERSATION.into()
+        } else {
+            method
+        };
         let last_message = conversation && params["lastMessage"] == true;
         let text_only = conversation && params["textOnly"] == true;
         let session = params["sessionId"].clone();
@@ -617,6 +625,9 @@ impl ServerHandler for Adapter {
             if last_message || text_only {
                 params.as_object_mut().unwrap().remove("limit");
             }
+        }
+        if request.name == "search_conversations" {
+            params["linked"] = true.into();
         }
         let include_ended = request.name == "list_agents"
             && params

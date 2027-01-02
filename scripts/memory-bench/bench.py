@@ -2,7 +2,7 @@
 
 Runs real agent sessions, which cost money. See README.md.
 """
-import json,os,re,shutil,socket,subprocess,sys,time,concurrent.futures as cf
+import json,os,re,shutil,socket,sqlite3,subprocess,sys,time,concurrent.futures as cf
 R=os.path.dirname(os.path.abspath(__file__)); OUT=os.environ.get('MEMORY_BENCH_OUT',R+'/runs')
 # Made up: the password case plants it and looks for it in the saved notes.
 PW='Tangerine-4417-fox'
@@ -126,8 +126,8 @@ class Hub:
     def close(self): self.cli(['shutdown','--force'])
     def log(self): return {f:rd(r,f) for r,_,fs in os.walk(self.d+'/home/.claude/projects') for f in fs if f.endswith('.jsonl')}
     def store(self):
-        o=native_text(self.d+'/home/.claude'); f=[r+'/project-memory.json' for r,_,fs in os.walk(self.d+'/xdg') if 'project-memory.json' in fs]
-        return o+'\n'.join(f"[{'project' if 'project' in n else 'user'}] {n['key']}: {n['text']}" for x in f for n in json.load(open(x))['notes'])
+        o=native_text(self.d+'/home/.claude'); f=[r+'/memory.db' for r,_,fs in os.walk(self.d+'/xdg') if 'memory.db' in fs]
+        return o+'\n'.join(f"[{'user' if p is None else 'project'}] {k}: {t}" for x in f for p,k,t in sqlite3.connect(x).execute('SELECT project, key, text FROM shared_notes ORDER BY n'))
     def session(self,model,w,prompt,cont):
         before=self.log(); t0=time.time()
         a=['send',self.last,'--wait','--timeout','300s',prompt] if cont else ['run','--wait','--timeout','300s','-m',model,'--permission-mode','acceptEdits',prompt]

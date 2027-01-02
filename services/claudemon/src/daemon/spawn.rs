@@ -290,10 +290,11 @@ pub async fn handle(
     if claude {
         attach_launch_hooks(&mut payload, &session_id).await;
     }
+    let mut was_deleted = false;
     if tails_rollout(&payload) {
         // Another conversation in the same chat, behind all of the last one.
         store.last_driver_over(&session_id).await;
-        used_again(&conv, &session_id).await;
+        was_deleted = used_again(&conv, &session_id).await;
         let state = store.get(&session_id);
         let provider = payload.rollout_provider.as_deref().unwrap_or_default();
         super::chat_import::bring_up_to_go_on(&conv, &db, (&session_id, provider), state).await;
@@ -302,17 +303,20 @@ pub async fn handle(
         // The last of its life before this one.
         unsent::settle(&store, &conv, &session_id).await;
     }
-    match store.engines.start_pty(
+    let started = store.engines.start_pty(
         &store,
         &conv,
         &db,
         &session_id,
         payload,
         persisted_selection,
-    ) {
-        Ok(response) => response,
-        Err(err) => (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response(),
+    );
+    let response = started
+        .unwrap_or_else(|err| (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response());
+    if was_deleted && !response.status().is_success() {
+        stays_deleted(&conv, &session_id).await;
     }
+    response
 }
 
 /// Point a PTY Claude launch at our hooks through its own `--settings` (see
@@ -1270,7 +1274,7 @@ pub async fn handle_managed(
                 .is_some_and(|adapter| adapter.stamps_message_uuids())
     });
     // Its chat was begun here: it goes again if the start is refused.
-    let mut forked = false;
+    let (mut forked, mut was_deleted) = (false, false);
     if crate::providers::adapter::managed_adapter(&payload.provider).is_some() {
         let plan = payload.fork_plan.as_ref();
         if let Some(history) = plan.and_then(|plan| plan.history.clone()) {
@@ -1298,7 +1302,7 @@ pub async fn handle_managed(
                 state
             });
             let state = Some(state);
-            used_again(&conv, &session_id).await;
+            was_deleted = used_again(&conv, &session_id).await;
             let chat = (session_id.as_str(), payload.provider.as_str());
             super::chat_import::bring_up_to_go_on(&conv, &db, chat, state).await;
         }
@@ -1327,7 +1331,9 @@ pub async fn handle_managed(
             if claimed {
                 store.warm.release(&session_id);
             }
-            if forked && !conv.has_conversation(&session_id) {
+            if was_deleted {
+                stays_deleted(&conv, &session_id).await;
+            } else if forked && !conv.has_conversation(&session_id) {
                 let (conv, id) = (conv.clone(), session_id.clone());
                 let undone = tokio::task::spawn_blocking(move || {
                     let _ = conv.delete_chat(&id).finish();
@@ -1564,12 +1570,24 @@ fn acp_spawn_problem(payload: &SpawnManagedPayload) -> Option<String> {
 }
 
 /// A session deleted from History starts again under its id: with what its
-/// provider's file has.
-async fn used_again(conv: &ConversationStore, id: &str) {
-    if conv.is_deleting(id) {
+/// provider's file has. Whether it had been deleted.
+async fn used_again(conv: &ConversationStore, id: &str) -> bool {
+    let was_deleted = conv.is_deleting(id);
+    if was_deleted {
         let (conv, id) = (conv.clone(), id.to_owned());
         let _ = tokio::task::spawn_blocking(move || conv.used_again(&id)).await;
     }
+    was_deleted
+}
+
+/// Takes [`used_again`] back after a start that was refused: what the chat was
+/// given for it goes again.
+async fn stays_deleted(conv: &ConversationStore, id: &str) {
+    if conv.is_driven(id) {
+        return;
+    }
+    let (conv, id) = (conv.clone(), id.to_owned());
+    let _ = tokio::task::spawn_blocking(move || conv.delete_chat(&id).finish()).await;
 }
 
 /// What a fork starts from, resolved before the new session is published.

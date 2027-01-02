@@ -2779,6 +2779,7 @@ fn generation_teardown_keeps_conversation_removal_inside_transaction() {
                     text: "successor".into(),
                     message_id: None,
                     timestamp: None,
+                    error: None,
                 },
             ],
         );

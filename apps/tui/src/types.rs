@@ -658,8 +658,12 @@ impl Agent {
         self.lookout && self.hub.is_some()
     }
 
-    /// Why this session is read-only here ([`Agent::read_only_here`]).
+    /// Why this session is read-only here ([`Agent::read_only_here`], or the
+    /// row of a subagent's chat).
     pub fn read_only_notice(&self) -> Option<String> {
+        if crate::app::subagent(self.session_id.as_str()).is_some() {
+            return Some("A subagent takes its instructions from its parent session.".into());
+        }
         let hub = self.hub.as_ref().filter(|_| self.read_only_here())?;
         let name = self
             .label
@@ -893,6 +897,16 @@ pub enum Part {
     },
 }
 
+/// A message in the turns: a part, and the bytes of its text that are the
+/// message. Texts that follow each other are one part, and the newest may not
+/// be one yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub turn: usize,
+    pub part: usize,
+    pub text: std::ops::Range<usize>,
+}
+
 /// One step of the agent's plan (Claude's `TodoWrite`, Codex's `update_plan`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanStep {
@@ -981,66 +995,6 @@ fn plan_from_item(item: &Value) -> Plan {
             .and_then(|u| u.as_str())
             .map(str::to_string),
     }
-}
-
-/// Flatten a conversation's turns into searchable lines for content search:
-/// non-empty text lines plus a compact `name summary result` line per tool.
-/// Each line is clipped and the total is capped so a huge transcript can't blow
-/// up the index.
-pub fn search_lines(turns: &[Turn]) -> Vec<String> {
-    const MAX_LINES: usize = 3000;
-    const MAX_LEN: usize = 200;
-    let clip = |s: &str| -> String { s.chars().take(MAX_LEN).collect() };
-    let mut out = Vec::new();
-    for t in turns {
-        for p in &t.parts {
-            match p {
-                Part::Text(s) => {
-                    for line in s.lines() {
-                        let l = line.trim();
-                        if !l.is_empty() {
-                            out.push(clip(l));
-                        }
-                    }
-                }
-                Part::Tool {
-                    name,
-                    summary,
-                    result,
-                    ..
-                } => {
-                    let mut s = format!("{name} {summary}");
-                    if let Some(r) = result {
-                        s.push(' ');
-                        s.push_str(r);
-                    }
-                    let s = s.trim();
-                    if !s.is_empty() {
-                        out.push(clip(s));
-                    }
-                }
-            }
-            if out.len() >= MAX_LINES {
-                return out;
-            }
-        }
-    }
-    out
-}
-
-/// Parse claudemon's `/conversation` payload (`{ items: [...] }`) into renderable
-/// turns. Items are a flat, `kind`-tagged stream (user_message / assistant_text
-/// / tool_use / tool_result / usage); consecutive same-role items coalesce into
-/// one turn, and a `tool_result` attaches back to its `tool_use` by id — so the
-/// parsed view shows tool *output*, not just the call (richer than the old
-/// transcript path).
-///
-/// `transport` is the session's wire transport (see [`Agent::transport`]) — see
-/// [`ConvFold`], which this is a one-shot wrapper around.
-pub fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
-    let mut fold = ConvFold::new(transport.is_stream());
-    fold.adopt_snapshot(v);
-    fold.into_turns()
 }
 
 /// A conversation folded *incrementally* — the state a delta feed needs.
@@ -1146,6 +1100,11 @@ impl ConvFold {
         }
     }
 
+    /// The first and last item it holds; `None` when it does not know the first.
+    pub fn window(&self) -> Option<(u64, u64)> {
+        Some((self.window_first?, self.seq))
+    }
+
     /// Whether the daemon retains history older than what this fold holds
     /// (the fold was seeded from the newest page of a longer log).
     pub fn has_older(&self) -> bool {
@@ -1195,13 +1154,6 @@ impl ConvFold {
         self.plan.as_ref().filter(|p| !p.is_empty())
     }
 
-    /// Consume the fold for the one-shot case: commit the open run and hand
-    /// back the turns.
-    pub fn into_turns(mut self) -> Vec<Turn> {
-        self.flush_text();
-        self.turns
-    }
-
     /// Adopt a full snapshot (`GET /sessions/:id/conversation`), discarding
     /// whatever was folded before. `seq` follows the snapshot's own count so a
     /// later delta can be sequenced against it.
@@ -1233,6 +1185,27 @@ impl ConvFold {
             (seq_of("window_first_seq"), seq_of("first_seq")),
             (Some(window), Some(first)) if window > first
         );
+    }
+
+    /// Where the item `id` of `snapshot` is in the turns folded from it.
+    pub fn place_in(&self, snapshot: &Value, id: u64) -> Option<Place> {
+        let ids = snapshot["item_ids"].as_array()?;
+        let at = ids.iter().position(|held| held.as_u64() == Some(id))?;
+        let items = snapshot["items"].as_array()?.get(..=at)?;
+        let mut until = Self::new(self.stream);
+        until.apply_items(items);
+        until.flush_text();
+        let turn = until.turns.len().checked_sub(1)?;
+        let part = until.turns[turn].parts.len().checked_sub(1)?;
+        let Part::Text(text) = &until.turns[turn].parts[part] else {
+            return None;
+        };
+        let said = items[at]["text"].as_str().unwrap_or(text).trim();
+        Some(Place {
+            turn,
+            part,
+            text: text.len().saturating_sub(said.len())..text.len(),
+        })
     }
 
     /// Apply one `conversation.delta` frame.
@@ -1330,6 +1303,11 @@ impl ConvFold {
                 }
                 "assistant_text" => {
                     let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    // An error is a part of its own.
+                    let is_error = item.get("error").is_some_and(Value::is_object);
+                    if is_error {
+                        self.flush_text();
+                    }
                     if self.stream {
                         // Never trim or drop a fragment — whitespace-only tokens
                         // are the joining glue between words.
@@ -1342,6 +1320,9 @@ impl ConvFold {
                             }
                             self.pending.push_str(block);
                         }
+                    }
+                    if is_error {
+                        self.flush_text();
                     }
                 }
                 "tool_use" => {
@@ -1501,11 +1482,13 @@ impl ConvFold {
                         },
                     );
                 }
-                _ => {
-                    // Any future kinds — still a boundary between assistant
-                    // messages, so close any open text run.
+                "reasoning" | "compaction" | "model_switch" | "decision" => {
+                    // Not shown, and still a boundary between messages.
                     self.flush_text();
                 }
+                // What an agent made or touched, and kinds of a later version:
+                // one can come between two pieces of a message.
+                _ => {}
             }
         }
     }
@@ -1749,6 +1732,14 @@ pub fn window_short(mins: Option<u64>) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// All turns of a `/conversation` answer, the open one too.
+    fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
+        let mut fold = ConvFold::new(transport.is_stream());
+        fold.adopt_snapshot(v);
+        fold.flush_text();
+        fold.turns
+    }
+
     fn edit_item(path: &str, old: &str, new: &str) -> Value {
         serde_json::json!({
             "kind": "tool_use", "id": format!("t-{path}-{old}"), "name": "Edit",
@@ -1911,6 +1902,68 @@ mod tests {
 
     fn frag(text: &str) -> Value {
         serde_json::json!({ "kind": "assistant_text", "text": text })
+    }
+
+    /// What an agent made or touched, and kinds of a later version, come
+    /// anywhere: `contracts/schemas/chat-item-cases.json`.
+    #[test]
+    fn nothing_beside_what_is_said_changes_it() {
+        let cases = include_str!("../../../contracts/schemas/chat-item-cases.json");
+        let cases: Value = serde_json::from_str(cases).unwrap();
+        let all = |key: &str| cases[key].as_array().unwrap().clone();
+        let items = all("cases").into_iter().map(|case| case["item"].clone());
+        let mut beside: Vec<Value> = items.filter(|item| item["link"].is_object()).collect();
+        beside.extend(all("unknown"));
+        assert!(beside.len() > 5);
+        let fold = |stream: bool, items: &[Value]| {
+            let mut fold = ConvFold::new(stream);
+            for (nth, item) in items.iter().enumerate() {
+                assert!(fold.apply_delta(nth as u64 + 1, false, std::slice::from_ref(item)));
+            }
+            fold.flush_text();
+            fold.turns
+        };
+        for stream in all("streams") {
+            let items = stream["items"].as_array().unwrap();
+            let is_beside = |item: &&Value| item["kind"] == "*";
+            let plain: Vec<_> = items.iter().filter(|i| !is_beside(i)).cloned().collect();
+            for streams in [true, false] {
+                let plain = fold(streams, &plain);
+                for beside in &beside {
+                    let with = items.iter().map(|i| if is_beside(&i) { beside } else { i });
+                    let with = fold(streams, &with.cloned().collect::<Vec<_>>());
+                    assert_eq!(
+                        format!("{with:?}"),
+                        format!("{plain:?}"),
+                        "{} {}",
+                        stream["name"],
+                        beside["kind"]
+                    );
+                }
+                if streams {
+                    let texts = plain
+                        .iter()
+                        .flat_map(|turn| &turn.parts)
+                        .map(|part| match part {
+                            Part::Text(text) => text.as_str(),
+                            part => panic!("{part:?}"),
+                        });
+                    let said = stream["says"].as_array().unwrap().iter();
+                    let said = said.map(|said| said["text"].as_str().unwrap().trim());
+                    // This app joins messages that follow each other.
+                    if stream["name"] != "between two messages" {
+                        assert_eq!(texts.collect::<Vec<_>>(), said.collect::<Vec<_>>());
+                    }
+                }
+            }
+        }
+        for item in all("cases")
+            .iter()
+            .map(|case| &case["item"])
+            .chain(&all("unknownFields"))
+        {
+            fold(true, std::slice::from_ref(item));
+        }
     }
 
     /// The point of the fold being stateful: a token arrives, the open message

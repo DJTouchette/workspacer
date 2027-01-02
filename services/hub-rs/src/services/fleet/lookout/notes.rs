@@ -1,5 +1,6 @@
 //! Lookout notes: the judgments the Lookout keeps across conversations and
-//! Providers (`lookout-notes.json`). The hub is the only writer.
+//! Providers, in the hub's `memory.db` ([`MemoryDb`]). The hub is the only
+//! writer; what an earlier hub kept in [`JSON_FILE`] is taken over.
 //!
 //! Append-only with supersede: a replacement is a new note naming the one it
 //! supersedes; nothing is edited in place. Forgetting tombstones a note
@@ -16,10 +17,15 @@
 //! itself when a conversation was reset carries `origin: "capturedAtReset"`
 //! (see [`super::memory`]); the Lookout's own notes carry none.
 use super::events::clip;
+use crate::services::workspace::memory_db::{self, MemoryDb, files};
 use anyhow::{Result, bail};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Longest note text, in characters.
 pub const MAX_TEXT: usize = 2_000;
@@ -120,83 +126,241 @@ pub fn words(text: &str) -> Vec<String> {
     out
 }
 
-#[derive(Debug, Default)]
+/// The file hubs before `memory.db` kept these notes in.
+pub const JSON_FILE: &str = "lookout-notes.json";
+
+const INDEX: &str = "lookout_index";
+const COLUMNS: &str = "id, kind, key, text, at, session_id, provider, model, supersedes, project, forgotten_at, origin";
+/// Neither forgotten nor superseded by a note that is not forgotten.
+const LIVE: &str = "forgotten_at IS NULL AND NOT EXISTS (SELECT 1 FROM lookout_notes later
+    WHERE later.supersedes = lookout_notes.id AND later.forgotten_at IS NULL)";
+
+fn note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        key: row.get(2)?,
+        text: row.get(3)?,
+        at: row.get(4)?,
+        by: By {
+            session_id: row.get(5)?,
+            provider: row.get(6)?,
+            model: row.get(7)?,
+        },
+        supersedes: row.get(8)?,
+        project: row.get(9)?,
+        forgotten_at: row.get(10)?,
+        origin: row.get(11)?,
+    })
+}
+
+/// The notes `which` selects, newest first.
+fn select(conn: &Connection, which: &str, with: impl rusqlite::Params) -> Result<Vec<Note>> {
+    let mut notes = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM lookout_notes WHERE {which} ORDER BY at DESC, id DESC"
+    ))?;
+    let notes = notes.query_map(with, note_row)?;
+    Ok(notes.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What a note is searched by.
+fn searched(note: &Note) -> String {
+    memory_db::folded(&[
+        note.key.as_deref(),
+        Some(&note.text),
+        note.project.as_deref(),
+    ])
+}
+
+fn insert(conn: &Connection, note: &Note) -> Result<()> {
+    conn.prepare_cached(&format!(
+        "INSERT INTO lookout_notes ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+    ))?
+    .execute(params![
+        note.id,
+        note.kind,
+        note.key,
+        note.text,
+        note.at,
+        note.by.session_id,
+        note.by.provider,
+        note.by.model,
+        note.supersedes,
+        note.project,
+        note.forgotten_at,
+        note.origin
+    ])?;
+    match note.forgotten_at {
+        None => memory_db::index(conn, INDEX, conn.last_insert_rowid(), &searched(note)),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Tombstone the note `id`, which then cannot be found.
+fn tombstone(conn: &Connection, id: &str, at: i64) -> Result<()> {
+    let n: Option<i64> = conn
+        .prepare_cached(
+            "UPDATE lookout_notes SET forgotten_at = ?2
+              WHERE id = ?1 AND forgotten_at IS NULL RETURNING n",
+        )?
+        .query_row(params![id, at], |r| r.get(0))
+        .optional()?;
+    n.map_or(Ok(()), |n| memory_db::unindex(conn, INDEX, n))
+}
+
+fn live_count(conn: &Connection) -> Result<i64> {
+    Ok(conn
+        .prepare_cached(&format!("SELECT COUNT(*) FROM lookout_notes WHERE {LIVE}"))?
+        .query_row([], |r| r.get(0))?)
+}
+
+/// Drop the oldest dead notes past [`MAX_STORED`].
+fn trim(conn: &Connection) -> Result<()> {
+    let stored: i64 = conn
+        .prepare_cached("SELECT COUNT(*) FROM lookout_notes")?
+        .query_row([], |r| r.get(0))?;
+    let excess = stored - MAX_STORED as i64;
+    if excess <= 0 {
+        return Ok(());
+    }
+    let oldest: Vec<i64> = conn
+        .prepare_cached(&format!(
+            "SELECT n FROM lookout_notes WHERE NOT ({LIVE}) ORDER BY at, id LIMIT ?1"
+        ))?
+        .query_map([excess], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for n in oldest {
+        memory_db::unindex(conn, INDEX, n)?;
+        conn.prepare_cached("DELETE FROM lookout_notes WHERE n = ?1")?
+            .execute([n])?;
+    }
+    Ok(())
+}
+
+/// [`JSON_FILE`] as it is taken in.
+const JSON: files::Reader = files::Reader {
+    look: |value| match value.is_object() {
+        true => files::Look::Good,
+        false => files::Look::Damaged("it has no notes".into()),
+    },
+    ids: |value| {
+        json_notes(value)
+            .filter_map(read_note)
+            .map(|note| note.id)
+            .collect()
+    },
+    merge,
+    // Forgotten there too, by this file's rule: a tombstone.
+    settle: Some(|conn, value, seen| {
+        let mut changed = false;
+        for note in value["notes"].as_array_mut().into_iter().flatten() {
+            let Some(id) = note["id"].as_str().filter(|id| seen.ever.contains(*id)) else {
+                continue;
+            };
+            if !note["forgottenAt"].is_null() {
+                continue;
+            }
+            let forgotten: Option<i64> = conn
+                .prepare_cached("SELECT forgotten_at FROM lookout_notes WHERE id = ?1")?
+                .query_row([id], |r| r.get(0))
+                .optional()?
+                .flatten();
+            if let Some(at) = forgotten {
+                note["forgottenAt"] = at.into();
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }),
+};
+
+fn read_note(note: &Value) -> Option<Note> {
+    Note::deserialize(note)
+        .ok()
+        .filter(|note| !note.id.is_empty() && !note.text.trim().is_empty())
+}
+
+fn json_notes(value: &Value) -> impl Iterator<Item = &Value> {
+    value["notes"].as_array().into_iter().flatten()
+}
+
+/// Notes are only ever added and tombstoned, so that is what an earlier hub
+/// can have done since. One this hub saw there before and no longer has was
+/// trimmed here.
+fn merge(conn: &Connection, value: &Value, seen: &files::Seen) -> Result<files::Merged> {
+    let mut merged = files::Merged::default();
+    for note in json_notes(value) {
+        let Some(mut note) = read_note(note) else {
+            merged.unread += 1;
+            continue;
+        };
+        let known = conn
+            .prepare_cached("SELECT 1 FROM lookout_notes WHERE id = ?1")?
+            .exists([&note.id])?;
+        if known {
+            if let Some(at) = note.forgotten_at {
+                tombstone(conn, &note.id, at)?;
+            }
+            continue;
+        }
+        if seen.ever.contains(&note.id) {
+            continue;
+        }
+        note.text = clip(&note.text, MAX_TEXT);
+        if !KINDS.contains(&note.kind.as_str()) {
+            note.kind = generic();
+        }
+        note.origin = note.origin.filter(|o| o == CAPTURED_AT_RESET);
+        insert(conn, &note)?;
+    }
+    Ok(merged)
+}
+
+/// The Lookout's notes in the database.
 pub struct Notes {
-    notes: Vec<Note>,
-    version: i64,
+    db: Arc<MemoryDb>,
 }
 
 impl Notes {
-    pub fn load(value: &Value) -> Self {
-        let mut seen = BTreeSet::new();
-        let notes = value["notes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| serde_json::from_value::<Note>(v.clone()).ok())
-            .filter(|n| !n.id.is_empty() && !n.text.trim().is_empty() && seen.insert(n.id.clone()))
-            .map(|mut n| {
-                n.text = clip(&n.text, MAX_TEXT);
-                if !KINDS.contains(&n.kind.as_str()) {
-                    n.kind = generic();
-                }
-                n.origin = n.origin.filter(|o| o == CAPTURED_AT_RESET);
-                n
+    /// The notes in `db`, those of an earlier hub among them.
+    pub fn open(db: Arc<MemoryDb>) -> Self {
+        db.take_in(files::Source::new(JSON_FILE, JSON));
+        Self { db }
+    }
+
+    fn read<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.db.has_taken_in(JSON_FILE)?;
+        self.db.read(read)
+    }
+
+    fn write<T>(&self, change: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.db.has_taken_in(JSON_FILE)?;
+        self.db.write(change)
+    }
+
+    /// What is wrong with what is kept of the user, if anything.
+    pub fn problem(&self) -> Option<String> {
+        self.db.problem(&[JSON_FILE, super::memory::MEMORY_FILE])
+    }
+
+    /// The live notes `which` selects, newest first: none while they cannot be
+    /// read ([`Self::problem`] says so).
+    fn live_where(&self, which: &str, with: impl rusqlite::Params) -> Vec<Note> {
+        self.read(|conn| select(conn, &format!("{LIVE} AND ({which})"), with))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "lookout: the notes cannot be read");
+                Vec::new()
             })
-            .collect();
-        let mut notes = Self {
-            notes,
-            version: value["version"].as_i64().unwrap_or(0).max(0),
-        };
-        notes.trim();
-        notes
-    }
-
-    pub fn to_value(&self) -> Value {
-        json!({"version": self.version, "notes": self.notes})
-    }
-
-    fn superseded(&self) -> BTreeSet<&str> {
-        self.notes
-            .iter()
-            .filter(|n| n.forgotten_at.is_none())
-            .filter_map(|n| n.supersedes.as_deref())
-            .collect()
     }
 
     /// Live notes: neither forgotten nor superseded by a live note. Newest
     /// first.
-    pub fn live(&self) -> Vec<&Note> {
-        let superseded = self.superseded();
-        let mut live: Vec<&Note> = self
-            .notes
-            .iter()
-            .filter(|n| n.forgotten_at.is_none() && !superseded.contains(n.id.as_str()))
-            .collect();
-        live.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
-        live
-    }
-
-    /// Drop the oldest dead notes past [`MAX_STORED`].
-    fn trim(&mut self) {
-        if self.notes.len() <= MAX_STORED {
-            return;
-        }
-        let live: BTreeSet<String> = self.live().iter().map(|n| n.id.clone()).collect();
-        let mut dead: Vec<(i64, String)> = self
-            .notes
-            .iter()
-            .filter(|n| !live.contains(&n.id))
-            .map(|n| (n.at, n.id.clone()))
-            .collect();
-        dead.sort();
-        let excess = self.notes.len() - MAX_STORED;
-        let drop: BTreeSet<String> = dead.into_iter().take(excess).map(|(_, id)| id).collect();
-        self.notes.retain(|n| !drop.contains(&n.id));
+    pub fn live(&self) -> Vec<Note> {
+        self.live_where("TRUE", [])
     }
 
     /// Add a note written by `by`.
-    pub fn add(&mut self, input: &NoteInput, by: By, id: String, now: i64) -> Result<Note> {
+    pub fn add(&self, input: &NoteInput, by: By, id: String, now: i64) -> Result<Note> {
         let kind = input.kind.as_deref().unwrap_or("").trim();
         if !KINDS.contains(&kind) {
             bail!("lookout.note: kind must be one of fact, preference, decision, promise, watch");
@@ -211,17 +375,6 @@ impl Notes {
         let key = optional(input.key.as_deref(), MAX_KEY, "key")?;
         let project = optional(input.project.as_deref(), MAX_PROJECT, "project")?;
         let supersedes = optional(input.supersedes.as_deref(), 200, "supersedes")?;
-        let live = self.live();
-        if let Some(old) = &supersedes
-            && !live.iter().any(|n| &n.id == old)
-        {
-            bail!("lookout.note: supersedes must name a live note");
-        }
-        if supersedes.is_none() && live.len() >= MAX_LIVE {
-            bail!(
-                "lookout.note: {MAX_LIVE} live notes is the limit; supersede or forget one first"
-            );
-        }
         let note = Note {
             id,
             kind: kind.to_owned(),
@@ -234,16 +387,31 @@ impl Notes {
             forgotten_at: None,
             origin: None,
         };
-        self.notes.push(note.clone());
-        self.version += 1;
-        self.trim();
+        self.write(|conn| {
+            match &note.supersedes {
+                Some(old) => {
+                    if select(conn, &format!("id = ?1 AND {LIVE}"), [old])?.is_empty() {
+                        bail!("lookout.note: supersedes must name a live note");
+                    }
+                }
+                None => {
+                    if live_count(conn)? >= MAX_LIVE as i64 {
+                        bail!(
+                            "lookout.note: {MAX_LIVE} live notes is the limit; supersede or forget one first"
+                        );
+                    }
+                }
+            }
+            insert(conn, &note)?;
+            trim(conn)
+        })?;
         Ok(note)
     }
 
     /// Tombstone the live notes matching every given selector. Returns how
     /// many were forgotten.
     pub fn forget(
-        &mut self,
+        &self,
         id: Option<&str>,
         by_session: Option<&str>,
         by_provider: Option<&str>,
@@ -256,38 +424,40 @@ impl Notes {
         if id.is_none() && by_session.is_none() && by_provider.is_none() {
             bail!("lookout.forget requires {{ id }}, {{ bySession }} or {{ byProvider }}");
         }
-        let live: BTreeSet<String> = self.live().iter().map(|n| n.id.clone()).collect();
-        let mut count = 0;
-        for note in &mut self.notes {
-            if live.contains(&note.id)
-                && id.is_none_or(|id| note.id == id)
-                && by_session.is_none_or(|s| note.by.session_id == s)
-                && by_provider.is_none_or(|p| note.by.provider == p)
-            {
-                note.forgotten_at = Some(now);
-                count += 1;
+        let forgotten = self.write(|conn| {
+            let notes = select(
+                conn,
+                &format!(
+                    "{LIVE} AND (?1 IS NULL OR id = ?1) AND (?2 IS NULL OR session_id = ?2)
+                       AND (?3 IS NULL OR provider = ?3)"
+                ),
+                params![id, by_session, by_provider],
+            )?;
+            for note in &notes {
+                tombstone(conn, &note.id, now)?;
             }
+            Ok(notes.len())
+        })?;
+        if forgotten > 0 {
+            self.db.settle_files();
         }
-        if count > 0 {
-            self.version += 1;
-        }
-        Ok(count)
+        Ok(forgotten)
     }
 
     /// Live notes of `kind`, newest first.
-    pub fn of_kind(&self, kind: &str) -> Vec<&Note> {
-        self.live().into_iter().filter(|n| n.kind == kind).collect()
+    pub fn of_kind(&self, kind: &str) -> Vec<Note> {
+        self.live_where("kind = ?1", [kind])
     }
 
     /// The keys of the live notes of one of `kinds` that belong to no
     /// project (the ones a capture may replace), newest first, each once.
-    pub fn keys_of(&self, kinds: &[&str]) -> Vec<&str> {
+    pub fn keys_of(&self, kinds: &[&str]) -> Vec<String> {
         let mut seen = BTreeSet::new();
-        self.live()
+        self.live_where("project IS NULL AND key IS NOT NULL", [])
             .into_iter()
-            .filter(|n| n.project.is_none() && kinds.contains(&n.kind.as_str()))
-            .filter_map(|n| n.key.as_deref())
-            .filter(|k| seen.insert(*k))
+            .filter(|n| kinds.contains(&n.kind.as_str()))
+            .filter_map(|n| n.key)
+            .filter(|k| seen.insert(k.clone()))
             .collect()
     }
 
@@ -298,7 +468,7 @@ impl Notes {
     /// duplicate, one with other text is superseded (the newest such note).
     /// A note of another kind, or a project's, is never replaced. Never past
     /// [`MAX_LIVE`]. Returns the notes saved.
-    pub fn capture(&mut self, proposed: &[Captured], by: &By, now: i64) -> Vec<Note> {
+    pub fn capture(&self, proposed: &[Captured], by: &By, now: i64) -> Result<Vec<Note>> {
         fn same(a: &str, b: &str) -> bool {
             let words = |t: &str| {
                 t.split_whitespace()
@@ -308,99 +478,127 @@ impl Notes {
             };
             words(a) == words(b)
         }
-        let mut saved = Vec::new();
-        for (index, proposal) in proposed.iter().enumerate() {
-            let live = self.live();
-            let previous = live
-                .iter()
-                .find(|n| {
-                    n.key.as_deref() == Some(proposal.key.as_str())
-                        && n.kind == proposal.kind
-                        && n.project.is_none()
-                })
-                .map(|n| (n.id.clone(), n.text.clone()));
-            if let Some((_, text)) = &previous
-                && same(text, &proposal.text)
-            {
-                continue;
+        self.write(|conn| {
+            let mut saved = Vec::new();
+            for (index, proposal) in proposed.iter().enumerate() {
+                let previous = select(
+                    conn,
+                    &format!("{LIVE} AND key = ?1 AND kind = ?2 AND project IS NULL"),
+                    [&proposal.key, &proposal.kind],
+                )?
+                .into_iter()
+                .next();
+                if let Some(previous) = &previous
+                    && same(&previous.text, &proposal.text)
+                {
+                    continue;
+                }
+                if previous.is_none() && live_count(conn)? >= MAX_LIVE as i64 {
+                    continue;
+                }
+                let note = Note {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    kind: proposal.kind.clone(),
+                    key: Some(proposal.key.clone()),
+                    text: proposal.text.clone(),
+                    // In order, newest last.
+                    at: now + index as i64,
+                    by: by.clone(),
+                    supersedes: previous.map(|previous| previous.id),
+                    project: None,
+                    forgotten_at: None,
+                    origin: Some(CAPTURED_AT_RESET.to_owned()),
+                };
+                insert(conn, &note)?;
+                saved.push(note);
             }
-            if previous.is_none() && live.len() >= MAX_LIVE {
-                continue;
-            }
-            let note = Note {
-                id: uuid::Uuid::new_v4().to_string(),
-                kind: proposal.kind.clone(),
-                key: Some(proposal.key.clone()),
-                text: proposal.text.clone(),
-                // In order, newest last.
-                at: now + index as i64,
-                by: by.clone(),
-                supersedes: previous.map(|(id, _)| id),
-                project: None,
-                forgotten_at: None,
-                origin: Some(CAPTURED_AT_RESET.to_owned()),
-            };
-            self.notes.push(note.clone());
-            saved.push(note);
-        }
-        if !saved.is_empty() {
-            self.version += 1;
-            self.trim();
-        }
-        saved
+            trim(conn)?;
+            Ok(saved)
+        })
     }
 
     /// Live notes matching `topic` (any of its words in the key, text or
     /// project) and `project` (the same project, or none), newest first,
     /// within `budget` characters. `conflicts` groups the live notes that
     /// share a key with a returned note.
-    pub fn recall(&self, topic: Option<&str>, project: Option<&str>, budget: usize) -> Value {
+    pub fn recall(
+        &self,
+        topic: Option<&str>,
+        project: Option<&str>,
+        budget: usize,
+    ) -> Result<Value> {
         let words = words(topic.unwrap_or(""));
         let project = project.map(str::trim).filter(|p| !p.is_empty());
-        let live = self.live();
-        let matches = |n: &&&Note| {
-            let project_ok = match (project, n.project.as_deref()) {
-                (Some(want), Some(have)) => want == have,
-                _ => true,
+        self.read(|conn| {
+            const IN_PROJECT: &str = "(?1 IS NULL OR project IS NULL OR project = ?1)";
+            let found = match memory_db::any_of(&words) {
+                Some(any) => select(
+                    conn,
+                    &format!(
+                        "{LIVE} AND {IN_PROJECT}
+                         AND n IN (SELECT rowid FROM {INDEX} WHERE {INDEX} MATCH ?2)"
+                    ),
+                    params![project, any],
+                )?,
+                None => select(conn, &format!("{LIVE} AND {IN_PROJECT}"), [project])?,
             };
-            let haystack = format!(
-                "{} {} {}",
-                n.key.as_deref().unwrap_or(""),
-                n.text,
-                n.project.as_deref().unwrap_or("")
-            )
-            .to_lowercase();
-            project_ok && (words.is_empty() || words.iter().any(|w| haystack.contains(w)))
-        };
-        let mut used = 0usize;
-        let mut notes = Vec::new();
-        let mut truncated = false;
-        for note in live.iter().filter(matches) {
-            let size = note.text.chars().count()
-                + note.key.as_deref().map_or(0, |k| k.chars().count())
-                + note.project.as_deref().map_or(0, |p| p.chars().count());
-            if used + size > budget {
-                truncated = true;
-                continue;
+            let mut used = 0usize;
+            let mut notes = Vec::new();
+            let mut truncated = false;
+            for note in found {
+                let text = searched(&note);
+                if !words.is_empty() && !words.iter().any(|w| text.contains(w)) {
+                    continue;
+                }
+                let size = note.text.chars().count()
+                    + note.key.as_deref().map_or(0, |k| k.chars().count())
+                    + note.project.as_deref().map_or(0, |p| p.chars().count());
+                if used + size > budget {
+                    truncated = true;
+                    continue;
+                }
+                used += size;
+                notes.push(note);
             }
-            used += size;
-            notes.push(*note);
-        }
-        let returned_keys: BTreeSet<&str> = notes.iter().filter_map(|n| n.key.as_deref()).collect();
-        let mut by_key: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for note in &live {
-            if let Some(key) = note.key.as_deref()
-                && returned_keys.contains(key)
-            {
-                by_key.entry(key).or_default().push(note.id.as_str());
+            let mut by_key: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            for key in notes.iter().filter_map(|n| n.key.as_deref()) {
+                if !by_key.contains_key(key) {
+                    let same = select(conn, &format!("key = ?1 AND {LIVE}"), [key])?;
+                    by_key.insert(key, same.into_iter().map(|n| n.id).collect());
+                }
             }
-        }
-        let conflicts: Vec<Value> = by_key
-            .into_iter()
-            .filter(|(_, ids)| ids.len() > 1)
-            .map(|(key, ids)| json!({"key": key, "ids": ids}))
-            .collect();
-        json!({"notes": notes, "conflicts": conflicts, "truncated": truncated})
+            let conflicts: Vec<Value> = by_key
+                .into_iter()
+                .filter(|(_, ids)| ids.len() > 1)
+                .map(|(key, ids)| json!({"key": key, "ids": ids}))
+                .collect();
+            Ok(json!({"notes": notes, "conflicts": conflicts, "truncated": truncated}))
+        })
+    }
+
+    /// Notes of their own holding `value`, as an earlier hub wrote it.
+    #[cfg(test)]
+    pub fn load(value: &Value) -> Self {
+        let notes = Self::default();
+        notes
+            .write(|conn| merge(conn, value, &files::Seen::default()))
+            .unwrap();
+        notes
+    }
+
+    /// Every note, oldest first.
+    #[cfg(test)]
+    pub fn to_value(&self) -> Value {
+        let mut all = self.read(|conn| select(conn, "TRUE", [])).unwrap();
+        all.reverse();
+        json!({"notes": all})
+    }
+}
+
+#[cfg(test)]
+impl Default for Notes {
+    fn default() -> Self {
+        Self::open(MemoryDb::in_memory())
     }
 }
 
@@ -427,7 +625,7 @@ mod tests {
 
     #[test]
     fn supersede_replaces_and_a_shared_key_is_a_conflict() {
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         let first = notes
             .add(
                 &input("preference", Some("tests"), "Use Codex for tests"),
@@ -441,7 +639,7 @@ mod tests {
         notes
             .add(&replace, by("l1", "claude"), "n2".into(), 2)
             .unwrap();
-        let recalled = notes.recall(None, None, RECALL_BUDGET);
+        let recalled = notes.recall(None, None, RECALL_BUDGET).unwrap();
         assert_eq!(recalled["notes"].as_array().unwrap().len(), 1);
         assert_eq!(recalled["notes"][0]["id"], "n2");
         assert_eq!(recalled["conflicts"], json!([]));
@@ -454,7 +652,7 @@ mod tests {
                 3,
             )
             .unwrap();
-        let recalled = notes.recall(Some("tests"), None, RECALL_BUDGET);
+        let recalled = notes.recall(Some("tests"), None, RECALL_BUDGET).unwrap();
         assert_eq!(recalled["notes"][0]["id"], "n3", "newest first");
         assert_eq!(
             recalled["conflicts"],
@@ -472,7 +670,7 @@ mod tests {
 
     #[test]
     fn validation_bounds_every_field() {
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         let who = || by("l", "claude");
         assert!(
             notes
@@ -519,7 +717,7 @@ mod tests {
 
     #[test]
     fn forget_tombstones_by_id_session_or_provider() {
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         notes
             .add(&input("fact", None, "a"), by("s1", "claude"), "a".into(), 1)
             .unwrap();
@@ -541,7 +739,7 @@ mod tests {
 
     #[test]
     fn kinds_round_trip_and_notes_without_one_still_load() {
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         for (i, kind) in KINDS.iter().enumerate() {
             notes
                 .add(
@@ -553,8 +751,8 @@ mod tests {
                 .unwrap();
         }
         let reloaded = Notes::load(&notes.to_value());
-        let kinds: BTreeSet<&str> = reloaded.live().iter().map(|n| n.kind.as_str()).collect();
-        assert_eq!(kinds, KINDS.into_iter().collect());
+        let kinds: BTreeSet<String> = reloaded.live().into_iter().map(|n| n.kind).collect();
+        assert_eq!(kinds, KINDS.map(str::to_owned).into_iter().collect());
         assert_eq!(reloaded.of_kind("promise").len(), 1);
         // A note from before kinds were required, and one of a kind this
         // build does not know, load as generic notes.
@@ -571,11 +769,11 @@ mod tests {
         // An origin this build does not know is not kept.
         assert!(live.iter().all(|n| n.origin.is_none()));
         assert_eq!(
-            loaded.recall(Some("holiday"), None, RECALL_BUDGET)["notes"][0]["id"],
+            loaded.recall(Some("holiday"), None, RECALL_BUDGET).unwrap()["notes"][0]["id"],
             "old"
         );
         // "note" itself is not a kind lookout.note accepts.
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         assert!(
             notes
                 .add(&input(GENERIC, None, "x"), by("l", "claude"), "g".into(), 1)
@@ -585,7 +783,7 @@ mod tests {
 
     #[test]
     fn captured_notes_are_deduped_supersede_and_carry_their_origin() {
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         let mine = notes
             .add(
                 &input("preference", Some("tone"), "Formal please"),
@@ -607,27 +805,29 @@ mod tests {
             provider: "hub".into(),
             model: None,
         };
-        let saved = notes.capture(
-            &[
-                Captured {
-                    kind: "preference".into(),
-                    key: "tone".into(),
-                    text: "Casual and brief".into(),
-                },
-                Captured {
-                    kind: "decision".into(),
-                    key: "db".into(),
-                    text: "postgres for billing".into(),
-                },
-                Captured {
-                    kind: "promise".into(),
-                    key: "ping".into(),
-                    text: "Ping on deploy".into(),
-                },
-            ],
-            &hub,
-            10,
-        );
+        let saved = notes
+            .capture(
+                &[
+                    Captured {
+                        kind: "preference".into(),
+                        key: "tone".into(),
+                        text: "Casual and brief".into(),
+                    },
+                    Captured {
+                        kind: "decision".into(),
+                        key: "db".into(),
+                        text: "postgres for billing".into(),
+                    },
+                    Captured {
+                        kind: "promise".into(),
+                        key: "ping".into(),
+                        text: "Ping on deploy".into(),
+                    },
+                ],
+                &hub,
+                10,
+            )
+            .unwrap();
         assert_eq!(saved.len(), 2);
         assert_eq!(saved[0].supersedes.as_deref(), Some(mine.id.as_str()));
         assert!(
@@ -643,7 +843,7 @@ mod tests {
             Some(CAPTURED_AT_RESET)
         );
         // The same capture again changes nothing.
-        let mut again = Notes::load(&notes.to_value());
+        let again = Notes::load(&notes.to_value());
         assert!(
             again
                 .capture(
@@ -655,13 +855,14 @@ mod tests {
                     &hub,
                     11,
                 )
+                .unwrap()
                 .is_empty()
         );
     }
 
     #[test]
     fn a_capture_replaces_only_a_same_kind_note_outside_any_project() {
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         let watch = notes
             .add(
                 &input("watch", Some("deploy"), "Watch the deploy"),
@@ -693,40 +894,42 @@ mod tests {
             provider: "hub".into(),
             model: None,
         };
-        let saved = notes.capture(
-            &[
-                Captured {
-                    kind: "promise".into(),
-                    key: "deploy".into(),
-                    text: "Say when the deploy is out".into(),
-                },
-                Captured {
-                    kind: "decision".into(),
-                    key: "db".into(),
-                    text: "Sqlite everywhere".into(),
-                },
-                Captured {
-                    kind: "decision".into(),
-                    key: "tone".into(),
-                    text: "Formal please".into(),
-                },
-            ],
-            &hub,
-            10,
-        );
+        let saved = notes
+            .capture(
+                &[
+                    Captured {
+                        kind: "promise".into(),
+                        key: "deploy".into(),
+                        text: "Say when the deploy is out".into(),
+                    },
+                    Captured {
+                        kind: "decision".into(),
+                        key: "db".into(),
+                        text: "Sqlite everywhere".into(),
+                    },
+                    Captured {
+                        kind: "decision".into(),
+                        key: "tone".into(),
+                        text: "Formal please".into(),
+                    },
+                ],
+                &hub,
+                10,
+            )
+            .unwrap();
         // Three new notes; none replaces the watch, the project's decision
         // or the preference of the same key.
         assert_eq!(saved.len(), 3);
         assert!(saved.iter().all(|n| n.supersedes.is_none()));
-        let live: Vec<&str> = notes.live().iter().map(|n| n.id.as_str()).collect();
+        let live: Vec<String> = notes.live().into_iter().map(|n| n.id).collect();
         for kept in [&watch.id, &project.id, &mine.id] {
-            assert!(live.contains(&kept.as_str()), "{kept} is still live");
+            assert!(live.contains(kept), "{kept} is still live");
         }
     }
 
     #[test]
     fn recall_matches_topic_and_project_within_its_budget() {
-        let mut notes = Notes::default();
+        let notes = Notes::default();
         let who = || by("l", "claude");
         let mut scoped = input("decision", Some("db"), "Postgres for billing");
         scoped.project = Some("/w/billing".into());
@@ -739,13 +942,70 @@ mod tests {
                 2,
             )
             .unwrap();
-        let by_topic = notes.recall(Some("billing database"), None, RECALL_BUDGET);
+        let by_topic = notes
+            .recall(Some("billing database"), None, RECALL_BUDGET)
+            .unwrap();
         assert_eq!(by_topic["notes"].as_array().unwrap().len(), 1);
-        let elsewhere = notes.recall(None, Some("/w/other"), RECALL_BUDGET);
+        let elsewhere = notes.recall(None, Some("/w/other"), RECALL_BUDGET).unwrap();
         assert_eq!(elsewhere["notes"].as_array().unwrap().len(), 1);
         assert_eq!(elsewhere["notes"][0]["id"], "h");
-        let tight = notes.recall(None, None, 30);
+        let tight = notes.recall(None, None, 30).unwrap();
         assert_eq!(tight["notes"].as_array().unwrap().len(), 1);
         assert_eq!(tight["truncated"], true);
+    }
+
+    /// A hub from before the database on the same folder, by its rules for the
+    /// file: notes are added and tombstoned.
+    #[test]
+    fn an_earlier_hubs_notes_and_tombstones_are_taken_over_and_it_sees_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(JSON_FILE);
+        let note = |id: &str, more: Value| {
+            let mut note = json!({"id": id, "kind": "fact", "key": "k", "text": format!("Text {id}."),
+                "at": 1, "by": {"sessionId": "s", "provider": "claude"}});
+            (note.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+            note
+        };
+        let file = json!({"version": 9, "notes": [
+            note("a", json!({})),
+            note("b", json!({"supersedes": "a"})),
+            note("c", json!({"forgottenAt": 2})),
+            note("d", json!({"kind": "promise"})),
+            {"id": "broken"},
+        ]});
+        std::fs::write(&path, file.to_string()).unwrap();
+        // Registered folders are shared in a process: dropped, each is a start.
+        let open = || Notes::open(MemoryDb::at(dir.path()));
+        let live = |notes: &Notes| -> BTreeSet<String> {
+            notes.live().into_iter().map(|n| n.id).collect()
+        };
+        let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+        let notes = open();
+        assert_eq!(live(&notes), set(&["b", "d"]));
+        assert!(notes.problem().unwrap().starts_with("1 of"));
+        // Forgetting the one that replaced it brings the earlier back, as ever.
+        notes.forget(Some("b"), None, None, 7).unwrap();
+        assert_eq!(live(&notes), set(&["a", "d"]));
+        notes
+            .add(
+                &input("fact", None, "Ours"),
+                by("s", "claude"),
+                "e".into(),
+                8,
+            )
+            .unwrap();
+        drop(notes);
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let theirs = file["notes"].as_array_mut().unwrap();
+        assert_eq!(theirs[1]["forgottenAt"], 7);
+        assert!(theirs[0]["forgottenAt"].is_null());
+        theirs[3]["forgottenAt"] = 9.into();
+        theirs.push(note("f", json!({})));
+        std::fs::write(&path, file.to_string()).unwrap();
+        for _ in 0..2 {
+            let notes = open();
+            assert_eq!(live(&notes), set(&["a", "e", "f"]));
+            assert_eq!(notes.to_value()["notes"].as_array().unwrap().len(), 6);
+        }
     }
 }

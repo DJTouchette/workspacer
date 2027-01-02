@@ -37,6 +37,8 @@ pub(super) const PART_BYTES: u64 = 4 * 1024 * 1024;
 const TOO_MUCH: &str = "it says more at once than can be held";
 /// An older engine's items are at the end of a chat until this one adds to it.
 const LATEST: usize = 20;
+/// How long a search leaves a file alone that could not be read.
+const TRIED_AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How long one part may take to get to disk.
 pub(super) const WRITE_WAIT: Duration = Duration::from_secs(60);
 
@@ -62,14 +64,33 @@ pub struct History {
     pub goes_on: bool,
 }
 
+/// A file's length and when it was last written.
+pub(crate) type FileStamp = (u64, std::time::SystemTime);
+
+/// How chats were brought up for a search last.
+#[derive(Default)]
+pub(crate) struct Looked {
+    pub began: Option<Instant>,
+    /// When it was done with all of those used last, not only with those that
+    /// run.
+    pub at_latest: Option<Instant>,
+}
+
 /// The import of all earlier sessions (`daemon::chat_import`): what it is at,
 /// and what it could not do.
 #[derive(Default)]
 pub(super) struct All {
     running: AtomicBool,
+    /// When it last came to its end.
+    ended: Mutex<Option<Instant>>,
     asked: tokio::sync::Notify,
+    /// Held while chats are brought up for a search.
+    looked: Arc<tokio::sync::Mutex<Looked>>,
     /// Sessions whose import left no chat; also in the store.
     notes: DashMap<String, ImportNote>,
+    /// When a search last had a file read that could not be before, and that
+    /// file's length and time then.
+    tried_again: DashMap<String, (Instant, Option<FileStamp>)>,
     /// Sessions deleted since the engine started and not used again: their
     /// files may still be there, and are not to bring the chat back, for
     /// whoever looked the session up before that too. A delete that a crash cut
@@ -126,10 +147,27 @@ impl ConversationStore {
         self.all_imports.deleting.contains_key(session_id)
     }
 
+    /// Whether to read a file again that could not be read: when it is not as
+    /// it was the last time, or that is a while ago.
+    pub(crate) fn tries_again(&self, session_id: &str, file: Option<FileStamp>) -> bool {
+        let tried = self.all_imports.tried_again.entry(session_id.to_owned());
+        if let Entry::Occupied(tried) = &tried {
+            let (at, before) = tried.get();
+            if *before == file && at.elapsed() < TRIED_AGAIN_AFTER {
+                return false;
+            }
+        }
+        tried.insert((Instant::now(), file));
+        true
+    }
+
     /// Keep why `session_id`'s import left no chat, or that it left one
     /// (blocking).
     pub fn note_import(&self, session_id: &str, note: Option<ImportNote>) {
         let _step = self.all_imports.step();
+        if !matches!(note, Some(ImportNote::Failed(_))) {
+            self.all_imports.tried_again.remove(session_id);
+        }
         if note.is_some() && self.is_deleting(session_id) {
             return;
         }
@@ -152,6 +190,7 @@ impl ConversationStore {
     /// The session is gone: whatever its import came to is of no matter
     /// (blocking).
     pub fn forget_import(&self, session_id: &str) {
+        self.all_imports.tried_again.remove(session_id);
         if self.all_imports.notes.remove(session_id).is_some() {
             self.write_note(session_id, None);
         }
@@ -182,10 +221,26 @@ impl ConversationStore {
 
     pub fn set_importing_all(&self, is: bool) {
         self.all_imports.running.store(is, Ordering::Relaxed);
+        if !is {
+            let ended = self.all_imports.ended.lock();
+            *ended.unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        }
+    }
+
+    /// How long ago the chats of all earlier sessions were up to their files;
+    /// `None` when that is still to come.
+    pub fn all_imported(&self) -> Option<Duration> {
+        let ended = self.all_imports.ended.lock();
+        let ended = *ended.unwrap_or_else(PoisonError::into_inner);
+        ended.map(|at| at.elapsed())
     }
 
     pub fn ask_for_import(&self) {
         self.all_imports.asked.notify_one();
+    }
+
+    pub(crate) fn looked_for_search(&self) -> Arc<tokio::sync::Mutex<Looked>> {
+        self.all_imports.looked.clone()
     }
 
     /// Until somebody asks for an import of all.
@@ -296,6 +351,7 @@ impl ConversationStore {
             .collect();
         tracing::info!(session = %key, out = out.len(), kept = kept.len(), "an older engine had added to a chat again what it has");
         saver.db.writer().name(key, &out, &kept)?;
+        saver.index.written();
         Ok(out.len())
     }
 
@@ -473,7 +529,7 @@ impl ConversationStore {
 
     pub(super) fn is_importing(&self, key: &str) -> bool {
         let log = self.logs.get(key);
-        log.is_some_and(|log| log.saved.as_ref().is_some_and(|saved| saved.importing))
+        log.is_some_and(|log| log.is_importing())
     }
 
     fn read_into(
@@ -603,7 +659,9 @@ impl ConversationStore {
             ..Place::default()
         });
         let mut writer = saver.db.writer();
-        writer.copy(from, to, below, Some(&cursor.to_json()))
+        writer.copy(from, to, below, Some(&cursor.to_json()))?;
+        saver.index.written();
+        Ok(())
     }
 
     /// What the chat `key` holds, in its log and in the store (blocking).
@@ -735,7 +793,13 @@ impl ConversationStore {
         }
     }
 
-    fn add(&self, key: &str, mut items: Vec<ConversationItem>, history: &History, fresh: bool) {
+    pub(super) fn add(
+        &self,
+        key: &str,
+        mut items: Vec<ConversationItem>,
+        history: &History,
+        fresh: bool,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -747,6 +811,9 @@ impl ConversationStore {
                 .logs
                 .entry(key.to_string())
                 .or_insert_with(|| self.log_to_append_to(key));
+            if !log.is_importing() {
+                items = self.add_whole(key, &mut log, items);
+            }
             let reset = log.seq == 0;
             let first_of = log.seq + 1;
             log.seq += items.len() as u64;

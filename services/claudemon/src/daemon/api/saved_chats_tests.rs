@@ -117,7 +117,9 @@ async fn a_saved_chat_is_read_in_every_way_with_no_agent_and_no_log() {
     for _ in 0..2 {
         // The second time from what is kept of the first.
         let found = read(&state, "/search?q=answer%207%20of").await;
-        assert_eq!(found["results"][0]["session_id"], "s", "{found}");
+        let hit = &found["results"][0];
+        assert_eq!(hit["session_id"], "s", "{found}");
+        assert_eq!(hit["provider"], "opencode", "who it is resumed with");
     }
     let handoff = post_json("/sessions/s/handoff", json!({ "no_persist": true }));
     let (status, brief) = request(state.clone(), handoff).await;

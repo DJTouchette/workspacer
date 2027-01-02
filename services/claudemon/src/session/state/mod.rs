@@ -1079,10 +1079,16 @@ impl SessionState {
         // Every Claude Code hook carries `transcript_path` — capture it so the
         // transcript endpoint reads the right file regardless of id aliasing.
         if let Some(tp) = event.payload.get("transcript_path").and_then(Value::as_str) {
-            if event.event != "SessionStart" && self.never_left(tp) {
-                self.anothers_transcript = self.transcript_path.clone();
+            let never_left = event.event != "SessionStart" && self.never_left(tp);
+            // A Claude that finds no conversation to resume ends and was in none.
+            let was_in_none =
+                never_left && event.event == "SessionEnd" && !std::path::Path::new(tp).is_file();
+            if !was_in_none {
+                if never_left {
+                    self.anothers_transcript = self.transcript_path.clone();
+                }
+                self.goes_on_in(tp);
             }
-            self.goes_on_in(tp);
         }
 
         // Parse the event name into a typed enum; unrecognised events are a no-op.

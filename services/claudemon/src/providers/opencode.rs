@@ -1143,6 +1143,8 @@ async fn run_session(
     let life = child.life();
     let starting = life_of(earlier.as_deref().unwrap_or_default(), &life);
     let conv = &conv.from_source(session_id, &starting);
+    // Its server tells nothing twice, as what it says is known by its ids.
+    conv.caught_up();
     let had_messages = conv.had_messages();
     let mut held = Held(left.clone());
     if earlier.is_none() {
@@ -1221,6 +1223,7 @@ async fn run_session(
         child.update_record(session_id, &record);
     }
     let conv = &conv.from_source(session_id, &life_of(&oc_id, &life));
+    conv.caught_up();
     if is_new {
         held.show(conv, session_id);
         if had_messages {
@@ -1814,6 +1817,7 @@ pub fn reattach_session(
                 Some(oc_id) => conv.from_source(&session_id, &life_of(oc_id, &found.life())),
                 None => conv,
             };
+            conv.caught_up();
             show_left(&conv, &session_id, &record.unsent);
             let notice = if record.unread > record.unsent.len() {
                 // It may have come to them without an engine.
