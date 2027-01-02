@@ -807,7 +807,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   knows every provider's tools and leaves out edits that failed. A file
   that no tool call names but that was different after a turn has a line of
   its own, "Changed during its turns, not by its own edit tools", with
-  "perhaps by another agent" when others worked in the folder; a deleted
+  "perhaps by another agent" where others worked in the folder; a deleted
   file is marked "(deleted)". Each file once, relative to the member's
   project, at most 160 characters (a longer one keeps its end), the latest
   20 per member over both lines (the rest counted). When they could not be

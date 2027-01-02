@@ -141,8 +141,9 @@ needed.
 
 - `sessions.changedFiles {sessionId, sinceSeq?, beforeSeq?, limit?}` gives `{seq, first_seq, epoch?,
   files, more, older_omitted?, commands: {checked, reason}}`. Each file is there once, in the order
-  of its last change, with `path, old_path?, change, via, shared?, item, turn?, tool_use_id?,
-  timestamp?`. `turn` is the item id of the user's message that the turn began with, not a
+  of its last change, with `path, old_path?, change, via, shared?, edited?, item, turn?,
+  tool_use_id?, timestamp?`. `edited`: the folder shows the last change, and a tool of the agent's
+  made one before it. `turn` is the item id of the user's message that the turn began with, not a
   checkpoint's number. `commands.checked` is `null` where nobody knows, as in an old chat.
 - A `via: "folder"` item comes when the turn is over, and may land behind the next message. Go by
   its `timestamp`, which is of the turn it belongs to.

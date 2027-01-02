@@ -504,7 +504,9 @@ impl super::ConversationStore {
     /// time, oldest first. Blocks when the session is over: then the chat is
     /// read from the store.
     pub(crate) fn named(&self, session_id: &str, during: Range<i64>) -> Vec<Changed> {
-        let is_over = |log: &TailLog| log.saved.as_ref().is_some_and(|saved| saved.ended);
+        let is_over = |log: &TailLog| {
+            log.is_importing() || log.saved.as_ref().is_some_and(|saved| saved.ended)
+        };
         if let Some(log) = self.logs.get(session_id).filter(|log| !is_over(log)) {
             return named_in(&log.items, during);
         }
@@ -583,6 +585,14 @@ pub struct Entry {
     /// Other agents worked in the folder too: it may have been one of them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    /// The folder shows the last change, and a tool of the agent's made one
+    /// before it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    /// Where it belongs among the others: `item`, or the message it landed
+    /// behind though it is of the turn before.
+    #[serde(skip)]
+    place: u64,
     /// The item (`item_ids`) that says it: the last one.
     pub item: u64,
     /// The item of the user's message that the turn began with.
@@ -675,7 +685,9 @@ impl Gather {
                         file,
                         via: linked.via,
                         shared: *shared,
+                        edited: false,
                         item: id,
+                        place: id,
                         turn: None,
                         tool_use_id: linked.by.tool_use_id.clone(),
                         timestamp: linked.timestamp.clone(),
@@ -699,7 +711,9 @@ impl Gather {
                             file,
                             via: Via::Tool,
                             shared: false,
+                            edited: false,
                             item: id,
+                            place: id,
                             turn: None,
                             tool_use_id: Some(call.clone()),
                             timestamp: time_of(&result).clone(),
@@ -716,7 +730,9 @@ impl Gather {
                         let later = file.via == Via::Folder
                             && sent > decisions::at(file.timestamp.as_ref())
                             && file.timestamp.is_some();
-                        if !later && id < file.item {
+                        if later {
+                            file.place = id;
+                        } else if id < file.item {
                             file.turn = Some(id);
                         }
                         file.turn.is_none()
@@ -745,7 +761,7 @@ impl Gather {
     pub fn files(mut self, limit: usize) -> ChangedFiles {
         // A result can come long after its call, and after other calls.
         self.found.reverse();
-        self.found.sort_by_key(|entry| entry.item);
+        self.found.sort_by_key(|entry| entry.place);
         let mut files = Files::<Entry>::default();
         for entry in self.found {
             // A tool that named it in the same turn says more than the folder.
@@ -760,6 +776,8 @@ impl Gather {
                 (of.via, of.shared) = (Via::Tool, false);
                 of.tool_use_id = before.and_then(|(_, before)| before.tool_use_id.clone());
             }
+            of.edited = of.via == Via::Folder
+                && before.is_some_and(|(_, before)| before.via == Via::Tool || before.edited);
             files.add(entry.file, of);
         }
         let mut entries: Vec<Entry> = files

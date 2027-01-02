@@ -588,6 +588,22 @@ fn a_tool_says_more_than_the_folder() {
         (1, Via::Folder, true)
     );
     assert_eq!((entry.turn, entry.tool_use_id.clone()), (Some(4), None));
+    assert!(entry.edited);
+}
+
+#[test]
+fn a_late_folder_item_does_not_undo_what_the_next_turn_did() {
+    let chat = [
+        user(Some("2027-01-02T10:00:00Z")),
+        user(Some("2027-01-02T10:05:00Z")),
+        edit("1", "/w/a"),
+        answer("1", "ok", false),
+        of_folder("/w/a", F::Deleted, true, "2027-01-02T10:04:00Z"),
+    ];
+    let files = gather(&chat, None, None).files;
+    let entry = &files[0];
+    assert_eq!((files.len(), entry.file.change), (1, F::Modified));
+    assert_eq!((entry.via, entry.turn), (Via::Tool, Some(2)));
 }
 
 #[test]

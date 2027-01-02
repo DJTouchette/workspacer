@@ -27,8 +27,8 @@ pub const SUMMARY_PATH: usize = 160;
 /// thread, or a read past a cursor paging back to it.
 const READ_ITEMS: u64 = 200;
 pub const READ_PAGES: usize = 5;
-/// The newest items read for a latest exchange when nothing was said since
-/// the last summary.
+/// The newest items read first for a latest exchange when nothing was said
+/// since the last summary. The files of a long turn can fill them.
 const LATEST_ITEMS: u64 = 40;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -265,7 +265,12 @@ where
         if let Some(after) = files_since {
             params["sinceSeq"] = json!(after);
         }
-        out.files = Touched::of(files(params).await.as_ref());
+        let mut reply = files(params.clone()).await;
+        if reply.is_none() {
+            // The next read begins behind this span: they are told now or never.
+            reply = files(params).await;
+        }
+        out.files = Touched::of(reply.as_ref());
     }
     // Files that could not be read may have changed.
     out.unchanged = since.is_some()
@@ -275,13 +280,41 @@ where
         && out.files.is_empty();
     // Nothing was said since the cursor: the latest exchange still names
     // where the member stands.
-    if out.exchanges.is_empty()
-        && since.is_some()
-        && let Some(latest) = fetch(base(session, LATEST_ITEMS)).await
-    {
-        out.exchanges = reading(&slim(&latest), seq, read.exchanges.max(1)).exchanges;
+    if out.exchanges.is_empty() && since.is_some() {
+        out.exchanges = latest(&fetch, session, read.exchanges.max(1)).await;
     }
     Some(out)
+}
+
+/// The newest exchanges of `session`, paging back at most [`READ_PAGES`] pages
+/// until there is one.
+async fn latest<F, Fut>(fetch: &F, session: &str, exchanges: usize) -> Vec<Exchange>
+where
+    F: Fn(Value) -> Fut,
+    Fut: Future<Output = Option<Value>>,
+{
+    let mut items = Vec::new();
+    let mut params = base(session, LATEST_ITEMS);
+    for _ in 0..READ_PAGES {
+        let Some(window) = fetch(params.clone()).await else {
+            break;
+        };
+        // An engine that cannot page back answers with the newest items.
+        if params.get("beforeSeq").is_some() && window.get("before").is_none() {
+            break;
+        }
+        let mut older = slim(&window);
+        older.append(&mut items);
+        items = older;
+        let found = reading(&items, 0, exchanges).exchanges;
+        let oldest = window["window_first_seq"].as_u64();
+        if !found.is_empty() || oldest.is_none_or(|at| at <= 1) {
+            return found;
+        }
+        params = base(session, READ_ITEMS);
+        params["beforeSeq"] = json!(oldest);
+    }
+    Vec::new()
 }
 
 /// One `sessions.conversation` request's parameters. What tools were given and
@@ -540,7 +573,9 @@ mod tests {
         };
         let out = futures_util::FutureExt::now_or_never(read_pages(fetch, files, "s", read));
         let mut asked = asked.into_inner();
-        assert!(asked.len() < 2);
+        // A call that failed is made once more.
+        let times = if reply.is_none() { 2 } else { 1 };
+        assert!(asked.is_empty() || asked.len() == times);
         (out.flatten().unwrap(), asked.pop())
     }
 
@@ -552,6 +587,30 @@ mod tests {
             "/elsewhere/a.rs"
         );
         assert_eq!(relative("src/d.rs", None), "src/d.rs");
+    }
+
+    /// A hundred files of one turn are behind the last reply.
+    #[test]
+    fn many_files_do_not_hide_where_the_member_stands() {
+        let fetch = |params: Value| {
+            let mut page = engine(300, true)(params).into_inner().unwrap();
+            let first = page["window_first_seq"].as_u64().unwrap_or(0);
+            let items = page["items"].as_array_mut().unwrap();
+            for (item, seq) in items.iter_mut().zip(first..) {
+                if seq > 200 {
+                    *item = json!({"kind": "file", "path": "/w/a"});
+                }
+            }
+            std::future::ready(Some(page))
+        };
+        let read = Read {
+            since: Some(300),
+            exchanges: 1,
+            whole: false,
+        };
+        let read = read_now(fetch, read);
+        assert!(read.unchanged);
+        assert_eq!(read.exchanges[0].reply, "reply 200");
     }
 
     #[test]

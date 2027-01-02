@@ -16,8 +16,8 @@ pub struct Touched {
     /// Different after one of its turns, with no tool call that names them: a
     /// command of its changed them, or somebody else did meanwhile.
     pub in_turns: Vec<String>,
-    /// Others worked in the folder when one of `in_turns` changed.
-    pub shared: bool,
+    /// Those of `in_turns` that changed while others worked in the folder.
+    pub shared: Vec<String>,
     /// Those of both lists that were deleted.
     pub deleted: Vec<String>,
     /// Further files, not listed.
@@ -51,8 +51,10 @@ impl Touched {
             if file["change"] == "deleted" {
                 out.deleted.push(path.clone());
             }
-            if file["via"] == "folder" {
-                out.shared |= file["shared"] == true;
+            if file["via"] == "folder" && file["edited"] != true {
+                if file["shared"] == true {
+                    out.shared.push(path.clone());
+                }
                 out.in_turns.push(path);
             } else {
                 out.edited.push(path);
@@ -68,7 +70,12 @@ impl Touched {
 
     /// The same with every path changed by `change`.
     pub fn map(mut self, change: impl Fn(&str) -> String) -> Self {
-        for list in [&mut self.edited, &mut self.in_turns, &mut self.deleted] {
+        for list in [
+            &mut self.edited,
+            &mut self.in_turns,
+            &mut self.shared,
+            &mut self.deleted,
+        ] {
             for path in list {
                 *path = change(path);
             }
@@ -83,10 +90,19 @@ impl Touched {
 
     /// The lines of a summary's input.
     pub fn render(&self) -> String {
+        // Said once where it goes for all of them.
+        let all_shared = self.shared.len() == self.in_turns.len();
         let list = |paths: &[String]| {
             let marked = paths.iter().map(|path| {
                 let gone = self.deleted.contains(path);
-                format!("{path}{}", if gone { " (deleted)" } else { "" })
+                let gone = if gone { " (deleted)" } else { "" };
+                let others = !all_shared && self.shared.contains(path);
+                let others = if others {
+                    " (perhaps by another agent)"
+                } else {
+                    ""
+                };
+                format!("{path}{gone}{others}")
             });
             defang(&marked.collect::<Vec<_>>().join(", "))
         };
@@ -95,7 +111,7 @@ impl Touched {
             out.push_str(&format!("Files edited: <<<{}>>>\n", list(&self.edited)));
         }
         if !self.in_turns.is_empty() {
-            let others = if self.shared {
+            let others = if all_shared {
                 ", perhaps by another agent"
             } else {
                 ""
@@ -128,8 +144,8 @@ impl Touched {
         if !self.in_turns.is_empty() {
             member["filesChangedDuringTurns"] = json!(self.in_turns);
         }
-        if self.shared {
-            member["perhapsByAnotherAgent"] = json!(true);
+        if !self.shared.is_empty() {
+            member["perhapsByAnotherAgent"] = json!(self.shared);
         }
         if !self.deleted.is_empty() {
             member["filesDeleted"] = json!(self.deleted);
@@ -154,7 +170,7 @@ mod tests {
             {"path": "/w/app/src/a.rs", "change": "modified", "via": "tool"},
             {"path": "/w/app/b.rs", "change": "added", "via": "folder"},
             {"path": "/w/app/c.rs", "change": "deleted", "via": "folder", "shared": true},
-            {"path": long, "change": "modified", "via": "tool"},
+            {"path": long, "change": "modified", "via": "folder", "edited": true, "shared": true},
         ], "more": 7, "commands": {"checked": true}});
         let touched = Touched::of(Some(&reply)).relative(Some("/w/app/"));
         assert_eq!(touched.edited[0], "src/a.rs");
@@ -164,7 +180,7 @@ mod tests {
         let text = touched.render();
         assert!(text.starts_with("Files edited: <<<src/a.rs, …"), "{text}");
         assert!(
-            text.ends_with("\nChanged during its turns, not by its own edit tools, perhaps by another agent: <<<b.rs, c.rs (deleted)>>>\n(And 7 more files.)\n"),
+            text.ends_with("\nChanged during its turns, not by its own edit tools: <<<b.rs, c.rs (deleted) (perhaps by another agent)>>>\n(And 7 more files.)\n"),
             "{text}"
         );
         let mut member = json!({});
@@ -174,10 +190,21 @@ mod tests {
             json!({
                 "files": touched.edited,
                 "filesChangedDuringTurns": ["b.rs", "c.rs"],
-                "perhapsByAnotherAgent": true,
+                "perhapsByAnotherAgent": ["c.rs"],
                 "filesDeleted": ["c.rs"],
                 "filesMore": 7,
             })
+        );
+    }
+
+    #[test]
+    fn what_goes_for_all_files_is_said_once() {
+        let file =
+            |path| json!({"path": path, "change": "modified", "via": "folder", "shared": true});
+        let touched = Touched::of(Some(&json!({"files": [file("a"), file("b")]})));
+        assert_eq!(
+            touched.render(),
+            "Changed during its turns, not by its own edit tools, perhaps by another agent: <<<a, b>>>\n"
         );
     }
 
