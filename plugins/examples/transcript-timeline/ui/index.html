@@ -226,7 +226,7 @@
     let selected = null;      // the chosen session entry
     let items = [];           // normalized timeline items
     let lastSeq = 0;          // conversation cursor (live sessions)
-    let asked = noneAsked();  // what sessions.changedFiles answered for this chat
+    let asked = noneAsked();  // what sessions.changedFiles answered; a new one for each chat
     let usingConversation = false;
     let cursor = 0;           // scrubber position (0..items.length)
     let pollTimer = null;
@@ -356,12 +356,14 @@
     async function selectSession(sessionId) {
       selected = sessions.find((s) => s.sessionId === sessionId) || null;
       stopPoll(); stopPlay();
-      items = []; lastSeq = 0; asked = noneAsked(); cursor = 0; usingConversation = false; selectedFile = null;
+      items = []; lastSeq = 0; cursor = 0; usingConversation = false; selectedFile = null;
+      const mine = asked = noneAsked();
       if (!selected) { renderAll(); return; }
       setStatus('loading…');
       try {
         // Prefer the daemon's structured conversation log (live sessions).
         const conv = await call('sessions.conversation', { sessionId });
+        if (mine !== asked) return; // another chat was picked
         if (conv && Array.isArray(conv.items) && conv.items.length) {
           items = fromConversation(conv);
           lastSeq = conv.seq || 0;
@@ -371,40 +373,40 @@
       if (!items.length) {
         try {
           const t = await call('sessions.transcript', { sessionId });
+          if (mine !== asked) return;
           items = fromTranscript(t && t.messages);
-        } catch (e) { setStatus(`transcript: ${e.message}`, true); }
+        } catch (e) { if (mine !== asked) return; setStatus(`transcript: ${e.message}`, true); }
       }
       cursor = items.length; // start at "now"; scrub left to rewind
       setStatus(items.length ? '' : 'no timeline data for this session', !items.length);
-      renderAll();
       if (selected.live && usingConversation) startPoll();
+      renderAll();
     }
 
     // Live tail: cheap incremental polling off the conversation cursor.
     function startPoll() {
       stopPoll();
+      let busy = false;
       pollTimer = setInterval(async () => {
-        if (!selected || !selected.live) return stopPoll();
+        if (busy) return;
+        busy = true;
+        const mine = asked, { sessionId } = selected;
         try {
-          const d = await call('sessions.conversation', { sessionId: selected.sessionId, sinceSeq: lastSeq });
-          if (!d) return;
-          if (typeof d.seq === 'number' && d.seq < lastSeq) {
-            // The daemon rebuilt the log (transcript replaced) — resync whole.
-            const full = await call('sessions.conversation', { sessionId: selected.sessionId });
-            items = fromConversation(full); lastSeq = full.seq || 0;
-            asked = noneAsked();
-            cursor = Math.min(cursor, items.length);
-            renderAll();
-            return;
-          }
-          if (Array.isArray(d.items) && d.items.length) {
-            const pinned = followEl.checked && cursor === items.length;
-            items.push(...fromConversation(d));
-            lastSeq = d.seq || lastSeq + d.items.length;
-            if (pinned) cursor = items.length;
-            renderAll();
-          }
-        } catch { /* transient while the app reconnects */ }
+          let d = await call('sessions.conversation', { sessionId, sinceSeq: lastSeq });
+          // The daemon rebuilt the log (transcript replaced) — resync whole.
+          const rebuilt = d && d.seq < lastSeq;
+          if (rebuilt && mine === asked) d = await call('sessions.conversation', { sessionId });
+          if (mine !== asked || !d || !Array.isArray(d.items) || !(rebuilt || d.items.length)) return;
+          const news = fromConversation(d);
+          // A message that is still written comes again, whole, as the same item.
+          const again = rebuilt ? 0 : items.findIndex((it) => it.seq >= news[0].seq);
+          const pinned = followEl.checked && cursor === items.length;
+          items = [...(again < 0 ? items : items.slice(0, again)), ...news];
+          lastSeq = d.seq || 0;
+          if (rebuilt) asked = noneAsked();
+          cursor = pinned ? items.length : Math.min(cursor, items.length);
+          renderAll();
+        } catch { /* transient while the app reconnects */ } finally { busy = false; }
       }, 1500);
     }
     function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
@@ -422,7 +424,7 @@
     function stopPlay() { if (playTimer) { clearInterval(playTimer); playTimer = null; } playEl.textContent = '▶'; }
 
     // ── rendering ────────────────────────────────────────────────────────────
-    function renderAll() { renderScrubber(); renderChat(); renderFiles(); }
+    function renderAll() { asked.tried = null; renderScrubber(); renderChat(); renderFiles(); }
 
     function renderScrubber() {
       sliderEl.max = items.length;
@@ -509,7 +511,7 @@
             const steps = (it.steps || []).map((s) => {
               const st = s.status === 'completed' ? 'done' : s.status === 'in_progress' ? 'doing' : 'todo';
               const mark = st === 'done' ? '✓' : st === 'doing' ? '›' : '○';
-              return `<div class="step ${st}"><span>${mark}</span><span>${esc(s.text || s.step || '')}</span></div>`;
+              return `<div class="step ${st}"><span>${mark}</span><span>${esc(s.content)}</span></div>`;
             }).join('');
             html.push(`<div class="item${cur}"><div class="plan"><div class="who">plan</div>${steps}</div></div>`);
             break;
@@ -534,18 +536,23 @@
     const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
     const MOST_FILES = 1000; // what sessions.changedFiles gives at most
 
-    function noneAsked() { return { answers: new Map(), last: null, busy: false }; }
+    // `tried`: the position last asked for. Only a scrub or news asks again.
+    function noneAsked() { return { answers: new Map(), last: null, tried: null, busy: false, gone: false }; }
 
     // What the items say, whatever the cursor. `at`: the change is there when
     // that many items are shown.
-    let knownOf = null, knownLength = -1, knownCache = null;
+    let knownOf = null, knownCache = null;
     function known() {
-      if (knownOf === items && knownLength === items.length) return knownCache;
+      if (knownOf === items) return knownCache;
       const calls = new Map();   // tool_use id -> index
-      const results = new Map(); // tool_use id -> index of a result that is no error
+      const results = new Map(); // tool_use id -> index of its result, if that is no error
+      const answered = new Set();  // a result can be told twice: the first counts
       items.forEach((it, i) => {
         if (it.kind === 'tool_use') calls.set(it.id, i);
-        else if (it.kind === 'tool_result') { if (it.is_error) results.delete(it.tool_use_id); else results.set(it.tool_use_id, i); }
+        else if (it.kind === 'tool_result' && !answered.has(it.tool_use_id)) {
+          answered.add(it.tool_use_id);
+          if (!it.is_error) results.set(it.tool_use_id, i);
+        }
       });
       const changes = [];
       let oldEnd = items.length; // the items before it have no `file` items
@@ -554,12 +561,12 @@
         const call = it.by && it.by.tool_use_id;
         // Its own call is not looked through for it again.
         if (!changes.length) oldEnd = results.get(call) ?? i;
-        changes.push({ ...it, call, at: it.via === 'folder' ? turnEnd(i) : i + 1 });
+        changes.push({ ...it, old_path: words(it.old_path), call, at: it.via === 'folder' ? turnEnd(i) : i + 1 });
       });
       changes.sort((a, b) => a.at - b.at);
       const byName = changesByName(oldEnd, calls, results);
       const edits = new Set([...byName, ...changes].map((c) => c.call).filter(Boolean));
-      knownOf = items; knownLength = items.length;
+      knownOf = items;
       return (knownCache = { calls, results, changes, oldEnd, byName, edits });
     }
 
@@ -592,79 +599,63 @@
       return out.sort((a, b) => a.at - b.at);
     }
 
+    const words = (v) => (typeof v === 'string' ? v : undefined);
+
     function absolute(path) {
       const root = /^(\/|\\\\|[A-Za-z]:[\\/])/;
       const cwd = (selected && selected.cwd) || '';
       if (!root.test(path) && root.test(cwd)) path = `${cwd}/${path}`;
-      if (!path.startsWith('/')) return path;
+      if (!root.test(path)) return path;
+      const windows = !path.startsWith('/');
+      const share = path.startsWith('\\\\');
       const parts = [];
-      for (const part of path.split('/')) {
-        if (part === '..') parts.pop();
+      for (const part of path.split(windows ? /[\\/]/ : '/')) {
+        if (part === '..') { if (parts.length > (share ? 2 : windows ? 1 : 0)) parts.pop(); } // the drive stays
         else if (part && part !== '.') parts.push(part);
       }
-      return '/' + parts.join('/');
+      return windows ? (share ? '\\\\' : '') + parts.join('\\') : '/' + parts.join('/');
     }
 
     // What changed in the part without `file` items, as of `n`.
     function oldPart(n) {
-      const { oldEnd, byName, changes } = known();
+      const { oldEnd, byName, changes, results } = known();
       let r = Math.min(n, oldEnd) - 1;
       while (r >= 0 && items[r].kind !== 'tool_result') r--;
       if (r < 0) return { changes: [] }; // nothing was done yet
       const claudes = { changes: byName.filter((c) => c.at <= n) };
+      const alone = { ...claudes, note: 'Only the edits of Claude’s own tools: what other tools and commands changed could not be read.' };
+      if (asked.gone || items[r].seq === undefined) return alone; // nobody to ask, or a transcript's messages
       // A file is in an answer once, at its last change, so each position asks.
-      // A transcript's messages have no numbers: there one answer does for all.
-      const numbered = typeof items[r].seq === 'number';
-      const key = numbered ? items[r].seq + 1 : 'all';
-      if (!asked.answers.has(key)) ask(key);
-      const answer = asked.answers.has(key) ? asked.answers.get(key) : asked.last;
-      if (!asked.answers.has(key) && !answer) return claudes; // until it is there
-      if (!answer) return { ...claudes, note: 'Only the edits of Claude’s own tools: what other tools and commands changed could not be read.' };
+      const key = items[r].seq + 1;
+      if (!asked.answers.has(key) && asked.tried !== key) ask(key);
+      const answer = asked.answers.get(key) || asked.last;
+      if (!answer) return asked.tried === key ? alone : claudes; // until it is there
       const notes = [];
-      if (!numbered) notes.push('Each file is shown from its last change on.');
       if (answer.older_omitted) notes.push('The beginning of this chat is gone, with the files that changed in it.');
       const { checked, reason } = answer.commands || {};
-      // Null: nobody knows. Where the chat has `file` items, they were looked for.
-      if (checked === false || (checked !== true && !changes.length)) notes.push(`Files that commands changed may be missing${reason ? ` (${reason})` : ''}.`);
+      // Where the chat has `file` items, the folder was looked at.
+      if (checked !== true && !changes.length) notes.push(`Files that commands changed may be missing${reason ? ` (${reason})` : ''}.`);
       return {
-        changes: answer.files.map((f) => ({ ...f, call: f.tool_use_id, at: placeOf(f, numbered) })).filter((c) => c.at <= n),
+        changes: answer.files.map((f) => ({ ...f, call: f.tool_use_id, at: results.get(f.tool_use_id) + 1 })).filter((c) => c.at <= n),
         more: answer.more, note: notes.join(' '),
       };
-    }
-
-    function placeOf(file, numbered) {
-      const result = known().results.get(file.tool_use_id);
-      if (result !== undefined) return result + 1;
-      if (numbered && typeof file.item === 'number') {
-        let at = 0;
-        while (at < items.length && items[at].seq <= file.item) at++;
-        return at;
-      }
-      const time = Date.parse(file.timestamp);
-      const later = items.findIndex((it) => Date.parse(it.ts) > time);
-      return later < 0 ? items.length : later;
     }
 
     async function ask(key) {
       const mine = asked;
       if (mine.busy) return; // the render after the answer asks for what is then needed
       mine.busy = true;
-      const p = { sessionId: selected.sessionId, limit: MOST_FILES };
-      if (key !== 'all') {
-        p.beforeSeq = key;
-        if (items[0].seq > 1) p.sinceSeq = items[0].seq - 1;
-      }
-      let answer = null;
-      try {
-        const r = await call('sessions.changedFiles', p);
-        if (r && Array.isArray(r.files)) answer = { ...r, files: r.files.filter((f) => f && typeof f.path === 'string') };
-      } catch { /* an older hub or engine has no such method */ }
-      if (mine !== asked) return; // another chat by now
-      if (mine.answers.size > 200) mine.answers.clear();
-      mine.answers.set(key, answer);
-      mine.last = answer;
+      const p = { sessionId: selected.sessionId, beforeSeq: key, limit: MOST_FILES };
+      if (items[0].seq > 1) p.sinceSeq = items[0].seq - 1;
+      mine.last = await call('sessions.changedFiles', p).catch((e) => {
+        mine.gone = e.message.includes('no provider for'); // an older hub
+        return null;
+      });
       mine.busy = false;
-      renderFiles();
+      mine.tried = key;
+      // Why commands were not looked at can pass: the turn is not over.
+      if (mine.last && mine.last.commands?.checked !== false) mine.answers.set(key, mine.last);
+      if (mine === asked) renderFiles();
     }
 
     // path -> { path, old_path?, change, via, shared, edited, turn, ops }, in the
@@ -696,7 +687,7 @@
           else if (before.change === 'added' || c.change === 'added' || c.change === 'unknown') f.change = before.change;
         }
         // A tool that named it in the same turn says more than the folder.
-        if (c.via === 'folder' && before && before.via !== 'folder' && before.turn === turn && c.change !== 'deleted') { f.via = before.via; f.shared = false; }
+        if (c.via === 'folder' && before && before.via !== 'folder' && before.turn === turn && before.change !== 'deleted' && c.change !== 'deleted') { f.via = before.via; f.shared = false; }
         if (f.via === 'folder') f.edited = f.edited || [before, from].some((e) => e && (e.via !== 'folder' || e.edited));
         f.ops = [...((from && from.ops) || []), ...((before && before.ops) || []), ...(c.ops || [{ call: c.call, at: c.at }])];
         files.set(f.path, f);
@@ -707,7 +698,9 @@
       const wrote = new Map();
       if (old.changes.length) for (const [id, i] of results) {
         if (i >= Math.min(n, oldEnd)) continue;
+        const result = String(items[i].content ?? '');
         for (const said of saidBy(items[calls.get(id)])) for (const path of [said.path, said.to]) {
+          if (said.applies ? !applied(result) : result.startsWith('No changes made')) continue;
           if (path) wrote.set(absolute(path), [...(wrote.get(absolute(path)) || []), { call: id, at: i + 1 }]);
         }
       }
@@ -722,6 +715,11 @@
       }
       return { files, more, note: old.note };
     }
+
+    // Codex's own file has failed and refused patches that nothing marks. As
+    // `applied` in the engine's changed_files.rs: the first line that says it.
+    const applied = (result) => result.startsWith('[This output was removed')
+      || !!(/^\s*(Success|Added |Modified |Deleted )|failed|Failed|rejected/m.exec(result) || [])[1];
 
     // ── what the calls say they wrote ────────────────────────────────────────
     // [{ path, to?, whole | edits: [[old|null, new, all?]] | patch }]: for each
@@ -740,7 +738,7 @@
       if (Array.isArray(input.changes)) {
         return input.changes.filter((c) => c && typeof c.path === 'string' && typeof c.diff === 'string').map((c) => {
           const kind = (c.kind && c.kind.type) || c.kind;
-          const said = { path: c.path, to: c.kind && c.kind.move_path };
+          const said = { path: c.path, to: words(c.kind && c.kind.move_path) };
           if (kind === 'add') return { ...said, whole: c.diff };
           if (kind === 'delete') return { ...said, edits: [[c.diff, '']] };
           return { ...said, patch: c.diff };
@@ -776,15 +774,19 @@
         else if (out.length && to) out[out.length - 1].to = to[1].trim();
         else if (out.length) out[out.length - 1].lines.push(line);
       }
-      return out.map(({ path, to, lines }) => ({ path, to, patch: lines.join('\n') }));
+      return out.map(({ path, to, lines }) => ({ path, to, patch: lines.join('\n'), applies: true }));
     }
 
     // What the call of `op` says of `file`, or null.
     function saidOn(file, op) {
       const all = saidBy(items[known().calls.get(op.call)]);
-      const names = [file.path, file.old_path];
-      const is = (p) => p && (names.includes(absolute(p)) || names.some((name) => name && name.endsWith('/' + p.replace(/^~\//, ''))));
-      const said = all.find((s) => is(s.path) || is(s.to)) || (all.length === 1 ? all[0] : null);
+      const names = [file.path, file.old_path].filter(Boolean);
+      const has = (test) => all.find((s) => [s.path, s.to].some((p) => p && test(p)));
+      // A command can go to a folder first: then only the end is the same.
+      const end = (p) => '/' + p.replace(/^~\//, '').replaceAll('\\', '/');
+      const ends = (p) => names.some((name) => name.replaceAll('\\', '/').endsWith(end(p)));
+      const longest = all.flatMap((s) => [s.path, s.to]).filter((p) => p && ends(p)).sort((a, b) => b.length - a.length)[0];
+      const said = has((p) => names.includes(absolute(p))) || has((p) => p === longest) || (all.length === 1 ? all[0] : null);
       return said && (said.whole !== undefined || said.edits || said.patch) ? said : null;
     }
 

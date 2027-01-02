@@ -72,6 +72,20 @@ const chats = {
 };
 // Begun with an older engine, gone on with a new one.
 chats.mixed = [...chats.old, user('More', 10), use('m1', 'write', { path: 'y.txt', content: 'bye' }, 11), result('m1', 'ok', 12), file('/w/y.txt', 'modified', 12, { call: 'm1' })];
+// A chat of one patch, and what the files of it are.
+const patched = (input, files) => [user('Hi', 1), use('p1', 'apply_patch', input, 2), result('p1', 'Success', 3), ...files.map(([p, change, more]) => file(p, change, 3, { call: 'p1', ...more }))];
+chats.twins = patched('*** Begin Patch\n*** Update File: package.json\n+root\n*** Update File: x/package.json\n+short\n*** Update File: apps/x/package.json\n+app\n*** End Patch\n',
+  [['/w/package.json', 'modified'], ['/w/apps/x/package.json', 'modified'], ['/w/sub/apps/x/package.json', 'modified']]);
+chats.odd = patched({ changes: [{ path: '/w/odd.txt', kind: { type: 'update', move_path: 5 }, diff: '+odd' }, { path: '/w/b.txt', kind: 'add', diff: 'b' }] }, [['/w/other.txt', 'modified'], ['/w/odd.txt', 'modified']]);
+chats.windows = patched('*** Begin Patch\n*** Update File: src/a.txt\n+a\n*** Update File: lib\\..\\src/b.txt\n+b\n*** End Patch\n', [['C:\\w\\src\\a.txt', 'modified'], ['C:\\w\\src\\b.txt', 'modified']]);
+chats.again = [user('Hi', 1), use('g1', 'Bash', {}, 2), result('g1', 'ok', 3), file('/w/g.txt', 'deleted', 3, { call: 'g1' }), file('/w/g.txt', 'added', 4)];
+chats.rejected = [...chats.old.slice(0, 5), use('j1', 'apply_patch', '*** Begin Patch\n*** Update File: y.txt\n+no\n*** End Patch\n', 6), result('j1', 'patch rejected by user', 7)];
+chats.twice = [...chats.old, use('w1', 'edit', { path: 'x.txt', oldText: 'c', newText: 'd' }, 10), result('w1', 'ok', 11), file('/w/x.txt', 'modified', 11, { call: 'w1' }), result('w1', 'ok', 12)];
+chats.saved = chats.items.slice(); // it is over
+chats.stream = [user('Hi', 1)];
+chats.passing = chats.old.slice(0, 3);
+chats.flaky = chats.old.slice();
+chats.plan = [{ kind: 'plan', steps: [{ content: 'Run the tests', status: 'in_progress' }] }];
 // Only as the messages of a Claude transcript.
 const messages = [
   { role: 'user', content: 'Hi', raw: { timestamp: at(1) } },
@@ -89,21 +103,32 @@ function oldFiles({ beforeSeq = 1e9 }) {
 }
 
 const asks = [];
-function answer(method, p) {
-  const live = ['items', 'old', 'none', 'mixed', 'transcript'].map((sessionId) => ({ sessionId, cwd: '/w', state: 'idle' }));
+const control = { hold: null, seqs: {}, stream: null, flaky: 0, checked: false, polls: 0, most: 0 };
+async function answer(method, p) {
+  const live = [...Object.keys(chats), 'transcript'].filter((id) => id !== 'saved').map((sessionId) => ({ sessionId, cwd: sessionId === 'windows' ? 'C:\\w' : '/w', state: 'idle' }));
   if (method === 'sessions.snapshots') return live;
-  if (method === 'sessions.forDirectory') return [];
+  if (method === 'sessions.forDirectory') return p.cwd === '/w' ? [{ sessionId: 'saved' }] : [];
   if (method === 'sessions.conversation') {
+    if (p.sessionId === 'stream' && p.sinceSeq) {
+      // Slower than the page asks, and a message that grows is one item.
+      control.most = Math.max(control.most, ++control.polls);
+      await new Promise((done) => setTimeout(done, 100));
+      control.polls--;
+      if (control.stream) return { seq: control.stream.length + 1, items: [say(control.stream, 2)], item_ids: [2] };
+    }
     const all = chats[p.sessionId] || [];
     const ids = all.map((_, i) => i + 1).filter((id) => id > (p.sinceSeq || 0));
-    return { seq: all.length, first_seq: 1, items: ids.map((id) => all[id - 1]), item_ids: ids };
+    const reply = { seq: control.seqs[p.sessionId] ?? all.length, first_seq: 1, items: ids.map((id) => all[id - 1]), item_ids: ids };
+    if (control.hold && control.hold.is(p)) { control.hold.reached(); await control.hold.released; }
+    return reply;
   }
   if (method === 'sessions.transcript') return { messages };
   if (method === 'sessions.changedFiles') {
     asks.push(p);
     if (p.sessionId === 'none') throw new Error('no provider for sessions.changedFiles');
-    if (p.sessionId === 'transcript') return { files: [{ path: '/w/t.txt', change: 'added', via: 'tool', item: 3, tool_use_id: 't1' }], more: 0, commands: { checked: true } };
     if (p.sessionId === 'items') return { files: [], more: 0, commands: { checked: null } };
+    if (p.sessionId === 'flaky' && control.flaky-- > 0) throw new Error('timed out');
+    if (p.sessionId === 'passing') return { ...oldFiles(p), commands: { checked: control.checked, reason: 'the turn is not over' } };
     return oldFiles(p);
   }
   throw new Error(`no provider for ${method}`);
@@ -120,12 +145,13 @@ catch (e) { server.close(); console.log(`test-timeline-files: no Chromium to lau
 try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 720 } });
   page.setDefaultTimeout(5000);
-  page.on('pageerror', (e) => failures.push(`page error: ${e.message}`));
-  await page.routeWebSocket(/\/bus/, (ws) => ws.onMessage((text) => {
+  page.on('pageerror', (e) => e.message.includes('on purpose') || failures.push(`page error: ${e.message}`));
+  await page.addInitScript(() => { const every = window.setInterval; window.setInterval = (f, ms) => every(f, ms === 1500 ? 40 : ms); });
+  await page.routeWebSocket(/\/bus/, (ws) => ws.onMessage(async (text) => {
     const f = JSON.parse(text);
     if (f.op !== 'call') return;
     let reply;
-    try { reply = { op: 'result', id: f.id, result: answer(f.method, f.params) }; }
+    try { reply = { op: 'result', id: f.id, result: await answer(f.method, f.params) }; }
     catch (e) { reply = { op: 'error', id: f.id, error: e.message }; }
     ws.send(JSON.stringify(reply));
   }));
@@ -228,6 +254,7 @@ try {
 
   await open('mixed');
   same(await rows(), ['modified | /w/x.txt', 'added | /w/y.txt'], 'the old part and the items');
+  same(await page.$('#filesNote'), null, 'a chat with file items has no note on commands');
   await scrub(chats.old.length);
   same(await rows(), oldRows, 'the old part alone');
 
@@ -235,6 +262,7 @@ try {
   same([await rows(), await touched()], [['added | /w/t.txt'], '1'], 'a transcript');
   await scrub(2);
   same(await rows(), [], 'a transcript, before the result');
+  check(!asks.some((p) => p.sessionId === 'transcript'), 'a transcript has no positions to ask for');
 
   // ── nobody to ask ──
   await open('none');
@@ -242,6 +270,96 @@ try {
   check((await text('#filesNote')).startsWith('Only the edits of Claude’s own tools'), 'and it says so');
   await scrub(2);
   same(await rows(), [], 'a call without a result');
+  await scrub(5); await scrub(3);
+  same(asks.filter((p) => p.sessionId === 'none').length, 1, 'an old hub is asked once');
+
+  // ── answers that fail or pass ──
+  const asked = (id) => asks.filter((p) => p.sessionId === id).length;
+  control.flaky = 1;
+  await open('flaky');
+  await page.waitForTimeout(200);
+  same([await rows(), asked('flaky')], [[], 1], 'a request that failed is not made again by itself');
+  await scrub(9);
+  same([await rows(), asked('flaky')], [oldRows, 2], 'but at the next scrub');
+  await open('passing');
+  check((await text('#filesNote')).includes('the turn is not over'), 'a turn that is not over');
+  control.checked = true;
+  chats.passing.push(say('Done', 5));
+  await page.waitForFunction(() => !document.querySelector('#filesNote') && !asked.busy);
+  same(await rows(), ['modified | /w/x.txt'], 'the answer after it');
+
+  // ── what calls say ──
+  await open('twins');
+  const added = () => page.$$eval('.diff-new', (all) => all.map((e) => e.textContent).join());
+  const diffs = {};
+  for (const [i, name] of ['/w/package.json', '/w/apps/x/package.json', '/w/sub/apps/x/package.json'].entries()) { await page.locator('.frow').nth(i).click(); diffs[name] = await added(); }
+  same(diffs, { '/w/package.json': '+root', '/w/apps/x/package.json': '+app', '/w/sub/apps/x/package.json': '+app' }, 'paths that end the same');
+  await open('rejected');
+  await pick('y.txt');
+  same([await added(), await page.$$eval('.frow .c', (all) => all.length)], ['+hello', 0], 'a rejected patch is no change');
+  await open('again');
+  same(await rows(), [`modified | /w/g.txt | ${FOLDER}; a tool edited it before`], 'deleted by a tool, and there again');
+  await open('odd');
+  await pick('odd.txt');
+  same(await added(), '+odd', 'a new name that is none');
+  await open('windows');
+  await pick('a.txt');
+  same([await rows(), await added()], [['modified | C:\\w\\src\\a.txt', 'modified | C:\\w\\src\\b.txt'], '+a'], 'Windows paths');
+  await pick('b.txt');
+  same(await added(), '+b', 'a Windows path with both separators');
+  await open('twice');
+  check((await page.evaluate(() => known().oldEnd)) === 10, 'a result told twice');
+  await open('plan');
+  check((await text('.plan')).includes('Run the tests'), 'the steps of a plan');
+
+  // ── streaming, and switching chats ──
+  await open('stream');
+  for (const words of ['He', 'Hel', 'Hell']) {
+    control.stream = words;
+    await page.waitForFunction((words) => [...document.querySelectorAll('.assistant .bubble')].at(-1)?.textContent === words, words);
+  }
+  await page.waitForTimeout(300);
+  same([await page.$$eval('.assistant .bubble', (all) => all.length), control.most], [1, 1], 'a growing message is one, and polls do not overlap');
+
+  const hold = (is) => {
+    const h = { is };
+    h.reach = new Promise((done) => { h.reached = done; });
+    h.released = new Promise((done) => { h.release = done; });
+    return (control.hold = h);
+  };
+  const settled = async (h) => {
+    await page.selectOption('#picker', 'saved');
+    await page.waitForFunction((n) => document.querySelector('#slider').max == n, chats.items.length);
+    h.release(); control.hold = null;
+    await page.waitForTimeout(150);
+    return [await page.evaluate(() => items.length), (await rows()).length];
+  };
+  const own = [chats.items.length, end.length];
+  let h = hold((p) => p.sessionId === 'old');
+  await page.goto(`${url}?sessionId=old`);
+  await h.reach;
+  same(await settled(h), own, 'a chat that loads after another was picked');
+  await open('mixed');
+  h = hold((p) => p.sessionId === 'mixed' && p.sinceSeq);
+  chats.mixed.push(say('late', 20));
+  await h.reach;
+  same(await settled(h), own, 'a late poll');
+  await open('mixed');
+  h = hold((p) => p.sessionId === 'mixed' && !p.sinceSeq);
+  control.seqs.mixed = 1;
+  await h.reach;
+  same(await settled(h), own, 'a late whole read');
+  delete control.seqs.mixed;
+
+  // ── an error in drawing ──
+  await open('items');
+  await page.evaluate(() => { window.draws = renderFiles; renderFiles = () => { throw new Error('on purpose'); }; });
+  await page.selectOption('#picker', 'mixed');
+  await page.waitForFunction((n) => items.length === n, chats.mixed.length);
+  await page.evaluate(() => { renderFiles = window.draws; });
+  chats.mixed.push(file('/w/after.txt', 'added', 30));
+  await page.waitForFunction(() => document.querySelector('#fileList').textContent.includes('after.txt'));
+  check(true, 'polling goes on after an error in drawing');
 } finally {
   await browser.close();
   server.close();

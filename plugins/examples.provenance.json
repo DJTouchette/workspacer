@@ -75,7 +75,7 @@
       "source": "services/hub/examples/transcript-timeline/ui/index.html",
       "destination": "plugins/examples/transcript-timeline/ui/index.html",
       "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092",
-      "destinationSha256": "93cd059c19c5669d0511119790f8da5e131448067c5f4f95ee41d20da920d095",
+      "destinationSha256": "d29127b0926e99a48a8e1bdd2d17aad6030f21b475d48efb80619333bd46027b",
       "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode. The file list shows what the engine says changed, for every provider (the chat's file items, sessions.changedFiles for older chats), not what Claude's edit tools were asked to do; failed edits no longer count."
     }
   ]
