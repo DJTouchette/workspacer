@@ -60,14 +60,6 @@ impl Provider {
         matches!(self, Provider::Claude)
     }
 
-    /// Whether a count of messages or tool calls that was written down as
-    /// `held` can be held against a later one. Older engines counted
-    /// only for Claude: another provider's 0 may be all it ever did, and its
-    /// count then jumps without any work.
-    pub fn counts_from(&self, held: u64) -> bool {
-        held > 0 || self.is_claude()
-    }
-
     /// The hub can resume a stopped session of this provider: the built-ins
     /// it launches, and ACP agents (it relaunches the recorded agent).
     pub fn resumable(&self) -> bool {

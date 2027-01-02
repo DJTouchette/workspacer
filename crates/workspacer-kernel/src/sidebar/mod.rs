@@ -23,7 +23,6 @@ pub mod status;
 pub mod triage;
 
 use crate::turn::TurnEnd;
-use crate::Provider;
 use serde::{Deserialize, Serialize};
 use state::Life;
 use std::collections::BTreeMap;
@@ -48,8 +47,6 @@ pub trait Row {
     fn id(&self) -> &str;
     /// The session that started it; empty for none.
     fn parent(&self) -> &str;
-    /// What it runs on.
-    fn provider(&self) -> Provider;
     /// The session it carries on in another provider; empty for none.
     fn continues_from(&self) -> &str;
     /// What it is doing.
@@ -230,17 +227,6 @@ impl ClearMark {
             || newer(self.completed_at_ms, current.completed_at_ms)
             || newer(self.tool_calls, current.tool_calls))
     }
-
-    /// The same of a `session` as it is now.
-    pub fn covers_session(&self, session: &impl Row) -> bool {
-        let provider = session.provider();
-        let tool_calls = self.tool_calls.filter(|held| provider.counts_from(*held));
-        let mark = Self {
-            tool_calls,
-            ..self.clone()
-        };
-        mark.covers(&Self::of_session(session, 0))
-    }
 }
 
 /// The key a cleared provider subagent is remembered by. Ids are plain ASCII,
@@ -292,7 +278,7 @@ pub fn clear_lifted(session: &impl Row, subagent_active: bool, mark: &ClearMark)
                 | DisplayState::Site
                 | DisplayState::Background
         )
-        || !mark.covers_session(session)
+        || !mark.covers(&ClearMark::of_session(session, 0))
 }
 
 /// Work still running on a session's behalf after its own turn ended. The

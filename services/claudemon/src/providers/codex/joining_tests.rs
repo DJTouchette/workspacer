@@ -207,15 +207,9 @@ impl Engine {
     }
 
     fn check(&mut self, before: &[Shown], when: &str) {
-        let now = shown(&self.conv, &self.key);
-        let lost = lost(before, &now, &self.gone);
+        let lost = lost(before, &shown(&self.conv, &self.key), &self.gone);
         self.lost
             .extend(lost.into_iter().map(|lost| format!("{lost} {when}")));
-        let count = |kind: &str| now.iter().filter(|item| item.0 == kind).count() as u64;
-        if let Some((used, true)) = self.conv.used(&self.key) {
-            let counted = (used.prompts, used.tool_calls);
-            assert_eq!(counted, (count("user"), count("call")), "{when}");
-        }
     }
 
     fn settles(&mut self, rollout: &Path) -> Option<Settled> {

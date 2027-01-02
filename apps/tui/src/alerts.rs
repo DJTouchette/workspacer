@@ -13,7 +13,7 @@ use workspacer_kernel::sidebar::state::Life;
 use workspacer_kernel::sidebar::status::{asks_answer, asks_site, asks_tool, one_line, ASKS_PLAN};
 use workspacer_kernel::sidebar::{delegated, provider_running, Delegated, Row, Work};
 use workspacer_kernel::turn::{TurnEnd, TurnOutcome};
-use workspacer_kernel::{Provider, SessionMode};
+use workspacer_kernel::SessionMode;
 
 use crate::types::{question_fingerprint, Agent};
 
@@ -165,9 +165,6 @@ impl Row for Rostered<'_> {
     }
     fn parent(&self) -> &str {
         self.0.parent.as_ref().map_or("", |id| id.as_str())
-    }
-    fn provider(&self) -> Provider {
-        self.0.provider.clone()
     }
     fn continues_from(&self) -> &str {
         ""

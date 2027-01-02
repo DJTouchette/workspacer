@@ -871,7 +871,6 @@ def codex_server():
             return {}, thread.compact
         if method == 'thread/revert' and not thread.old:
             thread.revert(params['beforeTurnId'])
-            tell('thread/reverted', {'threadId': thread.thread})
             return named(thread), None
         raise LookupError(method)
 
@@ -940,20 +939,10 @@ def codex_terminal():
         request(1, 'thread/start', {})
         heard = (said for said in frames(answers) if said.get('id') == 1)
         thread = next(heard)['result']['thread']['id']
-        begun = []
-
-        def listen():
-            for said in frames(answers):
-                if said.get('method') == 'turn/started':
-                    begun.append(said['params']['turn']['id'])
-
-        threading.Thread(target=listen, daemon=True).start()
+        threading.Thread(target=lambda: [None for _ in frames(answers)], daemon=True).start()
         while True:
-            prompt = inbox.get()
-            if prompt == '/revert':
-                request(3, 'thread/revert', {'threadId': thread, 'beforeTurnId': begun[-1]})
-                continue
-            request(2, 'turn/start', {'threadId': thread, 'input': [{'type': 'text', 'text': prompt}]})
+            text = [{'type': 'text', 'text': inbox.get()}]
+            request(2, 'turn/start', {'threadId': thread, 'input': text})
 
     threading.Thread(target=ask if '--remote' in args else run, daemon=True).start()
     typed(inbox)

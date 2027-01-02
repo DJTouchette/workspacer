@@ -370,7 +370,7 @@ that a running session reads is read again. A session that is being deleted is l
 `GET /chats/import` is the state (`gone_titles`: the first five without a file), `POST` clears the notes and starts. The hub has
 `sessions.chatImport` and `sessions.importChats`, the CLI `workspacer import-chats`;
 Session history shows it. Outside conversations are in no History, so none is read before
-one is continued. Codex rows of older versions count no prompts: `HistoryRow::was_used` also takes the end of a
+one is continued. Codex rows count no prompts: `HistoryRow::was_used` also takes the end of a
 last turn or a copy for use, and one without any of it counts as waiting if it has a file.
 
 **Subagents.** The chat of a subagent has the key `session\0agent` (`child_chat`), a row of
@@ -564,19 +564,6 @@ over the engine, the hub and both apps.
 A chat that is there and cannot be read is an error (`read_window`, `whole_chat`; 500 over
 HTTP), never an empty chat. Where the live log has some of
 what was asked for, that is served.
-
-`user_prompts` and `tool_calls` of a session's row are counted from its chat: what the database
-has when the log opens, and each item after it (`ConversationStore::used`). The row takes the
-higher number (`SessionStore::count_use`), and a lower one only when the chat is opened or a
-rewind took something back (`recount_use`), and only when the log counts the whole chat
-(`TailLog::used_is_whole`: not where the count could not be read, nor without `chats.db`).
-`SessionState::counts_are_whole` then lets the history row be lowered too; any other record
-keeps the higher number, since a row made anew has not seen its chat yet. Claude's are counted
-by its hooks and its stream.
-
-Older engines left both at 0 for other providers, so there a 0 that was written down (a
-saved fleet watch, a cleared child) says nothing, and a rise from it is no work:
-`Provider::counts_from` in the kernel. Ask it wherever a saved count is compared.
 
 ## Searching
 

@@ -672,24 +672,6 @@ impl ChatDb {
             .exists(params![session_id, number(through)])?)
     }
 
-    /// How many messages of the user's and tool calls are in a chat. `None`
-    /// for one of Claude's, which is counted elsewhere.
-    pub fn used(&self, session_id: &str, agent_id: &str) -> Result<Option<(u64, u64)>> {
-        Ok(lock(&self.read)
-            .prepare_cached(
-                "SELECT COALESCE(SUM(i.kind = 'user_message'), 0),
-                        COALESCE(SUM(i.kind = 'tool_use'), 0)
-                   FROM chats c LEFT JOIN items i ON i.chat = c.rowid
-                  WHERE c.session_id = ?1 AND c.agent_id = ?2
-                    AND c.provider IS NOT 'claude'
-                  GROUP BY c.rowid",
-            )?
-            .query_row([session_id, agent_id], |r| {
-                Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
-            })
-            .optional()?)
-    }
-
     /// What the chat of `session_id` says of its session; `None` when nothing
     /// was said in it.
     pub fn about(&self, session_id: &str) -> Result<Option<About>> {

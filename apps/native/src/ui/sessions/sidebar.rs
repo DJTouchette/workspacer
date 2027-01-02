@@ -1142,7 +1142,9 @@ impl Workspace {
                         | DisplayState::Site
                         | DisplayState::Background
                 )
-                || marks.get(&key).is_some_and(|mark| !mark.covers_session(s))
+                || marks
+                    .get(&key)
+                    .is_some_and(|mark| !mark.covers(&ClearMark::of_session(s, 0)))
             {
                 working.insert(key);
             }

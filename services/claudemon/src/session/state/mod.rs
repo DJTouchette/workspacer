@@ -170,10 +170,6 @@ pub struct SessionState {
     /// and their old rows say 0 (see [`super::evidence`]).
     #[serde(default)]
     pub user_prompts: u64,
-    /// Both counts are of the whole saved chat, so they hold also where more
-    /// is on record: something was taken back.
-    #[serde(skip)]
-    pub counts_are_whole: bool,
     /// The first message, once this engine has seen it, for its history row.
     #[serde(skip)]
     pub first_prompt: Option<String>,
@@ -493,7 +489,6 @@ impl SessionState {
             updated_at: now,
             tool_calls: 0,
             user_prompts: 0,
-            counts_are_whole: false,
             first_prompt: None,
             conversation_on_record: false,
             looked_at: None,

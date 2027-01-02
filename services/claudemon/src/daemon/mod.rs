@@ -562,7 +562,6 @@ async fn open_picked_up(
     }
     let cwd = store.get(session_id).and_then(|state| state.cwd);
     conv.open_chat(session_id, provider, cwd.as_deref(), chat);
-    store.recount_use(conv, session_id);
     if let Some(from) = missed_from {
         conv.life_goes_on(session_id, from);
     }

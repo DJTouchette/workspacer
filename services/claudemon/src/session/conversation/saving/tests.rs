@@ -5,8 +5,6 @@ use serde_json::json;
 
 use super::*;
 use crate::session::conversation::{Decision, Step};
-use crate::session::evidence::SessionUse;
-use crate::session::SessionStore;
 
 pub(in crate::session::conversation) const LONG: Duration = Duration::from_secs(20);
 
@@ -682,101 +680,6 @@ fn a_message_taken_back_is_taken_back_from_the_store_and_numbers_go_on() {
     assert!(conv.flush_chats(LONG));
     let next = engine(&path);
     assert_eq!(all(&next, "s"), ["user: one", "agent: a", "user: instead"]);
-}
-
-#[tokio::test]
-async fn a_row_counts_what_the_chat_has_also_after_something_was_taken_back() {
-    let path = file();
-    let conv = engine(&path);
-    let used = |store: &SessionStore| {
-        let used = store.session_use("s");
-        (used.prompts, used.tool_calls)
-    };
-    let store = SessionStore::new();
-    store.register_managed("s", "/work", "codex");
-    open(&conv, "s");
-    let with_id = |text: &str| {
-        let mut item = user(text);
-        if let ConversationItem::UserMessage { uuid, .. } = &mut item {
-            *uuid = Some(text.into());
-        }
-        item
-    };
-    let said = vec![with_id("one"), tool("a"), with_id("two"), tool("b")];
-    conv.push("s", said);
-    store.count_use(&conv, "s");
-    assert_eq!(used(&store), (2, 2));
-    assert!(conv.truncate_before_user("s", "two"));
-    assert!(conv.flush_chats(LONG));
-
-    // A row from before it was taken back, in the next engine.
-    let next = engine(&path);
-    store.recount_use(&next, "s");
-    assert_eq!(
-        used(&store),
-        (2, 2),
-        "nothing is known of a chat not opened"
-    );
-    open(&next, "s");
-    store.recount_use(&next, "s");
-    assert_eq!(used(&store), (1, 1));
-    assert!(next.truncate_before_user("s", "one"));
-    store.recount_use(&next, "s");
-    assert_eq!(used(&store), (0, 0));
-}
-
-#[tokio::test]
-async fn a_count_that_is_not_known_lowers_nothing() {
-    let store = SessionStore::new();
-    store.register_managed("s", "/work", "codex");
-    let on_record = SessionUse {
-        prompts: 5,
-        tool_calls: 5,
-        first_prompt: None,
-    };
-    store.raise_use("s", &on_record);
-    let used = |conv: &ConversationStore| {
-        store.recount_use(conv, "s");
-        store.session_use("s").prompts
-    };
-    let path = file();
-    let conv = engine(&path);
-    open(&conv, "s");
-    conv.push("s", vec![user("one")]);
-    assert!(conv.flush_chats(LONG));
-
-    // It could not be read how much the chat has.
-    let next = engine(&path);
-    let mut chat = next.load_chat("s").unwrap();
-    assert_eq!(chat.used, Some((1, 0)));
-    chat.used = None;
-    next.open_chat("s", "codex", None, Some(chat));
-    assert_eq!(used(&next), 5);
-    // Nor without a file with saved chats: this one may be older.
-    let unsaved = ConversationStore::new();
-    open(&unsaved, "s");
-    unsaved.push("s", vec![user("two")]);
-    assert_eq!(used(&unsaved), 5);
-
-    // Said since, and not written yet.
-    refuse_writes(&conv, true);
-    conv.push("s", vec![user("two"), tool("a")]);
-    conv.forget("s");
-    open(&conv, "s");
-    assert_eq!(used(&conv), 2);
-}
-
-#[test]
-fn claudes_chats_and_imports_are_not_counted() {
-    let conv = engine(&file());
-    for (id, provider, counted) in [("s", "codex", true), ("c", "claude", false)] {
-        conv.open_chat(id, provider, None, None);
-        conv.push(id, vec![user("one"), tool("a")]);
-        assert!(conv.flush_chats(LONG));
-        let used = |counts| conv.load_end(id, 10, counts).unwrap().used;
-        assert_eq!(used(true), counted.then_some((1, 1)), "{provider}");
-        assert_eq!(used(false), None, "{provider}");
-    }
 }
 
 #[test]

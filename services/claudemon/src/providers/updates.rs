@@ -752,7 +752,6 @@ fn apply_updates_current(
     if !items.is_empty() {
         conv.push(session_id, items);
     }
-    store.count_use(conv, session_id);
     if let Some(fault) = fault {
         store.note_turn_fault(session_id, fault);
     }

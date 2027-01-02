@@ -48,7 +48,6 @@ use super::{
     beside, reactions, trim, ConversationDelta, ConversationItem, ConversationStore, LogEpoch,
     TailLog,
 };
-use crate::session::evidence::SessionUse;
 use crate::session::launch_preamble::SEPARATOR;
 use crate::store::chats::{owner, Select};
 
@@ -444,10 +443,7 @@ impl ConversationStore {
             }
             let sealed = log.sealed;
             if let Some(from) = from {
-                let first = log.item_ids.first().copied();
-                let mut in_store = false;
                 if let Some(saved) = log.saved.as_mut() {
-                    in_store = saved.older.is_some() && first.is_none_or(|first| from < first);
                     // Up to where an earlier life got, and was looked at.
                     let now = |id: u64| match were.iter().rposition(|was| (1..=id).contains(was)) {
                         Some(at) => since.seq + 1 + at as u64,
@@ -463,11 +459,6 @@ impl ConversationStore {
                 }
                 let kept = log.item_ids.partition_point(|id| *id < from);
                 self.keep_first(key, &mut log, kept);
-                if in_store {
-                    // What goes with them is not known here.
-                    log.used = SessionUse::default();
-                    log.used_is_whole = false;
-                }
             }
             if let Some(saved) = &mut log.saved {
                 let cursor = saved.cursor.get_or_insert_default();

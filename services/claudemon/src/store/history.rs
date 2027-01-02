@@ -58,8 +58,6 @@ pub struct HistoryFacts {
     pub requested: Option<PersistedModelSelection>,
     pub tool_calls: u64,
     pub user_prompts: u64,
-    /// See [`SessionState::counts_are_whole`].
-    pub counts_are_whole: bool,
     pub first_prompt: Option<String>,
     pub started_at: i64,
     pub updated_at: i64,
@@ -102,7 +100,6 @@ impl HistoryFacts {
                 .map(PersistedModelSelection::from_selection),
             tool_calls: state.tool_calls,
             user_prompts: state.user_prompts,
-            counts_are_whole: state.counts_are_whole,
             first_prompt: state.first_prompt.as_deref().and_then(clip_prompt),
             started_at: state.started_at.unix_timestamp(),
             updated_at: state.updated_at.unix_timestamp(),
@@ -189,8 +186,8 @@ pub struct HistoryRow {
 }
 
 impl HistoryRow {
-    /// Whether something says that it was used. Not all that were do: older
-    /// versions counted no prompts of a Codex session.
+    /// Whether something says that it was used. Not all that were do: a Codex
+    /// session's prompts are not counted.
     pub fn was_used(&self) -> bool {
         let named = self.first_prompt.is_some() || self.title.is_some();
         named
@@ -375,10 +372,8 @@ const RECORD_SET: &str = "
         ELSE sessions.requested_model_identity END,
     requested_context_window = CASE WHEN ?9 IS NOT NULL THEN ?10
         ELSE sessions.requested_context_window END,
-    tool_call_count = CASE WHEN ?23 THEN ?12
-        ELSE MAX(COALESCE(sessions.tool_call_count, 0), ?12) END,
-    user_prompt_count = CASE WHEN ?23 THEN ?13
-        ELSE MAX(COALESCE(sessions.user_prompt_count, 0), ?13) END,
+    tool_call_count = MAX(COALESCE(sessions.tool_call_count, 0), ?12),
+    user_prompt_count = MAX(COALESCE(sessions.user_prompt_count, 0), ?13),
     first_prompt = COALESCE(sessions.first_prompt, ?17),
     ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END,
     stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
@@ -953,7 +948,6 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         (!f.transcripts.is_empty())
             .then(|| serde_json::to_string(&f.transcripts).ok())
             .flatten(),
-        f.counts_are_whole,
     ];
     if create {
         tx.execute_cached(
@@ -1352,27 +1346,6 @@ mod tests {
             timestamp: at.and_then(|at| OffsetDateTime::from_unix_timestamp(at).ok()),
             payload: serde_json::Map::new(),
         }
-    }
-
-    #[test]
-    fn only_a_count_of_the_whole_chat_is_written_where_it_is_lower() {
-        let path = crate::testtmp::db_path("history-counts");
-        let mut s = state("s", "codex", SessionMode::Input, 1_000);
-        let kept = |s: &SessionState| {
-            let db = Db::open(&path).unwrap();
-            record(&db, s, true);
-            drop(db);
-            let row = Db::open(&path).unwrap().history_row("s").unwrap().unwrap();
-            (row.user_prompts, row.tool_calls)
-        };
-        (s.user_prompts, s.tool_calls) = (5, 7);
-        assert_eq!(kept(&s), (5, 7));
-        // A row made anew has not seen the chat yet.
-        (s.user_prompts, s.tool_calls) = (1, 0);
-        assert_eq!(kept(&s), (5, 7));
-        (s.user_prompts, s.tool_calls) = (3, 4);
-        s.counts_are_whole = true;
-        assert_eq!(kept(&s), (3, 4));
     }
 
     #[test]
