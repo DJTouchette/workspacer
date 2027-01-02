@@ -4,7 +4,8 @@
 //! to trust the folder, how to sign in, which model to use, whether a command
 //! may run) that Enter is an answer, which is the user's to give. What tells
 //! the two apart is the screen: at its prompt the cursor is in it, at a question
-//! Codex hides the cursor.
+//! Codex hides the cursor, or has it in a field of the question's own. A newer
+//! one also says it. In doubt nothing is typed.
 
 use std::time::Duration;
 
@@ -18,6 +19,11 @@ use crate::session::SessionStore;
 /// that too, and may still ask something. It is there without titles as well.
 const IDLE: &[u8] = b"\x1b]7501;state=idle";
 
+/// Before what a newer version is at: `idle`, `working`, `done`, or `blocked`
+/// while it asks something, however that looks.
+const STATE: &[u8] = b"\x1b]7501;state=";
+const BLOCKED: &[u8] = b"blocked";
+
 /// It reads its first input just after that, several messages as one.
 const SETTLES: Duration = Duration::from_millis(250);
 
@@ -26,6 +32,9 @@ const SETTLES_UNSAID: Duration = Duration::from_secs(2);
 
 /// What is on the screen for less may be a frame that is not all there yet.
 const A_FRAME: Duration = Duration::from_millis(80);
+
+/// An answer of the user's leads to a prompt before that.
+const LEADS_ON: Duration = Duration::from_secs(5);
 
 /// All that is under the prompt before a version that shows it early is up.
 const EARLY_FOOTER: &str = "? for shortcuts";
@@ -47,8 +56,11 @@ pub(super) struct Screen {
     up: Option<Instant>,
     /// It said so itself.
     said_up: bool,
-    /// It asked something, and did not show its prompt since.
-    asked: bool,
+    /// It says that it asks something.
+    is_blocked: bool,
+    /// It asked whether to trust the folder, and was at no prompt so far.
+    asks_trust: bool,
+    was_ready: bool,
     shows: Shows,
     /// Since when it shows that.
     since: Instant,
@@ -69,7 +81,9 @@ impl Screen {
             tail: Vec::new(),
             up: None,
             said_up: false,
-            asked: false,
+            is_blocked: false,
+            asks_trust: false,
+            was_ready: false,
             shows: Shows::Neither,
             since: Instant::now(),
         }
@@ -114,18 +128,18 @@ impl Screen {
 
     fn take(&mut self, chunk: &[u8]) {
         self.parser.process(chunk);
-        if !self.said_up {
-            self.tail.extend(chunk);
-            if [TITLE, IDLE]
-                .iter()
-                .any(|sign| find(&self.tail, sign).is_some())
-            {
-                self.said_up = true;
-                self.is_up_in(SETTLES);
-            }
-            self.tail
-                .drain(..self.tail.len().saturating_sub(IDLE.len()));
+        self.tail.extend(chunk);
+        let mut signs = [TITLE, IDLE].iter();
+        if !self.said_up && signs.any(|sign| find(&self.tail, sign).is_some()) {
+            self.said_up = true;
+            self.is_up_in(SETTLES);
         }
+        if let Some(is_blocked) = says_blocked(&self.tail) {
+            self.is_blocked = is_blocked;
+        }
+        let sign = STATE.len() + BLOCKED.len() + 1;
+        let over = self.tail.len().saturating_sub(sign);
+        self.tail.drain(..over);
     }
 
     fn is_up_in(&mut self, settles: Duration) {
@@ -139,8 +153,12 @@ impl Screen {
             self.is_up_in(SETTLES_UNSAID);
         }
         match &shows {
-            Shows::Prompt => self.asked &= self.up.is_none(),
-            Shows::Question(_) => self.asked = true,
+            // Newer versions show it before they come to ask.
+            Shows::Prompt => self.was_ready |= self.up.is_some(),
+            Shows::Question(_) => {
+                let text = self.parser.screen().contents().to_lowercase();
+                self.asks_trust |= !self.was_ready && text.contains("trust");
+            }
             Shows::Neither => {}
         }
         if shows != self.shows {
@@ -159,19 +177,49 @@ impl Screen {
     /// Whether what is typed now is a message to Codex.
     pub(super) fn takes_messages(&self) -> bool {
         let is_up = self.up.is_some_and(|up| up <= Instant::now());
-        is_up && self.shows == Shows::Prompt && self.since.elapsed() >= A_FRAME
+        is_up && !self.is_blocked && self.shows == Shows::Prompt && self.since.elapsed() >= A_FRAME
     }
 
     /// Whether the user's answer led away from a prompt for this session: not
     /// trusting its folder leads to the list of all tasks. Says so once.
     pub(super) fn was_declined(&mut self) -> bool {
-        let settled = self
-            .up
-            .is_some_and(|up| up + SETTLES_UNSAID <= Instant::now());
-        let declined = self.asked && self.said_up && settled && self.shows == Shows::Neither;
-        self.asked &= !declined;
+        let is_up = self.said_up && self.up.is_some_and(|up| up <= Instant::now());
+        let elsewhere = self.shows == Shows::Neither && self.since.elapsed() >= LEADS_ON;
+        let declined = self.asks_trust && !self.was_ready && is_up && elsewhere;
+        self.asks_trust &= !declined;
         declined
     }
+
+    /// Whether `text`, which was typed, is back in the prompt as a command that
+    /// Codex does not know.
+    pub(super) fn gave_back(&self, text: &str) -> bool {
+        let screen = self.parser.screen();
+        let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
+        let name = text.split_whitespace().next().unwrap_or_default();
+        let refusal = format!("Unrecognized command '{name}'");
+        let (row, _) = screen.cursor_position();
+        // Longer ones go on in the rows below.
+        let mut above = rows[..=usize::from(row)].iter().rev();
+        let begins = above.find_map(|line| line.strip_prefix('›'));
+        let plain = |text: &str| text.split_whitespace().collect::<String>();
+        !screen.hide_cursor()
+            && begins.is_some_and(|line| {
+                let line = plain(line);
+                !line.is_empty() && plain(text).starts_with(&line)
+            })
+            && rows.iter().any(|line| line.contains(&refusal))
+    }
+}
+
+/// Whether the last state in `output` is that Codex asks something; `None`
+/// without one that is all there.
+fn says_blocked(output: &[u8]) -> Option<bool> {
+    let states = memchr::memmem::rfind_iter(output, STATE);
+    let mut states = states.map(|at| &output[at + STATE.len()..]);
+    states.find_map(|state| {
+        let end = state.iter().position(|byte| !byte.is_ascii_alphabetic())?;
+        Some(&state[..end] == BLOCKED)
+    })
 }
 
 /// What is on the screen, and whether that is more than a version shows that is
@@ -180,13 +228,11 @@ fn shown(screen: &vt100::Screen) -> (Shows, bool) {
     let rows: Vec<String> = screen.rows(0, screen.size().1).collect();
     let (row, col) = screen.cursor_position();
     let (above, below) = rows.split_at(usize::from(row) + 1);
-    // A draft of more than one line is indented.
-    let begins = above.iter().rev().find(|line| {
-        let text = line.trim_start();
-        !text.is_empty() && !line.starts_with("  ")
-    });
-    let prompt = begins.and_then(|line| line.strip_prefix('›'));
-    if !screen.hide_cursor() && col >= 2 && prompt.is_some_and(|text| !is_choice(text)) {
+    // Not one further up, which is an older message or a question. A draft of
+    // more than one line waits for the user too.
+    let prompt = above.last().and_then(|line| line.strip_prefix('›'));
+    let is_prompt = prompt.is_some_and(|text| !is_choice(text));
+    if !screen.hide_cursor() && col >= 2 && is_prompt && !below.iter().any(|row| is_form(row)) {
         let is_up = below
             .iter()
             .map(|line| line.trim())
@@ -201,6 +247,15 @@ fn shown(screen: &vt100::Screen) -> (Shows, bool) {
     let question = rows.iter().rev().find_map(marked);
     let question = question.filter(|_| screen.hide_cursor());
     (question.map_or(Shows::Neither, Shows::Question), false)
+}
+
+/// `enter submit · esc back`, which is under what Codex asks in a field of its
+/// own.
+fn is_form(row: &str) -> bool {
+    row.split(['|', '·']).any(|key| {
+        let key = key.trim();
+        key.starts_with("enter submit") || key.starts_with("enter to submit")
+    })
 }
 
 /// `1. Yes`, which is how every question of Codex's lists its answers.
@@ -281,6 +336,9 @@ mod tests {
             › 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm";
         assert!(!tui.writes(&question(approval), LONG).await);
         assert_eq!(tui.1.question(), Some("1. Yes, proceed (y)"));
+        // The user looks at all of it first.
+        assert!(!tui.writes(&question("  EXEC\n\n  q close"), LONG).await);
+        assert!(!tui.1.was_declined());
         assert!(tui.writes(&prompt(""), Duration::from_secs(1)).await);
     }
 
@@ -317,11 +375,63 @@ mod tests {
         assert!(again.takes_messages());
     }
 
+    /// The row with the cursor of Codex 0.180.0, and what is under it.
     #[tokio::test(start_paused = true)]
-    async fn a_draft_of_the_users_is_still_the_prompt() {
+    async fn a_field_of_a_question_is_no_prompt_with_an_older_message_above_it() {
+        let soon = Duration::from_secs(3);
+        let shows = |row: &str, under: &str| {
+            format!("\x1b[2J\x1b[H› drop it{ROW}{ROW}• well{ROW}{ROW}{row}{ROW}{ROW}{under}\x1b[5;7H{SHOW}")
+        };
         let mut tui = Tui::new().await;
-        let draft = format!("› one{ROW}{ROW}  two{ROW}{ROW}  gpt-5.4 default\x1b[3;6H{SHOW}");
-        assert!(tui.writes(&draft, Duration::from_secs(3)).await);
+        let ready = prompt("  gpt-5.4 default") + "\x1b]7501;state=idle:app=codex\x07";
+        assert!(tui.writes(&ready, soon).await);
+        for (row, under) in [
+            (
+                "  › Type your answer",
+                "  enter to submit | f6 to decline | esc to cancel",
+            ),
+            (
+                "  › Add notes",
+                "  tab or esc to clear notes | enter to submit answer",
+            ),
+            ("  › Add notes", ""),
+            (
+                "› Type instructions and press Enter",
+                "  enter submit · esc back",
+            ),
+            ("  two", "  gpt-5.4 default"),
+        ] {
+            assert!(!tui.writes(&shows(row, under), LONG).await, "{row}");
+            assert!(tui.writes(&shows("› one", "  gpt-5.4"), soon).await);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_codex_that_says_it_is_blocked_gets_nothing_until_it_says_more() {
+        let soon = Duration::from_secs(3);
+        let mut tui = Tui::new().await;
+        let ready = prompt("  gpt-5.4 default") + "\x1b]7501;state=idle:app=codex\x07";
+        assert!(tui.writes(&ready, soon).await);
+        // In two chunks.
+        assert!(tui.writes("\x1b]7501;state=bloc", soon).await);
+        assert!(!tui.writes("ked:app=codex:kind=question\x07", LONG).await);
+        assert!(!tui.writes(&prompt("  gpt-5.4 default"), LONG).await);
+        assert!(!tui.writes("\x1b]7501;state=work", soon).await);
+        assert!(tui.writes("ing:app=codex\x07", soon).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_codex_does_not_know_is_still_in_its_prompt() {
+        let mut tui = Tui::new().await;
+        let refused = format!(
+            "\x1b[2J\x1b[H• Unrecognized command '/nosuch'. Type \"/\"{ROW}{ROW}› /nosuch do it{ROW}  again{ROW}{ROW}  gpt-5.4\x1b[4;8H{SHOW}"
+        );
+        tui.writes(&refused, LONG).await;
+        assert!(tui.1.gave_back("/nosuch do it again"));
+        assert!(!tui.1.gave_back("/model"));
+        tui.writes(&refused.replace("› /nosuch do it", "› one"), LONG)
+            .await;
+        assert!(!tui.1.gave_back("/nosuch do it again"));
     }
 
     /// Codex lists all tasks then, and the folder's prompt beside them.
@@ -329,6 +439,10 @@ mod tests {
     async fn a_folder_that_is_not_trusted_leaves_no_prompt_for_this_session() {
         let mut tui = Tui::new().await;
         tui.writes(&question(TRUST), LONG).await;
+        assert!(!tui.1.was_declined());
+        // One that is trusted can take a moment too.
+        let up = question("  Starting") + "\x1b]0;project\x07";
+        tui.writes(&up, Duration::from_secs(4)).await;
         assert!(!tui.1.was_declined());
         let tasks = question("  Command Center  │  >_ OpenAI Codex\n  No tasks yet    │ ›")
             + "\x1b]0;project\x07";

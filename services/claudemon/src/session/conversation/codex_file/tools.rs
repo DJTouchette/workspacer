@@ -225,6 +225,11 @@ impl Tools {
         self.told.begun.contains(&call_key(turn, id))
     }
 
+    /// Whether it took in the call `id` of `turn`, shown or not.
+    pub(super) fn has_called(&self, turn: &str, id: &str) -> bool {
+        self.unshown.contains(id) || self.knows(turn, id)
+    }
+
     fn answer(&mut self, key: u64, done: Done) {
         self.open.remove(&key);
         self.told.over.insert(key);

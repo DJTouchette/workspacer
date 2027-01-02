@@ -217,11 +217,12 @@ impl Engine {
         let before = shown(&self.conv, &self.key);
         let found = rollout_for_thread(&self.thread).filter(|_| !rollout.exists());
         let rollout = found.as_deref().unwrap_or(rollout);
-        let settled = self.handle.catch_up(&self.key, rollout, &*reader());
+        let reader = self.input.settling.reader();
+        let settled = self.handle.catch_up(&self.key, rollout, &reader);
         // Else its own file cannot be read.
         let settled = settled.ok().map(|settled| settled.unwrap());
         if let Some(settled) = &settled {
-            self.input.settling.settled(&settled.told);
+            self.input.settling.settled(settled);
         }
         self.check(&before, "as it was settled");
         settled

@@ -52,7 +52,7 @@ pub(in crate::session::conversation) fn shown(items: &[ConversationItem]) -> Vec
 
 /// The turns of the thread at `path`, with those it went back on.
 fn turns(path: &Path) -> Vec<Turn> {
-    let mut all = Conversation::of(path, None).unwrap();
+    let mut all = Conversation::of(path, None, false).unwrap();
     let turns = std::iter::from_fn(|| all.next(usize::MAX).unwrap());
     turns.collect()
 }
@@ -871,4 +871,51 @@ fn a_rollout_of_many_rollbacks_is_read_in_little_time() {
     assert_eq!(super::tests::items(file.path(), false).len(), 20_000);
     let took = worked() - before;
     assert!(took.as_secs() < 30, "{took:?}");
+}
+
+/// Reading on after each turn is to take as long in a long rollout as in a new one.
+#[test]
+fn what_is_behind_the_last_known_turn_is_read_without_what_is_before() {
+    let turn = |nth: usize| {
+        let id = format!("t{nth}");
+        let event = |kind: &str, text: &str| {
+            row(
+                "event_msg",
+                json!({"type": kind, "turn_id": id, "message": text}),
+            )
+        };
+        let asked = json!({"type": "function_call", "name": "exec_command", "call_id": "c",
+            "arguments": "{\"cmd\":\"ls\"}"});
+        let said = json!({"type": "function_call_output", "call_id": "c",
+            "output": format!("out {nth}")});
+        vec![
+            event("task_started", ""),
+            event("user_message", &format!("do {nth}")),
+            row("response_item", asked),
+            row("response_item", said),
+            event("agent_message", &format!("did {nth}")),
+            event("task_complete", ""),
+        ]
+    };
+    let mut rows = vec![row("session_meta", json!({"id": "th"}))];
+    rows.extend((0..5).flat_map(turn));
+    let file = written(&rows);
+    let read = |tip: &str, has_earlier: bool| {
+        let tip = record_id(&turn_end(tip));
+        let mut it = Conversation::of(file.path(), Some(tip), has_earlier).unwrap();
+        assert!(it.is_behind);
+        let looked_at = it.parts[0].file.begins.len();
+        let mut all = Vec::new();
+        while let Some(turn) = it.next(usize::MAX).unwrap() {
+            all.extend(turn.items.into_iter().map(|(item, _)| item));
+        }
+        (looked_at, shown(&all))
+    };
+    for (tip, left) in [("t4", 1), ("t3", 2), ("t1", 4)] {
+        let (all, had) = read(tip, false);
+        assert_eq!(all, 5);
+        assert_eq!(read(tip, true), (left, had), "{tip}");
+    }
+    let (_, last) = read("t3", true);
+    assert!(last.iter().any(|item| item.contains("do 4")), "{last:?}");
 }

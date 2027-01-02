@@ -17,7 +17,7 @@ use crate::protocol::Signal;
 use crate::providers::SpawnExtras;
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, Facade, UsageAcc};
 use crate::session::codex_access::{CodexAccessHandle, LiveCodexAccess};
-use crate::session::conversation::{codex_turns, turn_end, CodexFile, Settled, Step};
+use crate::session::conversation::{codex_turns, turn_end, Settled, Step};
 use crate::session::state::SessionMode;
 use crate::session::store::ManagedSessionControl;
 use crate::session::unsent::{self, Step as Came};
@@ -62,8 +62,27 @@ pub(super) async fn write_prompt(tui: &Arc<pty::PtyHandle>, text: &str) {
     let body = text.trim_end_matches(['\r', '\n']);
     let mut bytes = b"\x1b[200~".to_vec();
     bytes.extend_from_slice(body.as_bytes());
+    if begins_a_name(body) {
+        bytes.push(b' ');
+    }
     bytes.extend_from_slice(b"\x1b[201~\r");
     let _ = pty::write_bytes(tui, &bytes).await;
+}
+
+/// Whether `text` ends in the beginning of a file's or a skill's name: Codex
+/// lists the ones it could be, and an Enter picks one of them.
+pub(super) fn begins_a_name(text: &str) -> bool {
+    let last = text.rsplit(char::is_whitespace).next();
+    last.is_some_and(|word| word.starts_with(['@', '$']))
+}
+
+/// Take out of a fallback TUI's prompt what is in it, `text` and nothing else,
+/// wherever the cursor is: each key clears what is behind or before it in its
+/// line, or the break there.
+pub(super) async fn clear_prompt(tui: &Arc<pty::PtyHandle>, text: &str) {
+    let keys = 2 * text.lines().count().max(1);
+    let keys = [vec![b'\x0b'; keys], vec![b'\x15'; keys]].concat();
+    let _ = pty::write_bytes(tui, &keys).await;
 }
 
 /// A Codex app-server an earlier engine left under a shim, reconnected.
@@ -109,12 +128,13 @@ async fn settle(
 ) -> Option<Settled> {
     let thread = thread?.to_owned();
     let (conv, session) = (conv.clone(), session_id.to_owned());
+    let reader = settling.reader();
     let read = tokio::task::spawn_blocking(move || {
         // None before the thread's first turn.
         let Some(path) = crate::providers::codex_rollout::rollout_for_thread(&thread) else {
             return Ok(None);
         };
-        conv.catch_up(&session, &path, &CodexFile::new(false))
+        conv.catch_up(&session, &path, &reader)
     });
     let settled = read
         .await
@@ -126,7 +146,7 @@ async fn settle(
             return None;
         }
     };
-    settling.settled(&settled.told);
+    settling.settled(&settled);
     Some(settled)
 }
 

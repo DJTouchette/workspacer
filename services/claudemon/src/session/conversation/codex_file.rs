@@ -209,6 +209,15 @@ pub struct CodexFile {
     /// It has events. One without shows the messages the model has.
     has_events: bool,
     untold: Vec<(u64, Says)>,
+    /// The caller has what is told in the turns up to the last that the chat
+    /// knows, so those need not be looked over.
+    has_earlier: bool,
+    /// Only its last turns are looked over; whether a message of the user's told
+    /// by now which form its calls have; and whether anything in them cannot be
+    /// told without what is before.
+    is_late: bool,
+    knows_form: bool,
+    lacks_before: bool,
 }
 
 impl CodexFile {
@@ -216,6 +225,26 @@ impl CodexFile {
         Self {
             alone: child,
             ..Self::default()
+        }
+    }
+
+    /// For a caller that read the whole of the file before.
+    pub fn read_before() -> Self {
+        Self {
+            has_earlier: true,
+            ..Self::default()
+        }
+    }
+
+    /// That of its last turns only, looked over from a line that begins one.
+    fn of_last_turns() -> Self {
+        Self {
+            // It has one, which is not read.
+            thread: "its own".into(),
+            has_events: true,
+            says_turns: true,
+            is_late: true,
+            ..Self::new(true)
         }
     }
 
@@ -238,6 +267,9 @@ impl CodexFile {
 
     fn say_step(&mut self, row: &str, payload: Payload<'_>, end: u64) -> Step {
         let kind = payload.kind.as_deref().unwrap_or_default();
+        let is_call =
+            row == "compacted" || kind.contains("tool_call") || kind.contains("function_call");
+        self.lacks_before |= self.is_late && !self.knows_form && is_call;
         match (row, kind) {
             // A copied history has its original's too.
             ("session_meta", _) if self.thread.is_empty() => {
@@ -280,6 +312,7 @@ impl CodexFile {
             ("response_item", "function_call_output" | "custom_tool_call_output") => {
                 let call = payload.call_id.as_deref().unwrap_or_default();
                 let output = payload.output.map_or("null", RawValue::get);
+                self.lacks_before |= self.is_late && !self.tools.has_called(&self.turn, call);
                 match self.tools.output((&self.turn, call), output, end) {
                     Answer::Item(item) => Says::Went(vec![item]).into(),
                     Answer::Output => Says::Tool.into(),
@@ -340,7 +373,7 @@ impl CodexFile {
                     if review == Review::Entered {
                         self.review = Review::Asked;
                     }
-                    self.tools.has_items = false;
+                    (self.tools.has_items, self.knows_form) = (false, true);
                     if let Some(text) = payload.message.filter(|_| payload.client_id.is_none()) {
                         self.tools.told.sent(&self.turn, &text);
                     }
@@ -358,7 +391,7 @@ impl CodexFile {
                 let item: Payload = serde_json::from_str(item).unwrap_or_default();
                 match item.kind.as_deref() {
                     Some("UserMessage") => {
-                        self.tools.has_items = true;
+                        (self.tools.has_items, self.knows_form) = (true, true);
                         self.user(item.client_id, item.id, end).into()
                     }
                     Some("AgentMessage" | "Plan") => self.words(item.id).into(),
@@ -491,7 +524,10 @@ impl CodexFile {
     fn roll_back(&mut self, turns: usize, end: u64) -> Option<TakenBack> {
         let mut first = None;
         for _ in 0..turns {
-            let Some(last) = self.sent.last() else { break };
+            let Some(last) = self.sent.last() else {
+                self.lacks_before |= self.is_late;
+                break;
+            };
             let from = last.from;
             let kept = self.sent.partition_point(|sent| sent.from < from);
             first = self.sent.drain(kept..).next();
@@ -970,23 +1006,35 @@ pub struct Conversation {
 
 impl Conversation {
     /// That of the rollout at `path`: what comes after the end `tip` of a turn,
-    /// if that is in it, or else all.
-    pub(super) fn of(path: &Path, tip: Option<u64>) -> std::io::Result<Self> {
+    /// if that is in it, or else all. `has_earlier`: the caller has what is told
+    /// in the turns before that.
+    pub(super) fn of(path: &Path, tip: Option<u64>, has_earlier: bool) -> std::io::Result<Self> {
         if let Some(tip) = tip {
-            // Usually it is in the last one, and nothing was left since.
-            let (file, _) = look_over(path, Tools::default(), u64::MAX, u64::MAX)?;
-            let mut own = Part::new(path, file, u64::MAX);
-            if let Some(at) = own.end_of(tip).filter(|_| !own.file.ends_others) {
-                own.at = at;
+            // Usually it is in the last one, and nothing was left since. Nor is
+            // there anything before it that matters.
+            let behind = |file: CodexFile| {
+                let mut own = Part::new(path, file, u64::MAX);
+                own.at = own.end_of(tip).filter(|_| !own.file.ends_others)?;
                 // What is behind that turn is in no other.
-                return Ok(Self {
+                Some(Self {
                     is_whole: !own.file.is_cut,
                     parts: vec![own],
                     nth: 0,
                     problem: None,
                     others: None,
                     is_behind: true,
-                });
+                })
+            };
+            let from = has_earlier.then(|| turn_of(path, tip));
+            if let Some(from) = from.transpose()?.flatten() {
+                let file = look_over_from(path, from)?;
+                if let Some(it) = behind(file).filter(|it| !it.parts[0].file.lacks_before) {
+                    return Ok(it);
+                }
+            }
+            let (file, _) = look_over(path, Tools::default(), u64::MAX, u64::MAX)?;
+            if let Some(it) = behind(file) {
+                return Ok(it);
             }
         }
         let mut it = Self::whole(path)?;
@@ -1174,7 +1222,7 @@ impl FileReader for CodexFile {
         // Of a subagent's chat no driver hears.
         match self.alone {
             true => Ok(None),
-            false => Conversation::of(path, tip).map(Some),
+            false => Conversation::of(path, tip, self.has_earlier).map(Some),
         }
     }
 
@@ -1227,6 +1275,93 @@ fn look_over(
     file.is_cut = file.seen < len;
     let known = known.unwrap_or_else(|| file.tools.clone());
     Ok((file, known))
+}
+
+/// The same from the byte `from` on, where a turn begins.
+fn look_over_from(path: &Path, from: u64) -> std::io::Result<CodexFile> {
+    let mut file = CodexFile::of_last_turns();
+    let len = std::fs::metadata(path)?.len();
+    for_each_line(path, from, len, |line, end| {
+        file.look_over(line, end);
+        !file.lacks_before
+    })?;
+    file.looked_over();
+    file.is_cut = file.seen < len;
+    Ok(file)
+}
+
+/// Where the line begins with which the turn begins that ends with `tip`, looked
+/// for from the end of the rollout at `path`. Of no other than the last that
+/// ends so, and not in one that is compressed.
+fn turn_of(path: &Path, tip: u64) -> std::io::Result<Option<u64>> {
+    if path.extension().is_some_and(|ext| ext == "zst") {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut turn = None;
+    let mut found = None;
+    for_each_line_back(&mut file, |line, at| {
+        let Some((_, payload)) = parse(line) else {
+            return true;
+        };
+        let id = payload.turn_id.as_deref().unwrap_or_default();
+        match payload.kind.as_deref().unwrap_or_default() {
+            "task_complete" | "turn_complete" | "turn_aborted" if turn.is_none() => {
+                let is_it = !id.is_empty() && record_id(&turn_end(id)) == tip;
+                turn = is_it.then(|| id.to_owned());
+            }
+            "task_started" | "turn_started" if turn.is_some() => {
+                found = turn.take_if(|turn| turn == id).map(|_| at);
+                return false;
+            }
+            _ => {}
+        }
+        true
+    })?;
+    Ok(found)
+}
+
+/// Each line of `file` that may begin or end a turn, and where it begins, the
+/// last one first, until `each` has enough.
+fn for_each_line_back(
+    file: &mut std::fs::File,
+    mut each: impl FnMut(&[u8], u64) -> bool,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    /// Its kind is in the first so many bytes of a row.
+    const HEAD: u64 = 400;
+    const CHUNK: u64 = 1 << 18;
+    let mut at = file.metadata()?.len();
+    let mut read = |from: u64, to: u64| {
+        let mut bytes = vec![0; usize::try_from(to - from).unwrap_or_default()];
+        file.seek(SeekFrom::Start(from))?;
+        file.read_exact(&mut bytes).map(|()| bytes)
+    };
+    let is_about_turns = |head: &[u8]| {
+        let names = ["_complete\"", "turn_aborted\"", "_started\""];
+        names
+            .iter()
+            .any(|name| memchr::memmem::find(head, name.as_bytes()).is_some())
+    };
+    // Where the line ends whose beginning is looked for. One without a line
+    // break at its end is not written yet.
+    let mut end = None;
+    while at > 0 {
+        let from = at.saturating_sub(CHUNK);
+        let chunk = read(from, at)?;
+        let breaks = memchr::memrchr_iter(b'\n', &chunk).map(|nth| from + nth as u64 + 1);
+        for begin in breaks.chain((from == 0).then_some(0)) {
+            let Some(end) = end.replace(begin).filter(|end| *end > begin) else {
+                continue;
+            };
+            let head = read(begin, end.min(begin + HEAD))?;
+            if is_about_turns(&head) && !each(&read(begin, end)?, begin) {
+                return Ok(());
+            }
+        }
+        at = from;
+    }
+    Ok(())
 }
 
 pub(super) fn time_in(at: &str) -> Option<time::OffsetDateTime> {

@@ -555,6 +555,9 @@ pub(super) async fn run_rollout_fallback(
     // answer, or only the prompt.
     let mut since = tokio::time::Instant::now();
     let (mut told_question, mut told_slow) = (false, false);
+    // The command that was typed last, when, and whether the chat says that
+    // Codex does not know it. Nothing is typed behind one that is still there.
+    let mut command: Option<(String, tokio::time::Instant, bool)> = None;
 
     loop {
         tokio::select! {
@@ -562,7 +565,21 @@ pub(super) async fn run_rollout_fallback(
                 screen.read(store, session_id).await;
                 if !store.owns_generation(session_id, evidence.generation) { break; }
                 let was_declined = screen.was_declined();
-                if waiting.is_empty() || screen.takes_messages() {
+                if let Some((text, at, is_told)) = &mut command {
+                    if !screen.gave_back(text) {
+                        if at.elapsed() >= ANSWERS_A_COMMAND {
+                            command = None;
+                        }
+                    } else if !std::mem::replace(is_told, true) {
+                        clear_prompt(&tui, text).await;
+                        let name = text.split_whitespace().next().unwrap_or_default();
+                        let notice = format!(
+                            "Codex did not get this message, as it knows no command “{name}”: {text}"
+                        );
+                        crate::providers::say(conv, session_id, notice);
+                    }
+                }
+                if waiting.is_empty() || command.is_none() && screen.takes_messages() {
                     since = tokio::time::Instant::now();
                     (told_question, told_slow) = (false, false);
                     if let Some((id, text)) = waiting.pop_front() {
@@ -575,6 +592,9 @@ pub(super) async fn run_rollout_fallback(
                         // `wks-result` schema.
                         let sent = with_instructions(&mut pending_instructions, text);
                         write_prompt(&tui, &sent).await;
+                        command = sent
+                            .starts_with('/')
+                            .then(|| (sent, tokio::time::Instant::now(), false));
                     }
                 } else if was_declined {
                     for (id, text) in waiting.drain(..) {
@@ -613,6 +633,9 @@ pub(super) async fn run_rollout_fallback(
     let _ = pty::signal_child(&tui, Signal::Sigkill);
     Ok(())
 }
+
+/// How long the next message waits for Codex to refuse a command.
+const ANSWERS_A_COMMAND: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A fallback TUI an earlier engine left under a shim, the end of its output,
 /// and who waits for its rollout to be read.

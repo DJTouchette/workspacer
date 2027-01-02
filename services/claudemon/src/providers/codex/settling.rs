@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::providers::updates::conversation_item;
 use crate::providers::AgentUpdate;
-use crate::session::conversation::{call_key, turn_end, Settled, Told};
+use crate::session::conversation::{call_key, turn_end, CodexFile, Settled, Told};
 use crate::session::ConversationStore;
 
 /// Where the chat of a driver's session is with the thread's rollout.
@@ -14,6 +14,8 @@ pub(super) struct Settling {
     missed: bool,
     /// What it has from the rollout. The same can still be told live.
     told: Told,
+    /// That is from a whole rollout: later ones need only its last turns.
+    read_all: bool,
     /// The message or thought that is being written.
     writing: Option<String>,
     /// Codex tells only what a command said last, if it paused.
@@ -46,9 +48,20 @@ impl Settling {
         self.missed || conv.has_loose_ends(session_id)
     }
 
-    /// The chat was settled, and has these calls from the rollout.
-    pub(super) fn settled(&mut self, told: &Told) {
+    /// What reads the rollout to settle the chat.
+    pub(super) fn reader(&self) -> CodexFile {
+        match self.read_all {
+            true => CodexFile::read_before(),
+            false => CodexFile::new(false),
+        }
+    }
+
+    /// The chat was settled, and has the calls from the rollout that `settled`
+    /// tells of.
+    pub(super) fn settled(&mut self, settled: &Settled) {
+        let told = &settled.told;
         self.told.add(told);
+        self.read_all |= !settled.is_put_off && settled.problem.is_none();
         self.writing = told.writing.clone().or(self.writing.take());
     }
 

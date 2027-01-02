@@ -3,7 +3,8 @@
 //! An app-server drops a client that does not read along: a hundred messages
 //! that it cannot send, and the connection is closed. A long answer comes in
 //! more and smaller pieces than the chat takes them in, so they wait here,
-//! those of one message as one.
+//! those of one message as one. So do those of several that are written at a
+//! time, whose pieces take turns.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -84,6 +85,14 @@ impl Hearing {
     }
 }
 
+/// How many messages that are written at a time are looked through for the one
+/// that a piece goes on with.
+const AT_A_TIME: usize = 64;
+
+fn is_piece(value: &Value) -> bool {
+    value["params"]["delta"].is_string() && value.get("id").is_none()
+}
+
 impl Heard {
     /// One frame may carry one JSON-RPC object or several newline-delimited
     /// ones.
@@ -91,8 +100,10 @@ impl Heard {
         let values = frame.lines().map(str::trim).filter(|line| !line.is_empty());
         for value in values.filter_map(|line| serde_json::from_str(line).ok()) {
             let mut said = self.said.lock().unwrap();
-            let last = said.waiting.back_mut();
-            if !last.is_some_and(|last| goes_on(last, &value)) {
+            // Never past anything else, which may end what it goes on with.
+            let pieces = said.waiting.iter_mut().rev().take(AT_A_TIME);
+            let mut pieces = pieces.take_while(|before| is_piece(before));
+            if !is_piece(&value) || !pieces.any(|before| goes_on(before, &value)) {
                 said.waiting.push_back(value);
             }
         }
@@ -150,6 +161,9 @@ mod tests {
             usage.clone(),
             piece(output, "2", "e"),
             piece(output, "2", "f"),
+            piece(answer, "2", "g"),
+            piece(output, "2", "h"),
+            piece(answer, "2", "i"),
         ];
         // Two of them in one frame.
         let frame = format!("{}\n{}\n", said[0], said[1]);
@@ -175,7 +189,8 @@ mod tests {
                 piece(answer, "2", "c"),
                 piece(output, "2", "d"),
                 usage,
-                piece(output, "2", "ef"),
+                piece(output, "2", "efh"),
+                piece(answer, "2", "gi"),
             ]
         );
         assert_eq!(end, DriverExit::WebsocketClose);

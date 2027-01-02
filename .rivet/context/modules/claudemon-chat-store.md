@@ -478,6 +478,9 @@ where the two differ.
 - It is done as an engine joins, at the end of the first turn it hears end, when a frame says
   what the chat has already, and by the import. What the rollout told is then not taken again
   from the wire (`Told`, `codex/settling.rs`).
+- A driver reads the whole rollout once. Then it has what is told in the earlier turns, and
+  looks over only what comes from the turn on that the place is the end of (`turn_of`,
+  `CodexFile::read_before`), unless something there cannot be told without the lines before.
 - A long turn is more than a log holds: until it is written none of it goes from memory
   (`Saved::holds_until`).
 
@@ -521,13 +524,19 @@ Easy to get wrong:
   one thread, a part at a time. Our own fork copies our chat (`ForkedChat::Of`).
 - A compaction (`compacted`) replaces what the model has, not the chat. It adds one item.
 - An app-server closes the connection of a client that reads too slowly, and goes on. So
-  `codex/hearing.rs` takes what comes off the socket by itself, and joins pieces that wait. An
+  `codex/hearing.rs` takes what comes off the socket by itself, and joins pieces that wait, also
+  those of several items that take turns. An
   answer gets into the rollout only once it is over: when the connection is lost all the same,
   the driver stops Codex after the turn (`until_it_is_over`), and settles the chat.
 - A driver that joins a running turn takes only whole messages until one begins before its
   eyes, and none that the catch-up read from the file (`codex/messages.rs`).
 - A session that fell back to a terminal starts a thread of its own. The sidecar notes the one
   it left (`left`), so the tailer does not follow that.
+- What is typed into that terminal goes to a prompt only (`codex/screen.rs`): the row with the
+  cursor begins with `›` in the first column and nothing under it says "enter submit". A form of
+  an MCP server, notes on a question, `/rename` and `/review` have such a field too, and since
+  0.180 Codex says `state=blocked` in an OSC 7501 while it asks. In doubt the message waits: also
+  while a draft of more than one line is there.
 - With `local_thread_store_compression` (off by default in 0.180) Codex turns a rollout that was
   not used for some time into `.jsonl.zst`, and back as it resumes the thread. Only a chat that
   is not there or not whole looks for its own among those (`Unpacking`), and every one that is

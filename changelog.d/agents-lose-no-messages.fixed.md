@@ -8,8 +8,12 @@
 - The first message to a Codex that runs only in its terminal, because its
   app-server did not start, is sent too. It used to go out with the second one.
 - Workspacer no longer answers a question that such a Codex asks in its terminal:
-  whether to trust the folder, how to sign in, or whether a command may run.
+  whether to trust the folder, how to sign in, whether a command may run, or
+  something that takes a text, like a form or a new name.
   Your message waits until you have answered, and the chat says so.
+- A message to such a Codex that ends in a word with `@` or `$` is sent and no
+  longer runs into the next one. Nor does one that begins with a command Codex
+  does not know: the chat says that Codex did not get it.
 - Such a Codex never shows what another one in the same folder was told. That
   could happen when it started within seconds of the other's last reply.
 - Messages for an OpenCode or Pi terminal that is still starting are in the chat
