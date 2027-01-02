@@ -276,7 +276,8 @@ session's own id, and a terminal that still runs is not known by it. Once such a
 in its own, the chat loses the words of the other one if something says that they are another
 session's (`Db::is_anothers`, `ConversationStore::leave`), as it did in that engine. A hook that
 names the first one in the middle of its conversation (no `SessionStart`) says so too: the
-session never left it. A terminal that was open all along is in the other one if its own hooks
+session never left it. Only a `SessionEnd` does not, while that file was never written: a Claude
+that finds no conversation to resume sends nothing else, and the row stays as it was. A terminal that was open all along is in the other one if its own hooks
 went on there right after they ended the first, and nobody else ended one then
 (`Db::went_on_itself`). If that cannot be told, the other one is read on into its chat until a
 hook does: two that were cleared at the same moment had their hooks mixed up, and the chat of the
