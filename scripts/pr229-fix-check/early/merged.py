@@ -18,7 +18,7 @@ try:
                 except OSError: continue
                 if s.id.encode() in a and b'wks-shim' not in a and ('HOME=' + rig.home).encode() in e: os.kill(int(p), 9)
     time.sleep(9); rig.story(time.time() - 14)
-    chat = rig.chat(s.id); users = [str(x) for k, x in chat if 'user' in k]; notes = [str(x) for k, x in chat if 'notice' in k or 'error' in k or 'got' in str(x) and 'assistant' not in k]
+    chat = rig.chat(s.id); users = [str(x) for k, x in chat if 'user' in k]; notes = [str(x) for k, x in chat if re.search(r'Claude (may not have got|did not get|stopped before)', str(x))]
     rows = [(r['message']['content'] if isinstance(r['message']['content'], str) else '\n'.join(p.get('text') or '' for p in r['message']['content'])) for r in map(json.loads, rig.last_rows(10 ** 6)) if r.get('type') == 'user' and not r.get('isMeta')]
     print('  prompts Claude wrote down:', [x[:120] for x in rows[3:]]); print('  chat:', [x[:120] for x in users[3:]]); print('  notices:', notes)
     for w, t in sent:
