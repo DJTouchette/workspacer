@@ -1049,6 +1049,30 @@ fn in_the_store(path: &Path, id: &str) -> Vec<String> {
 }
 
 #[test]
+fn an_empty_provider_is_not_known_and_never_saved() {
+    let path = file();
+    at_rest(&path, &["s"], 2);
+    let provider = |sql: &str| -> String {
+        let file = meanwhile(&path, sql);
+        let provider = file.query_row("SELECT provider FROM chats", [], |r| r.get(0));
+        provider.unwrap()
+    };
+    let known = provider("SELECT 1 WHERE 0");
+    for (had, opened, has) in [("", "claude", "claude"), (&known, "", &known)] {
+        provider(&format!("UPDATE chats SET provider = '{had}'"));
+        let conv = engine(&path);
+        let before = all(&conv, "s").len();
+        assert!(before > 0);
+        conv.open_chat("s", opened, None, conv.load_chat("s"));
+        conv.push("s", vec![user("goes on")]);
+        assert_eq!(all(&conv, "s").len(), before + 1);
+        assert!(conv.flush_chats(LONG));
+        drop(conv);
+        assert_eq!(provider("SELECT 1 WHERE 0"), has);
+    }
+}
+
+#[test]
 fn a_chat_of_a_provider_a_later_version_saves_is_left_as_it_is() {
     let path = file();
     at_rest(&path, &["another agent", "copilot"], 2);

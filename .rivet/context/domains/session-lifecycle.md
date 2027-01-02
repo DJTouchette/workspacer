@@ -130,9 +130,61 @@ The PTY settle/verify pipeline uses `FLUSH_DELAY_MS = 300`, `input_since`, and
 that PTY timing rule as though every managed adapter types terminal bytes.
 See [the HTTP API](claudemon-http-api.md#message-and-action-responses).
 
-A transcript interruption marker can supply a stop transition when no Stop hook
-arrives. It still goes through the hook-owned state path rather than clearing a
-managed/federated decision unconditionally.
+Claude fires no `Stop` hook for an interrupt, and one that fires while no engine
+runs is not heard. For a Claude terminal at work `session/missed_ends.rs` looks
+each second at `<config>/sessions/<pid>.json`, where Claude says itself whether
+it rests. Only `idle` or `shell` (a shell of its goes on in the background) for a
+second and since the last hook of a turn ends one: `busy` also covers subagents
+that go on behind the answer, and a word that is not known or a file that cannot
+be read ends nothing, nor does a second Claude in the same conversation while the
+first is not at rest. Claude before 2.1.172 writes no `statusUpdatedAt`: none of
+its ends are found here. How it ended is in the last row of the transcript: an
+interruption marker, an API error or an `end_turn`; of a `/compact`, which fires
+nothing after `PreCompact` when it fails, in what it prints. Interrupted before a
+word was said, both leave no row. It still goes through the hook-owned state path
+rather than clearing a managed/federated decision unconditionally.
+
+Without a row Claude puts the prompt (or `/compact `) back into its
+composer, and what is pasted next would stand behind it. So `clear_put_back`
+(`session/store/composer.rs`) rubs it out with Ctrl-U and Ctrl-K before the queue is typed.
+It waits behind the first of those until Claude draws: read all at once, or with a
+paste, the keys do nothing. If Claude stands still for 30 s the message goes
+without them. It does so only if it is a message that this engine typed: the prompt that Claude's hook
+named was exactly that, so no draft stood beside it, and nothing was typed since.
+What a person typed is never rubbed out, also not to correct it, but for a bare
+`/compact`, of which nothing is lost. In a
+terminal whose keys were not all seen (a wrapper's own, one that an engine
+before this one ran), or where Ctrl-S may have put a draft aside, which Claude
+brings back after any message, it stays, and the next message goes behind it.
+
+What Claude takes from its terminal is not always what was typed there. A long
+paste is given to the model between `<pasted_content id="da83">` marks (go by
+those, no size tells), and messages that waited for a turn to end come as one
+prompt with nothing between them, each with its own marks. So it is in the hook's
+`prompt` and in the transcript. `session/pasted.rs` takes the marks off where
+nothing else stands beside them: where text comes in (the hook in `ingest`, the
+transcript in `conversation/rows.rs`) and where what older engines saved is read
+(`conversation/stored.rs`, `first_prompt` in `store/history.rs`), so what is saved
+is not written again. A headless message that is nothing but such a block loses its two
+marks when it is shown after a start.
+
+Claude changes more than that: it composes letters, drops colours, puts
+`[Image #3]` for a path, and takes some texts for a command or for its own. So
+`session/unsent.rs` goes by the count first. If nobody else typed in the terminal
+(`composer_is_ours`), the prompt that Claude begins with is the message that is
+open, whatever it says; of several it is all, unless it is clearly shorter. That
+is on record (`Step::Begun`), and the message is done when the transcript has a
+row from then on. Where somebody typed, or after a restart before the hook, the
+texts are compared (`run_of`, one item of the chat for one message, so equal ones
+are two), first as they are and then by letters and digits alone: messages that
+are together exactly the prompt, or else stand whole at its end or its start,
+beside a draft or a prompt that Claude put back. In the middle of something else a
+message is not known.
+
+`unsent::settle` looks at the chat once, before it puts in anything, and tells in
+the order the messages were sent. What the engine puts in is never taken for a word
+of the agent's. A session that only History knows gets its provider from there:
+without one no chat is opened and the record stays.
 
 ## Pending decisions: feed ownership and request ownership
 

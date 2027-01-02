@@ -7,11 +7,11 @@
 import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName, providerName } from '../util.js';
 import { renderMarkdown, assistantBlocks, namedPictures } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
-import { placeTurns } from '../changes.js';
+import { placeTurns, toldFiles, filesOf, DURING, BY_OTHERS, within } from '../changes.js';
 import { parseAgentMessage, parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { lineWords } from '../lines.js';
 import { badgeHtml, reactHtml } from '../reactions.js';
-import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf } from '../store.js';
+import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf, needsYou, modelOf, hubOf } from '../store.js';
 
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
 const READ = new Set(['read', 'read_file', 'view']);
@@ -81,15 +81,17 @@ function patchLines(diff) {
   }
   return { added, removed };
 }
-/** The files these calls edited. A call that was refused or failed changed
- *  nothing, and one still running or waiting has not yet. */
+/** A call that went through. One that was refused or failed changed nothing,
+ *  and one still running or waiting has not yet. */
+const wentThrough = (tc) => !denied(tc.decision) && tc.status !== 'failed' && tc.status !== 'running';
+/** The files these calls edited. */
 export function editedFiles(calls) {
   const out = new Map();
   // A newline ends the last line; it does not start another.
   const lineCount = (text) => text.replace(/\n$/, '').split('\n').length;
   const bump = (p, a, r) => { if (!p) return; const e = out.get(p) || { added: 0, removed: 0 }; e.added += a; e.removed += r; out.set(p, e); };
   for (const tc of calls) {
-    if (!EDIT.has(lower(tc.name)) || denied(tc.decision) || tc.status === 'failed' || tc.status === 'running') continue;
+    if (!EDIT.has(lower(tc.name)) || !wentThrough(tc)) continue;
     const i = tc.input || {};
     if (Array.isArray(i.changes)) { for (const ch of i.changes) { const c = patchLines(ch && ch.diff); bump(ch && ch.path, c.added, c.removed); } continue; }
     const p = i.file_path ?? i.path ?? i.filePath ?? i.notebook_path;
@@ -106,6 +108,10 @@ export function editedFiles(calls) {
   }
   return out;
 }
+// Other names the engine knows an edit by.
+const ALSO_EDIT = new Set(['create', 'replace', 'str_replace', 'write_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_to_file', 'filechange']);
+/** Whether a call may have changed files, so that its turn is worth a question. */
+const mayEdit = (tc) => wentThrough(tc) && (EDIT.has(lower(tc.name)) || ALSO_EDIT.has(lower(tc.name)) || (SHELL.has(lower(tc.name)) && JSON.stringify(tc.input || '').includes('apply_patch')));
 
 /** A sent message without its attachment tags, and the attachments. */
 function splitAttachments(content) {
@@ -254,14 +260,13 @@ function toolRow(tc, key, open) {
 }
 
 /** A run of tool calls: one row, "Edited 3 files · 7 tools · 1m 12s ›". */
-function workHtml(calls, key, open) {
-  const edited = editedFiles(calls);
+function workHtml(calls, key, open, edited) {
   const shells = calls.filter((c) => SHELL.has(lower(c.name))).length;
   const reads = calls.filter((c) => READ.has(lower(c.name))).length;
   const refused = calls.filter((c) => denied(c.decision)).length;
   const running = calls.some((c) => c.status === 'running' && !denied(c.decision));
   const failed = calls.some((c) => c.status === 'failed' && !denied(c.decision));
-  const head = running ? 'Working' : edited.size ? `Edited ${edited.size} file${edited.size === 1 ? '' : 's'}`
+  const head = running ? 'Working' : edited ? `Edited ${edited} file${edited === 1 ? '' : 's'}`
     : shells ? `Ran ${shells} command${shells === 1 ? '' : 's'}` : reads ? `Read ${reads} file${reads === 1 ? '' : 's'}`
     : `Used ${calls.length} tool${calls.length === 1 ? '' : 's'}`;
   const start = Math.min(...calls.map((c) => c.startedAt || Infinity));
@@ -345,11 +350,12 @@ export function spawnedId(tc) {
   const blocks = Array.isArray(value) ? value : Array.isArray(value.content) ? value.content : [];
   return idOf(value) || idOf(value.structuredContent) || blocks.map((b) => idOf(b && b.type === 'text' ? parse(b.text) : null)).find(Boolean) || '';
 }
-/** What a spawn call started: the provider's own subagent, or a session. */
-function spawnedBy(tc, s) {
+/** What a spawn call started: the provider's own subagent, or a session.
+ *  `made`: the chat's own word for it (`madeIn`). */
+function spawnedBy(tc, s, made) {
   // The receipt names it. The assistant's sessions have no parent, so nothing
   // else tells which they are.
-  const id = spawnedId(tc);
+  const id = spawnedId(tc) || (made && made.id);
   if (id) return { child: null, spawned: sessions.get(id) || null };
   const i = tc.input || {};
   const target = String(i.description ?? i.label ?? i.title ?? '');
@@ -369,11 +375,11 @@ function spawnShows(tc, s) {
   return child ? childStatus(child).tone === 'warning' : !!spawned && needsYou(spawned);
 }
 /** Spawn agent: the native tool card with its live child row. */
-function spawnHtml(tc, s) {
+function spawnHtml(tc, s, made) {
   const i = tc.input || {};
   const target = String(i.description ?? i.label ?? i.title ?? '');
   const prompt = String(i.prompt ?? i.message ?? i.task ?? '');
-  const { child, spawned } = spawnedBy(tc, s);
+  const { child, spawned } = spawnedBy(tc, s, made);
   const no = denied(tc.decision);
   const badge = no ? decisionChip(tc.decision) : tc.status === 'failed' ? '<span class="badge error">Failed</span>'
     : tc.status === 'running' && !child && !spawned ? `<span class="badge busy">${ic('loader-circle', 's12 spinning')}Starting</span>`
@@ -387,6 +393,8 @@ function spawnHtml(tc, s) {
   } else if (spawned) {
     const st = status(spawned);
     row = `<button class="childrow" data-open="${esc(spawned.sessionId)}"><span class="a">${mark(providerOf(spawned))}<span>${esc(titleOf(spawned))}</span><span class="st t-${st.tone}">${esc(st.label)} ${ic('arrow-right', 's12')}</span></span></button>`;
+  } else if (made) {
+    row = `<button class="childrow" ${openAttrs(made, s)}><span class="a">${mark(made.provider)}<span>${esc(made.label || target || 'Agent')}</span><span class="st muted">Open ${ic('arrow-right', 's12')}</span></span></button>`;
   }
   const title = `${ic('bot', 's14 t-accent')}<b>Spawn agent</b><span class="tg">${esc(target)}</span>${no ? '' : decisionChip(tc.decision)}${badge}`;
   return `<div class="toolcard"><div class="h">${title}</div>` +
@@ -409,7 +417,7 @@ export function boardOf(tc) {
     if (!lines[0].startsWith('published') || !/^[0-9a-f]{32}$/i.test(line('id: '))) continue;
     const version = Number((/^published version (\d+)/.exec(lines[0]) || [])[1]) || 1;
     const summary = tc.input && typeof tc.input.summary === 'string' ? tc.input.summary.trim() : '';
-    return { title: line('title: ').slice(0, 180) || 'Board', summary: summary.slice(0, 400), version };
+    return { id: line('id: ').toLowerCase(), title: line('title: ').slice(0, 180) || 'Board', summary: summary.slice(0, 400), version };
   }
   return null;
 }
@@ -417,20 +425,62 @@ export function boardOf(tc) {
 const boardHtml = (b) => `<div class="toolcard board"><div class="h">${ic('gallery-vertical-end', 's14 t-accent')}<b class="bt">${esc(b.title)}</b><span class="badge neutral">${b.version > 1 ? `Board · version ${b.version}` : 'Board'}</span></div>` +
   `${b.summary ? `<div class="bs">${esc(b.summary)}</div>` : ''}<div class="muted small">Open it on your computer.</div></div>`;
 
-function filesHtml(edited, cwd, key) {
-  let added = 0, removed = 0;
-  for (const e of edited.values()) { added += e.added; removed += e.removed; }
-  const strip = (p) => { const c = String(cwd || '').replace(/\/+$/, ''); return c && p.startsWith(c + '/') ? p.slice(c.length + 1) : basename(p); };
-  const names = [...edited.keys()].slice(0, 3).map(strip).join(' · ') + (edited.size > 3 ? ` · +${edited.size - 3}` : '');
-  return `<button class="files" data-changes="${esc(key)}"><span class="a">${edited.size} file${edited.size === 1 ? '' : 's'} changed` +
-    `<span class="r"><span class="t-success">+${added}</span><span class="t-error">−${removed}</span><span class="muted cl">${ic('arrow-right', 's12')}Changes</span></span></span>` +
-    `<span class="names muted">${esc(names)}</span></button>`;
+// ── what the chat itself says was made (store.js `madeOf`) ────────────────
+/** A session in no list is looked for in the history of the machine this chat
+ *  is on. */
+const openAttrs = (m, s) => `data-open="${esc(m.id)}"${!sessions.has(m.id) && hubOf(s) ? ` data-on="${esc(hubOf(s))}"` : ''}`;
+/** Whether it has a card. What was only mentioned, or done in a way of a later
+ *  version, has none. */
+const hasCard = (m) => m.kind === 'board' || m.kind === 'agent' || (m.kind === 'pull_request' ? ['created', 'attached'].includes(m.action) : m.kind === 'ticket' && m.action === 'attached');
+/** Each thing made shows once: on the call that made it while that is in view
+ *  (`at`: call -> the item; null for a board an earlier call shows), else beside
+ *  the turn it came after (`beside`). */
+function madeIn(turns) {
+  const at = new Map(), taken = new Set();
+  const made = turns.flatMap((t) => t.made || []).filter((m) => m.kind === 'board' || m.kind === 'agent');
+  if (made.length) for (const t of turns) for (const tc of t.toolCalls || []) {
+    const spawn = isSpawn(tc), board = spawn ? null : boardOf(tc);
+    // A question's or a plan's receipt is drawn in place of its call.
+    if ((!spawn && !board) || isReceipt(tc.decision)) continue;
+    const id = spawn ? spawnedId(tc) : board.id, all = made.filter((m) => m.kind === (spawn ? 'agent' : 'board'));
+    const m = all.find((x) => x.call && x.call === tc.id)
+      || all.find((x) => (spawn ? x.id === id : x.id.replace(/-/g, '').toLowerCase() === id && x.revision === board.version))
+      // The hub names no call, and its word can come before the receipt.
+      || (spawn && !id && /spawn_agent$/.test(String(tc.name)) && tc.status !== 'failed' && !denied(tc.decision)
+        && all.find((x) => !taken.has(x) && !x.call && x.label && x.label === (tc.input || {}).label));
+    if (!m) continue;
+    at.set(tc, board && taken.has(m) ? null : m);
+    taken.add(m);
+  }
+  return { at, beside: (t) => (t.made || []).filter((m) => hasCard(m) && !taken.has(m)) };
 }
+function madeHtml(m, s) {
+  if (m.kind === 'board') return boardHtml({ title: m.title || 'Board', summary: m.summary, version: m.revision });
+  const card = (icon, title, right, under, end, open) => `<${open || 'div'} class="toolcard made"><span class="h">${icon}<b class="bt">${esc(title)}</b>${right}</span>` +
+    `<span class="mu"><span>${esc(under)}</span>${end}</span></${(open || 'div').split(' ')[0]}>`;
+  if (m.kind === 'agent') {
+    const known = sessions.get(m.id), st = known ? status(known) : { label: 'Open', tone: 'muted' }, provider = known ? providerOf(known) : m.provider;
+    return card(mark(provider, 's14'), known ? titleOf(known) : m.label || 'Agent', `<span class="st t-${st.tone}">${esc(st.label)}</span>`,
+      provider ? `Agent · ${providerName(provider)}` : 'Agent', ic('arrow-right', 's14'), `button ${openAttrs(m, s)}`);
+  }
+  const url = m.url, pr = m.kind === 'pull_request', name = !pr ? m.ticket : m.repo && m.number ? `${m.repo} #${m.number}` : m.id;
+  return card(ic(pr ? 'git-pull-request' : 'ticket', 's14 t-accent'), m.title || name, `<span class="badge neutral">${m.action === 'created' ? 'Created' : 'Attached'}</span>`,
+    m.title ? name : pr ? 'Pull request' : 'Ticket', url ? ic('external-link', 's14') : '', url && `a href="${esc(url)}" target="_blank" rel="noopener noreferrer"`);
+}
+/** An error that says what it is; one that does not reads as its text. */
+const errorHtml = (e) => `<div class="toolcard errcard"><div class="h">${ic('circle-x', 's14 t-error')}<b>${e.scope === 'turn' ? 'Turn failed' : e.scope === 'session' ? 'Session error' : 'Error'}</b></div><div class="bs">${esc(e.message)}</div></div>`;
 
-/** The same card from what the engine recorded for a turn. */
-function recordedHtml(r) {
-  return `<button class="files" data-turn="${esc(r.turn)}"><span class="a">${r.files} file${r.files === 1 ? '' : 's'} changed` +
-    `<span class="r"><span class="t-success">+${Number(r.insertions) || 0}</span><span class="t-error">−${Number(r.deletions) || 0}</span><span class="muted cl">${ic('arrow-right', 's12')}Changes</span></span></span></button>`;
+/** The card of the files a turn changed. `lines`: {added, removed}, when they
+ *  are known; `files`: those there is something to say of, without the
+ *  `more` that the chat only counts. */
+function filesHtml({ attrs, count, more = 0, lines, files, cwd }) {
+  const strip = (p) => within(p, cwd) || basename(p);
+  const names = files.slice(0, 3).map((f) => (f.change === 'renamed' && f.oldPath ? `${strip(f.oldPath)} → ${strip(f.path)}` : strip(f.path))).join(' · ') + (files.length && count > Math.min(3, files.length) ? ` · +${count - Math.min(3, files.length)}` : '');
+  const during = files.filter((f) => f.during);
+  const who = more ? 'Some of them' : during.length === 1 ? basename(during[0].path) : during.length < count ? `${during.length} of them` : 'All';
+  return `<button class="files" ${attrs}><span class="a">${count} file${count === 1 ? '' : 's'} changed` +
+    `<span class="r">${lines ? `<span class="t-success">+${lines.added}</span><span class="t-error">−${lines.removed}</span>` : ''}<span class="muted cl">${ic('arrow-right', 's12')}Changes</span></span></span>` +
+    `${names ? `<span class="names muted">${esc(names)}</span>` : ''}${during.length ? `<span class="during muted">${esc(`${who} ${DURING}${during.some((f) => f.shared) ? BY_OTHERS : ''}`)}</span>` : ''}</button>`;
 }
 
 function traceHtml(r) {
@@ -453,7 +503,7 @@ export function switchHtml(s) {
  *  when it was said, and whether it is drawn as one with the turn before it.
  *  Native's `read_places`, by the same folds foldTurn makes below. */
 export function chatRows(turns, { simple, working, waiting, switched } = {}) {
-  const rows = [];
+  const rows = [], made = madeIn(turns);
   for (let start = 0; start <= turns.length;) {
     let end = start;
     while (end < turns.length && turns[end].role !== 'user') end++;
@@ -465,7 +515,7 @@ export function chatRows(turns, { simple, working, waiting, switched } = {}) {
     const lastWork = simple ? group.findLastIndex(folds) : -1, reply = group.findLastIndex(said);
     let folded = false, run = false;
     group.forEach((t, i) => {
-      const aside = said(t) && i <= lastWork && isAside(t.content) && (live || i !== reply);
+      const aside = said(t) && i <= lastWork && !t.error && isAside(t.content) && (live || i !== reply);
       const shows = said(t) && !aside;
       // The first thing folded carries the turn's line.
       const inFold = i <= lastWork && (aside || folds(t)), work = !said(t) && !t.decision && !t.notice && folds(t);
@@ -474,7 +524,7 @@ export function chatRows(turns, { simple, working, waiting, switched } = {}) {
         joined: quiet || (simple ? !shows && inFold && folded : work && run),
       });
       folded = folded || inFold;
-      run = folds(t);
+      run = folds(t) && !made.beside(t).length;
     });
     if (end < turns.length) {
       const t = turns[end], hidden = switched && isTakeover(t);
@@ -508,7 +558,9 @@ export function transcriptHtml(turns, ctx) {
  *  text, answer (the last thing said to it) }. `reactions` is what each message
  *  carries (reactions.js `byMessage`), `canReact` whether the reader may react
  *  to the agent's, and `picking` the message whose picker is open. `recorded`
- *  is what the engine recorded of each turn's changes (changes.js), or null.
+ *  is what the engine recorded of each turn's changes (changes.js), or null;
+ *  `older` what it answered of turns the chat does not say (`askFiles`), and
+ *  `unknown` is filled with those to ask about: { since, before, command, block }.
  *  `switched`: the session carries on another in a new provider. `lines` are
  *  the lines over the turns (lines.js `chatLines` of `chatRows`), `today` the
  *  day they are named from. */
@@ -529,7 +581,11 @@ export function transcriptBlocks(turns, ctx) {
     return onlyReacted(turns.slice(at, next < 0 ? turns.length : next));
   };
   const recorded = ctx.recorded ? placeTurns(ctx.recorded.turns, turns) : new Map();
-  const anchors = new Map();
+  const made = madeIn(turns), anchors = new Map();
+  // What the chat says each turn changed, by `group`; `carried` is of the part
+  // before, when a message was sent into a turn that is recorded as one.
+  const byTurn = toldFiles(turns);
+  let carried = [];
   // This page's own trace of an answer stands in only until the conversation
   // carries it: same questions, answered at that place or after.
   const asked = [];
@@ -550,7 +606,8 @@ export function transcriptBlocks(turns, ctx) {
     const key = `${s.sessionId}:w:${work[0].id || group + '.' + seq}`;
     seq++;
     folds.push({ at: out.length, shows: denials(work) });
-    out.push(workHtml(work, key, open));
+    const { told, tells } = byTurn[group], ids = new Set(work.map((c) => c.id));
+    out.push(workHtml(work, key, open, tells ? new Set(told.filter((m) => m.call && ids.has(m.call)).map((m) => m.path)).size : editedFiles(work).size));
     work = [];
   };
   /** Put the turn's work behind one line; a plain reply gets the line alone. */
@@ -577,6 +634,49 @@ export function transcriptBlocks(turns, ctx) {
     for (let i = out.length - 1; i > gone[0].at; i--) if (!out[i]) out.splice(i, 1);
     return true;
   };
+  /** The card of what the turn changed: one, from the best there is. What was
+   *  recorded, what the chat says, what is answered when asked, an estimate. */
+  const putFiles = (end, last) => {
+    const span = turns.slice(first, end);
+    // Of a turn that none of is held, or only its files.
+    if (!end || (ctx.partial && span.length && span.every((t) => t.holder))) return;
+    const { told, tells } = byTurn[group], all = [...carried, ...told], records = recorded.get(end) || [];
+    const over = span.reduce((at, t) => Math.max(at, t.timestamp || 0), 0);
+    const next = records.length ? null : [...recorded].filter(([at]) => at > end).sort((a, b) => a[0] - b[0])[0];
+    if (next && next[1][0].startedAt < over) { carried = all; return; }
+    carried = [];
+    records.forEach((r, n) => {
+      const root = ctx.recorded.root, key = `${s.sessionId}:r:${r.turn}`;
+      const own = filesOf(all.filter((m) => Math.max(0, records.findLastIndex((x) => x.startedAt <= m.at)) === n));
+      ctx.editedByKey.set(key, { ...own, root });
+      // Git leaves out what it ignores and what was put back. With more told of
+      // than it recorded, only what the folder showed is sure to be among them.
+      const here = own.files.filter((f) => !root || within(f.path, root)), named = here.length > r.files ? here.filter((f) => f.during) : here;
+      out.push(filesHtml({ attrs: `data-turn="${esc(r.turn)}" data-changes="${esc(key)}"`, count: r.files, lines: { added: Number(r.insertions) || 0, removed: Number(r.deletions) || 0 },
+        more: own.more, files: named.slice(0, r.files), cwd: s.cwd }));
+    });
+    if (records.length) return;
+    let known = all.length ? filesOf(all) : null, edited = null;
+    if (!known && groupCalls.some(mayEdit)) {
+      const since = (turns[first - 1] || {}).seq, before = (turns[end] || {}).seq;
+      if (ctx.older && since && (last ? !ctx.working && !ctx.waiting : before)) {
+        known = ctx.older.get(since);
+        if (known === undefined && ctx.unknown) ctx.unknown.push({ since, before, command: !!turns[first - 1].command, block: out.length });
+      }
+      // Where the engine tells or records, nothing said is nothing changed.
+      if (!known && !tells && !(ctx.recorded && ctx.recorded.whole)) edited = editedFiles(groupCalls);
+    }
+    const key = `${s.sessionId}:g:${group}`, attrs = `data-changes="${esc(key)}"`;
+    if (known && known.files.length) {
+      ctx.editedByKey.set(key, known);
+      out.push(filesHtml({ attrs, count: known.files.length + known.more, more: known.more, files: known.files, cwd: s.cwd }));
+    } else if (edited && edited.size) {
+      const lines = { added: 0, removed: 0 };
+      for (const e of edited.values()) { lines.added += e.added; lines.removed += e.removed; }
+      ctx.editedByKey.set(key, edited);
+      out.push(filesHtml({ attrs, count: edited.size, lines, files: [...edited.keys()].map((path) => ({ path })), cwd: s.cwd }));
+    }
+  };
   const flushGroup = (end) => {
     const last = end === turns.length;
     flushWork();
@@ -588,19 +688,22 @@ export function transcriptBlocks(turns, ctx) {
       const react = (out.at(-1) || '').startsWith('<div class="react">') ? out.pop() : '';
       out.push(`<div class="meta-line">${line}${react}</div>`);
     }
-    const records = recorded.get(end) || [];
-    for (const r of records) out.push(recordedHtml(r));
-    const edited = records.length || (ctx.recorded && ctx.recorded.whole) ? new Map() : editedFiles(groupCalls);
-    if (edited.size) {
-      const key = `${s.sessionId}:g:${group}`;
-      ctx.editedByKey.set(key, edited);
-      out.push(filesHtml(edited, s.cwd, key));
-    }
+    putFiles(end, last);
     groupCalls = []; folds = []; reply = -1; first = end + 1; group++; seq = 0; sawAssistant = false;
+  };
+  /** What was made by the end of turn `i` stays in view, whatever folds. */
+  const putMade = (i) => {
+    const all = i < 0 ? [] : made.beside(turns[i]);
+    if (!all.length) return;
+    flushWork();
+    for (const m of all) out.push(madeHtml(m, s));
+    // The time of a plain reply goes over the reply.
+    if (turns[i].role === 'user') top = out.length;
   };
   quiet = isQuiet(0);
   const keyFor = (i) => (kind) => `${s.sessionId}:${i}:${kind}`;
   for (let i = 0; i < turns.length; i++) {
+    putMade(i - 1);
     for (const r of anchors.get(i) || []) { flushWork(); out.push(traceHtml(r)); }
     const t = turns[i], line = ctx.lines && ctx.lines.get(i);
     if (t.role === 'user') {
@@ -640,16 +743,16 @@ export function transcriptBlocks(turns, ctx) {
       continue;
     }
     const text = String(t.content || '').trim();
-    if (text && ctx.asks && ctx.asks.length) ctx.asks.at(-1).answer = text;
+    if (text && ctx.asks && ctx.asks.length) ctx.asks.at(-1).answer = (t.error && t.error.message) || text;
     if (text) {
       flushWork();
-      let blocks = assistantHtml(t.content, { key: keyFor(i), open });
+      let blocks = t.error && t.error.message ? [errorHtml(t.error)] : assistantHtml(t.content, { key: keyFor(i), open });
       if (ctx.said && t.timestamp) blocks = blocks.map((b) => b.replace(/^<\w+/, `$& data-said="${Number(t.timestamp)}"`));
       // Not while it is still being written.
       const able = !!ctx.canReact && !!t.messageId && !(ctx.working && i === turns.length - 1);
       const mine = reactHtml(t.messageId, reactions(t.messageId).user, { able, picking: ctx.picking === t.messageId });
       if (mine) blocks.push(mine);
-      if (isAside(text)) folds.push({ at: out.length, count: blocks.length, note: true, i });
+      if (!t.error && isAside(text)) folds.push({ at: out.length, count: blocks.length, note: true, i });
       reply = i;
       out.push(...blocks);
     }
@@ -661,16 +764,22 @@ export function transcriptBlocks(turns, ctx) {
       if (isReceipt(tc.decision)) { flushWork(); out.push(receiptHtml(tc.decision, tc, `${s.sessionId}:d:${tc.id || i}`, open)); continue; }
       if (isSpawn(tc)) {
         flushWork();
-        const html = spawnHtml(tc, s);
-        folds.push({ at: out.length, shows: spawnShows(tc, s) ? html : denials([tc]) });
+        const agent = made.at.get(tc), html = spawnHtml(tc, s, agent);
+        folds.push({ at: out.length, shows: spawnShows(tc, s) || (agent && tc.status === 'failed') ? html : agent ? madeHtml(agent, s) : denials([tc]) });
         out.push(html);
         continue;
       }
       const board = boardOf(tc);
-      if (board) { flushWork(); out.push(boardHtml(board)); continue; }
+      if (board) {
+        const told = made.at.get(tc);
+        flushWork();
+        if (told !== null) out.push(told ? madeHtml({ ...told, title: told.title || board.title, summary: told.summary || board.summary }, s) : boardHtml(board));
+        continue;
+      }
       work.push(tc);
     }
   }
+  putMade(turns.length - 1);
   flushGroup(turns.length);
   for (const r of anchors.get(turns.length) || []) out.push(traceHtml(r));
   return out;

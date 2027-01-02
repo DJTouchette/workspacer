@@ -10,16 +10,19 @@ tool calls, and file edits replay in order.
 - **Scrubber** — the slider position N renders the first N timeline events.
   Colored ticks mark prompts (blue), file edits (green), commands (amber),
   and errors (red). `←`/`→` step one event; `space` replays automatically.
-- **File changes panel** — folds `Write`/`Edit`/`MultiEdit` calls up to the
-  scrub position into per-file change stacks. Files first created by a full
-  `Write` are reconstructed exactly as they stood at that moment (latest
-  change highlighted); edit-only files show their diff stack, since the
-  transcript never carried the original base content.
+- **File changes panel** — the files that changed up to the scrub position, for
+  every provider: added, modified, deleted or renamed (with the old path). They
+  come from the chat's `file` items. A file that no tool named is marked
+  "changed during this turn"; failed edits are not there. For an older chat
+  without such items the panel asks `sessions.changedFiles`; without an answer
+  it reads the calls of Claude's own edit tools, and says so. A file first
+  written whole is put together as its calls left it (latest change
+  highlighted); others show what each change says, as far as the chat has it.
 - **Live tail** — running sessions keep growing at the right edge via
   incremental `sessions.conversation { sinceSeq }` polling; "follow live"
   keeps the scrubber pinned to now.
 
-Data comes from two capabilities, normalized into one item shape:
+The timeline comes from two capabilities, normalized into one item shape:
 `sessions.conversation` (the session's saved chat) and
 `sessions.transcript { sessionId }` (the same chat as the messages of a Claude
 transcript).

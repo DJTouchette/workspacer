@@ -33,6 +33,7 @@ use super::codex_file::{Conversation, Others};
 use super::reactions::errors_in;
 use super::stored::source_of;
 use super::{ConversationItem, ConversationStore};
+use crate::session::pasted::plain;
 
 /// A provider's way of reading its file, one line at a time. The whole file
 /// is looked over first, so that `read` can know what comes after a line.
@@ -348,7 +349,7 @@ impl Held {
         };
         self.steered.push(Steered {
             source: record_id(&format!("u:{receipt}")),
-            text: record_id(text.trim()),
+            text: record_id(&plain(text)),
             turn: turn(Some(receipt)),
         });
     }
@@ -853,7 +854,7 @@ impl Joining {
                 // The CLI's own words, which a driver tells in another way;
                 // or else somebody else's, in between: the conversation was
                 // open in another program too.
-                let text_id = record_id(text.trim());
+                let text_id = record_id(&plain(text));
                 !(self.steered(|sent| sent.text == text_id)
                     || heard && text.starts_with("[Request interrupted by user"))
             }

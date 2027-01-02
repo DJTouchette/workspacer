@@ -366,7 +366,8 @@ pub(super) struct ToolRow {
 /// are coalesced into one compact "N tool calls · …" line so a workflow's long
 /// tool runs don't flood the view (the terminal analogue of the desktop's
 /// grouped WorkCard) — except Edit/MultiEdit rows, whose diffs stay visible
-/// beneath the summary. A pending optimistic send echo renders as a trailing
+/// beneath the summary, and a board, pull request, ticket or agent has its own
+/// line between them. A pending optimistic send echo renders as a trailing
 /// user turn.
 /// The lines a message takes in the transcript, as `cache` and the live tail
 /// after it show it.
@@ -414,25 +415,33 @@ pub(super) fn transcript_committed_lines(
         out.push(Line::from(""));
     }
     for (nth, turn) in app.turns().iter().enumerate() {
-        let tool_only = turn.role == Role::Assistant
+        let says_nothing = turn.role == Role::Assistant
             && !turn.parts.is_empty()
-            && turn.parts.iter().all(|p| matches!(p, Part::Tool { .. }));
-        if tool_only {
-            for p in &turn.parts {
-                if let Part::Tool {
-                    name,
-                    summary,
-                    result,
-                    edits,
-                    ..
-                } = p
-                {
-                    run.push(ToolRow {
+            && !turn.parts.iter().any(|p| matches!(p, Part::Text(_)));
+        if says_nothing {
+            for (part_nth, part) in turn.parts.iter().enumerate() {
+                match part {
+                    Part::Text(_) => {}
+                    Part::Tool {
+                        name,
+                        summary,
+                        result,
+                        edits,
+                        ..
+                    } => run.push(ToolRow {
                         name: name.clone(),
                         summary: summary.clone(),
                         result: result.clone(),
                         edits: edits.clone(),
-                    });
+                    }),
+                    // Between two runs of calls, and never folded into one.
+                    Part::Item(item) => {
+                        flush_tool_run(&mut out, &mut run, t, w);
+                        push_item_line(&mut out, t, w, item);
+                        if !matches!(turn.parts.get(part_nth + 1), Some(Part::Item(_))) {
+                            out.push(Line::raw(""));
+                        }
+                    }
                 }
             }
             continue;
@@ -460,6 +469,7 @@ pub(super) fn transcript_committed_lines(
                         push_tool_result(&mut out, res, t, w);
                     }
                 }
+                Part::Item(item) => push_item_line(&mut out, t, w, item),
             }
         }
         out.push(Line::raw(""));
@@ -493,12 +503,18 @@ pub(super) fn transcript_tail_lines(app: &App, width: usize) -> Vec<Line<'static
     // the same markdown pass as a finished message, so a half-written list or
     // code fence looks like itself while it streams rather than snapping into
     // shape at the end.
-    if let Some(partial) = app.pending_text() {
+    let (partial, held) = (app.pending_text(), app.held_items());
+    if partial.is_some() || !held.is_empty() {
         if !matches!(app.turns().last().map(|t| t.role), Some(Role::Assistant)) {
             push_role_label(&mut out, t, Role::Assistant, None, &agent_label);
         }
-        out.extend(crate::render::markdown_lines(partial, t, w));
-        push_reactions(&mut out, app, None, &agent_label, w);
+        if let Some(partial) = partial {
+            out.extend(crate::render::markdown_lines(partial, t, w));
+            push_reactions(&mut out, app, None, &agent_label, w);
+        }
+        for item in held {
+            push_item_line(&mut out, t, w, item);
+        }
         out.push(Line::raw(""));
     }
 
@@ -581,6 +597,30 @@ pub(super) fn push_tool_row(
     for piece in wrap(&text, w) {
         out.push(Line::from(Span::styled(piece, Style::default().fg(t.dim))));
     }
+}
+
+/// The `◆ what · title · address` line for a board, pull request, ticket or
+/// agent. One line at any width; an address that does not fit whole is left
+/// out, as a cut one leads elsewhere.
+pub(super) fn push_item_line(out: &mut Vec<Line<'static>>, t: &Theme, w: usize, item: &ItemLine) {
+    use crate::render::wrap::display_width;
+    let mut rest = String::new();
+    if !item.title.is_empty() {
+        rest = format!(" · {}", item.title);
+    }
+    let what = crate::render::truncate_width(&format!("◆ {}", item.what), w);
+    let room = w - display_width(&what).min(w);
+    if let Some(url) = &item.url {
+        if display_width(&rest) + display_width(url) + 3 <= room {
+            rest = format!("{rest} · {url}");
+        }
+    }
+    let mut spans = vec![Span::styled(what, Style::default().fg(t.accent))];
+    if room > 0 && !rest.is_empty() {
+        let rest = crate::render::truncate_width(&rest, room);
+        spans.push(Span::styled(rest, Style::default().fg(t.dim)));
+    }
+    out.push(Line::from(spans));
 }
 
 /// Render a tool's result as a dimmed, indented `↳` snippet (red when it's an
@@ -822,6 +862,31 @@ mod tests {
         );
         assert!(texts.iter().any(|l| l == "  - foo"));
         assert!(texts.iter().any(|l| l == "  + bar"));
+    }
+
+    #[test]
+    fn an_item_is_one_line_at_any_width() {
+        let t = Theme::default();
+        let item = ItemLine {
+            what: "pull request created · o/r#12".into(),
+            title: "宽 start".into(),
+            url: Some("https://github.com/o/r/pull/12".into()),
+        };
+        let line = |w: usize| {
+            let mut out = Vec::new();
+            push_item_line(&mut out, &t, w, &item);
+            assert_eq!(out.len(), 1);
+            line_texts(&out).remove(0)
+        };
+        let short = "◆ pull request created · o/r#12 · 宽 start";
+        let whole = format!("{short} · https://github.com/o/r/pull/12");
+        assert_eq!(line(75), whole);
+        assert_eq!(line(74), short, "an address is there whole or not at all");
+        assert_eq!(line(37), "◆ pull request created · o/r#12 · 宽…");
+        assert_eq!(line(12), "◆ pull requ…");
+        for w in 1..80 {
+            assert!(crate::render::wrap::display_width(&line(w)) <= w, "{w}");
+        }
     }
 
     #[test]

@@ -209,6 +209,23 @@ fn a_newer_engine_takes_over_the_connection() {
     assert!(matches!(new.next(), Some(FromShim::Exited { .. })));
 }
 
+/// What is in the journal reached the agent, and what is not never will.
+#[test]
+fn a_new_engine_is_told_all_that_the_one_before_it_sent() {
+    let shim = start(60, &["cat"]);
+    let mut killed = Client::connect(&shim.socket, 0);
+    killed.replay();
+    let lines: Vec<String> = (0..500).map(|n| format!("line {n}\n")).collect();
+    lines.iter().for_each(|line| killed.input(line));
+    drop(killed);
+    let mut next = Client::connect(&shim.socket, 0);
+    let replay = next.replay().into_iter();
+    let sent = replay.filter(|(stream, _)| *stream == Stream::Stdin);
+    let sent: Vec<u8> = sent.flat_map(|(_, data)| data).collect();
+    assert!(sent == lines.concat().into_bytes(), "{} bytes", sent.len());
+    next.send(&ToShim::Stop { grace_ms: 2000 });
+}
+
 #[test]
 fn stop_takes_the_whole_process_group() {
     let shim = start(60, &["sh", "-c", "sleep 600 & echo $!; exec sleep 600"]);

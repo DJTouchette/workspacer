@@ -174,6 +174,10 @@ const READERS: &[(&str, &str)] = &[
         "finds Claude's files; what its subagents do and cost",
     ),
     (
+        "services/claudemon/src/session/missed_ends.rs",
+        "whether a Claude terminal's turn ended without a hook that was heard",
+    ),
+    (
         "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "finds the files of a Claude workflow run",
     ),

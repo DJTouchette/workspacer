@@ -114,9 +114,11 @@ Readers:
 - Touches `mcp-tools.json`, `mcp-help.json`, `mcp-wire-contract.json`, the regenerated catalog
   (`make hub-mcp-catalog`), `mcp.rs`, `mcp/conversation.rs`, and
   `services/sessions/service/handlers.rs:477` for the new parameter.
-- **Built**, but for `changedFiles`, which waits for pull request 2. The names in `kinds` are the
-  stored ones, so a notice is not an `assistant_text`. The reply of an engine that filters names the
-  `kinds`; an older linked machine's does not, and the facade then sorts out the page it got.
+- **Built.** `changedFiles` gives the engine's answer as it is, and is not combined with `kinds`,
+  `lastMessage`, `textOnly` or `agentId`; of an older linked machine it says that it cannot. The
+  names in `kinds` are the stored ones, so a notice is not an `assistant_text`. The reply of an
+  engine that filters names the `kinds`; an older linked machine's does not, and the facade then
+  sorts out the page it got.
 - `workspacer mcp` has six handwritten tools of its own and does not get this by itself.
 
 ## 4. Files an agent changed (O5)
@@ -151,7 +153,8 @@ needed.
   checkpoint's number. `commands.checked` is `null` where nobody knows, as in an old chat.
 - A `via: "folder"` item comes when the turn is over, and may land behind the next message. Go by
   its `timestamp`, which is of the turn it belongs to.
-- What a subagent edited is in its own chat as `tool`, and in its parent's as `folder`.
+- What a subagent edited is in its parent's chat as `folder`, where the checkpoint saw it. Its own
+  chat is imported, so it has the tool calls and no `file` items.
 - `unknown` is an honest answer: Pi and OpenCode do not say whether a write made the file.
 - A patch that failed half way counts as failed. The folder shows the files it did change.
 - Real samples of every provider's calls are in `session/conversation/testdata/file-edits.json`, but
@@ -195,6 +198,12 @@ from the cases file; their changed-files part needs 2 to finish.
 | 5 | Section 3 | The MCP files |
 | 6 | Desktop cards; drop its own parsers | `native/src/conversation/{boards,presentation}.rs`, `sessions/child_agents.rs` |
 | 7 | `/m-next` cards; the terminal app's line and Changes pane; the timeline plugin's file list. Not `/m` or `/remote`. | `m-next/js/views/transcript.js` and the bundle, `tui/src/types.rs`, `transcript-timeline/ui/index.html` |
+
+**Built (pull request 7).** A card on `/m-next` shows once: a board or an agent that the page would
+also guess from a tool call is drawn at that call. The hub's item for an agent names no call and can
+come before the call's result, so until then its label finds the call. The desktop's rules for
+changed files hold on the phone too (`m-next/js/changes.js`); the terminal app's are in
+`tui/src/changes.rs`. Both keep a parser for old chats and old engines.
 
 Hooks in 1, so 2 and 3 do not collide:
 

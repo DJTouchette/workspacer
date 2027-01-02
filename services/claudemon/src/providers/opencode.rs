@@ -1328,8 +1328,8 @@ async fn run_session(
             let has = |id: &str| now.messages.iter().any(|m| m["info"]["id"] == id);
             let waits = |id: &str| outbox.waiting().iter().any(|m| m.id == id);
             let lost = lost_messages(conv, session_id, |id| has(id) || waits(id));
-            if lost > 0 {
-                super::say(conv, session_id, may_not_have_got(lost));
+            if let Some(notice) = super::may_not_have_got("OpenCode", lost) {
+                super::say(conv, session_id, notice);
             }
         }
         outbox.heard_all(&now.messages, running);
@@ -1557,11 +1557,6 @@ async fn run_session(
     child.stop();
     attach_pty.kill();
     Ok(())
-}
-
-fn may_not_have_got(count: usize) -> String {
-    let what = super::last_messages(count);
-    format!("OpenCode may not have got {what}.")
 }
 
 /// The server goes with messages the agent has not begun to answer.
@@ -1828,7 +1823,7 @@ pub fn reattach_session(
             show_left(&conv, &session_id, &record.unsent);
             let notice = if record.unread > record.unsent.len() {
                 // It may have come to them without an engine.
-                Some(may_not_have_got(record.unread))
+                super::may_not_have_got("OpenCode", record.unread)
             } else {
                 super::stopped_before("OpenCode", record.unsent.len())
             };

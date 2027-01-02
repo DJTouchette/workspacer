@@ -584,6 +584,15 @@ async fn run(root: PathBuf) {
         serde_json::from_str::<Value>(envelope["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap()
     };
+    let changed = tool(
+        "get_conversation",
+        json!({"sessionId":child_id,"changedFiles":true,"limit":3}),
+    )
+    .await;
+    assert!(
+        changed["files"].is_array() && changed["commands"].is_object(),
+        "{changed}"
+    );
     let context = tool("manager_context", json!({"tasks":[]})).await;
     assert_eq!(context["inbox"]["ok"], true, "{context}");
     assert_eq!(context["tasks"], json!([]));

@@ -359,6 +359,21 @@ impl ChildDir {
     }
 }
 
+/// Whether one of `mains` has subagents whose transcripts cannot be read now,
+/// which [`child_files`] leaves out (blocking).
+pub(crate) fn is_a_child_shut(mains: &[PathBuf]) -> bool {
+    mains.iter().any(|main| {
+        let folder = main.with_extension("").join("subagents");
+        if transcript::cannot_be_read(&folder) {
+            return true;
+        }
+        let Ok(mut all) = std::fs::read_dir(&folder) else {
+            return false;
+        };
+        all.any(|one| one.map_or(true, |one| transcript::cannot_be_read(&one.path())))
+    })
+}
+
 /// The transcripts of the children of the session whose own is `main`, by their
 /// ids.
 pub async fn child_files(main: &Path) -> Vec<(String, PathBuf)> {

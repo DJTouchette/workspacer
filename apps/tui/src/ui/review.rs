@@ -1,6 +1,8 @@
-//! The docked side pane and the transcript's changed-file list.
+//! The docked side pane: the files the agent changed.
 
 use super::*;
+use crate::changes::{total, Change, ChangedFile, Lines};
+use crate::render::{truncate_width, wrap::display_width};
 
 /// The pane docked beside the agent: the agent's own changes.
 /// The border says when it has the keys, so `Ctrl-w` is never a guess.
@@ -13,9 +15,8 @@ pub(super) fn render_side_pane(f: &mut Frame, area: Rect, app: &App) {
 
 /// Files the agent changed, newest turn first.
 ///
-/// This is the agent's account of its own work, taken from the transcript — a
-/// different question from what the work tree looks like now. A file the agent
-/// edited and then reverted appears here; a file you changed by hand does not.
+/// What the agent did, not what the work tree looks like now (see
+/// [`crate::changes`]).
 pub(super) fn render_changes(f: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let focused = app.side_focused();
@@ -50,52 +51,73 @@ pub(super) fn render_changes(f: &mut Frame, area: Rect, app: &App) {
     let w = area.width.saturating_sub(2);
     let mut lines: Vec<Line> = Vec::new();
 
-    let session = fold.session_changes();
-    if session.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "this agent hasn't changed any files yet",
-            Style::default().fg(t.dim),
-        )));
-    } else {
-        let (added, removed): (usize, usize) = session
-            .iter()
-            .fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{} files", session.len()),
-                Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!("  +{added}"), Style::default().fg(t.ok)),
-            Span::styled(format!(" −{removed}"), Style::default().fg(t.bad)),
-            Span::styled("  this session", Style::default().fg(t.dim)),
-        ]));
-        lines.push(Line::raw(""));
+    let dim = Style::default().fg(t.dim);
+    let bold = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let asked = app.changed_files.get(pane.session_id.as_str());
+    let answer = asked.and_then(|asked| asked.answer.as_ref());
+    let changes = fold.changes(answer);
+    let count = changes.count;
 
-        // Grouped by turn, newest first: "what did that last turn touch" is the
-        // question, and a flat file list can't answer it.
-        for (i, (_, changes)) in fold.changed_turns().iter().enumerate() {
-            let (a, r): (usize, usize) = changes
-                .iter()
-                .fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
-            lines.push(Line::from(vec![
-                Span::styled(
-                    if i == 0 {
-                        "latest turn".to_string()
-                    } else {
-                        format!("{i} turns back")
-                    },
-                    Style::default()
-                        .fg(if i == 0 { t.accent } else { t.dim })
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("  +{a}"), Style::default().fg(t.ok)),
-                Span::styled(format!(" −{r}"), Style::default().fg(t.bad)),
-            ]));
-            for c in changes {
-                lines.push(change_row(t, c, w));
-            }
-            lines.push(Line::raw(""));
+    if count == 0 {
+        let none = "this agent hasn't changed any files yet";
+        lines.push(Line::from(Span::styled(none, dim)));
+    } else {
+        let files = if count == 1 { "file" } else { "files" };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{count} {files}"), bold(t.fg)),
+            Span::styled("  this session", dim),
+        ]));
+    }
+    if let Some(why) = answer.and_then(|answer| answer.unchecked.as_ref()) {
+        let why = format!("commands not checked: {why}");
+        let why = truncate_width(why.trim_end_matches([' ', ':']), w as usize);
+        lines.push(Line::from(Span::styled(why, dim)));
+    }
+    let listed = || changes.turns.iter().flat_map(|turn| &turn.files);
+    let folder = [
+        "~ changed during this turn, no tool named it",
+        "~ changed during this turn",
+        "~ during this turn",
+    ];
+    let shared = [
+        "~* the same, and other agents work in its folder",
+        "~* other agents work there",
+        "~* folder shared",
+    ];
+    let marks = [
+        (listed().any(|file| file.folder), folder),
+        (listed().any(|file| file.shared), shared),
+    ];
+    for (_, words) in marks.iter().filter(|(is_there, _)| *is_there) {
+        // One row each, or none.
+        let words = words.iter().find(|words| words.len() <= w as usize);
+        lines.extend(words.map(|words| Line::from(Span::styled(*words, dim))));
+    }
+    lines.push(Line::raw(""));
+
+    // Grouped by turn, newest first: "what did that last turn touch" is the
+    // question, and a flat file list can't answer it.
+    let more = |more: u64| Line::from(Span::styled(format!("  … and {more} more"), dim));
+    for (i, turn) in changes.turns.iter().enumerate() {
+        let (name, color) = match i {
+            _ if !turn.is_held => ("earlier".to_owned(), t.dim),
+            0 => ("latest turn".to_owned(), t.accent),
+            _ => (format!("{i} turns back"), t.dim),
+        };
+        let mut head = vec![Span::styled(name, bold(color))];
+        head.extend(count_spans(
+            t,
+            total(&turn.files).filter(|_| turn.more == 0),
+        ));
+        lines.push(Line::from(head));
+        lines.extend(turn.files.iter().map(|file| change_row(t, file, w)));
+        if turn.more > 0 {
+            lines.push(more(turn.more));
         }
+        lines.push(Line::raw(""));
+    }
+    if changes.earlier > 0 {
+        lines.push(more(changes.earlier));
     }
 
     f.render_widget(
@@ -107,20 +129,61 @@ pub(super) fn render_changes(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-/// One changed-file row: path on the left, its +/− on the right.
-pub(super) fn change_row(t: &Theme, c: &crate::types::ChangedFile, width: u16) -> Line<'static> {
-    let counts = format!("+{} −{}", c.added, c.removed);
-    let room = (width as usize).saturating_sub(counts.len() + 5).max(8);
-    Line::from(vec![
+/// `  +3 −2`; nothing where nobody knows, or no line changed.
+fn count_spans(t: &Theme, lines: Lines) -> Vec<Span<'static>> {
+    let Some((added, removed)) = lines.filter(|lines| *lines != (0, 0)) else {
+        return Vec::new();
+    };
+    vec![
+        Span::styled(format!("  +{added}"), Style::default().fg(t.ok)),
+        Span::styled(format!(" −{removed}"), Style::default().fg(t.bad)),
+    ]
+}
+
+/// One changed file in one line: what happened to it, its path, whether only
+/// the folder shows it, and its lines.
+fn change_row(t: &Theme, file: &ChangedFile, width: u16) -> Line<'static> {
+    let (kind, color) = match file.change {
+        Change::Added => ("A", t.ok),
+        Change::Modified => ("M", t.accent),
+        Change::Deleted => ("D", t.bad),
+        Change::Renamed => ("R", t.accent),
+        Change::Unknown => ("·", t.dim),
+    };
+    let mark = match (file.folder, file.shared) {
+        (true, true) => " ~*",
+        (true, false) => " ~",
+        (false, _) => "",
+    };
+    let mut counts = count_spans(t, file.lines);
+    let taken = counts.iter().map(|span| display_width(&span.content));
+    let taken = taken.sum::<usize>();
+    let all = (width as usize).saturating_sub(4 + mark.len());
+    let mut room = all.saturating_sub(taken);
+    if room < 8 {
+        // The name matters more.
+        counts.clear();
+        room = all;
+    }
+
+    let path = file.short_path();
+    let mut row = vec![
         Span::raw("  "),
-        Span::styled(
-            crate::render::truncate_width(&c.short_path(), room),
-            Style::default().fg(t.fg),
-        ),
-        Span::raw(" "),
-        Span::styled(format!("+{}", c.added), Style::default().fg(t.ok)),
-        Span::styled(format!(" −{}", c.removed), Style::default().fg(t.bad)),
-    ])
+        Span::styled(format!("{kind} "), Style::default().fg(color)),
+    ];
+    // The new name is the one to find it by: the old one gives way.
+    let left = room.saturating_sub(display_width(&path) + 3);
+    if let Some(old) = file.short_old_path().filter(|_| left >= 4) {
+        let old = format!("{} → ", truncate_width(&old, left));
+        row.push(Span::styled(old, Style::default().fg(t.dim)));
+    }
+    row.push(Span::styled(
+        truncate_width(&path, room),
+        Style::default().fg(t.fg),
+    ));
+    row.push(Span::styled(mark, Style::default().fg(t.dim)));
+    row.extend(counts);
+    Line::from(row)
 }
 
 // ── footer ────────────────────────────────────────────────────────────────────

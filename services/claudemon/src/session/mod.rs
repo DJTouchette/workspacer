@@ -14,6 +14,8 @@ pub(crate) mod inventory;
 #[cfg(test)]
 pub(crate) mod json_schema;
 pub mod launch_preamble;
+pub(crate) mod missed_ends;
+pub mod pasted;
 pub mod permission_mode;
 pub mod pricing;
 pub mod prompt_cache;
@@ -26,6 +28,7 @@ pub mod state;
 pub mod store;
 pub mod task_redirect;
 pub mod transcript;
+pub(crate) mod unsent;
 pub mod usage;
 pub mod usage_report;
 pub mod windows;
