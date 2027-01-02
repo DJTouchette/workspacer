@@ -84,6 +84,11 @@
     "boards.read",
     "boards.open",
     "boards.design",
+    "chats.retention",
+    "chats.retentionPreview",
+    "chats.setRetention",
+    "chats.backup",
+    "chats.importBackup",
     "remote.pairingInfo",
     "remote.pairingCode",
     "remote.setTicketApprovals",
@@ -580,6 +585,26 @@
     "launch.continueOutside": {
       "authority": "launch.fork",
       "reason": "Rust continuation of a conversation started outside Workspacer: a fork like launch.fork, of a transcript the hub itself finds among the Claude and Codex accounts it knows. The caller names only a provider (claude or codex) and a conversation id; the folder, the account and the file come from what the hub finds, and permissionMode and skipPermissions are launch.spawn's own. The engine copies the conversation (--fork-session, thread/fork) and never resumes or writes the original; a copy that cannot be made is refused. Local callers only: refused for a peer hub and never forwarded."
+    },
+    "chats.retention": {
+      "authority": "sessions.history",
+      "reason": "Rust-owned settings of this machine: the server owner's alone (bus owner gate, auth::PERSONAL_METHODS). No params; what config.yaml's chats section asks for, and in sentences what the engine keeps, removes and backs up. Names no chat."
+    },
+    "chats.retentionPreview": {
+      "authority": "sessions.history",
+      "reason": "Rust-owned settings of this machine: the server owner's alone (bus owner gate, auth::PERSONAL_METHODS). Counts the chats that a choice of days would remove now and changes nothing; backupFolder is not opened."
+    },
+    "chats.setRetention": {
+      "authority": "sessions.forget",
+      "reason": "Rust-owned settings of this machine: the server owner's alone (bus owner gate, auth::PERSONAL_METHODS). Saves the host-trusted chats section of config.yaml and agrees to what it removes. Refused when more would go than the user was shown. A chat that is due goes the same way as sessions.forget, never one still in use."
+    },
+    "chats.backup": {
+      "authority": "fs.write",
+      "reason": "Rust-owned: the server owner's alone (bus owner gate, auth::PERSONAL_METHODS). The engine writes a new backup of the saved chats, under a name of its own, into the absolute folder the owner picked."
+    },
+    "chats.importBackup": {
+      "authority": "sessions.history",
+      "reason": "Rust-owned: the server owner's alone (bus owner gate, auth::PERSONAL_METHODS). The engine reads the backup at the absolute path the owner picked and adds the chats it does not have to its own store; the file is opened read-only and nothing else of it is answered."
     },
     "sessions.chatImport": {
       "authority": "sessions.history",

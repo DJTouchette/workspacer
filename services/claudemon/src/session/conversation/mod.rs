@@ -23,6 +23,7 @@ mod import;
 mod linked;
 mod reactions;
 mod replay;
+pub mod retention;
 mod rows;
 mod saving;
 mod search;
@@ -32,6 +33,7 @@ mod tail;
 mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
+mod trim;
 mod turns;
 
 use std::sync::Arc;
@@ -624,6 +626,8 @@ pub struct ConversationStore {
     /// Sessions whose chat is being imported: one import at a time each.
     imports: import::Holds,
     all_imports: Arc<import::All>,
+    /// How long chats are kept (see [`retention`]).
+    keeper: Arc<retention::Keeper>,
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
@@ -666,6 +670,7 @@ impl ConversationStore {
             children_scanned: Arc::new(DashMap::new()),
             imports: Default::default(),
             all_imports: Default::default(),
+            keeper: Default::default(),
             preambles: Arc::new(DashMap::new()),
             decisions: Arc::new(DashMap::new()),
             decision_store: Default::default(),

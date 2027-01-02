@@ -55,6 +55,10 @@ pub struct ShellState {
     pub board_file: Slot<crate::shell::boards::OwnFile, ShellRequest>,
     /// The theme boards were last given, apart from what Settings shows.
     pub board_theme: Slot<crate::requests::Done, ShellRequest>,
+    /// How long the hub keeps chats; a change's request names it.
+    pub chat_retention: Slot<crate::shell::chat_retention::Retention, ShellRequest>,
+    /// How many chats would go with the periods its request names.
+    pub chat_retention_preview: Slot<crate::shell::chat_retention::Preview, ShellRequest>,
     /// Whether a newer release is out.
     pub updates: Slot<UpdateCheck, ShellRequest>,
     /// The downloaded, verified installer.
@@ -93,6 +97,8 @@ crate::typed_slots!(ShellState {
     "board-design" => board_design,
     "board-file" => board_file,
     "board-theme" => board_theme,
+    "chat-retention" => chat_retention,
+    "chat-retention-preview" => chat_retention_preview,
     "updates" => updates,
     "update-download" => update_download,
 });

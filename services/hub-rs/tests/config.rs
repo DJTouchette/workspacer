@@ -1239,6 +1239,74 @@ fn atomic_config_save_keeps_existing_readers_on_complete_prior_bytes() {
 }
 
 #[test]
+fn how_long_chats_are_kept_is_checked_when_saved_and_no_other_save_touches_it() {
+    assert!(defaults().get("chats").is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let config = Config::open(path.clone());
+    let kept = json!({"keepDays": 30, "toolOutputDays": 0, "backupFolder": ""});
+    config.save(json!({"chats": kept}), true).unwrap();
+    for bad in [
+        json!(30),
+        json!({"keepDays": -1}),
+        json!({"keepDays": "30"}),
+        json!({"toolOutputDays": 40_000}),
+        json!({"backupFolder": "backups"}),
+    ] {
+        let error = config
+            .save(json!({"chats": bad.clone(), "ui": {"theme": "dark"}}), true)
+            .expect_err(&bad.to_string());
+        assert!(error.to_string().contains("chats"), "{error}");
+    }
+    // Neither somebody else's save nor one of another setting changes it, and
+    // what this version does not know stays.
+    config
+        .save(json!({"chats": {"later": "kept"}}), true)
+        .unwrap();
+    config
+        .save(
+            json!({"chats": {"keepDays": 1}, "ui": {"fontSize": 20}}),
+            false,
+        )
+        .unwrap();
+    let stored = Config::open(path.clone()).read().unwrap();
+    assert_eq!(stored["ui"]["fontSize"], 20);
+    assert_eq!(
+        stored["chats"],
+        json!({"keepDays": 30, "toolOutputDays": 0, "backupFolder": "", "later": "kept"})
+    );
+    // A value somebody typed wrong stays as typed, and stops no other save.
+    std::fs::write(&path, "chats:\n  keepDays: soon\n").unwrap();
+    config.save(json!({"ui": {"theme": "dark"}}), true).unwrap();
+    assert_eq!(config.read().unwrap()["chats"]["keepDays"], "soon");
+    config
+        .save(json!({"chats": {"keepDays": 7}}), true)
+        .unwrap();
+    assert_eq!(config.read().unwrap()["chats"]["keepDays"], 7);
+}
+
+/// `get` answers with defaults then, which nobody chose.
+#[test]
+fn a_config_that_cannot_be_read_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "chats:\n  toolOutputDays: 0\n").unwrap();
+    let config = Config::open(path.clone());
+    assert_eq!(config.read().unwrap()["chats"]["toolOutputDays"], 0);
+    for broken in ["", "ui: [broken\n", "[one, two]\n"] {
+        std::fs::write(&path, broken).unwrap();
+        config.read().expect_err(broken);
+        // Also after a save, which then only holds in memory.
+        config.save(json!({"ui": {"theme": "dark"}}), true).unwrap();
+        config.read().expect_err(broken);
+    }
+    std::fs::remove_file(&path).unwrap();
+    config.read().expect_err("gone");
+    std::fs::write(&path, "chats:\n  toolOutputDays: 5\n").unwrap();
+    assert_eq!(config.read().unwrap()["chats"]["toolOutputDays"], 5);
+}
+
+#[test]
 fn acp_agents_default_empty_and_only_the_owner_can_write_them() {
     assert_eq!(defaults()["acp"], json!({"agents": []}));
     let current = defaults();

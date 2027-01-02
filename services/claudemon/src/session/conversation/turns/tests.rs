@@ -158,6 +158,51 @@ fn where_every_call_has_the_same_id_one_is_known_by_what_it_says() {
     assert_eq!(settled(&chat, &[begun]), "| 0 1 +call_0 +call_0 2 3");
 }
 
+#[test]
+fn old_output_that_was_removed_does_not_come_back_where_ids_repeat() {
+    let result = |content: &str| ConversationItem::ToolResult {
+        tool_use_id: "call_0".into(),
+        content: content.into(),
+        is_error: false,
+        timestamp: None,
+    };
+    let call = |script: String| ConversationItem::ToolUse {
+        id: "call_0".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "script": script }),
+        timestamp: None,
+    };
+    let whole = [
+        sent("u"),
+        call("a".repeat(5000)),
+        result("one"),
+        call("b".repeat(5000)),
+        result("two"),
+    ];
+    let cut = whole.iter().map(|item| {
+        let body = serde_json::to_value(item).unwrap();
+        let of = crate::store::chats::aging::Output {
+            id: 0,
+            kind: body["kind"].as_str().unwrap().into(),
+            body: body.to_string(),
+            call: None,
+        };
+        let cut = super::super::trim::trimmed(&of);
+        cut.map_or(item.clone(), |body| serde_json::from_str(&body).unwrap())
+    });
+    let cut: Vec<_> = cut.collect();
+    assert_eq!(settled(&cut, &[turn(&whole, false)]), "| 0 1 2 3 4");
+    // What came after that is whole.
+    let half = [&cut[..3], &whole[3..]].concat();
+    assert_eq!(settled(&half, &[turn(&whole, false)]), "| 0 1 2 3 4");
+    // The chat was never told of the first ones.
+    let late = [&cut[..1], &cut[3..]].concat();
+    assert_eq!(
+        settled(&late, &[turn(&whole, false)]),
+        "| 0 +call_0 +call_0 1 2"
+    );
+}
+
 /// The chat after `heard` was said in it and then put in order with a file that
 /// has `all`, and after the agent rested then: see `beside::tests::words`.
 fn settled_with_links(heard: Vec<Vec<ConversationItem>>, all: &[ConversationItem]) -> String {

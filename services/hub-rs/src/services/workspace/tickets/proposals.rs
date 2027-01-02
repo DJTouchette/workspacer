@@ -754,6 +754,14 @@ impl Proposals {
         }
     }
 
+    /// The sessions whose proposals are not settled: they are told what the
+    /// user decides.
+    pub(crate) fn proposers(&self) -> std::collections::BTreeSet<String> {
+        let list = self.list();
+        let open = list.iter().filter(|proposal| proposal.state.open());
+        open.map(|proposal| proposal.session.id.clone()).collect()
+    }
+
     /// Session `id` was deleted from History: drop what was decided for it.
     /// What still waits for the user stays, without the session's name.
     /// Whether there was anything to drop.

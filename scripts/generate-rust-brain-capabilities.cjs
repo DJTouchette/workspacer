@@ -16,8 +16,9 @@ const spec = {
   architecturalRetirements: reference.architecturalRetirements || {},
   hub: sorted(reference.hub),
   // `remote.*` is about the central hub's own paired devices, and the built-in
-  // browser's frames and the boards it opens stay on its machine: none is relayed.
-  full: sorted([...reference.full, ...desktop.ownerMethods.filter((m) => !/^(remote|browser|boards)\./.test(m)), ...desktop.assetMethods]),
+  // browser's frames and the boards it opens stay on its machine, and how long
+  // chats are kept is each machine's own (`chats.*`): none is relayed.
+  full: sorted([...reference.full, ...desktop.ownerMethods.filter((m) => !/^(remote|browser|boards|chats)\./.test(m)), ...desktop.assetMethods]),
   catalog: sorted(reference.catalog),
 };
 for (const [method, evidence] of Object.entries(spec.architecturalRetirements)) {

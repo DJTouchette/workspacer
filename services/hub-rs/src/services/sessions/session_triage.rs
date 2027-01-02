@@ -816,6 +816,30 @@ impl SessionTriage {
             .unwrap_or_else(|| id.to_owned())
     }
 
+    /// The roots the user pinned, or put off until later.
+    pub(crate) fn kept_roots(&self) -> std::collections::BTreeSet<String> {
+        let document = self.document.lock().unwrap();
+        let now = now_ms();
+        let pinned = document["pinned"].as_object().into_iter().flatten();
+        let later = document["later"].as_object().into_iter().flatten();
+        let later = later.filter(|(_, entry)| entry["until"].as_i64().is_none_or(|at| at > now));
+        pinned.chain(later).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The sessions that wait on the user.
+    pub(crate) fn waiting(&self) -> std::collections::BTreeSet<String> {
+        let observed = self.observed.lock().unwrap();
+        let held = observed.held.iter();
+        held.filter(|(_, held)| !held.ended && held.phase == Some(Phase::Blocked))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Each session's parent, as far as this hub run has seen them.
+    pub(crate) fn parents(&self) -> BTreeMap<String, String> {
+        self.observed.lock().unwrap().parents.clone()
+    }
+
     /// Tell the Lookout of `by`'s `action` on `id` when this call's edit
     /// applied.
     fn tell_lookout(&self, id: &str, action: &str, result: &Result<(Value, bool)>, by: By) {
@@ -1582,6 +1606,25 @@ mod tests {
 
     fn version(t: &SessionTriage) -> i64 {
         t.get()["version"].as_i64().unwrap()
+    }
+
+    #[test]
+    fn a_pinned_a_postponed_and_a_waiting_session_are_wanted() {
+        let t = SessionTriage::open(None, None);
+        t.pin(target("pinned")).unwrap();
+        t.later(target_later("later")).unwrap();
+        t.done(target("done")).unwrap();
+        assert_eq!(
+            t.kept_roots(),
+            ["later", "pinned"].map(str::to_owned).into()
+        );
+        // Its time has come: the user is shown it again, and that is all.
+        t.document.lock().unwrap()["later"]["later"]["until"] = json!(now_ms() - 1);
+        assert_eq!(t.kept_roots(), ["pinned".to_owned()].into());
+        t.observe(&blocked("asks"));
+        t.observe(&child("works", "asks", "streaming"));
+        assert_eq!(t.waiting(), ["asks".to_owned()].into());
+        assert_eq!(t.parents()["works"], "asks");
     }
 
     #[test]
