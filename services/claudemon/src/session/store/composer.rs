@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::session::unsent::plain;
+use crate::session::pasted::plain;
 
 /// What empties the composer: the lines before the cursor (Ctrl-U) and behind it
 /// (Ctrl-K), of which Claude takes no 64 in one write. An empty composer and a

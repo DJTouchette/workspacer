@@ -11,7 +11,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use super::ConversationItem;
-use crate::session::pasted::without_mark;
+use crate::session::pasted::without_marks;
 use crate::store::chats::Row;
 
 /// A tool's result, a command's output and each string of a tool's input are
@@ -163,7 +163,9 @@ pub(super) fn decode(kind: &str, body: &str) -> Result<ConversationItem> {
     fields.insert("kind".into(), Value::String(kind.into()));
     let mut item = serde_json::from_value(Value::Object(fields))?;
     if let ConversationItem::UserMessage { text, .. } = &mut item {
-        *text = without_mark(text).to_owned();
+        if let Cow::Owned(without) = without_marks(text) {
+            *text = without;
+        }
     }
     Ok(item)
 }

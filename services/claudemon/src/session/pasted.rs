@@ -1,78 +1,125 @@
-//! The mark Claude's terminal puts around a long message.
+//! The marks Claude's terminal puts around what is pasted there.
 //!
-//! Text pasted there that has eight lines or about a thousand characters goes
-//! to the model between `<pasted_content id="da83">` and the same id closed
-//! (seen on 2.1.358), and so it is in the hook and the transcript. The app
-//! pastes every message: nobody wrote that mark.
+//! A long text, or one of many lines, goes to the model between
+//! `<pasted_content id="da83">` and the same id closed (seen on 2.1.358), and
+//! so it is in the hook and the transcript. The app pastes every message:
+//! nobody wrote these marks. Messages that waited for a turn to end come as one
+//! prompt, each with its own.
 
-/// What is between the marks where they hold all of `text`, and else `text`:
-/// what a person typed around a paste stays as it is.
-pub fn without_mark(text: &str) -> &str {
-    let inside = || {
-        let marked = text.trim().strip_prefix("<pasted_content id=\"")?;
-        let (id, marked) = marked.split_once("\">\n")?;
-        let end = format!("</pasted_content id=\"{id}\">");
-        let inside = marked.strip_suffix(&end)?.strip_suffix('\n')?;
-        (!inside.contains(&end)).then_some(inside)
-    };
-    inside().unwrap_or(text)
+use std::borrow::Cow;
+
+/// `text` in pieces, each with whether it stood between marks, which are not in
+/// any of them.
+fn pieces(text: &str) -> Vec<(bool, &str)> {
+    const OPEN: &str = "<pasted_content id=\"";
+    let (mut pieces, mut rest, mut from) = (Vec::new(), text, 0);
+    while let Some(at) = rest[from..].find(OPEN).map(|at| from + at) {
+        from = at + OPEN.len();
+        let marked = || {
+            let (id, marked) = rest[from..].split_once('"')?;
+            let end = format!("\n</pasted_content id=\"{id}\">");
+            marked.strip_prefix(">\n")?.split_once(&end)
+        };
+        if let Some((inside, after)) = marked() {
+            pieces.extend([(false, &rest[..at]), (true, inside)]);
+            (rest, from) = (after, 0);
+        }
+    }
+    pieces.push((false, rest));
+    pieces
 }
 
-/// [`without_mark`] for the start of a text, which may end before its mark does.
-pub fn start_without_mark(text: &str) -> &str {
+/// What is between the marks where they hold all of `text`, and else `text`:
+/// what a person typed beside a paste stays as it is, and the marks with it.
+pub fn without_marks(text: &str) -> Cow<'_, str> {
+    let pieces = pieces(text);
+    let typed = pieces
+        .iter()
+        .any(|(marked, piece)| !marked && !piece.trim().is_empty());
+    match &pieces[..] {
+        _ if typed => text.into(),
+        [_, all @ .., _] => all.iter().map(|(_, piece)| *piece).collect(),
+        _ => text.into(),
+    }
+}
+
+/// [`without_marks`] for the start of a text, which may end before its mark does.
+pub fn start_without_mark(text: &str) -> Cow<'_, str> {
     let marked = text.trim().strip_prefix("<pasted_content id=\"");
     match marked.and_then(|marked| marked.split_once("\">\n")) {
-        Some((_, start)) if !start.contains("</pasted_content id=\"") => start,
-        _ => without_mark(text),
+        Some((_, start)) if !start.contains("</pasted_content id=\"") => start.into(),
+        _ => without_marks(text),
     }
+}
+
+/// The characters of `text` that tell whether it is the one that was sent:
+/// without any marks, and without what a terminal changes, tabs and line ends.
+pub(crate) fn plain(text: &str) -> String {
+    let kept = |c: &char| !c.is_whitespace() && !c.is_control();
+    let all = pieces(text)
+        .into_iter()
+        .flat_map(|(_, piece)| piece.chars());
+    all.filter(kept).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn marked(id: &str, text: &str) -> String {
+        format!("\n\n<pasted_content id=\"{id}\">\n{text}\n</pasted_content id=\"{id}\">\n")
+    }
+
     #[test]
-    fn a_message_that_is_one_paste_loses_its_mark() {
-        let marked =
-            "\n\n<pasted_content id=\"da83\">\n  one\n\ntwo\n\n</pasted_content id=\"da83\">\n";
-        assert_eq!(without_mark(marked), "  one\n\ntwo\n");
+    fn a_message_that_is_all_pasted_loses_its_marks() {
+        assert_eq!(
+            without_marks(&marked("da83", "  one\n\ntwo\n")),
+            "  one\n\ntwo\n"
+        );
         // What it says of such a mark is its own.
-        let other = "<pasted_content id=\"1\">\nx\n</pasted_content id=\"1\">";
-        let marked =
-            format!("<pasted_content id=\"da83\">\n{other}\n</pasted_content id=\"da83\">");
-        assert_eq!(without_mark(&marked), other);
+        let other = marked("1", "x");
+        assert_eq!(without_marks(&marked("da83", &other)), other);
+        // Two that Claude took as one.
+        let both = marked("da83", "one") + &marked("da84", "two");
+        assert_eq!(without_marks(&both), "one\n\n\ntwo");
     }
 
     #[test]
     fn anything_else_stays_as_it_is() {
-        let paste = "<pasted_content id=\"da83\">\none\n</pasted_content id=\"da83\">";
+        let paste = marked("da83", "one");
         for text in [
+            "",
             "one",
             &format!("see {paste}"),
             &format!("{paste}\nwhat is this?"),
-            &format!("{paste}\n{paste}"),
+            &format!("{paste}and{paste}"),
             "<pasted_content id=\"da83\">\none\n</pasted_content id=\"da84\">",
             "<pasted_content id=\"da83\">\none\n</pasted_content>",
             "<pasted_content id=\"da83\">\none",
             "<pasted_content id=\"da83\" path=\"/tmp/a\">\none\n</pasted_content id=\"da83\">",
         ] {
-            assert_eq!(without_mark(text), text);
+            assert_eq!(without_marks(text), text);
         }
     }
 
     #[test]
     fn the_start_of_a_paste_loses_its_mark_too() {
+        let whole = marked("da83", "one");
         for (text, start) in [
             ("<pasted_content id=\"da83\">\none tw", "one tw"),
-            (
-                "<pasted_content id=\"da83\">\none\n</pasted_content id=\"da83\">",
-                "one",
-            ),
+            (&whole, "one"),
             ("one tw", "one tw"),
         ] {
             assert_eq!(start_without_mark(text), start);
         }
-        let more = "<pasted_content id=\"da83\">\none\n</pasted_content id=\"da83\">\nand";
-        assert_eq!(start_without_mark(more), more);
+        let more = format!("{whole}and");
+        assert_eq!(start_without_mark(&more), more);
+    }
+
+    #[test]
+    fn a_text_is_known_by_its_characters_wherever_a_mark_stands() {
+        let taken = format!("say ä{}", marked("da83", "one\n    two \u{1f600}"));
+        assert_eq!(plain(&taken), plain("say äone\r\n\ttwo \u{1f600}"));
+        assert_ne!(plain("<pasted_content id=\"1\">"), "");
     }
 }

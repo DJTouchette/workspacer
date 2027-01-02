@@ -2,7 +2,7 @@
 //! hook ingest, and the statusLine / API-request telemetry they carry.
 
 use super::*;
-use crate::session::pasted::without_mark;
+use crate::session::pasted::without_marks;
 
 impl SessionStore {
     pub fn set_gate(&self, session_id: &str, on: bool) {
@@ -179,7 +179,7 @@ impl SessionStore {
 
         if event.event == "UserPromptSubmit" {
             if let Some(Value::String(prompt)) = event.payload.get_mut("prompt") {
-                *prompt = without_mark(prompt).to_owned();
+                *prompt = without_marks(prompt).into_owned();
             }
         }
 
@@ -256,7 +256,10 @@ impl SessionStore {
         let text = |key| event.payload.get(key).and_then(Value::as_str);
         match event.event.as_str() {
             "UserPromptSubmit" => {
-                self.composer_sent(&event.session_id, text("prompt").unwrap_or_default());
+                let prompt = text("prompt").unwrap_or_default();
+                let way = self.unsent.of(&event.session_id);
+                let last = way.begun(prompt, state.user_prompts);
+                self.composer_sent(&event.session_id, last.as_deref().unwrap_or(prompt));
             }
             "PreCompact" if text("trigger") == Some("manual") => {
                 let what = text("custom_instructions").unwrap_or_default();

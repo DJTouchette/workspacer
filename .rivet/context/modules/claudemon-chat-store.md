@@ -191,8 +191,9 @@ never will be. What the agent does not have yet is on record for the next engine
 | Claude, Codex, and terminals with them | the `unsent` table (`session/unsent.rs`), before the API answers | once the agent is known to have it |
 
 What Claude's CLI was sent is in its shim's journal: the next engine sends what is not. For
-Codex the rollout or a turn tells that it has a message, for a terminal its transcript or a
-prompt hook. What was on its way to these two (`Step::Handed`, `Typed`) when the engine went
+Codex the rollout or a turn tells that it has a message, for a terminal its transcript. A
+prompt hook only says that Claude began with it: if it dies before it writes that down, the
+chat tells the message as in doubt. What was on its way to these two (`Step::Handed`, `Typed`) when the engine went
 is not sent again: if nothing tells that they have it, the chat says so. What waits for a
 terminal's turn waits for its `Stop` hook, or for what stands in for a missed one
 (`session/missed_ends.rs`, see session-lifecycle).

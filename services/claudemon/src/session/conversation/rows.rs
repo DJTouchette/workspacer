@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use serde_json::Value;
 use workspacer_kernel::user_request::{claude_command, is_claude_meta};
 
-use crate::session::pasted::without_mark;
+use crate::session::pasted::without_marks;
 use crate::session::state::{Plan, PlanStatus, PlanStep};
 use crate::session::transcript::{blocks, flatten_tool_result, Block};
 
@@ -223,7 +223,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                         texts.push(*text);
                     }
                 }
-                let mut text = without_mark(&texts.join("\n")).to_owned();
+                let mut text = without_marks(&texts.join("\n")).into_owned();
                 let image = |b: &Value| b["type"] == "image";
                 let images = content.as_array().is_some_and(|b| b.iter().any(image));
                 if text.trim().is_empty() && out.is_empty() && images {
@@ -339,7 +339,7 @@ fn queued_message(value: &Value, ts: Option<String>) -> Option<ConversationItem>
             _ => None,
         })
         .collect();
-    let text = without_mark(&texts.join("\n")).to_owned();
+    let text = without_marks(&texts.join("\n")).into_owned();
     (!text.trim().is_empty()).then(|| ConversationItem::UserMessage {
         text,
         // Nothing can fork from or rewind to it: the CLI looks for a message

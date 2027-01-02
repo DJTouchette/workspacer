@@ -6,11 +6,13 @@
 //!
 //! (The other providers' drivers keep theirs in the agent's own record.)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::conversation::{ConversationItem, ConversationStore};
+use super::pasted::plain;
 use super::prompt_cache::now_ms;
 use super::provider_status::MessageReceipt;
 use super::state::{Provider, SessionMode, SessionState, Transport};
@@ -56,6 +58,15 @@ pub(crate) struct Message {
     pub(crate) earlier: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Since {
+    at: Instant,
+    /// How many prompts the agent had had by then.
+    prompts: u64,
+    /// The agent began with it, as its hook told.
+    is_begun: bool,
+}
+
 #[derive(Debug, Default)]
 struct Kept {
     /// This engine runs the session, or did.
@@ -65,11 +76,20 @@ struct Kept {
     is_listed: bool,
     stint: Option<String>,
     messages: Vec<Message>,
-    /// When each typed or handed message became so, in this engine's time, and
-    /// how many prompts the agent had had by then.
-    since: HashMap<String, (Instant, u64)>,
+    /// When each typed or handed message became so, in this engine's time.
+    since: HashMap<String, Since>,
     /// Since when the agent is seen at its prompt.
     at_prompt: Option<Instant>,
+}
+
+impl Since {
+    fn now(prompts: u64) -> Self {
+        Self {
+            at: Instant::now(),
+            prompts,
+            is_begun: false,
+        }
+    }
 }
 
 impl Kept {
@@ -203,7 +223,7 @@ impl OnTheWay {
                     continue;
                 }
                 message.stint.clone_from(&kept.stint);
-                kept.since.insert(message.id.clone(), (Instant::now(), 0));
+                kept.since.insert(message.id.clone(), Since::now(0));
                 self.write(message);
                 left.push(message.clone());
             }
@@ -265,9 +285,9 @@ impl OnTheWay {
             // The prompts before it that the agent has not begun with come first.
             let is_typed = |m: &&Message| m.step == Step::Typed && m.id != id;
             let before = kept.messages.iter().filter(is_typed);
-            let before = before.filter_map(|m| Some(kept.since.get(&m.id)?.1 + 1));
+            let before = before.filter_map(|m| Some(kept.since.get(&m.id)?.prompts + 1));
             let prompts = before.max().unwrap_or_default().max(prompts);
-            kept.since.insert(id.to_owned(), (Instant::now(), prompts));
+            kept.since.insert(id.to_owned(), Since::now(prompts));
         });
     }
 
@@ -299,6 +319,37 @@ impl OnTheWay {
         } else {
             self.steps(id, Step::Typed, prompts);
         }
+    }
+
+    /// The agent began with `prompt`, the last of `prompts` so far. That it has
+    /// what is in it shows in the chat; until then it may still go without a
+    /// trace. Returns the last message in it, if it is all of them.
+    pub(super) fn begun(&self, prompt: &str, prompts: u64) -> Option<String> {
+        self.kept(|kept| {
+            let all = kept.messages.iter().filter(|m| m.step == Step::Typed);
+            let (again, new): (Vec<&Message>, Vec<&Message>) =
+                all.partition(|m| kept.since.get(&m.id).is_some_and(|since| since.is_begun));
+            let prompt = plain(prompt);
+            // One that the agent put back may be sent once more.
+            let run = (run_of(&new, &prompt).map(|run| &new[run]))
+                .or_else(|| Some(&again[run_of(&again, &prompt)?]))?;
+            let is_in = |m: &&&Message| run.iter().any(|in_it| in_it.id == m.id);
+            for m in run {
+                let since = Since {
+                    is_begun: true,
+                    ..Since::now(prompts.saturating_sub(1))
+                };
+                kept.since.insert(m.id.clone(), since);
+            }
+            // Each of the others waits for a prompt of its own, behind this one.
+            for (n, m) in new.iter().filter(|m| !is_in(m)).enumerate() {
+                if let Some(since) = kept.since.get_mut(&m.id) {
+                    since.prompts = prompts + n as u64;
+                }
+            }
+            Some(run.last()?.text.clone())
+        })
+        .flatten()
     }
 
     /// [`Self::type_in`] for a driver that only has the text.
@@ -381,38 +432,62 @@ fn shown(item: &ConversationItem) -> Option<Shown> {
     }
 }
 
-/// `text` without what an agent's terminal changes: tabs and line ends.
-pub(crate) fn plain(text: &str) -> String {
-    let kept = |c: &char| !c.is_whitespace() && !c.is_control();
-    text.chars().filter(kept).collect()
+/// Which of `messages`, in the order they were typed, are together `prompt` (see
+/// [`plain`]): Claude takes those that waited for a turn to end as one. Never
+/// one that is only a part of it.
+fn run_of(messages: &[&Message], prompt: &str) -> Option<Range<usize>> {
+    let texts: Vec<String> = messages.iter().map(|m| plain(&m.text)).collect();
+    (0..texts.len()).find_map(|first| {
+        let mut left = prompt;
+        for (at, text) in texts.iter().enumerate().skip(first) {
+            left = left.strip_prefix(text.as_str())?;
+            if left.is_empty() {
+                return Some(first..at + 1);
+            }
+        }
+        None
+    })
 }
 
-/// The first message may have the session's instructions before it.
-fn same(shown: &str, sent: &str) -> bool {
-    plain(shown) == plain(sent) || shown.trim().ends_with(&format!("\n\n{}", sent.trim()))
-}
-
-/// Which of `messages` the chat has, each of its items for one of them.
+/// Which of `messages` the chat has, each of its items for one of them, or for
+/// several that the agent took as one.
 fn in_chat(conv: &ConversationStore, session_id: &str, messages: &[Message]) -> Vec<bool> {
     let mut items: Vec<Shown> = (conv.snapshot(session_id))
         .map(|(_, items)| items.iter().filter_map(shown).collect())
         .unwrap_or_default();
-    let mut found = Vec::new();
-    for message in messages {
-        // By its id where the chat knows that, and else by what it says.
-        let at = (items.iter())
-            .position(|item| item.id.as_deref() == Some(&*message.id))
-            .or_else(|| {
-                let ours = |id: &str| messages.iter().any(|other| other.id == id);
-                items.iter().position(|item| {
-                    !item.id.as_deref().is_some_and(ours)
-                        && item.at.is_some_and(|at| at >= message.at)
-                        && same(&item.text, &message.text)
-                })
-            });
-        found.push(at.map(|at| items.remove(at)).is_some());
+    let mut found = HashSet::new();
+    // By its id where the chat knows that, and else by what it says.
+    items.retain(|item| {
+        let ours = messages.iter().find(|m| Some(&m.id) == item.id.as_ref());
+        found.extend(ours.map(|m| m.id.as_str()));
+        ours.is_none()
+    });
+    let open = |found: &HashSet<&str>, item: &Shown| -> Vec<&Message> {
+        let since = |m: &&Message| item.at.is_some_and(|at| at >= m.at);
+        let open = messages.iter().filter(|m| !found.contains(m.id.as_str()));
+        open.filter(since).collect()
+    };
+    items.retain(|item| {
+        let open = open(&found, item);
+        let Some(run) = run_of(&open, &plain(&item.text)) else {
+            return true;
+        };
+        found.extend(open[run].iter().map(|m| m.id.as_str()));
+        false
+    });
+    // The first one may have the session's instructions before it.
+    for item in items {
+        let is_end = |m: &&&Message| {
+            item.text
+                .trim()
+                .ends_with(&format!("\n\n{}", m.text.trim()))
+        };
+        if let Some(message) = open(&found, &item).iter().find(is_end) {
+            found.insert(message.id.as_str());
+        }
     }
-    found
+    let found = messages.iter().map(|m| found.contains(m.id.as_str()));
+    found.collect()
 }
 
 /// Show the user `messages` that the agent does not have: those the chat lacks,
@@ -543,16 +618,12 @@ pub(crate) async fn settle(store: &SessionStore, conv: &ConversationStore, sessi
 
     let found = in_chat(conv, session_id, &messages);
     let recorded = on_record(&state, &messages).await;
-    let since = way.kept(|kept| kept.since.clone()).unwrap_or_default();
     let is_claude = state.as_ref().is_some_and(|s| s.provider.is_claude());
-    let used = state.as_ref().map_or(0, |state| state.user_prompts);
     let is_begun = |id: &str| receipt(state.as_ref(), id).is_some_and(|r| r.state != "queued");
     let (mut missed, mut doubted) = (Vec::new(), Vec::new());
     // A command is on no record, but what it was given behind one is.
     let last = messages.iter().rposition(|m| recorded.contains(&m.id));
     for (ix, (message, found)) in messages.iter().zip(found).enumerate() {
-        // The prompt hook may have been the last that it said.
-        let prompted = (since.get(&message.id)).is_some_and(|(_, prompts)| used > *prompts);
         let list = match message.step {
             Step::Waiting => &mut missed,
             Step::Handed if recorded.contains(&message.id) => continue,
@@ -561,7 +632,7 @@ pub(crate) async fn settle(store: &SessionStore, conv: &ConversationStore, sessi
             Step::Handed if is_begun(&message.id) => continue,
             // Codex tells when it reads a message.
             Step::Handed if !message.earlier && !is_claude => &mut missed,
-            Step::Typed if found || prompted => continue,
+            Step::Typed if found => continue,
             Step::Handed | Step::Typed => &mut doubted,
         };
         list.push(message.clone());
@@ -653,8 +724,11 @@ async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &Session
         save_chat(conv, id).await;
         stale.iter().for_each(|message| way.got(&message.id));
     }
+    // What did not show of it by now does not before the agent goes on.
+    let is_silent = at_prompt.is_some_and(|since| since.elapsed() >= TAKES * 2);
+    let is_begun = |m: &Message| since.get(&m.id).is_some_and(|since| since.is_begun);
     let typed: Vec<_> = (messages.iter())
-        .filter(|message| message.step == Step::Typed)
+        .filter(|message| message.step == Step::Typed && !(is_silent && is_begun(message)))
         .cloned()
         .collect();
     let found = match typed.is_empty() {
@@ -665,8 +739,9 @@ async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &Session
     let mut doubted = Vec::new();
     for (message, found) in typed.iter().zip(found) {
         let since = since.get(&message.id);
-        let long = since.is_some_and(|(since, _)| since.elapsed() >= TAKES) && at_prompt;
-        let prompted = since.is_some_and(|(_, prompts)| state.user_prompts > *prompts);
+        let long = since.is_some_and(|since| since.at.elapsed() >= TAKES) && at_prompt;
+        // With a prompt that is not known for what it is, typed on by somebody.
+        let prompted = since.is_some_and(|s| !s.is_begun && state.user_prompts > s.prompts);
         if found || long && !message.earlier && prompted {
             way.got(&message.id);
         } else if long && message.earlier {
@@ -679,7 +754,7 @@ async fn look_at(store: &SessionStore, conv: &ConversationStore, state: &Session
     // Codex's driver hears of each; Claude's CLI at most says what still waits.
     if state.provider.is_claude() && state.transport == Transport::Stream {
         for message in messages.iter().filter(|m| m.step == Step::Handed) {
-            let long = (since.get(&message.id)).is_some_and(|(at, _)| at.elapsed() >= TAKES);
+            let long = (since.get(&message.id)).is_some_and(|since| since.at.elapsed() >= TAKES);
             if long && !is_queued(Some(state), &message.id) {
                 way.got(&message.id);
             }
@@ -721,7 +796,7 @@ mod tests {
         for id in ["1", "2", "3"] {
             way.add(Some(id.into()), id, || None);
         }
-        let prompts = |id: &str| way.kept(|kept| kept.since[id].1).unwrap();
+        let prompts = |id: &str| way.kept(|kept| kept.since[id].prompts).unwrap();
         way.type_in("1", "1", 4);
         way.type_in("2", "2", 4);
         assert_eq!((prompts("1"), prompts("2")), (4, 5));
@@ -737,6 +812,47 @@ mod tests {
         conv.push("s", vec![heard("go on", 1_500)]);
         let messages = [sent("1", "go on"), sent("2", "go on")];
         assert_eq!(in_chat(&conv, "s", &messages), [true, false]);
+    }
+
+    #[test]
+    fn messages_that_were_taken_as_one_are_all_there() {
+        let conv = ConversationStore::new();
+        let all = [
+            sent("1", "one"),
+            sent("2", "two\tb"),
+            sent("3", "ok"),
+            sent("4", "three"),
+        ];
+        conv.push("s", vec![heard("onetwo    b", 1_500)]);
+        assert_eq!(in_chat(&conv, "s", &all), [true, true, false, false]);
+        // No part of what was said is a message that was not.
+        conv.push(
+            "s",
+            vec![heard("ok then", 1_500), heard("is that ok", 1_500)],
+        );
+        conv.push("s", vec![heard("twoone", 1_500), heard("onethree", 1_500)]);
+        assert_eq!(in_chat(&conv, "s", &all), [true, true, false, false]);
+        let marked = "ok<pasted_content id=\"1\">\nthree\n</pasted_content id=\"1\">\n";
+        conv.push("s", vec![heard(marked, 1_500)]);
+        assert_eq!(in_chat(&conv, "s", &all), [true; 4]);
+    }
+
+    #[test]
+    fn a_prompt_of_several_messages_is_that_of_each() {
+        let way = Unsent::default().of("s");
+        way.begins(true);
+        for id in ["a", "b", "c", "d"] {
+            way.add(Some(id.into()), id, || None);
+            way.type_in(id, id, 4);
+        }
+        let since = |id: &str| way.kept(|kept| kept.since[id]).unwrap();
+        let begun = |id: &str| (since(id).is_begun, since(id).prompts);
+        assert_eq!(way.begun("what is b", 5), None);
+        assert_eq!(way.begun("bc", 6).as_deref(), Some("c"));
+        let all = ["a", "b", "c", "d"].map(begun);
+        assert_eq!(all, [(false, 6), (true, 5), (true, 5), (false, 7)]);
+        // Put back, and sent once more.
+        assert_eq!(way.begun("bc", 7).as_deref(), Some("c"));
     }
 
     #[test]

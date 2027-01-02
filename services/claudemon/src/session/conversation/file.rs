@@ -33,7 +33,7 @@ use super::codex_file::{Conversation, Others};
 use super::reactions::errors_in;
 use super::stored::source_of;
 use super::{ConversationItem, ConversationStore};
-use crate::session::unsent::plain;
+use crate::session::pasted::plain;
 
 /// A provider's way of reading its file, one line at a time. The whole file
 /// is looked over first, so that `read` can know what comes after a line.

@@ -2157,16 +2157,19 @@ async fn an_open_terminal_keeps_its_own_words_and_loses_anothers() {
         let home = tmp.path();
         let engine = Engine::start(home, &shim).await;
         let other = format!("/sessions/{OTHER}/message");
-        let other_says = async |engine: &Engine, text: &str| {
-            engine.post(&other, json!({ "text": text })).await;
-            let reply = text.replace("ask", "said");
+        let other_replies = async |engine: &Engine, reply: &str| {
             let replied = async |e: &Engine| {
                 let mut chat = e.chat_of(OTHER).await.into_iter();
-                chat.any(|item| item.1.contains(&reply))
+                chat.any(|item| item.1.contains(reply))
             };
             engine.until("the other one replies", replied).await;
         };
+        let other_says = async |engine: &Engine, text: &str| {
+            engine.post(&other, json!({ "text": text })).await;
+            other_replies(engine, &text.replace("ask", "said")).await;
+        };
         engine.open_terminal(OTHER, home, false, "ask 11").await;
+        other_replies(&engine, "said 11").await;
         other_says(&engine, "ask 12").await;
         engine.launch(TERMINAL, home, false, "ask 1").await;
         has_asked(&engine, &["ask 1", "said 1"]).await;
@@ -2793,33 +2796,36 @@ async fn messages_while_it_starts(agent: Agent) {
 
 /// What the user said is in the chat once each, and the agent was given it once
 /// each. Killed in the very moment in which it passes one on, the engine cannot
-/// know what came of that, and the next one says so. Returns how many it got.
+/// know what came of that, and the next one says so. Returns how many prompts it
+/// got: a terminal can take two messages as one.
 async fn has_them_all(engine: &Engine, home: &Path, count: usize) -> usize {
     let doubts = |chat: &[(String, String)]| {
         let is_one =
             |item: &&(String, String)| item.1.contains("may not have got the last message");
         chat.iter().filter(is_one).count()
     };
+    let all: String = (1..=count).map(|n| format!("please {n}")).collect();
+    let prompts = |chat: &[(String, String)]| sorted_out(chat).1.len() - doubts(chat);
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
         let chat = engine.chat().await;
-        let last = format!("t{}-b{HALF}", count - doubts(&chat));
-        if chat.iter().any(|item| item.1.contains(&last)) {
+        let last = format!("t{}-b{HALF}", prompts(&chat));
+        let is_last = chat.iter().any(|item| item.1.contains(&last));
+        if is_last && sorted_out(&chat).1.concat() == all {
             break;
         }
         assert!(Instant::now() < deadline, "no {last}: {:?}", brief(&chat));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let all: Vec<_> = (1..=count).map(|n| format!("please {n}")).collect();
     let chat = engine.chat().await;
-    assert_eq!(sorted_out(&chat).1, all);
+    assert_eq!(sorted_out(&chat).1.concat(), all);
     let told = chat.iter().filter(|item| item.1.contains("the last "));
     assert_eq!(told.count(), doubts(&chat), "{:?}", brief(&chat));
-    let got = count - doubts(&chat);
+    let got = prompts(&chat);
     assert_eq!(turns_run(home), got as u64);
-    if got < count {
-        eprintln!("{} in doubt", count - got);
+    if doubts(&chat) > 0 {
+        eprintln!("{} in doubt", doubts(&chat));
     }
     got
 }
@@ -2940,6 +2946,120 @@ async fn a_claude_terminal_that_was_interrupted_takes_the_next_message() {
         assert_eq!(asked, [&first, "ask 2"]);
         engine.kill();
     }
+}
+
+/// What was done right behind messages that waited for a turn to end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    Nothing,
+    Kill,
+    End,
+    ClaudeDies,
+}
+
+/// Claude takes them as one prompt. Each is in the chat once: in that, or where
+/// Claude wrote none down, by itself and with a notice.
+async fn messages_taken_as_one(then: Then) {
+    let short = |n: usize| format!("please {n}");
+    let long = |n: usize| format!("please {n}: {LINES}that is {n}");
+    let mixed = |n: usize| if n == 3 { long(n) } else { short(n) };
+    let texts: [&dyn Fn(usize) -> String; 3] = [&short, &long, &mixed];
+    for (count, text) in [(2, texts[0]), (3, texts[1]), (3, texts[2])] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let hold = home.join("hold");
+        std::fs::write(&hold, "").unwrap();
+        let mut engine = Engine::start(home, &shim).await;
+        engine.launch(TERMINAL, home, false, "please 1").await;
+        shows(&engine, "t1-a1 ").await;
+        let sent: Vec<String> = (2..2 + count).map(text).collect();
+        for text in &sent {
+            sends(&engine, text).await;
+        }
+        if then == Then::ClaudeDies {
+            std::fs::write(home.join("dies"), "").unwrap();
+        }
+        std::fs::remove_file(&hold).unwrap();
+        if then == Then::ClaudeDies {
+            shows(&engine, "Claude may not have got").await;
+        } else {
+            engine
+                .until("Claude has them", async |_| turns_run(home) == 2)
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        match then {
+            Then::Kill => {
+                engine.kill();
+                engine = Engine::start(home, &shim).await;
+            }
+            Then::End => engine.stop().await,
+            Then::Nothing | Then::ClaudeDies => {}
+        }
+        if let Then::Nothing | Then::Kill = then {
+            shows(&engine, &format!("t2-b{HALF}")).await;
+        }
+        // Longer than it takes to doubt.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        let chat = engine.chat().await;
+        let asked = sorted_out(&chat).1;
+        let told = chat.iter().filter(|item| item.1.contains("have got"));
+        let (told, dies) = (told.count(), then == Then::ClaudeDies);
+        let prompts = if dies { 1 + count } else { 2 };
+        assert_eq!(
+            (asked.len(), told),
+            (prompts, usize::from(dies)),
+            "{asked:?}"
+        );
+        for text in &sent {
+            let times = asked.concat().matches(text.as_str()).count();
+            assert_eq!(times, 1, "{then:?}: {text:?} in {asked:?}");
+        }
+        engine.kill();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_a_claude_terminal_takes_as_one_are_in_the_chat_once() {
+    messages_taken_as_one(Then::Nothing).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_a_claude_terminal_took_as_one_are_there_once_after_a_kill() {
+    messages_taken_as_one(Then::Kill).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_a_claude_terminal_took_as_one_are_there_once_when_it_is_ended() {
+    messages_taken_as_one(Then::End).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_a_claude_terminal_died_with_are_each_told() {
+    messages_taken_as_one(Then::ClaudeDies).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_claude_took_as_one_and_put_back_are_not_sent_again() {
+    let Some((shim, tmp)) = agents() else { return };
+    let home = tmp.path();
+    std::fs::write(home.join("hold"), "").unwrap();
+    let engine = Engine::start(home, &shim).await;
+    engine.launch(TERMINAL, home, false, "please 1").await;
+    shows(&engine, "t1-a1 ").await;
+    sends(&engine, "wait for it").await;
+    sends(&engine, ", nothing").await;
+    std::fs::remove_file(home.join("hold")).unwrap();
+    shows(&engine, "wait for it, nothing").await;
+    engine
+        .session("/signal", json!({ "signal": "SIGINT" }))
+        .await;
+    engine.at_its_prompt().await;
+    sends(&engine, "ask 2").await;
+    shows(&engine, "said 2 after").await;
+    let all = ["please 1", "wait for it, nothing", "ask 2"];
+    assert_eq!(asked(&engine).await, all);
+    engine.kill();
 }
 
 /// Claude marks it as a paste, in its hook and its transcript, where the next
@@ -3183,7 +3303,7 @@ async fn waiting_at_a_power_cut(agent: Agent) {
     db.execute(row, [SESSION]).unwrap();
     engine.session("/forget", json!({})).await;
     let left = "SELECT count(*) FROM unsent";
-    let left: u64 = db.query_row(left, [], |row| row.get(0)).unwrap();
+    let left: i64 = db.query_row(left, [], |row| row.get(0)).unwrap();
     assert_eq!(left, 0);
 }
 
@@ -3390,13 +3510,15 @@ async fn what_waits_for_a_stopped_claude_terminal_is_told() {
     waiting_at_a_stop(TERMINAL).await;
 }
 
-/// Two messages are typed together, and it ends in the turn of the first.
+/// Two messages are typed together. Claude begins with the first before it reads
+/// the other, and it ends in that turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_claude_terminal_did_not_come_to_is_told() {
     let Some((shim, tmp)) = agents() else { return };
     let home = tmp.path();
     let hold = home.join("hold");
     std::fs::write(&hold, "").unwrap();
+    std::fs::write(home.join("apart"), "").unwrap();
     let engine = Engine::start(home, &shim).await;
     engine.launch(TERMINAL, home, false, "please 1").await;
     shows(&engine, "t1-a1 ").await;

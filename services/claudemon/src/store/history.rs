@@ -335,7 +335,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         ended_at: int(14)?,
         tool_calls: int(15)?.unwrap_or(0).max(0) as u64,
         user_prompts: int(16)?.unwrap_or(0).max(0) as u64,
-        first_prompt: text(17)?.map(|prompt| start_without_mark(&prompt).to_owned()),
+        first_prompt: text(17)?.map(|prompt| start_without_mark(&prompt).into_owned()),
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
         had_turn: r.get(20)?,
