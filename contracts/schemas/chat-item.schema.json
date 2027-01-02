@@ -62,7 +62,7 @@
       "x-why": "What the agent answered. Errors are here because older apps show no other kind, so the text says it as well (`⚠️ Error: …`).",
       "x-stored": "assistant_text",
       "x-wire": "assistant_text",
-      "x-writers": "Engine: each driver, a piece at a time; the log keeps one item for each message. `error`: nothing yet",
+      "x-writers": "Engine: each driver, a piece at a time; the log keeps one item for each message. `error`: each driver (`providers/updates.rs`), and the reader of Claude's transcript where no driver tells of it (`conversation/rows.rs`)",
       "x-readers": ["desktop", "m-next", "tui", "juno", "mcp", "search", "handoff", "wakes"],
       "type": "object",
       "required": ["kind", "text"],

@@ -125,6 +125,8 @@ pub const JSON_FILE: &str = "project-memory.json";
 const JSON_VERSION: u64 = 2;
 
 const INDEX: &str = "shared_index";
+/// Where the ids of notes that were replaced or forgotten are kept.
+const GONE: &str = "deleted shared notes";
 const COLUMNS: &str = "id, key, text, project, at, provider, session_id";
 /// The notes a session in the project `?1` may read and change.
 const APPLIES: &str = "(project IS NULL OR project = ?1)";
@@ -152,7 +154,7 @@ fn note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
 /// The notes `which` selects, the last one saved first.
 fn select(conn: &Connection, which: &str, with: impl rusqlite::Params) -> Result<Vec<Note>> {
     let mut notes = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM shared_notes WHERE {which} ORDER BY n DESC"
+        "SELECT {COLUMNS} FROM shared_notes WHERE {which} ORDER BY at DESC, n DESC"
     ))?;
     let notes = notes.query_map(with, note_row)?;
     Ok(notes.collect::<rusqlite::Result<_>>()?)
@@ -237,7 +239,51 @@ const JSON: files::Reader = files::Reader {
         *notes = kept;
         Ok(notes.len() != before)
     }),
+    restore,
 };
+
+/// Add the notes of the backup `from`, as [`memory_db::backup`] says.
+fn restore(
+    conn: &Connection,
+    from: &Connection,
+    restored: &mut memory_db::backup::Restored,
+) -> Result<()> {
+    let mut here: BTreeMap<(Option<String>, String), Vec<Note>> = BTreeMap::new();
+    let mut kept: BTreeMap<Option<String>, usize> = BTreeMap::new();
+    for note in select(conn, "TRUE", [])? {
+        *kept.entry(note.project.clone()).or_default() += 1;
+        let topic = (note.project.clone(), note.key.clone());
+        here.entry(topic).or_default().push(note);
+    }
+    let mut gone = files::seen(conn, JSON_FILE)?.ever;
+    gone.extend(files::seen(conn, GONE)?.ever);
+    // Oldest first, as they were saved.
+    for mut note in select(from, "TRUE", [])?.into_iter().rev() {
+        let id_is_used = exists(conn, &note.id)?;
+        let same_topic = here.get(&(note.project.clone(), note.key.clone()));
+        let is_here = same_topic
+            .into_iter()
+            .flatten()
+            .any(|known| known.text == note.text || known.at > note.at || known.id == note.id);
+        // One that came from a file and is not here was deleted here too.
+        if is_here || !id_is_used && gone.contains(&note.id) {
+            restored.there += 1;
+            continue;
+        }
+        let kept = kept.entry(note.project.clone()).or_default();
+        if *kept >= MAX_NOTES {
+            restored.left_out += 1;
+            continue;
+        }
+        *kept += 1;
+        if id_is_used {
+            note.id = new_id(conn)?;
+        }
+        insert(conn, &note)?;
+        restored.added += 1;
+    }
+    Ok(())
+}
 
 /// Whether `note` is there, under whichever id.
 fn is_kept(conn: &Connection, note: &Note) -> Result<bool> {
@@ -303,6 +349,7 @@ fn remove(conn: &Connection, id: &str) -> Result<bool> {
         .optional()?;
     if let Some(n) = n {
         memory_db::unindex(conn, INDEX, n)?;
+        files::gone(conn, GONE, id)?;
         memory_db::gone_for_good(conn)?;
     }
     Ok(n.is_some())
@@ -338,6 +385,11 @@ impl Memory {
             tokens,
             enabled: Box::new(enabled),
         })
+    }
+
+    /// Where it is kept, with the Lookout's.
+    pub(crate) fn db(&self) -> &Arc<MemoryDb> {
+        &self.db
     }
 
     fn read<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
