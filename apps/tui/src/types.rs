@@ -1402,8 +1402,10 @@ impl ConvFold {
                     // An error is a part of its own.
                     let is_error = item.get("error").is_some_and(Value::is_object);
                     let id = item.get("message_id").and_then(Value::as_str);
-                    // What is held belongs between two messages.
-                    let is_next = !self.held.is_empty() && id != self.pending_id.as_deref();
+                    // What is held belongs between two messages. Text without an id
+                    // (a notice, questions, an error) never goes on another.
+                    let is_next =
+                        !self.held.is_empty() && (id.is_none() || id != self.pending_id.as_deref());
                     if is_error || is_next {
                         self.flush_text();
                     }
@@ -1537,15 +1539,15 @@ impl ConvFold {
                     } else {
                         format!("/{name} {args}")
                     };
-                    let dup = self
-                        .turns
-                        .last()
-                        .filter(|t| t.role == Role::User)
-                        .is_some_and(|t| {
-                            t.parts
-                                .iter()
-                                .any(|p| matches!(p, Part::Text(s) if *s == line))
-                        });
+                    // An item may have come in between.
+                    let says_more =
+                        |t: &&Turn| !t.parts.iter().all(|part| matches!(part, Part::Item(_)));
+                    let last = self.turns.iter().rev().find(says_more);
+                    let dup = last.filter(|t| t.role == Role::User).is_some_and(|t| {
+                        t.parts
+                            .iter()
+                            .any(|p| matches!(p, Part::Text(s) if *s == line))
+                    });
                     if !dup {
                         self.push(Role::User, Part::Text(line));
                     }
@@ -2209,6 +2211,33 @@ mod tests {
         assert!(fold.apply_delta(2, true, &[said("Hi", "m1"), board.clone()]));
         assert_eq!(told(&fold), ["Hi", "<board v2>"]);
         assert!(fold.commits() > commits);
+    }
+
+    /// Notices, questions and errors of an older form have no message id, and
+    /// two of them are not one message.
+    #[test]
+    fn an_item_stays_between_two_texts_without_an_id() {
+        let board = item_cases()["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["item"].clone())
+            .find(|item| item["kind"] == "board")
+            .unwrap();
+        let notice = |text: &str| serde_json::json!({"kind": "assistant_text", "text": text, "notice": true});
+        for stream in [true, false] {
+            let fold = fold_of(stream, &[notice("One"), board.clone(), notice("Two")]);
+            let parts: Vec<_> = fold.turns.iter().flat_map(|turn| &turn.parts).collect();
+            assert!(
+                matches!(&parts[..], [Part::Text(one), Part::Item(_)] if one == "One"),
+                "{parts:?}"
+            );
+            assert_eq!(fold.pending_text(), Some("Two"));
+        }
+        let command = serde_json::json!({"kind": "slash_command", "name": "compact"});
+        let fold = fold_of(true, &[command.clone(), board, command]);
+        let said = fold.turns.iter().filter(|turn| turn.role == Role::User);
+        assert_eq!(said.count(), 1, "a command told twice");
     }
 
     #[test]
