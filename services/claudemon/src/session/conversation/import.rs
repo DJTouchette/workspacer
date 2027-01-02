@@ -110,6 +110,11 @@ impl All {
 }
 
 impl All {
+    /// What came of the import of `session` is of no matter any more.
+    pub(super) fn forget_note(&self, session: &str) {
+        self.notes.remove(session);
+    }
+
     pub(super) fn known(&self, notes: impl IntoIterator<Item = (String, ImportNote)>) {
         for (session, note) in notes {
             self.notes.insert(session, note);

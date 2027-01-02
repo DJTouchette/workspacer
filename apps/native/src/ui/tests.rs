@@ -87,6 +87,7 @@ mod reactions;
 mod resumed_messages;
 mod row_focus;
 mod same_marks;
+mod saved_chats;
 mod scrolling;
 mod servers;
 mod session_cleanup;

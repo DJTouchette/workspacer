@@ -100,6 +100,31 @@ fn forgotten_with(services: &Services) {
     }
 }
 
+/// The sessions Fleet still needs.
+fn wanted(services: &Services) {
+    let wanted = &services.wanted;
+    if let Some(workflow) = &services.workflow_runtime {
+        let tasks = workflow.tasks.clone();
+        wanted.add("the tasks", move || tasks.unfinished());
+    }
+    if let Some(replacements) = services.replacements.clone() {
+        wanted.add("the managers being replaced", move || {
+            Ok(replacements.taking_part())
+        });
+    }
+    if let Some(wakes) = services.wakes.clone() {
+        if let Some(directory) = services.configured_dir() {
+            wanted.add_file("the unread results", directory.join("child-finishes.json"));
+        }
+        wanted.add("the unread results", move || Ok(wakes.owing()));
+    }
+    if let Some(lookout) = services.lookout.clone() {
+        wanted.add("the assistant's session", move || {
+            Ok(lookout.session_id().into_iter().collect())
+        });
+    }
+}
+
 /// Registers Fleet: briefs, the workflow runtime (`workflows.request`),
 /// progress and context thresholds. Wakes,
 /// workflow artifacts and the runtime itself are built with the shared
@@ -114,6 +139,7 @@ pub(crate) fn install(
     registrar.enter(Context::Fleet);
     let host = &services.host;
     forgotten_with(services);
+    wanted(services);
     if services.configured_dir().is_some() && services.config.is_some() {
         if host.home_dir.is_some() {
             briefs::install(

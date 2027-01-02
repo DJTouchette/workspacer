@@ -13,7 +13,7 @@ use super::*;
 use crate::providers::adapter::session_adapter;
 use crate::session::conversation::{child_chat, ConversationItem, Deleted};
 use crate::session::{transcript, Provider, SessionMode};
-use crate::store::chats::ImportNote;
+use crate::store::chats::{ImportNote, Kinds};
 
 /// `GET /sessions/:id/transcript`: the session's chat as the messages of a
 /// Claude transcript, one for each of its items.
@@ -214,6 +214,18 @@ pub(super) async fn forget_session(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
+    // For its age: unless somebody began to use it.
+    let in_use = async || {
+        let used_at = conv.keeper().expiring(&id)?;
+        let (store, conv, db, id) = (store.clone(), conv.clone(), db.clone(), id.clone());
+        let may_go = move || crate::daemon::retention::may_go(&store, &conv, &db, &id, used_at);
+        let may_go = tokio::task::spawn_blocking(may_go).await;
+        let refused = (StatusCode::CONFLICT, "the chat is in use");
+        (!matches!(may_go, Ok(Ok(true)))).then(|| refused.into_response())
+    };
+    if let Some(refused) = in_use().await {
+        return refused;
+    }
     let live = || {
         let why = "session is live; stop it before deleting it from history";
         (StatusCode::CONFLICT, why).into_response()
@@ -230,6 +242,10 @@ pub(super) async fn forget_session(
         .unwrap_or_default();
     // Its turn checkpoints, while something still says which folder they are in.
     forget_checkpoints(&store, &db, &id, live_cwd).await;
+    // That may have taken a while.
+    if let Some(refused) = in_use().await {
+        return refused;
+    }
     let resident = match store.forget_stopped(&id) {
         crate::session::store::Forget::Removed => true,
         crate::session::store::Forget::NotResident => false,
@@ -374,6 +390,13 @@ pub(super) struct ConversationQuery {
     /// echoes it as `before`, which is how a client tells this daemon from an
     /// older one that ignored the parameter and answered with the newest page.
     pub(super) before: Option<u64>,
+    /// Return only items of these kinds, a list with commas of the names they
+    /// are stored under (`x-kinds` in the schema of chat items): questions and
+    /// notices are apart from `assistant_text` here. `limit` counts only them;
+    /// an unknown name is of no item. The reply echoes the names as `kinds`,
+    /// which is how a caller tells this daemon from an older one that ignored
+    /// the parameter. Absent or empty: every kind.
+    pub(super) kinds: Option<String>,
     /// Clip each tool result and command output to this many characters. A
     /// client that shows a few thousand characters of a result (a phone) asks
     /// for exactly that, instead of downloading whole file reads and command
@@ -410,6 +433,8 @@ pub(super) struct SubagentQuery {
     since: Option<usize>,
     before: Option<u64>,
     limit: Option<usize>,
+    /// As [`ConversationQuery::kinds`].
+    kinds: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -498,13 +523,31 @@ impl Retained {
         before: Option<u64>,
         limit: Option<usize>,
     ) -> anyhow::Result<Option<crate::session::conversation::ConversationWindow>> {
+        self.window_of(id, since, before, limit, None).await
+    }
+
+    /// [`Self::snapshot_window`] of some kinds of item only.
+    pub(super) async fn window_of(
+        &self,
+        id: &str,
+        since: Option<u64>,
+        before: Option<u64>,
+        limit: Option<usize>,
+        kinds: Option<Kinds>,
+    ) -> anyhow::Result<Option<crate::session::conversation::ConversationWindow>> {
         use crate::session::conversation::Memory;
         self.whole()?;
-        if let Memory::Whole(window) = self.conv.window_in_memory(id, since, before, limit) {
+        let held = self
+            .conv
+            .window_in_memory(id, since, before, limit, kinds.as_ref());
+        if let Memory::Whole(window) = held {
             return Ok(Some(window));
         }
         let (conv, id) = (self.conv.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || conv.read_window(&id, since, before, limit)).await?
+        tokio::task::spawn_blocking(move || {
+            conv.read_window(&id, since, before, limit, kinds.as_ref())
+        })
+        .await?
     }
 
     /// Some of the conversation's beginning is known to be missing from
@@ -695,7 +738,9 @@ pub(super) async fn get_conversation(
         };
     }
     let limit = q.limit.filter(|limit| *limit > 0);
-    let window = match source.snapshot_window(&id, q.since, q.before, limit).await {
+    let kinds = q.kinds.as_deref().and_then(Kinds::parse);
+    let window = source.window_of(&id, q.since, q.before, limit, kinds.clone());
+    let window = match window.await {
         Ok(window) => window,
         Err(err) => return unreadable(&err),
     };
@@ -716,6 +761,9 @@ pub(super) async fn get_conversation(
             // Nothing to cut, said as plainly as for a full window: a reply
             // without the list reads as an engine that ignored `clip`.
             reply["clipped"] = json!([]);
+        }
+        if let Some(kinds) = kinds {
+            reply["kinds"] = json!(kinds);
         }
         // Said only when known: a client reads its absence (an older
         // engine, a transcript merely not found) as "may have one".
@@ -787,6 +835,9 @@ pub(super) async fn get_conversation(
     if let Some(before) = q.before {
         reply["before"] = json!(before);
     }
+    if let Some(kinds) = kinds {
+        reply["kinds"] = json!(kinds);
+    }
     // Reactions are not items: they change on messages of any age. The whole
     // list comes with every read, unless the reader names the one it holds.
     let reactions = conv.reactions(&id);
@@ -814,6 +865,7 @@ pub(super) async fn get_conversation(
 /// than that now, or no longer holds the item after it. A saved chat pages back
 /// as a session's does: `?before=N` asks for the items older than N, and the
 /// reply echoes `before`. `?limit=N` asks for the newest N of whichever it is.
+/// `?kinds=` is as in [`ConversationQuery`], with the same echo.
 pub(super) async fn get_subagent_conversation(
     State(store): State<SessionStore>,
     State(conv): State<ConversationStore>,
@@ -845,8 +897,13 @@ pub(super) async fn get_subagent_conversation(
     let key = child_chat(&id, &agent_id);
     let (since, before) = (q.since.map(|since| since as u64), q.before);
     let limit = q.limit.unwrap_or(MAX_CHILD_ITEMS).max(1);
+    let kinds = q.kinds.as_deref().and_then(Kinds::parse);
+    let only = kinds.clone();
     let read = tokio::task::spawn_blocking(move || {
-        let read = |since| conv.snapshot_window(&key, since, before, Some(limit));
+        let read = |since| {
+            let window = conv.read_window(&key, since, before, Some(limit), only.as_ref());
+            window.ok().flatten()
+        };
         // As many as fit may not be all there are after `since`.
         let new = read(since).filter(|window| {
             since.is_some_and(|since| since <= window.seq) && window.items.len() < limit
@@ -876,6 +933,9 @@ pub(super) async fn get_subagent_conversation(
     }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
+    }
+    if let Some(kinds) = kinds {
+        reply["kinds"] = json!(kinds);
     }
     Json(reply).into_response()
 }

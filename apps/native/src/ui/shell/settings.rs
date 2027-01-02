@@ -272,6 +272,18 @@ impl SettingsSection {
                     "artifact-cleanup",
                 ],
             ),
+            group(
+                "SAVED CHATS",
+                HUB_OWNER,
+                &[
+                    "saved-chats",
+                    "keep-chats",
+                    "keep-tool-output",
+                    "chat-expiry",
+                    "back-up-chats",
+                    "import-chats",
+                ],
+            ),
             group("USAGE & STARTUP", HUB, &["keep-warm", "startup-checks"]),
         ];
         const INTEGRATIONS: &[SettingsGroup] = &[
@@ -1160,6 +1172,7 @@ impl Workspace {
             Layout::Block,
             self.render_idle_pause(cx),
         ));
+        entries.extend(self.saved_chats_entries(cx));
         entries.push(Entry::new(
             S::Background,
             "keep-awake",
@@ -1917,6 +1930,70 @@ impl Workspace {
             .text_size(px(scale::BODY))
             .children(kinds)
             .children(muted)
+    }
+
+    /// How long chats are kept and their backups, once the hub has said how
+    /// it stands: an older one has no such settings.
+    fn saved_chats_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
+        use crate::ui::shell::saved_chats::Row;
+        const ROWS: [(Row, &str, &str, &str, &str); 6] = [
+            (
+                Row::Status,
+                "saved-chats",
+                "On this hub",
+                "Every chat is saved on the hub's computer. These settings are this hub's own: linked machines keep theirs.",
+                "saved chats database how many status history storage linked machines",
+            ),
+            (
+                Row::Keep,
+                "keep-chats",
+                "Keep chats",
+                "Chats stay forever unless you choose a number of days here. Age counts from the last time a chat was used. Open, running, resting and pinned chats, and those with unsent messages on the hub's computer, are never deleted.",
+                "keep chats retention expire expiry delete old conversations forever days history",
+            ),
+            (
+                Row::ToolOutput,
+                "keep-tool-output",
+                "Keep tool output",
+                "90 days is the starting value. After that, results, command output and long inputs are removed from a chat. Everything said, tool names, diffs, plans and boards stay. This never deletes a chat: those stay forever unless you choose a number of days above.",
+                "keep tool output results command retention trim disk space days forever 90",
+            ),
+            (
+                Row::Expiry,
+                "chat-expiry",
+                "When a chat expires",
+                "Applies once Keep chats has a number of days. The backup folder is on the hub's computer. Nothing is deleted if the backup can't be written and checked.",
+                "expire delete back up backup first folder retention chats",
+            ),
+            (
+                Row::Backup,
+                "back-up-chats",
+                "Back up now",
+                "Writes the chats of every provider into one file, in a folder on the hub's computer.",
+                "backup back up export save chats copy file folder",
+            ),
+            (
+                Row::Import,
+                "import-chats",
+                "Import a backup",
+                "Adds the chats of a backup that are not here yet. The file must be on the hub's computer.",
+                "import restore backup chats merge file",
+            ),
+        ];
+        ROWS.into_iter()
+            .filter(|(row, ..)| self.saved_chats_shows(*row))
+            .map(|(row, id, title, description, keywords)| {
+                Entry::new(
+                    SettingsSection::Background,
+                    id,
+                    title,
+                    description,
+                    keywords,
+                    Layout::Block,
+                    self.render_saved_chats(row, cx),
+                )
+            })
+            .collect()
     }
 
     fn acp_agents_entry(&self, cx: &mut Context<Self>) -> Entry {
@@ -2805,6 +2882,9 @@ impl Workspace {
             self.refresh_remote(cx);
             self.refresh_peer_config(cx);
             self.refresh_push_devices(cx);
+        }
+        if self.settings_section != section {
+            self.drop_saved_chats_question();
         }
         self.settings_section = section;
     }

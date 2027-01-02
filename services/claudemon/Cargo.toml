@@ -67,9 +67,8 @@ shell-words = "1"
 # the portable-pty kill() path (TerminateProcess) is used instead.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29", features = ["signal", "user"] }
-
-# The allocator controls behind src/memory.rs (glibc only).
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# How a backup is synced (src/store/chats/backup.rs); on glibc also the allocator
+# controls behind src/memory.rs.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
