@@ -418,7 +418,9 @@ where the two differ.
   left behind. So with any of them missing, cut, compressed or unreadable, what the others say
   is added and put in order, and nothing goes. `Place::settled_with` keeps which others there
   were and how each stood (length and time), and the same of its own if anything was not whole:
-  once that changes, the next import settles the whole chat again. A turn that was heard moves
+  once that changes, the next import settles the whole chat again. How they stand is looked up
+  before they are read and after a first search: one that was away for that and is back would
+  not be missed again. And a chat that was read from another file last is settled whole. A turn that was heard moves
   the place on, but not that. Behind the end of a turn that is in its own rollout only that one
   counts.
 - An id names an item only within its turn (`call_key`): a model may count its calls from
@@ -469,6 +471,10 @@ Easy to get wrong:
 - A fork copies the history (old) or names it (`history_base`, new). `Conversation` reads both as
   one thread, a part at a time. Our own fork copies our chat (`ForkedChat::Of`).
 - A compaction (`compacted`) replaces what the model has, not the chat. It adds one item.
+- An app-server closes the connection of a client that reads too slowly, and goes on. So
+  `codex/hearing.rs` takes what comes off the socket by itself, and joins pieces that wait. An
+  answer gets into the rollout only once it is over: when the connection is lost all the same,
+  the driver stops Codex after the turn (`until_it_is_over`), and settles the chat.
 - A driver that joins a running turn takes only whole messages until one begins before its
   eyes, and none that the catch-up read from the file (`codex/messages.rs`).
 - A session that fell back to a terminal starts a thread of its own. The sidecar notes the one

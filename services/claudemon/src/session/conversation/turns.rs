@@ -147,8 +147,12 @@ impl ConversationStore {
         let others = known.settled_with.as_ref();
         let may_be_more =
             || others.is_some_and(|others| !others.were_whole() || !others.are_as_they_were(path));
-        let from =
-            from.filter(|_| !importing || !known.lacks && !known.is_outdated() && !may_be_more());
+        // One that was read last may go back on what this one has.
+        let others_files = known.files_but(path)?;
+        let is_another = |last: &FilePlace| others_files.contains(last);
+        let from = from
+            .filter(|_| !importing || !known.lacks && !known.is_outdated() && !may_be_more())
+            .filter(|_| !known.file.as_ref().is_some_and(is_another));
         let len = std::fs::metadata(path)?.len();
         let Some(mut file) = reader.conversation(path, from.and(known.tip))? else {
             return Ok(None);
@@ -184,7 +188,7 @@ impl ConversationStore {
             tip: known.tip.filter(|_| from > 0),
             at: known.at.filter(|_| from > 0),
             lacks: known.lacks && from > 0 || settled.problem.is_some(),
-            others: known.files_but(path)?,
+            others: others_files,
             file: None,
             ..known
         };

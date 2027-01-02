@@ -1779,6 +1779,7 @@ async fn drive(
                         handle_message(
                             &value, store, conv, session_id, &mut stdin,
                             &mut cur_mode, &mut acc, &yolo_live, &mut pending_approvals,
+                            &mut fell,
                         ).await;
                     }
                     conv.end();
