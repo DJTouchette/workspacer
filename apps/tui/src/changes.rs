@@ -165,7 +165,11 @@ fn edits(input: &Value) -> Vec<Edit> {
     if listed.len() > 1 || listed.iter().any(|edit| edit.file.lines.is_some()) {
         return listed;
     }
-    let keys = ["file_path", "notebook_path", "path"];
+    let patch = input.as_str().or_else(|| input["input"].as_str());
+    if let Some(patch) = patch.filter(|patch| patch.contains("*** Begin Patch")) {
+        return patched(patch);
+    }
+    let keys = ["file_path", "filePath", "notebook_path", "path"];
     let Some(path) = keys.iter().find_map(|key| text(&input[*key])) else {
         return Vec::new();
     };
@@ -189,12 +193,38 @@ fn edits(input: &Value) -> Vec<Edit> {
     vec![Edit::new(path, Change::Modified, lines)]
 }
 
+/// The files that the headers of a Codex patch in text name.
+fn patched(patch: &str) -> Vec<Edit> {
+    let mut edits: Vec<Edit> = Vec::new();
+    for line in patch.lines() {
+        let path_after = |header| line.strip_prefix(header).map(|path| path.trim().to_owned());
+        if let Some(path) = path_after("*** Update File: ") {
+            edits.push(Edit::new(path, Change::Modified, None));
+        } else if let Some(path) = path_after("*** Add File: ") {
+            edits.push(Edit::new(path, Change::Added, None));
+        } else if let Some(path) = path_after("*** Delete File: ") {
+            edits.push(Edit::new(path, Change::Deleted, None));
+        } else if let (Some(to), Some(edit)) = (path_after("*** Move to: "), edits.last_mut()) {
+            edit.file.old_path = Some(std::mem::replace(&mut edit.file.path, to));
+            edit.file.change = Change::Renamed;
+        }
+    }
+    edits
+}
+
 /// Whether a call that `said` a path, which can be of its folder, can have
-/// meant `path`.
+/// meant `path`. On Windows a call may write `/` where the engine has `\`.
 fn can_be(path: &str, said: &str) -> bool {
     let said = said.strip_prefix("./").unwrap_or(said);
-    path.strip_suffix(said)
-        .is_some_and(|folder| folder.is_empty() || folder.ends_with(['/', '\\']))
+    let same = |(a, b): (u8, u8)| a == b || (a == b'\\' && b == b'/');
+    let Some(start) = path.len().checked_sub(said.len()) else {
+        return false;
+    };
+    let (folder, end) = path.as_bytes().split_at(start);
+    end.iter().copied().zip(said.bytes()).all(same)
+        && folder
+            .last()
+            .is_none_or(|last| matches!(last, b'/' | b'\\'))
 }
 
 fn name_of(path: &str) -> &str {

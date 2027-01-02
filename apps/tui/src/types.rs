@@ -1600,8 +1600,10 @@ pub(crate) fn edit_pairs(input: Option<&Value>) -> Vec<(String, String)> {
         return Vec::new();
     };
     let pair_of = |o: &serde_json::Map<String, Value>| -> Option<(String, String)> {
-        let old = o.get("old_string").and_then(|v| v.as_str())?;
-        let new = o.get("new_string").and_then(|v| v.as_str())?;
+        // OpenCode writes them the other way.
+        let text = |key, other| o.get(key).or_else(|| o.get(other))?.as_str();
+        let old = text("old_string", "oldString")?;
+        let new = text("new_string", "newString")?;
         (!old.is_empty() || !new.is_empty()).then(|| (old.to_string(), new.to_string()))
     };
     let mut out = Vec::new();

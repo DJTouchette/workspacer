@@ -283,9 +283,16 @@ try {
   same([await rows(), asked('flaky')], [oldRows, 2], 'but at the next scrub');
   await open('passing');
   check((await text('#filesNote')).includes('the turn is not over'), 'a turn that is not over');
+  const once = asked('passing');
+  for (const words of ['Do', 'Don']) {
+    chats.passing.push(say(words, 5));
+    await page.waitForFunction((words) => [...document.querySelectorAll('.assistant .bubble')].at(-1)?.textContent === words, words);
+  }
+  same(asked('passing'), once, 'not asked again at each piece of news');
   control.checked = true;
   chats.passing.push(say('Done', 5));
-  await page.waitForFunction(() => !document.querySelector('#filesNote') && !asked.busy);
+  await page.waitForFunction(() => !document.querySelector('#filesNote') && !asked.busy, null, { timeout: 20000 });
+  same(asked('passing'), once + 1, 'but once some time has passed');
   same(await rows(), ['modified | /w/x.txt'], 'the answer after it');
 
   // ── what calls say ──

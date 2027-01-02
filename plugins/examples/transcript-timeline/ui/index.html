@@ -389,6 +389,7 @@
       let busy = false;
       pollTimer = setInterval(async () => {
         if (busy) return;
+        if (asked.due && Date.now() - asked.at >= ASK_AGAIN_MS) renderAll();
         busy = true;
         const mine = asked, { sessionId } = selected;
         try {
@@ -405,7 +406,9 @@
           lastSeq = d.seq || 0;
           if (rebuilt) asked = noneAsked();
           cursor = pinned ? items.length : Math.min(cursor, items.length);
-          renderAll();
+          if (Date.now() - asked.at >= ASK_AGAIN_MS) return renderAll();
+          asked.due = true;
+          renderScrubber(); renderChat(); renderFiles();
         } catch { /* transient while the app reconnects */ } finally { busy = false; }
       }, 1500);
     }
@@ -424,7 +427,7 @@
     function stopPlay() { if (playTimer) { clearInterval(playTimer); playTimer = null; } playEl.textContent = '▶'; }
 
     // ── rendering ────────────────────────────────────────────────────────────
-    function renderAll() { asked.tried = null; renderScrubber(); renderChat(); renderFiles(); }
+    function renderAll() { asked.tried = null; asked.due = false; renderScrubber(); renderChat(); renderFiles(); }
 
     function renderScrubber() {
       sliderEl.max = items.length;
@@ -536,8 +539,11 @@
     const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
     const MOST_FILES = 1000; // what sessions.changedFiles gives at most
 
-    // `tried`: the position last asked for. Only a scrub or news asks again.
-    function noneAsked() { return { answers: new Map(), last: null, tried: null, busy: false, gone: false }; }
+    // `tried`: the position last asked for, and `at` what time. Only a scrub or
+    // news asks for it again. News may come with each piece of a reply: then it
+    // is `due` once some time has passed.
+    const ASK_AGAIN_MS = 10000;
+    function noneAsked() { return { answers: new Map(), last: null, tried: null, at: 0, due: false, busy: false, gone: false }; }
 
     // What the items say, whatever the cursor. `at`: the change is there when
     // that many items are shown.
@@ -653,6 +659,7 @@
       });
       mine.busy = false;
       mine.tried = key;
+      mine.at = Date.now();
       // Why commands were not looked at can pass: the turn is not over.
       if (mine.last && mine.last.commands?.checked !== false) mine.answers.set(key, mine.last);
       if (mine === asked) renderFiles();

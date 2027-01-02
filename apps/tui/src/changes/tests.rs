@@ -398,6 +398,41 @@ fn an_earlier_turn_keeps_its_files() {
 }
 
 /// Two files of one name: each has its own lines.
+/// The engine's answer has a file once, at its last change: the turns before
+/// it have what their calls say, in each provider's own words.
+#[test]
+fn an_earlier_turn_keeps_its_files_whoever_says_them() {
+    let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-x\n+y\n*** End Patch";
+    for (path, name, input) in [
+        (
+            "/w/src/a.rs",
+            "edit",
+            json!({ "filePath": "/w/src/a.rs", "oldString": "x", "newString": "y" }),
+        ),
+        ("/w/src/a.rs", "apply_patch", json!(patch)),
+        ("/w/src/a.rs", "apply_patch", json!({ "input": patch })),
+        (
+            "C:\\w\\src\\a.rs",
+            "Edit",
+            json!({ "file_path": "src/a.rs", "old_string": "x", "new_string": "y" }),
+        ),
+    ] {
+        let conv = fold(&[
+            user(0),
+            call("t1", name, input.clone()),
+            result("t1", false),
+            user(5),
+            call("t2", name, input.clone()),
+            result("t2", false),
+        ]);
+        let last =
+            json!([{ "path": path, "change": "modified", "via": "tool", "tool_use_id": "t2" }]);
+        let changes = conv.changes(Some(&answer(last, 0)));
+        assert_eq!(turns(&changes).len(), 2, "{input}: {:?}", turns(&changes));
+    }
+    assert!(!can_be("/w/other.rs", "her.rs") && !can_be("/w/a.rs", "/w/w/w/a.rs"));
+}
+
 #[test]
 fn the_path_that_says_most_is_the_one() {
     let patch = |path: &str, new: &str| {
