@@ -270,6 +270,15 @@ impl ConversationStore {
         self.source.as_ref().is_some_and(|s| s.had_messages)
     }
 
+    /// Whether the chat has the record after the next `records` already.
+    pub fn has_record(&self, records: usize) -> bool {
+        self.source.as_ref().is_some_and(|source| {
+            let place = source.place();
+            let nth = place.now.said + records as u64;
+            place.saved.as_ref().is_some_and(|saved| nth < saved.said)
+        })
+    }
+
     /// The driver starts taking in the next record or message.
     pub fn begin(&self, step: Step) {
         let Some(source) = &self.source else { return };

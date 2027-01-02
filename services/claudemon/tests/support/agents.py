@@ -90,6 +90,8 @@ def remembered(name):
 def copilot():
     turn = remembered(option('--session-id'))
     os.makedirs('%s/.copilot/session-state/%s' % (HOME, option('--session-id')), exist_ok=True)
+    with open(HOME + '/prompt', 'w') as file:
+        file.write(option('-p'))
 
     def event(kind, data):
         line({'type': kind, 'data': data, 'id': str(uuid.uuid4()), 'timestamp': now()})

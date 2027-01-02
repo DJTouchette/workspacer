@@ -3411,6 +3411,28 @@ async fn a_message_whose_copilot_never_started_is_sent_again() {
     engine.stop().await;
 }
 
+/// It gets its messages on its command line, which takes only so much.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_too_long_for_a_copilot_is_refused_and_the_next_has_the_role() {
+    let Some((shim, home)) = agents() else {
+        return;
+    };
+    let engine = Engine::start(home.path(), &shim).await;
+    let long = "word ".repeat(260_000);
+    let agent = ("copilot", Some("You look after the tests."));
+    engine.launch(agent, home.path(), false, &long).await;
+    shows(&engine, "too long for Copilot, and was not sent").await;
+    engine.at_its_prompt().await;
+    sends(&engine, "please 1").await;
+    shows(&engine, "over 1").await;
+    engine.at_its_prompt().await;
+    let chat = engine.chat().await;
+    assert_eq!(chat[2..], turn_of(agent, 1), "{:?}", brief(&chat));
+    let prompt = std::fs::read_to_string(home.path().join("prompt")).unwrap();
+    assert_eq!(prompt, "You look after the tests.\n\nplease 1");
+    engine.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_whose_copilot_is_gone_without_a_trace_is_reported_lost() {
     let Some((engine, _home)) = a_copilot_killed_at(&[json!({ "r": true })]).await else {

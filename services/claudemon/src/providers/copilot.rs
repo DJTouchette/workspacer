@@ -1428,6 +1428,14 @@ impl History {
         self.line(serde_json::json!({ "r": true }));
     }
 
+    /// The turn that carried the role instructions never ran.
+    fn not_briefed(&mut self) {
+        self.session.instructions_sent = false;
+        if let Some(dormant) = &self.dormant {
+            dormant.update(&self.session.engine_record());
+        }
+    }
+
     /// The turn's process never was: its message is the next to be sent.
     fn never_ran(&mut self) {
         self.line(serde_json::json!({ "n": true }));
@@ -1915,7 +1923,8 @@ async fn run_session(
         let yolo = yolo_live.load(Ordering::Relaxed);
         // From this turn on the role brief has gone out (or there is none).
         history.start(&text, &model, &effort, yolo, true);
-        let prompt = match pending_instructions.take() {
+        let instructions = pending_instructions.take();
+        let prompt = match &instructions {
             Some(instr) => format!("{instr}\n\n{text}"),
             None => text.clone(),
         };
@@ -1950,6 +1959,11 @@ async fn run_session(
             None,
         )
         .await;
+        if turn.is_err() && instructions.is_some() {
+            // It never ran: the role goes with the next.
+            pending_instructions = instructions;
+            history.not_briefed();
+        }
         if turn.as_ref().is_ok_and(|turn| turn.unheard) {
             queued.push_front((text, true));
         }
@@ -1984,6 +1998,22 @@ async fn run_session(
 /// What the chat says of a turn whose end nobody can tell any more.
 const LOST_TURN: &str = "Workspacer stopped while Copilot worked on this message, and the rest of \
      its answer is lost. Send the message again if you still need it.";
+
+/// What the chat says of a message that `-p` cannot carry.
+const TOO_LONG: &str = "This message is too long for Copilot, and was not sent. Send it in parts, \
+     or put the text into a file in the project and name that file.";
+
+/// Whether the process could not start because of how long its arguments are.
+fn is_too_long(error: &anyhow::Error) -> bool {
+    /// What Windows calls a command line that is too long.
+    const ERROR_FILENAME_EXCED_RANGE: i32 = 206;
+    let of_system = |error: &std::io::Error| {
+        error.kind() == std::io::ErrorKind::ArgumentListTooLong
+            || cfg!(windows) && error.raw_os_error() == Some(ERROR_FILENAME_EXCED_RANGE)
+    };
+    let mut causes = error.chain().filter_map(|cause| cause.downcast_ref());
+    causes.any(of_system)
+}
 
 /// One turn that is over.
 #[derive(Default)]
@@ -2039,11 +2069,16 @@ async fn finish_turn(
         Err(err) => {
             // Couldn't even start the process (missing binary, bad cwd).
             // That is a hard failure of the turn, never an Idle on its own.
+            let why = if is_too_long(&err) {
+                TOO_LONG.into()
+            } else {
+                format!("{err:#}")
+            };
             apply_updates(
                 store,
                 conv,
                 session_id,
-                vec![AgentUpdate::Error(format!("{err:#}")), AgentUpdate::Idle],
+                vec![AgentUpdate::Error(why), AgentUpdate::Idle],
                 cur_mode,
                 acc,
             );

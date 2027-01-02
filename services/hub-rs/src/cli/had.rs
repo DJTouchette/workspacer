@@ -184,6 +184,34 @@ mod tests {
         assert_eq!(had.get(Some(903), &said("one two")), Before::Nothing);
     }
 
+    /// Its agent answers the next engine late, which until then has less.
+    #[test]
+    fn what_is_told_again_later_is_had_once() {
+        let user = json!({"kind":"user_message","text":"go","uuid":"u1"});
+        let chat = [
+            (1, user.clone()),
+            (2, said("one two")),
+            (3, call("c", "a")),
+            (4, said("three fo")),
+        ];
+        let now = [
+            (1, user),
+            (900, said("one two")),
+            (901, call("c", "a")),
+            (902, said("three four")),
+        ];
+        for less in 0..chat.len() {
+            let mut had = Had::default();
+            had.begin(&read(&chat));
+            news(&mut had, &chat);
+            had.begun_anew(&read(&chat[..less]));
+            assert_eq!(news(&mut had, &chat[..less]), []);
+            had.begun_anew(&read(&now));
+            let rest = Before::Part("three fo".into());
+            assert_eq!(news(&mut had, &now), [(902, rest)]);
+        }
+    }
+
     #[test]
     fn what_was_told_and_not_written_is_had_once() {
         let mut had = Had::default();

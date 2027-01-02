@@ -113,6 +113,12 @@ impl Sent {
         found.is_some()
     }
 
+    /// The first that was sent after `at`.
+    pub(super) fn after(&self, at: Option<i64>) -> Option<&str> {
+        let is_later = |message: &&Typed| at.is_some_and(|at| message.at > at);
+        Some(self.messages.iter().find(is_later)?.id.as_str())
+    }
+
     /// What the record is to hold.
     pub(super) fn kept(&mut self) -> Vec<Typed> {
         let settled = |taken: Instant| taken.elapsed() > SETTLED;

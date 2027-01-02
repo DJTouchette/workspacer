@@ -1204,11 +1204,31 @@ fn tail(read: &Value, count: Option<u32>, all: bool) -> &[Value] {
     };
     &items[start..]
 }
-/// Whether `read` counts its entries from another start than the read before
-/// it, which ended at `seen` in `epoch`. A new agent has no transcript at
-/// first, so no epoch either: what comes after that is its first entries.
-fn counts_anew(seen: Option<u64>, epoch: &Value, read: &Value) -> bool {
-    seen.is_some_and(|seen| seen > 0) && read["epoch"] != *epoch
+/// How `read` goes on from the read before it.
+#[derive(Debug, PartialEq)]
+enum GoesOn {
+    Here,
+    /// From another start: some of what was said before may have another
+    /// number now, or come again, also when `read` ends before that.
+    Anew,
+    /// The same, of an engine that gives entries no numbers: nobody can tell
+    /// what of it is new.
+    Unnumbered,
+}
+/// How `read` goes on from one that ended at `seen` in `epoch`. A new agent has
+/// no transcript at first, so no epoch either: what comes after that is its
+/// first entries.
+fn goes_on(seen: Option<u64>, epoch: &Value, read: &Value) -> GoesOn {
+    let Some(seen) = seen.filter(|seen| *seen > 0 && read["epoch"] != *epoch) else {
+        return GoesOn::Here;
+    };
+    if read["item_ids"].is_array() {
+        GoesOn::Anew
+    } else if read["seq"].as_u64().unwrap_or(0) < seen {
+        GoesOn::Unnumbered
+    } else {
+        GoesOn::Here
+    }
 }
 /// Print the transcript as it is written, until the turn ends.
 #[allow(clippy::too_many_arguments)]
@@ -1240,17 +1260,17 @@ async fn follow(
         if seen.is_none() {
             had.begin(&read);
         }
-        if let Some(at) = seen.filter(|_| counts_anew(seen, &epoch, &read)) {
-            if read["seq"].as_u64().unwrap_or(0) < at {
-                // Nobody can tell what is new: nothing is repeated.
-                read["items"] = json!([]);
-                had = Had::default();
-            } else if read["item_ids"].is_array() {
-                // Some of what was said before may have another number now.
+        if read["epoch"] != epoch {
+            printed = 0;
+        }
+        match goes_on(seen, &epoch, &read) {
+            GoesOn::Here => {}
+            GoesOn::Anew => {
                 read = watch.conversation(id, None).await?;
                 had.begun_anew(&read);
             }
-            printed = 0;
+            // Nothing is repeated.
+            GoesOn::Unnumbered => read["items"] = json!([]),
         }
         let count = count.filter(|_| seen.is_none() && printed == 0);
         let items = tail(&read, count, args.json);
@@ -1909,14 +1929,21 @@ mod tests {
 
     #[test]
     fn a_transcript_that_begins_is_not_one_that_starts_over() {
-        let read = json!({"seq":2,"epoch":7,"items":[{}, {}]});
-        assert!(!counts_anew(None, &Value::Null, &read));
+        let mut read = json!({"seq":2,"epoch":7,"items":[{}, {}],"item_ids":[1, 2]});
+        assert_eq!(goes_on(None, &Value::Null, &read), GoesOn::Here);
         // Read before the agent had a transcript.
-        assert!(!counts_anew(Some(0), &Value::Null, &read));
-        assert!(!counts_anew(Some(1), &json!(7), &read));
-        assert!(counts_anew(Some(9), &json!(6), &read));
+        assert_eq!(goes_on(Some(0), &Value::Null, &read), GoesOn::Here);
+        assert_eq!(goes_on(Some(1), &json!(7), &read), GoesOn::Here);
+        // Whether it has come as far as the one before or not.
+        for seen in [1, 9] {
+            assert_eq!(goes_on(Some(seen), &json!(6), &read), GoesOn::Anew);
+        }
         // A paused agent's transcript has no epoch until it runs again.
-        assert!(counts_anew(Some(9), &Value::Null, &read));
+        assert_eq!(goes_on(Some(9), &Value::Null, &read), GoesOn::Anew);
+        // An older engine.
+        read["item_ids"] = Value::Null;
+        assert_eq!(goes_on(Some(9), &json!(6), &read), GoesOn::Unnumbered);
+        assert_eq!(goes_on(Some(1), &json!(6), &read), GoesOn::Here);
     }
 
     #[test]

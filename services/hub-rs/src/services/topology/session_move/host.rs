@@ -9,6 +9,7 @@ use crate::{
         launch::{
             agent_lifecycle::{LaunchRecord, Lifecycle, Operation, Phase},
             agent_spawn::SpawnCoordinator,
+            models::resolve_spawn_binary,
             receipt::SpawnReceipt,
         },
         platform::paths,
@@ -419,6 +420,12 @@ impl Host for Native {
         message: String,
     ) -> Operation<'a, Told> {
         Box::pin(async move {
+            let message = if launch.provider == "copilot" {
+                let bin = resolve_spawn_binary(&launch.provider, &self.config.get());
+                shortened(message, argument_max(&bin, cfg!(windows)))
+            } else {
+                message
+            };
             // Everything that could give more access is said, so that no
             // setting of this hub fills it in.
             let mut params = json!({
@@ -508,6 +515,38 @@ impl Host for Native {
     }
 }
 
+/// The longest first message, in bytes, for an agent that gets it on its
+/// command line, started as `bin`. Role instructions and the other arguments
+/// have what is left of what the system takes: 128 KiB for one argument on
+/// Linux, 32,767 characters for the whole line on Windows, and 8,191 for a
+/// script.
+fn argument_max(bin: &str, windows: bool) -> usize {
+    let bin = bin.to_ascii_lowercase();
+    match windows {
+        false => 112 * 1024,
+        true if bin.ends_with(".cmd") || bin.ends_with(".bat") => 4 * 1024,
+        true => 24 * 1024,
+    }
+}
+
+/// `message` in no more than `room` bytes. What goes is from its middle: the
+/// notes come first, and the end of the conversation last.
+fn shortened(message: String, room: usize) -> String {
+    /// For the line that says so.
+    const NOTE: usize = 200;
+    if message.len() <= room {
+        return message;
+    }
+    let head = message.floor_char_boundary(room / 3);
+    let tail = message.ceil_char_boundary(message.len() - (room - room / 3 - NOTE));
+    format!(
+        "{}\n\n[Workspacer left out {} KB here, as Copilot cannot take a longer message.]\n\n{}",
+        &message[..head],
+        (tail - head).div_ceil(1024),
+        &message[tail..]
+    )
+}
+
 /// `brief`, written at `path`, with the conversation at its end instead of the
 /// name of the file beside it that has it, which stays on this machine.
 fn with_conversation(brief: String, path: &Path) -> String {
@@ -546,6 +585,7 @@ fn read_brief(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use workspacer_kernel::user_request::{MOVED_END, MOVED_LEAD, MOVED_NOTES, is_generated};
 
     #[test]
     fn a_brief_carries_the_conversation_it_names() {
@@ -572,6 +612,27 @@ mod tests {
         assert!(!with_conversation(brief("")).contains("said.md"));
         let elsewhere = "- Full conversation: `/etc/hostname`";
         assert_eq!(with_conversation(elsewhere.into()), elsewhere);
+    }
+
+    #[test]
+    fn a_first_message_fits_on_the_command_line() {
+        let said = "\u{4f60}\u{597d} ".repeat(20_000);
+        let message = format!("{MOVED_LEAD}.{MOVED_NOTES}the notes\n{said}the last\n\n{MOVED_END}");
+        for (bin, windows, most) in [
+            ("/bin/copilot", false, 128 * 1024),
+            (r"C:\bin\copilot.exe", true, 32_767),
+            (r"C:\npm\copilot.CMD", true, 8_191),
+        ] {
+            let room = argument_max(bin, windows);
+            let text = shortened(message.clone(), room);
+            assert!(text.len() <= room && room <= most * 7 / 8, "{bin}");
+            assert!(text.len() > room - 300, "{bin}: {}", text.len());
+            assert!(text.contains("the notes\n\u{4f60}"), "{bin}");
+            assert!(text.contains("KB here, as Copilot cannot take"), "{bin}");
+            assert!(text.contains("the last\n\n"), "{bin}");
+            assert!(is_generated(&text), "{bin}");
+            assert_eq!(shortened("short".into(), room), "short");
+        }
     }
 
     #[test]

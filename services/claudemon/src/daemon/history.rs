@@ -11,6 +11,8 @@
 //!   [`RECORD_EVERY`] otherwise. A row is only *created* for a session seen in
 //!   an agent mode, so terminal shells, which share the spawn path, never
 //!   enter History.
+//! - What a turn used often comes after the mode change that ends it, so a
+//!   status line of a session at rest that says something new is written too.
 //! - When a session stops, its transcript is copied. Every [`SWEEP_EVERY`],
 //!   resident sessions are re-recorded and their transcripts re-copied when
 //!   size or mtime changed. Copies run on their own worker so a large file
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
-use crate::session::state::SubagentStatus;
+use crate::session::state::{SubagentStatus, Used};
 use crate::session::{SessionMode, SessionState, SessionStore};
 use crate::store::history::{self, HistoryFacts};
 use crate::store::Db;
@@ -57,8 +59,9 @@ struct Recorder {
 /// transport and config root it runs with (what a restarted engine needs to
 /// read and resume it, stamped once at its launch), whether it was used, and
 /// why it stopped and how and when its last turn ended (dropped when a paused or cut
-/// off session is ended), when it last surfaced, which subagents it has, and
-/// which transcripts it left behind.
+/// off session is ended), when it last surfaced, which subagents it has,
+/// which transcripts it left behind, and what it used, once it rests: while it
+/// works that changes all the time.
 type Mark = (
     SessionMode,
     crate::session::state::Transport,
@@ -69,6 +72,7 @@ type Mark = (
     Option<i64>,
     Vec<(String, SubagentStatus)>,
     Vec<String>,
+    Option<Used>,
 );
 
 fn mark(state: &SessionState) -> Mark {
@@ -84,6 +88,9 @@ fn mark(state: &SessionState) -> Mark {
             .map(|sub| (sub.id.clone(), sub.status))
             .collect(),
         state.earlier_transcripts.clone(),
+        (state.status_line.as_ref())
+            .filter(|_| state.mode != SessionMode::Responding)
+            .map(Used::from),
     )
 }
 
@@ -101,6 +108,7 @@ impl Recorder {
 
     async fn run(mut self) {
         let mut updates = self.store.subscribe();
+        let mut used = self.store.subscribe_status_lines();
         let mut sweep = tokio::time::interval(SWEEP_EVERY);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -120,6 +128,16 @@ impl Recorder {
                         tracing::warn!(skipped, "history recorder lagged; sweeping");
                         self.sweep().await;
                     }
+                    Err(RecvError::Closed) => break,
+                },
+                // Not the update's own line: the session may be gone by now.
+                line = used.recv() => match line {
+                    Ok(line) => {
+                        if let Some(state) = self.store.get(&line.session_id) {
+                            self.observe(state).await;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => self.sweep().await,
                     Err(RecvError::Closed) => break,
                 },
                 _ = sweep.tick() => self.sweep().await,
@@ -437,6 +455,41 @@ mod tests {
         })
         .await;
         assert_eq!(row.transport(), "stream");
+    }
+
+    /// An agent reports the last turn's usage after the turn has ended, and
+    /// then the power goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_the_last_turn_used_is_on_record_while_the_agent_rests() {
+        use crate::session::state::StatusLine;
+        let store = SessionStore::new();
+        let db = Db::open(crate::testtmp::db_path("recorder-rests")).unwrap();
+        spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        store.register_managed("rests-1", "/work/rests", "acp");
+        let mode = |mode| store.set_managed_mode("rests-1", mode, PendingWrite::Keep);
+        let spent = |tokens| {
+            let used = Used {
+                input_tokens: Some(tokens),
+                ..Default::default()
+            };
+            store.apply_status_line("rests-1", StatusLine::from(used));
+        };
+        let on_record = || db.shown("rests-1").unwrap().used?.input_tokens;
+        mode(SessionMode::Input);
+        spent(100);
+        until(|| (on_record() == Some(100)).then_some(())).await;
+        mode(SessionMode::Responding);
+        // Not one write for each of these.
+        for tokens in 101..200 {
+            spent(tokens);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(on_record() < Some(199));
+        mode(SessionMode::Input);
+        until(|| (on_record() == Some(199)).then_some(())).await;
+        spent(300);
+        until(|| (on_record() == Some(300)).then_some(())).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

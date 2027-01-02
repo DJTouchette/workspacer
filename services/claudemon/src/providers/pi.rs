@@ -45,6 +45,7 @@ use super::{
     UsageAcc,
 };
 use crate::session::conversation::{ConversationItem, Step};
+use crate::session::prompt_cache::row_timestamp_ms;
 use crate::session::state::{PendingOwner, PendingWrite, SessionMode, Used};
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 
@@ -798,7 +799,7 @@ fn began_at(path: &std::path::Path) -> Option<i64> {
     let mut header = String::new();
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     file.read_line(&mut header).ok()?;
-    crate::session::prompt_cache::row_timestamp_ms(&serde_json::from_str(&header).ok()?)
+    row_timestamp_ms(&serde_json::from_str(&header).ok()?)
 }
 
 /// What the chat says when Pi no longer has the conversation it is of.
@@ -815,7 +816,7 @@ fn lost_memory() -> ConversationItem {
 fn is_older(conv: &ConversationStore, session_id: &str, launch: i64) -> bool {
     let (_, items) = conv.snapshot(session_id).unwrap_or_default();
     items.iter().any(|item| {
-        let at = crate::session::prompt_cache::row_timestamp_ms(&json!(item));
+        let at = row_timestamp_ms(&json!(item));
         at.is_some_and(|at| at < launch)
     })
 }
@@ -883,32 +884,22 @@ async fn tail_session_file(
         if len > offset {
             file.seek(std::io::SeekFrom::Start(offset)).await?;
             let mut reader = BufReader::new(file);
-            loop {
-                let n = reader.read_until(b'\n', &mut line).await?;
-                offset += n as u64;
-                if line.last() != Some(&b'\n') {
-                    break;
-                }
-                let value = serde_json::from_slice::<Value>(&line).unwrap_or_default();
-                line.clear();
+            let mut take_in = |value: &Value| {
                 if let Some(past) = history.as_ref().filter(|_| value.is_object()) {
-                    past.entry(&value);
+                    past.entry(value);
                 }
-                let mut updates = translate_session_entry(&value);
+                let mut updates = translate_session_entry(value);
                 let at = value["timestamp"].as_str().map(str::to_owned);
+                let ms = row_timestamp_ms(value);
                 updates.retain(|update| {
-                    let AgentUpdate::UserText(text) = update else {
-                        return true;
-                    };
-                    let at = crate::session::prompt_cache::row_timestamp_ms(&value);
-                    !lock(sent).took(text, at)
+                    !matches!(update, AgentUpdate::UserText(text) if lock(sent).took(text, ms))
                 });
                 if let Some(until) = in_chat_until {
-                    if crate::session::prompt_cache::row_timestamp_ms(&value) < Some(until) {
+                    if ms < Some(until) {
                         updates.retain(|update| matches!(update, AgentUpdate::Usage { .. }));
                         apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
                         conv.skip(1);
-                        continue;
+                        return;
                     }
                     in_chat_until = None;
                 }
@@ -930,7 +921,41 @@ async fn tail_session_file(
                     apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
                 }
                 conv.end();
+            };
+            let mut put = |lines: &[Value], before: Option<&str>| {
+                let mut show = || lines.iter().for_each(&mut take_in);
+                match before {
+                    Some(_) if lines.is_empty() => {}
+                    Some(message) => conv.before_message(session_id, message, show),
+                    None => show(),
+                }
+            };
+            // What an earlier engine did not get to see, and the message that
+            // was sent after it and is in the chat already.
+            let (mut missed, mut later) = (Vec::new(), None);
+            loop {
+                let n = reader.read_until(b'\n', &mut line).await?;
+                offset += n as u64;
+                if line.last() != Some(&b'\n') {
+                    break;
+                }
+                let value = serde_json::from_slice::<Value>(&line).unwrap_or_default();
+                line.clear();
+                let sent_after = || Some(lock(sent).after(row_timestamp_ms(&value))?.to_owned());
+                let is_missed = !is_caught_up && !conv.has_record(missed.len());
+                let before = is_missed.then(sent_after).flatten();
+                if before != later {
+                    put(&missed, later.as_deref());
+                    missed.clear();
+                    later = before;
+                }
+                if later.is_some() {
+                    missed.push(value);
+                } else {
+                    put(&[value], None);
+                }
             }
+            put(&missed, later.as_deref());
         }
         let gives_up = match *at_work.borrow() {
             Some(true) => None,
@@ -2332,6 +2357,66 @@ mod tests {
             "content": [{ "type": "text", "text": "words" }] } })
     }
 
+    /// Messages an earlier engine put into the chat, which did not get to see
+    /// all that Pi had written before them.
+    #[tokio::test(start_paused = true)]
+    async fn a_message_sent_after_an_answer_stays_after_it_through_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let line = |at: i64, role: &str, text: &str| {
+            json!({ "type": "message", "timestamp": rfc3339_of_ms(at), "message": {
+                "role": role, "stopReason": "stop",
+                "content": [{ "type": "text", "text": text }] } })
+        };
+        let lines = [
+            line(1_000, "user", "one"),
+            line(2_000, "assistant", "first answer"),
+            line(3_000, "user", "two"),
+            line(4_000, "assistant", "second answer"),
+            line(6_000, "user", "three"),
+            line(7_000, "assistant", "third answer"),
+        ];
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, text).unwrap();
+        let sent = json!([
+            {"id": "m2", "text": "two", "at": 2_900, "typed": true},
+            {"id": "m3", "text": "three", "at": 5_000, "typed": true},
+        ]);
+        let left: Vec<Typed> = serde_json::from_value(sent).unwrap();
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        store.register_managed("s", "/tmp", "pi");
+        show_sent(&conv, "s", &left);
+        let (_, over) = tokio::sync::watch::channel(true);
+        let unsaid = tokio::sync::watch::channel(None).1;
+        let sent = Mutex::new(Sent::of(left));
+        let tail = tail_session_file(
+            &store,
+            &conv,
+            "s",
+            &path,
+            Some(1),
+            false,
+            &unsaid,
+            &sent,
+            None,
+            over,
+        );
+        tail.await.unwrap();
+        let (_, items) = conv.snapshot("s").unwrap();
+        let said = items.iter().map(|item| json!(item)["text"].clone());
+        assert_eq!(
+            said.collect::<Vec<_>>(),
+            [
+                "one",
+                "first answer",
+                "two",
+                "second answer",
+                "three",
+                "third answer"
+            ]
+        );
+    }
+
     /// What Pi 1.12 writes after a stop at the limit, and before it tries again.
     fn taken_back() -> Value {
         json!({ "type": "context_edit", "targetId": "x", "replacement": null })
@@ -2618,7 +2703,7 @@ mod tests {
         headless.close_chats(false, std::time::Duration::from_secs(20));
 
         // The terminal is started after the first turn, and once more.
-        let launched = crate::session::prompt_cache::row_timestamp_ms(&lines[6]).unwrap();
+        let launched = row_timestamp_ms(&lines[6]).unwrap();
         for _ in 0..2 {
             let chat = read_file(dir.path(), &lines, launched).await;
             let texts: Vec<&str> = chat.iter().map(|i| i["text"].as_str().unwrap()).collect();
@@ -2637,7 +2722,7 @@ mod tests {
         before.close_chats(false, std::time::Duration::from_secs(20));
 
         let lines = session_file();
-        let launched = crate::session::prompt_cache::row_timestamp_ms(&lines[0]).unwrap();
+        let launched = row_timestamp_ms(&lines[0]).unwrap();
         for _ in 0..2 {
             let chat = read_file(dir.path(), &lines[..2], launched).await;
             let texts: Vec<&str> = chat.iter().map(|i| i["text"].as_str().unwrap()).collect();
