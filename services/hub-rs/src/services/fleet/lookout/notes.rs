@@ -208,7 +208,7 @@ fn tombstone(conn: &Connection, id: &str, at: i64) -> Result<()> {
     n.map_or(Ok(()), |n| memory_db::unindex(conn, INDEX, n))
 }
 
-fn live_count(conn: &Connection) -> Result<usize> {
+fn live_count(conn: &Connection) -> Result<i64> {
     Ok(conn
         .prepare_cached(&format!("SELECT COUNT(*) FROM lookout_notes WHERE {LIVE}"))?
         .query_row([], |r| r.get(0))?)
@@ -216,12 +216,13 @@ fn live_count(conn: &Connection) -> Result<usize> {
 
 /// Drop the oldest dead notes past [`MAX_STORED`].
 fn trim(conn: &Connection) -> Result<()> {
-    let stored: usize = conn
+    let stored: i64 = conn
         .prepare_cached("SELECT COUNT(*) FROM lookout_notes")?
         .query_row([], |r| r.get(0))?;
-    let Some(excess) = stored.checked_sub(MAX_STORED).filter(|n| *n > 0) else {
+    let excess = stored - MAX_STORED as i64;
+    if excess <= 0 {
         return Ok(());
-    };
+    }
     let oldest: Vec<i64> = conn
         .prepare_cached(&format!(
             "SELECT n FROM lookout_notes WHERE NOT ({LIVE}) ORDER BY at, id LIMIT ?1"
@@ -394,7 +395,7 @@ impl Notes {
                     }
                 }
                 None => {
-                    if live_count(conn)? >= MAX_LIVE {
+                    if live_count(conn)? >= MAX_LIVE as i64 {
                         bail!(
                             "lookout.note: {MAX_LIVE} live notes is the limit; supersede or forget one first"
                         );
@@ -492,7 +493,7 @@ impl Notes {
                 {
                     continue;
                 }
-                if previous.is_none() && live_count(conn)? >= MAX_LIVE {
+                if previous.is_none() && live_count(conn)? >= MAX_LIVE as i64 {
                     continue;
                 }
                 let note = Note {

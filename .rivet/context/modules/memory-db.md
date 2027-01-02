@@ -34,6 +34,10 @@ the count of `more` are over its notes only. The Lookout does not read shared
 notes, nor an agent the Lookout's. Recaps are in `lookout_recall` only, and only
 with summaries on, never in what a Peer hears (`lookout.ask`).
 
+Saved chats are not in here. The Lookout searches them with
+`search_conversations` like any agent ([saved chats](claudemon-chat-store.md));
+it has the tool loaded from the start (`mcp/assistant.rs`).
+
 ## Search
 
 Trigram indexes (FTS5) over lowercase text, because the search always found parts
@@ -46,7 +50,7 @@ index.
 
 - `secure_delete`, for the tables and (an option of its own) for FTS5. It is not
   enough: a row that SQLite moved to another page leaves a copy, which a later
-  delete does not find (1 in 200 in the test). So a delete of a shared note also
+  delete does not find (1 in 200 in the test, with SQLite 3.46). So a delete of a shared note also
   rewrites the file (`VACUUM`). `copies_left` remembers that it is due, over a
   crash and a full disk.
 - No write-ahead log: `journal_mode = DELETE`, so nothing keeps the old page

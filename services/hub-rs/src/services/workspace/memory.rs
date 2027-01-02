@@ -456,13 +456,13 @@ impl Memory {
                     }
                 );
             }
-            let mut kept: usize = conn
+            let mut kept: i64 = conn
                 .prepare_cached("SELECT COUNT(*) FROM shared_notes WHERE project IS ?1")?
                 .query_row([&about], |r| r.get(0))?;
             if replaced.as_ref().is_some_and(|note| note.project == about) {
                 kept -= 1;
             }
-            if kept >= MAX_NOTES {
+            if kept >= MAX_NOTES as i64 {
                 bail!(
                     "there are already {MAX_NOTES} notes about {}. Forget or supersede ones that are no longer needed first.",
                     match call.scope {

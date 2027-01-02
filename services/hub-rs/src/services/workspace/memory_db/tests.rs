@@ -21,7 +21,7 @@ fn forget(db: &MemoryDb, n: i64) {
     .unwrap();
 }
 
-fn hits(db: &MemoryDb, word: &str) -> usize {
+fn hits(db: &MemoryDb, word: &str) -> i64 {
     let query = any_of(&[word]).unwrap();
     db.read(|conn| {
         Ok(conn.query_row(

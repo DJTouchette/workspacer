@@ -521,6 +521,11 @@ tools, which every supported Provider already reaches:
 - `lookout_note({ kind, key?, text, supersedes? })`: add or replace one note.
 - `lookout_forget({ id })`
 
+What was *said* is in the saved chats, a database of their own: the Lookout
+finds it with `search_conversations`, the same tool every agent has, and keeps
+notes only of what should hold next time. Deleting a chat leaves the notes, and
+`lookout.ask` shows a Peer notes, never chats.
+
 The Lookout is launched with Provider-native memory **off** where the Provider
 CLI allows it (Claude's auto-memory, Codex's `features.memories`, passed
 as `-c features.memories=false` at launch). That leaves one source of truth.

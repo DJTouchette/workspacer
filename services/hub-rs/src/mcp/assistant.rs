@@ -1,6 +1,6 @@
 //! The tools of a session launched as the Lookout: the same tools, with what
 //! it never uses left out and the few it runs agents with (start, message,
-//! list, read, stop) loaded from the start.
+//! list, read, search, stop) loaded from the start.
 use crate::client::Client;
 use crate::services::{
     launch::result_contracts::REPORTS_TO_LOOKOUT,
@@ -18,11 +18,12 @@ use workspacer_kernel::methods;
 /// and loads these from the start. Each one's schema is in every request the
 /// Lookout makes, so a rare tool stays behind the search and `spawn_agent`
 /// shows it a short schema ([`present`]).
-const LOADED: [&str; 10] = [
+const LOADED: [&str; 11] = [
     "lookout_briefing",
     "list_agents",
     "get_snapshot",
     "get_conversation",
+    "search_conversations",
     "lookout_note",
     "lookout_recall",
     "react",
@@ -84,6 +85,14 @@ pub(super) fn present(tool: &mut Tool) {
                 "sessionId": "the agent",
                 "text": "the message",
                 "hub": "the linked machine it runs on, if any",
+            },
+        }),
+        "search_conversations" => json!({
+            "description": "Find what was said in any saved chat, running or long stopped, here and on linked machines: the user's words, the agents' and yours from earlier conversations. Best matches first, each a quote with its session_id, and hub or agent_id where it has one. Read on there with get_conversation: these ids, a beforeSeq a little past the match's seq, and a limit.",
+            "properties": {
+                "query": "words that must all be in one message, in any order; quotes keep words together",
+                "limit": "how many matches (default 30)",
+                "cursor": "the next of an earlier answer, for further matches",
             },
         }),
         "close_session" => json!({
@@ -165,7 +174,7 @@ mod tests {
         let properties = shown["inputSchema"]["properties"].as_object().unwrap();
         assert_eq!(properties.len(), 9, "{properties:?}");
         assert!(shown.to_string().len() * 4 < whole, "{shown}");
-        for name in ["send_message", "close_session"] {
+        for name in ["send_message", "search_conversations", "close_session"] {
             let mut tool = named(name).unwrap();
             present(&mut tool);
             let shown = serde_json::to_value(&tool).unwrap();
