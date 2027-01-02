@@ -252,9 +252,10 @@ pub struct ChatDb {
     /// Deleted chats that are still in the file: no reader finds them.
     /// `true`: the one who deletes it left that to [`Self::due`]'s reader.
     hidden: DashMap<String, bool>,
-    /// Chats that were given what was said earlier, and when that was (Unix ms):
-    /// their `updated_at` does not tell. Of this run of the engine.
-    brought_up: DashMap<i64, i64>,
+    /// Chats that were given what was said earlier: their `updated_at` does not
+    /// tell. Each time it is when that was (Unix ms) and the first item that
+    /// came, [`u64::MAX`] where that cannot be said. Of this run of the engine.
+    brought_up: DashMap<i64, Vec<(i64, u64)>>,
     /// The write-ahead log may still hold text that was deleted or taken back.
     log_holds_deleted: AtomicBool,
     /// It is later than this, Unix ms, also when the clock is behind
@@ -774,7 +775,12 @@ impl Writer<'_> {
                     |r| r.get(0),
                 )?;
             if there.is_some() && batch.said_at.is_some() {
-                brought_up.push(chat);
+                let last: Option<i64> = tx
+                    .prepare_cached("SELECT MAX(id) FROM items WHERE chat = ?1")?
+                    .query_row([chat], |r| r.get(0))?;
+                // After a cut, what was there may come again under another id.
+                let first = last.map_or(0, |last| last as u64 + 1);
+                brought_up.push((chat, if batch.cut.is_some() { u64::MAX } else { first }));
             }
             if let Some(cut) = batch.cut {
                 taken_back |= tx
@@ -804,8 +810,8 @@ impl Writer<'_> {
         }
         tx.commit()?;
         let now = now_ms();
-        for chat in brought_up {
-            self.db.brought_up.insert(chat, now);
+        for (chat, first) in brought_up {
+            self.db.note_brought_up(chat, now, first);
         }
         for (key, head) in heads {
             self.know(&key, head);
