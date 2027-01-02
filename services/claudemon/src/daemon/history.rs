@@ -122,7 +122,13 @@ impl Recorder {
                             self.last.remove(&update.session_id);
                             continue;
                         }
-                        self.observe(update.state).await;
+                        // What it used comes on its own, and is newer than the
+                        // events that are still in line here.
+                        let mut state = update.state;
+                        if let Some(now) = self.store.get(&state.session_id) {
+                            state.status_line = now.status_line;
+                        }
+                        self.observe(state).await;
                     }
                     Err(RecvError::Lagged(skipped)) => {
                         tracing::warn!(skipped, "history recorder lagged; sweeping");
@@ -490,6 +496,15 @@ mod tests {
         until(|| (on_record() == Some(199)).then_some(())).await;
         spent(300);
         until(|| (on_record() == Some(300)).then_some(())).await;
+        // Both are in line at once, in whatever order they are taken.
+        for tokens in 301..340 {
+            mode(SessionMode::Responding);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            mode(SessionMode::Input);
+            spent(tokens);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            until(|| (on_record() == Some(tokens)).then_some(())).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
