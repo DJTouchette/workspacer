@@ -1891,7 +1891,7 @@ async fn a_thread_the_lookout_picks_back_up_stays_the_users_under_its_parent() {
 async fn a_rejoin_names_the_conversation_for_every_provider_that_can_resume() {
     for provider in Provider::ALL.iter().filter(|p| p.resumable()) {
         let fixture = Fixture::new();
-        let agent = json!({"id":"gem","name":"Gemini","command":"/opt/gemini"});
+        let agent = json!({"id":"gem","name":"Gemini","command":absolute_command("/opt/gemini")});
         let config = json!({"acp":{"agents":[agent]}});
         fixture.config.save(config, true).unwrap();
         let mut params = json!({"cwd":fixture.project,"provider":provider,"message":"work"});

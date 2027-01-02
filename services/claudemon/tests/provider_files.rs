@@ -170,6 +170,10 @@ const READERS: &[(&str, &str)] = &[
     ),
     // What goes on in a running session, which only the provider's files say.
     (
+        "services/claudemon/src/providers/codex/settling.rs",
+        "brings what a driver did not hear of a turn into the chat",
+    ),
+    (
         "services/claudemon/src/providers/codex/refusals.rs",
         "commands that Codex refused without telling its driver",
     ),

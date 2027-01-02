@@ -2769,6 +2769,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_turn_fails_once_pi_has_given_up_on_it_and_not_before() {
         let said = |stop: &str| json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": stop, "errorMessage": "overloaded" } });
