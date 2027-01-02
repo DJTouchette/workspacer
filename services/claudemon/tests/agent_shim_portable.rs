@@ -59,7 +59,7 @@ async fn an_agent_outlives_its_engine_and_is_picked_up_again() {
     let settings = agent_shim::install(
         Settings {
             bin,
-            state_root: tmp.path().join("state"),
+            state_root: tmp.path().join("agent-shims"),
             socket_root: tmp.path().join("s"),
             orphan: Duration::from_secs(60),
         },
@@ -110,6 +110,8 @@ async fn an_agent_outlives_its_engine_and_is_picked_up_again() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].record, record);
     assert_eq!(found[0].info.child_pid, pid);
+    let left = || agent_shim::left_running(&tmp.path().join("state.db"));
+    assert_eq!(left(), [("portable-1".to_owned(), pid)]);
 
     let (mut process, replay) = agent_shim::attach(&found[0]).await.unwrap();
     let text = |stream| {
@@ -137,5 +139,6 @@ async fn an_agent_outlives_its_engine_and_is_picked_up_again() {
     })
     .await;
     assert!(gone.is_ok(), "the shim should clean up after a stop");
+    assert!(left().is_empty());
     agent_shim::reset();
 }

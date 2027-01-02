@@ -911,10 +911,10 @@ impl ServerHandler for Adapter {
             } else {
                 value
             };
-            let value = if fleet {
+            let (value, missing) = if fleet {
                 fleet::merge(&client, &method, params, value).await
             } else {
-                value
+                (value, Vec::new())
             };
             let value = if request.name == "list_agents" {
                 agent_rows::overview(value, include_ended, &identity.session_id, identity.lookout)
@@ -936,6 +936,14 @@ impl ServerHandler for Adapter {
             }
             if last_message && value["seq"].is_u64() {
                 conversation::fell_short(&client, &method, &session, &mut value).await;
+            }
+            if !missing.is_empty() {
+                let missing = format!(
+                    "Not in this list, because they do not answer now: the agents on {}.",
+                    missing.join(", ")
+                );
+                let list = [value.to_string(), missing].map(Content::text);
+                return Ok(Answer::Blocks(list.into()));
             }
             Ok::<_, anyhow::Error>(Answer::Value(value))
         }

@@ -208,6 +208,18 @@ pub(crate) fn unsupported(provider: &str) -> Option<&'static str> {
     }
 }
 
+/// Why the hub starts no agent of `provider`, not even to resume one that the
+/// engine started without it.
+pub(crate) fn can_start(provider: &str) -> Result<()> {
+    if let Some(why) = unsupported(provider) {
+        bail!(why);
+    }
+    if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider) {
+        bail!("unknown provider");
+    }
+    Ok(())
+}
+
 pub fn resolve(
     params: &Value,
     config: &Value,
@@ -274,12 +286,7 @@ pub fn resolve(
     let manager = params["manager"] == true;
     let resume = text(params, "resumeSessionId");
     let provider = launch_provider(params, config);
-    if let Some(why) = unsupported(&provider) {
-        bail!(why);
-    }
-    if !["claude", "codex", "antigravity", "copilot", "acp"].contains(&provider.as_str()) {
-        bail!("unknown provider");
-    }
+    can_start(&provider)?;
     // An ACP launch names a configured agent; its command, argv and env come
     // only from `acp.agents`, never from the caller.
     let acp = if provider == "acp" {
@@ -474,11 +481,7 @@ pub fn resolve(
                 extras.extend(["-p".into(), profile.preset.clone()]);
             }
         }
-        if matches!(
-            provider.as_str(),
-            "claude" | "codex" | "antigravity" | "acp"
-        ) && !resume.is_empty()
-        {
+        if !resume.is_empty() {
             request["resume"] = json!(resume);
         }
         if !effort.is_empty() {

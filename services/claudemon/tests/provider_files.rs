@@ -96,6 +96,10 @@ const READERS: &[(&str, &str)] = &[
         "finds rollouts, and follows that of a Codex terminal into its chat",
     ),
     (
+        "services/claudemon/src/providers/codex_rollout/scan.rs",
+        "which of them a running Codex terminal is on",
+    ),
+    (
         "services/claudemon/src/providers/pi.rs",
         "follows the file of a Pi terminal into its chat",
     ),

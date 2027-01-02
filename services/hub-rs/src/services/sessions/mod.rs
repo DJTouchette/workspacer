@@ -50,6 +50,7 @@ pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
 pub(crate) mod wanted;
+pub(crate) mod whole_chat;
 
 use crate::{
     Handle, Registrar,

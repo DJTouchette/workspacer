@@ -402,6 +402,11 @@ pub(super) fn ask_lines(
                 Style::default().fg(t.dim),
             )));
         }
+    } else if let Some(held) = &a.held {
+        out.push(Line::from(vec![
+            Span::styled(held.clone(), Style::default().fg(t.warn)),
+            Span::styled("  [Q] send", Style::default().fg(t.ok)),
+        ]));
     }
     out
 }
@@ -486,6 +491,25 @@ mod tests {
             .find(|s| s.content.as_ref() == "B")
             .expect("label span");
         assert!(b_label.style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn held_messages_show_with_the_reason_and_the_key_that_sends_them() {
+        let shown = |row: Value| {
+            let agent = crate::federation::local_agent(&row).unwrap();
+            line_texts(&ask_lines(&Theme::default(), &agent, None, 60, None))
+        };
+        let mut row = serde_json::json!({
+            "sessionId": "s1", "mode": "input", "queuePaused": true,
+            "queueHeld": {"outcome": "limit", "at": 1},
+            "queuedMessages": [{"id": "q1", "text": "next"}]
+        });
+        assert_eq!(
+            shown(row.clone()),
+            ["Usage limit reached: 1 message held  [Q] send"]
+        );
+        row["queuePaused"] = false.into();
+        assert!(shown(row).is_empty());
     }
 
     fn plan(steps: &[(&str, &str, Option<&str>)]) -> crate::types::Plan {

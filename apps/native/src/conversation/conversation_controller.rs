@@ -69,6 +69,16 @@ impl LogMark {
                 .map(Self::Idle),
         }
     }
+
+    /// Whether what came after `self` is all there is between it and `now`:
+    /// not in a log that was begun anew, which may have some of it again.
+    fn goes_on_to(self, now: Self) -> bool {
+        match (self, now) {
+            (Self::Live { epoch, .. }, Self::Live { epoch: now, .. }) => epoch == now,
+            (Self::Idle(_), Self::Idle(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The read the transcript shown was folded from: what it named, the
@@ -781,6 +791,16 @@ impl ControllerLoop {
             .is_some_and(|stood| Some(stood) != read_at)
         {
             self.resync_after_read = true;
+        }
+        // What came after the rows held, but of another log than theirs.
+        if since.is_some()
+            && let (Some(held), Some(now)) = (self.read_mark, read_at)
+            && held.selection == self.selection
+            && !held.mark.goes_on_to(now)
+        {
+            self.remote_resync = true;
+            self.fetch_conversation();
+            return false;
         }
         let header = result.as_ref().map(PageHeader::parse).unwrap_or_default();
         let reactions = result.as_ref().map(ReactionList::of).unwrap_or_default();

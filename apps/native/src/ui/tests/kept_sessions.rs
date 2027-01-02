@@ -1257,6 +1257,39 @@ fn a_session_with_no_conversation_reads_ended_in_the_list_and_the_pane(cx: &mut 
     );
 }
 
+/// Read and empty, a stopped session of an agent whose chats are only in
+/// Workspacer may be from before it saved them. It resumes as before.
+#[gpui::test]
+fn an_empty_chat_from_before_chats_were_saved_says_so(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    for (provider, state) in [
+        (Provider::Copilot, "state-session-paused"),
+        (Provider::Pi, "state-session-ended"),
+        (Provider::Antigravity, "state-session-paused"),
+        (Provider::Claude, "state-session-paused"),
+    ] {
+        let mut old = session("a", "stopped");
+        old.provider = provider.clone();
+        let mut view = fleet(vec![old], "a");
+        let says = |workspace: &Entity<Workspace>, visual: &VisualTestContext| {
+            workspace.read_with(visual, |this, _| {
+                this.empty_chat(&this.view.sessions.roster[0])
+            })
+        };
+        view.conversation.loading = true;
+        show(&workspace, &mut visual, view.clone());
+        assert_eq!(says(&workspace, &visual), None, "not read yet");
+        view.conversation.loading = false;
+        read_conversation(&mut view, &[]);
+        show(&workspace, &mut visual, view.clone());
+        assert_eq!(says(&workspace, &visual), provider.empty_chat());
+        assert!(visual.debug_bounds(state).is_some(), "{provider}");
+        read_conversation(&mut view, &["hello"]);
+        show(&workspace, &mut visual, view);
+        assert_eq!(says(&workspace, &visual), None, "it has a chat");
+    }
+}
+
 /// Opened from an old list of matches: whatever its agent, the pane says that
 /// the session is gone, and a message neither resumes nor starts one.
 #[gpui::test]

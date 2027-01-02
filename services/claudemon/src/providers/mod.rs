@@ -224,10 +224,12 @@ pub(crate) fn may_not_have_got(label: &str, count: usize) -> Option<String> {
     (count > 0).then(|| format!("{label} may not have got {what}."))
 }
 
-/// The messages that a driver whose session was ended had not come to.
-pub(crate) fn left_in(
-    messages: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
-) -> impl Iterator<Item = String> + '_ {
+/// The messages that a driver whose session was ended had not come to. None is
+/// taken in after them, which nobody would read.
+pub(crate) fn left_in<T>(
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<T>,
+) -> impl Iterator<Item = T> + '_ {
+    messages.close();
     std::iter::from_fn(|| messages.try_recv().ok())
 }
 
@@ -245,6 +247,57 @@ pub(crate) const SLOW_START: std::time::Duration = std::time::Duration::from_sec
 
 pub(crate) fn still_starting(label: &str) -> String {
     format!("{label} is still starting. It gets the message when it is ready.")
+}
+
+/// How a TUI begins the title it gives its terminal.
+pub(crate) const TITLE: &[u8] = b"\x1b]0;";
+
+/// Wait until the TUI whose `output` this is takes what is typed: while it
+/// starts it shows its editor, but a message submitted there stays in it. Pi and
+/// Codex give their terminal a title once that is over.
+pub(crate) async fn started(mut output: tokio::sync::broadcast::Receiver<Vec<u8>>) {
+    let mut shown = Vec::new();
+    loop {
+        match output.recv().await {
+            Ok(chunk) => shown.extend(chunk),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
+        if find(&shown, TITLE).is_some() {
+            return;
+        }
+        // A title may come in two chunks.
+        shown.drain(..shown.len().saturating_sub(TITLE.len()));
+    }
+}
+
+/// What the chat says when a message waits because an Enter would answer the
+/// question that a TUI has on its screen with `answer`.
+pub(crate) fn asks_something(label: &str, answer: &str) -> String {
+    format!(
+        "{label} asks something in its terminal (“{answer}” is one answer). \
+         It gets the message when you have answered there."
+    )
+}
+
+/// What the chat says when a message waits for a TUI that shows no prompt.
+pub(crate) fn shows_no_prompt(label: &str) -> String {
+    format!(
+        "{label} does not show its prompt. It gets the message when it does: \
+         look in its terminal if that takes long."
+    )
+}
+
+/// What the chat says when a message goes to a TUI that never said it is up.
+pub(crate) fn unready(label: &str) -> String {
+    format!(
+        "{label} did not say that it is ready. The message was typed into its terminal: \
+         look there if nothing happens."
+    )
+}
+
+pub(crate) fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|at| at == what)
 }
 
 /// [`CUT_OFF`], unless the chat has it at its end: an engine that was killed right
@@ -274,6 +327,18 @@ pub(crate) fn say(conv: &crate::session::ConversationStore, session_id: &str, no
     );
 }
 
+/// Whether the chat holds `text` among the agent's words or its driver's.
+pub(crate) fn says(conv: &crate::session::ConversationStore, session_id: &str, text: &str) -> bool {
+    use crate::session::conversation::ConversationItem as Item;
+    let (_, items) = conv.snapshot(session_id).unwrap_or_default();
+    items.iter().any(|item| match item {
+        Item::AssistantText { text: said, .. } | Item::AssistantNotice { text: said, .. } => {
+            said.contains(text)
+        }
+        _ => false,
+    })
+}
+
 /// An agent could not even be started: the chat gets the `messages` for it,
 /// and why it has none of them.
 pub(crate) async fn failed_to_start(
@@ -284,7 +349,6 @@ pub(crate) async fn failed_to_start(
     error: &anyhow::Error,
     mut messages: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
-    messages.close();
     let mut updates: Vec<_> = left_in(&mut messages).map(AgentUpdate::UserText).collect();
     let unread = updates.len();
     updates.push(AgentUpdate::Error(format!(
@@ -310,7 +374,7 @@ pub(crate) async fn failed_to_start(
 pub(crate) fn cut_short(label: &str, reason: &str) -> Option<AgentUpdate> {
     Some(AgentUpdate::CutShort(match reason {
         "refusal" => format!("{label} refused to continue this turn."),
-        "max_tokens" => {
+        "max_tokens" | "length" => {
             format!("{label} stopped: the turn reached its token limit.")
         }
         "max_turn_requests" => {

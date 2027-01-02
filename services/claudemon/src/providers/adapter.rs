@@ -67,6 +67,8 @@ pub struct ManagedLaunch<'a> {
     /// The fork being started, when the payload asked for one.
     pub fork: Option<&'a ForkPlan>,
     pub facade: Facade,
+    /// What the session used in its earlier lives, when it is resumed.
+    pub used: crate::session::state::Used,
     /// The row generation claimed with the spawn; `Some` exactly for an
     /// adapter whose [`ProviderAdapter::claims_generation_at_spawn`] is true.
     pub generation: Option<u64>,

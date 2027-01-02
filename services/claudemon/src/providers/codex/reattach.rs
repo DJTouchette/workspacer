@@ -11,6 +11,7 @@ use crate::providers::note_user_send;
 use crate::session::conversation::ConversationItem;
 use crate::session::state::{Provider, SessionMode, Transport};
 use crate::session::store::ReadBack;
+use crate::session::unsent::{Message, Step as Came};
 use crate::session::{ConversationStore, SessionStore};
 
 /// Reattach a shimmed Codex session. `found` is its app-server (or fallback
@@ -43,8 +44,10 @@ pub fn reattach_session(
         let said = said.unwrap_or_default();
         let way = store.unsent().of(&session_id);
         let waits = |uuid: &Option<String>| uuid.as_ref().is_some_and(|id| way.is_waiting(id));
-        let instructions_sent = fallback
-            || conv.history_truncated(&session_id)
+        // Typed into a terminal, a message is in no chat at first.
+        let is_on_its_way = |message: &Message| message.step != Came::Waiting;
+        let instructions_sent = conv.history_truncated(&session_id)
+            || way.left().iter().any(is_on_its_way)
             || said.iter().any(
                 |item| matches!(item, ConversationItem::UserMessage { uuid, .. } if !waits(uuid)),
             );
@@ -81,11 +84,15 @@ pub fn reattach_session(
                         access,
                         &record.facade,
                         &record.extras,
-                        None,
+                        (record.facade.instructions.clone()).filter(|_| !instructions_sent),
                         Vec::new(),
                         record.headless,
                         &mut evidence,
-                        Some((tui, output, replayed)),
+                        Some(LeftTui {
+                            tui,
+                            output,
+                            replayed,
+                        }),
                     )
                     .await
                 }

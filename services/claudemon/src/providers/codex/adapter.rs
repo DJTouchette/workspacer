@@ -46,6 +46,8 @@ impl ProviderAdapter for CodexAdapter {
             fork,
             facade,
             generation,
+            // Codex keeps count of its thread.
+            used: _,
         } = launch;
         // Resume: rejoin the prior life's app-server thread (persisted in the
         // codex-threads sidecar). It is headless-only — the TUI can't rejoin

@@ -938,6 +938,14 @@ async fn ended_and_resumed(root: &Path, project: &Path, client: &Client) {
     .await;
     let queued = json!({"sessionId":id,"text":"after"});
     client.call("sessions.queueAdd", queued).await.unwrap();
+    // Nowhere to start it again: it is not ended.
+    let away = project.with_extension("away");
+    std::fs::rename(project, &away).unwrap();
+    let again = client.call("sessions.endAndResume", json!({"sessionId":id}));
+    let why = again.await.unwrap_err().to_string();
+    assert!(why.contains("no longer exists"), "{why}");
+    assert_ne!(snapshot(client, &id).await["mode"], json!("stopped"));
+    std::fs::rename(&away, project).unwrap();
     client
         .call("sessions.endAndResume", json!({"sessionId":id}))
         .await

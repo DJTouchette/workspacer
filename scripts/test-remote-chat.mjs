@@ -37,6 +37,7 @@ function fakeBus() {
   window.__hold = null;   // (params) => a promise a transcript read waits on, if set
   window.__bus = async (method, params) => {
     if (method === 'sessions.snapshots') return window.__sessions;
+    if (window.__says && window.__says[method]) return window.__says[method](params);
     if (method === 'sessions.transcript') {
       const held = window.__hold && window.__hold(params);
       if (held) await held;
@@ -58,7 +59,7 @@ function fakeBus() {
       window.__calls.push({ method: f.method, params: f.params });
       window.__bus(f.method, f.params).then(
         (result) => this.deliver({ op: 'result', id: f.id, result }),
-        (e) => this.deliver({ op: 'error', id: f.id, error: String(e) }),
+        (e) => this.deliver({ op: 'error', id: f.id, error: e.message, code: e.code }),
       );
     }
     close() { this.readyState = 3; }
@@ -231,6 +232,53 @@ try {
   check(!(await toastSays(raced, 'Could not load earlier')), 'a page a poll already drew is not reported as failed');
   check(await raced.getByText('message 150', { exact: true }).count() === 1, 'and it stays drawn');
   await raced.context().close();
+
+  // ── a message to a chat whose agent has ended ─────────────────────────────
+  const ended = await open(() => {
+    window.__sessions[0] = { sessionId: 's1', cwd: '/w', provider: 'pi', mode: 'stopped' };
+    window.__says = {
+      'sessionOpen.get': () => ({ version: 1, open: {}, chatsProblem: 'the disk is full' }),
+      'sessions.sendMessage': () => { throw Object.assign(new Error('it has ended'), { code: 'ended' }); },
+      'launch.spawn': () => { throw new Error('no pi here'); },
+    };
+  });
+  await ended.getByText('There is a problem with your saved chats. the disk is full').waitFor();
+  await ended.locator('.card').first().click();
+  await ended.locator('#chatInput').fill('go on');
+  await ended.locator('#chatSend').click();
+  await ended.locator('#toast').getByText('no pi here').waitFor();
+  check(await ended.locator('#chatInput').inputValue() === 'go on', 'what could not be sent is back in its box');
+  await ended.evaluate(() => { window.__says['launch.spawn'] = () => ({ sessionId: 's1', messageQueued: true }); });
+  await ended.locator('#chatSend').click();
+  await ended.locator('#toast').getByText('Sent').waitFor();
+  const asked = await ended.evaluate(() => window.__calls.filter((c) => /sendMessage|spawn/.test(c.method)).map((c) => c.params));
+  check(asked.length === 4 && asked[0].resumePaused === true, `a paused chat is asked to go on: ${JSON.stringify(asked)}`);
+  const resume = asked.at(-1);
+  check(resume.resumeSessionId === 's1' && resume.message === 'go on' && resume.provider === 'pi', `an ended one is resumed with the message: ${JSON.stringify(resume)}`);
+  check(await ended.locator('#chatInput').inputValue() === '', 'and the box is empty');
+  // Refused once another screen is up: it waits in its own chat.
+  await ended.evaluate(() => { window.__says['sessions.sendMessage'] = () => new Promise((_, no) => { window.__no = () => no(new Error('refused')); }); });
+  await ended.locator('#chatInput').fill('later');
+  await ended.locator('#chatSend').click();
+  await ended.evaluate(() => { document.querySelector('#back').click(); window.__no(); });
+  await ended.locator('#toast').getByText('refused').waitFor();
+  await ended.locator('.card').first().click();
+  check(await ended.locator('#chatInput').inputValue() === 'later', 'a message refused after leaving its chat is there again');
+  // So do two that are refused there, in the order they were sent.
+  await ended.evaluate(() => {
+    const no = [];
+    window.__no = () => no.forEach((refuse) => refuse(new Error('both refused')));
+    window.__says['sessions.sendMessage'] = () => new Promise((_, refuse) => no.push(refuse));
+  });
+  for (const text of ['one', 'two']) {
+    await ended.locator('#chatInput').fill(text);
+    await ended.locator('#chatSend').click();
+  }
+  await ended.evaluate(() => { document.querySelector('#back').click(); window.__no(); });
+  await ended.locator('#toast').getByText('both refused').waitFor();
+  await ended.locator('.card').first().click();
+  check(await ended.locator('#chatInput').inputValue() === 'one two', 'both messages refused after leaving their chat are there again');
+  await ended.context().close();
 } catch (err) {
   failures.push(`test crashed: ${err.stack || err}`);
 } finally {

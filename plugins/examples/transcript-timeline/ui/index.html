@@ -192,20 +192,21 @@
     const paramSessionId = params.get('sessionId') || '';
     const paramCwd = params.get('cwd') || '';
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/bus?token=${encodeURIComponent(token)}`);
+    let ws = null;
 
     let seqNo = 1;
     const pending = new Map();
     const eventHandlers = new Set();
     function call(method, p = {}) {
       return new Promise((resolve, reject) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) { reject(new Error('disconnected')); return; }
         const id = 'c' + seqNo++;
         pending.set(id, { resolve, reject });
         ws.send(JSON.stringify({ op: 'call', id, method, params: p }));
       });
     }
     function subscribe(topic) { ws.send(JSON.stringify({ op: 'subscribe', topics: [topic] })); }
-    ws.onmessage = (ev) => {
+    function receive(ev) {
       let f; try { f = JSON.parse(ev.data); } catch { return; }
       if (f.op === 'event' && f.event) { for (const h of eventHandlers) h(f.event); return; }
       const c = f.id && pending.get(f.id);
@@ -213,7 +214,7 @@
       pending.delete(f.id);
       if (f.op === 'result') c.resolve(f.result);
       else if (f.op === 'error') c.reject(new Error(f.error || 'error'));
-    };
+    }
 
     // ── elements / state ──────────────────────────────────────────────────────
     const $ = (id) => document.getElementById(id);
@@ -226,6 +227,7 @@
     let selected = null;      // the chosen session entry
     let items = [];           // normalized timeline items
     let lastSeq = 0;          // conversation cursor (live sessions)
+    let log = null;           // the engine's name for the log that cursor is in
     let asked = noneAsked();  // what sessions.changedFiles answered; a new one for each chat
     let usingConversation = false;
     let cursor = 0;           // scrubber position (0..items.length)
@@ -251,9 +253,12 @@
     // is a step of the timeline without a row of its own.
 
     // sessions.conversation items are already in this shape (claudemon's
-    // ConversationItem serialization).
+    // ConversationItem serialization). `seq` is the engine's number for one: a
+    // streamed answer comes again under it as it grows.
     const fromConversation = (reply) => (reply.items || []).map((it, i) =>
       ({ ...it, ts: it.timestamp, seq: reply.item_ids && reply.item_ids[i] }));
+    const logOf = (reply) => reply.epoch ?? reply.idle_epoch ?? null;
+    function takeWhole(reply) { items = fromConversation(reply); lastSeq = reply.seq || 0; log = logOf(reply); }
 
     // sessions.transcript messages: [{ role, content: string|blocks[], raw }]
     function fromTranscript(messages) {
@@ -365,8 +370,7 @@
         const conv = await call('sessions.conversation', { sessionId });
         if (mine !== asked) return; // another chat was picked
         if (conv && Array.isArray(conv.items) && conv.items.length) {
-          items = fromConversation(conv);
-          lastSeq = conv.seq || 0;
+          takeWhole(conv);
           usingConversation = true;
         }
       } catch { /* fall through to transcript */ }
@@ -394,16 +398,22 @@
         const mine = asked, { sessionId } = selected;
         try {
           let d = await call('sessions.conversation', { sessionId, sinceSeq: lastSeq });
-          // The daemon rebuilt the log (transcript replaced) — resync whole.
-          const rebuilt = d && d.seq < lastSeq;
+          // The daemon rebuilt the log (transcript replaced), or was started
+          // again: resync whole.
+          const rebuilt = d && (d.seq < lastSeq || logOf(d) !== log);
           if (rebuilt && mine === asked) d = await call('sessions.conversation', { sessionId });
           if (mine !== asked || !d || !Array.isArray(d.items) || !(rebuilt || d.items.length)) return;
-          const news = fromConversation(d);
-          // A message that is still written comes again, whole, as the same item.
-          const again = rebuilt ? 0 : items.findIndex((it) => it.seq >= news[0].seq);
           const pinned = followEl.checked && cursor === items.length;
-          items = [...(again < 0 ? items : items.slice(0, again)), ...news];
-          lastSeq = d.seq || 0;
+          if (rebuilt) takeWhole(d);
+          else {
+            // One that is still written, or was written again, comes as the same item.
+            items = [...items];
+            for (const it of fromConversation(d)) {
+              const at = it.seq === undefined ? -1 : items.findIndex((x) => x.seq === it.seq);
+              if (at < 0) items.push(it); else items[at] = it;
+            }
+            lastSeq = d.seq || 0;
+          }
           if (rebuilt) asked = noneAsked();
           cursor = pinned ? items.length : Math.min(cursor, items.length);
           if (Date.now() - asked.at >= ASK_AGAIN_MS) return renderAll();
@@ -919,13 +929,24 @@
       }
     });
 
-    ws.onopen = () => {
-      connEl.textContent = 'connected';
-      subscribe('sessions.snapshot');
-      loadSessions();
-    };
-    ws.onclose = () => { connEl.textContent = 'disconnected'; stopPoll(); };
-    ws.onerror = () => { connEl.textContent = 'bus error'; };
+    function connect() {
+      ws = new WebSocket(`${proto}//${location.host}/bus?token=${encodeURIComponent(token)}`);
+      ws.onmessage = receive;
+      ws.onopen = () => {
+        connEl.textContent = 'connected';
+        subscribe('sessions.snapshot');
+        loadSessions();
+        if (selected && selected.live && usingConversation) startPoll();
+      };
+      ws.onclose = () => {
+        connEl.textContent = 'disconnected';
+        stopPoll();
+        for (const c of pending.values()) c.reject(new Error('disconnected'));
+        pending.clear();
+        setTimeout(connect, 2000);
+      };
+    }
+    connect();
   </script>
 </body>
 </html>

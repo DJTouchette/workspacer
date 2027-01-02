@@ -4,7 +4,7 @@
 import { bus, can, call, isOperator, offlineLabel, awayText, reconnectNow, linkFor, machineKey, machineName, ownMethod } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, online, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
-  providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation, pastMissing, isDeleted, DELETED,
+  providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation, pastMissing, isDeleted, DELETED, emptyChat,
   resolved, questionSig, cardId, runningTasks, isArchived, isBlocked, siteAsk, needsYou, drafts, loadOlder, earlierOf, restingLeft,
 } from '../store.js';
 import { markSeen } from '../sidebar.js';
@@ -509,6 +509,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       blocks.push(!st.loaded && !(s.conversation && s.conversation.length)
         ? `<div class="empty">${spinner()}<p>Loading the conversation…</p></div>`
         : isDeleted(s) ? `<div class="empty"><p>${DELETED}</p></div>`
+        : emptyChat(s) ? `<div class="empty"><p>${emptyChat(s)}</p></div>`
         : `<div class="empty">${ic('message-square-plus', 's20 muted')}<b>No messages yet</b><p>${isLive(s) ? 'Say what you want done.' : 'This session has no conversation to show.'}</p></div>`);
     }
     if (st.error && !turns.length) blocks.push(`<div class="empty"><p class="t-error">${esc(st.error)}</p></div>`);

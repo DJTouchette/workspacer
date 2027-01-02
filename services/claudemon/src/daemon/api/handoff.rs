@@ -43,6 +43,11 @@ async fn part(
     })
 }
 
+/// Nothing was written, so nothing is left in doubt.
+fn not_read(err: &anyhow::Error) -> Response {
+    (StatusCode::UNPROCESSABLE_ENTITY, format!("{err:#}")).into_response()
+}
+
 /// Build a cross-provider handoff brief from the session's conversation —
 /// the markdown a successor agent (any harness) reads to take the work over.
 /// Persists to `~/.workspacer/handoffs/` unless `no_persist`; the response
@@ -62,7 +67,7 @@ pub(super) async fn post_handoff(
     }
     let mut own = match part(&store, &conv, &db, &id).await {
         Ok(own) => own,
-        Err(err) => return unreadable(&err),
+        Err(err) => return not_read(&err),
     };
     if own.items.is_empty() {
         // A session that is still starting has not recorded the message it was
@@ -83,7 +88,7 @@ pub(super) async fn post_handoff(
     for earlier in &payload.earlier {
         match part(&store, &conv, &db, earlier).await {
             Ok(part) => parts.push(part),
-            Err(err) => return unreadable(&err),
+            Err(err) => return not_read(&err),
         }
     }
     parts.push(own);

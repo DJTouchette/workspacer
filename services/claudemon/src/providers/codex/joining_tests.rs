@@ -3,7 +3,8 @@
 //! whenever, the chat is in the end what an import of the rollout is.
 //!
 //! [`script`] makes up what a Codex does, in the form of real ones. [`Session`]
-//! has a driver that does with a chat what `run_session` does.
+//! has a driver that does with a chat what `run_session` does, and [`Page`] and
+//! [`Poll`] read along.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use super::messages::Messages;
 use super::rpc::policy_for;
@@ -22,8 +23,8 @@ use crate::providers::codex_rollout::{rollout_for_thread, HomeInUse};
 use crate::providers::{apply_updates, say, UsageAcc};
 use crate::session::conversation::tests::{cannot_be_read, is_away};
 use crate::session::conversation::{
-    index_all_for_good, search_differs, turn_end, CodexFile, ConversationItem, FileReader, History,
-    Settled, Step, MISSING,
+    coalesce, index_all_for_good, search_differs, turn_end, CodexFile, ConversationDelta,
+    ConversationItem, FileReader, History, Settled, Step, MISSING,
 };
 use crate::session::state::SessionMode;
 use crate::session::{ConversationStore, SessionStore};
@@ -216,11 +217,12 @@ impl Engine {
         let before = shown(&self.conv, &self.key);
         let found = rollout_for_thread(&self.thread).filter(|_| !rollout.exists());
         let rollout = found.as_deref().unwrap_or(rollout);
-        let settled = self.handle.catch_up(&self.key, rollout, &*reader());
+        let reader = self.input.settling.reader();
+        let settled = self.handle.catch_up(&self.key, rollout, &reader);
         // Else its own file cannot be read.
         let settled = settled.ok().map(|settled| settled.unwrap());
         if let Some(settled) = &settled {
-            self.input.settling.settled(&settled.told);
+            self.input.settling.settled(settled);
         }
         self.check(&before, "as it was settled");
         settled
@@ -289,32 +291,112 @@ impl Engine {
     }
 }
 
+/// A page that stays open, and follows what the engines tell it.
+#[derive(Default)]
+struct Page {
+    told: Option<broadcast::Receiver<ConversationDelta>>,
+    items: Vec<ConversationItem>,
+    at: (u64, u64),
+}
+
+impl Page {
+    /// The next engine is there, whose first `delta` it may have missed.
+    fn connects(&mut self, conv: &ConversationStore, key: &str) {
+        self.told = Some(conv.subscribe());
+        self.reads(conv, key);
+    }
+
+    fn reads(&mut self, conv: &ConversationStore, key: &str) {
+        let read = conv.snapshot_window(key, None, None, None);
+        (self.at, self.items) = read.map_or_else(Default::default, |read| {
+            ((read.epoch.unwrap_or(0), read.seq), read.items)
+        });
+    }
+
+    fn hears(&mut self, conv: &ConversationStore, key: &str) {
+        let Some(told) = &mut self.told else { return };
+        let mut missed = false;
+        while let Ok(delta) = told.try_recv() {
+            if delta.session_id != key {
+                continue;
+            }
+            let before = (delta.epoch, delta.seq - delta.items.len() as u64);
+            if delta.reset {
+                self.items.clear();
+            } else if before != self.at {
+                // What is still to come is in the read, too.
+                missed = delta.seq > self.at.1 || delta.epoch != self.at.0;
+                continue;
+            }
+            for item in delta.items {
+                let last = self.items.last_mut();
+                if delta.reset || !last.is_some_and(|last| coalesce(last, &item)) {
+                    self.items.push(item);
+                }
+            }
+            (self.at, missed) = ((delta.epoch, delta.seq), false);
+        }
+        if missed {
+            self.reads(conv, key);
+        }
+    }
+}
+
+/// Somebody who asks now and then what came after the number they were given
+/// last, whatever engine that was from.
+#[derive(Clone, Default)]
+struct Poll {
+    since: u64,
+    told: HashSet<Shown>,
+}
+
+impl Poll {
+    fn asks(&mut self, conv: &ConversationStore, key: &str) {
+        if let Some(read) = conv.snapshot_window(key, Some(self.since), None, None) {
+            self.since = read.seq;
+            self.told.extend(read.items.into_iter().map(as_shown));
+        }
+    }
+
+    /// More of an answer may have been told than an engine wrote, and a message
+    /// may get the name that Codex has for it.
+    fn was_told(&self, item: &Shown) -> bool {
+        let is_it = |told: &&Shown| match item.0 {
+            "user" => (told.0, &told.2) == (item.0, &item.2),
+            _ => (told.0, &told.1) == (item.0, &item.1) && told.2.starts_with(&item.2),
+        };
+        self.told.iter().any(|told| is_it(&told))
+    }
+}
+
 fn shown(conv: &ConversationStore, key: &str) -> Vec<Shown> {
     let chat = conv.whole_chat(key).unwrap();
     let items = chat.map(|chat| chat.items).unwrap_or_default().into_iter();
-    items
-        .map(|item| match item {
-            ConversationItem::UserMessage { text, uuid, .. } => {
-                ("user", uuid.unwrap_or_default(), text)
-            }
-            ConversationItem::AssistantText {
-                text, message_id, ..
-            } => ("text", message_id.unwrap_or_default(), text),
-            ConversationItem::AssistantNotice { text, .. } => ("notice", String::new(), text),
-            ConversationItem::Compaction { .. } => ("compaction", String::new(), String::new()),
-            ConversationItem::ToolUse { id, input, .. } => {
-                let of = input.get("command").or(input.get("path"));
-                let of = of.map_or(input.to_string(), |of| of.as_str().unwrap().into());
-                ("call", id, of)
-            }
-            ConversationItem::ToolResult {
-                tool_use_id,
-                content,
-                ..
-            } => ("result", tool_use_id, content),
-            other => panic!("{other:?}"),
-        })
-        .collect()
+    items.map(as_shown).collect()
+}
+
+fn as_shown(item: ConversationItem) -> Shown {
+    match item {
+        ConversationItem::UserMessage { text, uuid, .. } => {
+            ("user", uuid.unwrap_or_default(), text)
+        }
+        ConversationItem::AssistantText {
+            text, message_id, ..
+        } => ("text", message_id.unwrap_or_default(), text),
+        ConversationItem::AssistantNotice { text, .. } => ("notice", String::new(), text),
+        ConversationItem::Compaction { .. } => ("compaction", String::new(), String::new()),
+        ConversationItem::ToolUse { id, input, .. } => {
+            let of = input.get("command").or(input.get("path"));
+            let of = of.map_or(input.to_string(), |of| of.as_str().unwrap().into());
+            ("call", id, of)
+        }
+        ConversationItem::ToolResult {
+            tool_use_id,
+            content,
+            ..
+        } => ("result", tool_use_id, content),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A turn that the conversation has, and where it begins.
@@ -530,6 +612,8 @@ struct Session<'a> {
     /// Nobody runs the session in this engine.
     idle: Option<ConversationStore>,
     random: Random,
+    /// When the page and the poll read, which changes nothing of the rest.
+    reading: Random,
     /// What happens to the files.
     spoils: Random,
     /// When somebody searches.
@@ -548,6 +632,10 @@ struct Session<'a> {
     lost: Vec<String>,
     /// How the chat was as an answer that was being written was not its last.
     passed: Option<Vec<Shown>>,
+    page: Page,
+    poll: Poll,
+    /// What the page had as it was not what the chat has.
+    page_lacks: Option<(Vec<Shown>, Vec<Shown>)>,
     /// What a search did not find, or found where it is not.
     unfound: Option<String>,
     forks: Vec<Session<'a>>,
@@ -558,6 +646,7 @@ impl<'a> Session<'a> {
         Self {
             world,
             random: Random::new(world.kind.seed + 1_000_000 * (1 + key.len() as u64)),
+            reading: Random::new(world.kind.seed),
             spoils: Random::new(world.kind.seed + 1_000_000 * (100 + key.len() as u64)),
             searches: Random::new(world.kind.seed + 1_000_000 * (200 + key.len() as u64)),
             key,
@@ -575,6 +664,9 @@ impl<'a> Session<'a> {
             gone: HashSet::new(),
             lost: Vec::new(),
             passed: None,
+            page: Page::default(),
+            poll: Poll::default(),
+            page_lacks: None,
             unfound: None,
             forks: Vec::new(),
         }
@@ -599,6 +691,10 @@ impl<'a> Session<'a> {
         let world = self.world;
         let chats = || chats_in(&world.chats, world.state, world.kind.holds);
         let conv = self.idle.take().unwrap_or_else(chats);
+        if joins || self.agents > 1 {
+            // History has it, whatever was written of its chat.
+            conv.was_here(&self.key);
+        }
         // A chat that has nothing yet keeps nothing of what was not there.
         let with_own = !shown(&conv, &self.key).is_empty();
         if self.world.kind.spoils && self.spoils.percent(60) {
@@ -609,6 +705,7 @@ impl<'a> Session<'a> {
         let headless = world.kind.headless;
         let engine = Engine::start(conv, agent, &comes, headless, &self.gone);
         self.failed |= engine.says_it_lacks;
+        self.page.connects(&engine.conv, &self.key);
         self.engine = Some(engine);
         // An agent goes on with a file of its own that is whole.
         let spoiled = self.rollouts.spoiled.as_ref();
@@ -617,7 +714,24 @@ impl<'a> Session<'a> {
         }
     }
 
+    fn read_along(&mut self, polls: usize) {
+        let Some(engine) = &self.engine else { return };
+        self.page.hears(&engine.conv, &self.key);
+        let page: Vec<_> = self.page.items.iter().cloned().map(as_shown).collect();
+        let chat = shown(&engine.conv, &self.key);
+        // It may have only the newest of a long one, which are in memory.
+        let held = engine.conv.snapshot(&self.key);
+        let few = page.len() < held.map_or(0, |(_, items)| items.len());
+        if self.page_lacks.is_none() && (few || !chat.ends_with(&page)) {
+            self.page_lacks = Some((page, chat));
+        }
+        if self.reading.percent(polls) {
+            self.poll.asks(&engine.conv, &self.key);
+        }
+    }
+
     fn ends(&mut self, in_order: bool, agent_stays: bool) {
+        self.read_along(50);
         let Some(engine) = self.engine.take() else {
             return;
         };
@@ -813,6 +927,9 @@ impl<'a> Session<'a> {
         if self.unfound.is_none() && self.searches.percent(5) {
             self.unfound = search_differs(&engine.conv, &self.key);
         }
+        if self.reading.percent(10) {
+            self.read_along(50);
+        }
     }
 
     /// The chat of a fork begins with what this one has.
@@ -882,7 +999,9 @@ impl<'a> Session<'a> {
         let (file, _) = imported(&self.world.dir.join(format!("empty-{}.db", self.key)));
         let (had, named) = imported(&self.world.chats);
         let (again, _) = imported(&self.world.chats);
+        let mut poll = self.poll.clone();
         let conv = chats_in(&self.world.chats, state, None);
+        poll.asks(&conv, &self.key);
         index_all_for_good(&conv);
         let unfound = search_differs(&conv, &self.key);
         conv.close_chats(false, LONG);
@@ -910,6 +1029,14 @@ impl<'a> Session<'a> {
         }
         if !named {
             wrong.push("a message has no name".into());
+        }
+        // The first one is always 1, as the one may have been that an engine told
+        // just before it was killed, and nobody has now.
+        if let Some(item) = had.iter().skip(1).find(|item| !poll.was_told(item)) {
+            wrong.push(format!("who asks was never told {item:?}"));
+        }
+        if let Some((page, chat)) = &self.page_lacks {
+            wrong.push(format!("a page had\n{}of\n{}", list(page), list(chat)));
         }
         if let Some(passed) = &self.passed {
             wrong.push(format!("an answer was not the last: {}", list(passed)));
@@ -946,15 +1073,34 @@ impl<'a> Session<'a> {
         // that only the chat has, nor that a compaction is the same. And where the
         // calls are counted, nothing tells two with the same id apart.
         let Kind { spoils, ids, .. } = self.world.kind;
+        let times = |of: &Shown| {
+            let wanted = self.want.iter().filter(|want| want.item == *of).count();
+            (had.iter().filter(|item| *item == of).count(), wanted)
+        };
+        let is_twice = |of: &Shown| times(of).0 > times(of).1;
+        // A result stands before the second mark of a compaction, then.
+        let is_marked_twice = had
+            .iter()
+            .any(|item| item.0 == "compaction" && is_twice(item));
         let is_again = |item: &Shown| {
-            let is_call = || ids != Ids::Own && item.0 == "call";
-            let may_be = spoils && (item.0 == "compaction" || is_call());
-            may_be && self.want.iter().any(|want| want.item == *item)
+            let may_be = match item.0 {
+                "compaction" => true,
+                "call" => ids != Ids::Own,
+                "result" => is_marked_twice,
+                _ => false,
+            };
+            spoils && may_be && self.want.iter().any(|want| want.item == *item)
+        };
+        // Another turn's call is there twice then, once in place of this one.
+        let is_taken_for = |want: &Want| {
+            let is_other = |item: &&Shown| (item.0, &item.1) == ("call", &want.item.1);
+            spoils && ids != Ids::Own && had.iter().filter(is_other).any(is_twice)
         };
         let may_lack = |want: &Want| {
             let is_its = |item: &&Shown| item.1 == want.item.1 && is_late(item);
             let is_result = || spoils && ids != Ids::Own && want.item.0 == "result";
             want.only_in_file && heard(want)
+                || want.item.0 == "call" && is_taken_for(want)
                 || (want.item.2.starts_with("aborted") || is_result())
                     && had.iter().any(|item| is_its(&item))
         };
@@ -976,6 +1122,11 @@ impl<'a> Session<'a> {
             let late = self.want.iter().enumerate();
             let mut late = late.filter(|(_, want)| want.steered && heard(want));
             let late = late.find(|(at, want)| is_it(&want.item, item) && !steered.contains(at));
+            // Not one that Codex never took, if it says the same.
+            let is_id = |of: &Shown| (of.0, &of.1) == (item.0, &item.1);
+            let is_extra = self.extras.iter().any(|extra| is_id(&extra.item))
+                && !self.want.iter().any(|want| is_id(&want.item));
+            let late = late.filter(|_| !is_extra);
             // Of two that say the same the one of the earlier turn.
             let is_earlier = |want: &Want| late.is_some_and(|(_, late)| late.turn < want.turn);
             if let Some((at, want)) = found.filter(|(_, want)| !is_earlier(want)) {

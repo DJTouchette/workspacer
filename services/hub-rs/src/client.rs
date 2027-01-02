@@ -285,11 +285,12 @@ impl Client {
         let (finished, disconnected) = watch::channel(None);
         let sink = events.clone();
         tokio::spawn(async move {
-            let reason = tokio::select! {
-                reason = run(connection, rx, sink, cancel_calls, watch) => reason,
-                _ = stopped.changed() => DisconnectReason::LocalClosed,
-            };
-            finished.send_replace(Some(reason));
+            tokio::select! {
+                () = run(connection, rx, sink, cancel_calls, watch, &finished) => (),
+                _ = stopped.changed() => {
+                    finished.send_replace(Some(DisconnectReason::LocalClosed));
+                }
+            }
         });
         Self {
             tx,
@@ -514,7 +515,8 @@ async fn run(
     events: broadcast::Sender<Event>,
     cancel_calls: bool,
     mut watch: Option<Watch>,
-) -> DisconnectReason {
+    finished: &watch::Sender<Option<DisconnectReason>>,
+) {
     let mut pulse = watch.as_ref().map(Watch::pulse);
     let mut pending = HashMap::<String, oneshot::Sender<Result<Value>>>::new();
     let mut sequence = 0u64;
@@ -611,12 +613,14 @@ async fn run(
             },
         }
     };
+    // First: who is told that a call failed asks whether the connection is
+    // gone, and connects again then.
+    finished.send_replace(Some(reason.clone()));
     for (_, reply) in pending {
         let _ = reply.send(Err(anyhow::Error::new(reason.clone()).context(
             "hub connection lost; outcome is unknown, do not automatically retry",
         )));
     }
-    reason
 }
 
 #[cfg(test)]
@@ -762,6 +766,35 @@ mod close_tests {
             client.close();
             assert!(client.disconnect_reason().unwrap().is_power_paused());
         }
+        hub.shutdown().unwrap();
+    }
+    /// A command that waits connects again then, and ends on other errors.
+    #[tokio::test]
+    async fn the_connection_reads_as_gone_when_its_calls_fail() {
+        struct Woken(Client, std::sync::Mutex<Vec<Option<DisconnectReason>>>);
+        impl std::task::Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                let gone = self.0.disconnect_reason();
+                self.1.lock().unwrap().push(gone);
+            }
+        }
+        let options = Options::default().handler("fixture.wait", |_, _| std::future::pending());
+        let hub = Hub::start(options).unwrap();
+        hub.ready().await.unwrap();
+        let client = Client::connect(&hub.handle()).await.unwrap();
+        let woken = Arc::new(Woken(client, Default::default()));
+        let waker = woken.clone().into();
+        let mut call = Box::pin(woken.0.call("fixture.wait", Value::Null));
+        let polled = call
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker));
+        assert!(polled.is_pending());
+        // Taken up before the hub goes.
+        woken.0.topics(BTreeSet::from(["a".into()])).await.unwrap();
+        hub.handle().disconnect_for_machine_stop().await.unwrap();
+        let reason = woken.0.disconnected_reason().await;
+        call.await.unwrap_err();
+        assert_eq!(*woken.1.lock().unwrap(), [Some(reason)]);
         hub.shutdown().unwrap();
     }
     #[tokio::test]

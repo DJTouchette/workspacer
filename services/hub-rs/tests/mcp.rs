@@ -701,6 +701,11 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         1,
         "peer failure must be exercised rather than skipped as disconnected"
     );
+    let missing = response["result"]["content"][1]["text"].as_str();
+    assert!(
+        missing.is_some_and(|text| text.ends_with("the agents on failing.")),
+        "{response}"
+    );
     // An agent's search asks the linked machines without being told to.
     let searched = json!({"name":"search_conversations","arguments":{"query":"walrus"}});
     let response =

@@ -329,6 +329,8 @@ pub(super) struct Tail {
     /// The session's other transcripts that it is past, and how long each was
     /// then.
     past: Vec<(PathBuf, u64)>,
+    /// Another session's transcript, whose words went from the chat.
+    left: Option<PathBuf>,
     /// Everything before this byte was read, up to the end of a line.
     pub(super) offset: u64,
     /// How long the file was then.
@@ -452,7 +454,11 @@ pub(super) async fn tail_one(
     let mut past = Vec::new();
     let mut at_end = None;
     let before = conv.tails.remove(session_id);
-    if let Some((_, mut tail)) = before.filter(|(_, tail)| Some(&tail.path) != anothers.as_ref()) {
+    let has_left = |tail: &Tail| {
+        let another = |path: &PathBuf| tail.path != *path && tail.left.as_ref() == Some(path);
+        anothers.as_ref().is_none_or(another)
+    };
+    if let Some((_, mut tail)) = before.filter(|(_, tail)| has_left(tail)) {
         if !tail.reading.is_of(file) {
             tail.reading = conv.reads_along(session_id, file);
         }
@@ -518,8 +524,8 @@ pub(super) async fn tail_one(
             let chat = owner.load_chat(&id);
             owner.open_chat(&id, &provider, cwd.as_deref(), chat);
         }
-        if let Some(path) = anothers {
-            if let Err(err) = owner.leave(&id, &path, &its) {
+        if let Some(path) = &anothers {
+            if let Err(err) = owner.leave(&id, path, &its) {
                 tracing::warn!(session = %id, ?err, "a chat keeps what it has of another session");
             }
         }
@@ -555,6 +561,7 @@ pub(super) async fn tail_one(
         std::io::Result::Ok(Tail {
             path,
             past,
+            left: anothers,
             offset: 0,
             seen: 0,
             behind: true,

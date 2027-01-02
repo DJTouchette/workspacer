@@ -60,6 +60,8 @@ pub enum Action {
     ApproveAlways,
     Interrupt,
     Stop,
+    /// Send the messages the hub holds back.
+    SendHeld,
     /// Put a first message that may not have arrived in the composer.
     UseFirstMessage,
     // window splits (panes)
@@ -131,6 +133,7 @@ impl Action {
             ApproveAlways => "approve_always",
             Interrupt => "interrupt",
             Stop => "stop",
+            SendHeld => "send_held",
             SplitRight => "split_right",
             SplitDown => "split_down",
             FocusNextPane => "focus_next_pane",
@@ -192,6 +195,7 @@ impl Action {
             "approve_always" => ApproveAlways,
             "interrupt" => Interrupt,
             "stop" => Stop,
+            "send_held" => SendHeld,
             "split_right" => SplitRight,
             "split_down" => SplitDown,
             "focus_next_pane" => FocusNextPane,
@@ -629,6 +633,7 @@ impl Keymap {
                 ("n", Deny),
                 ("d", DenyWithNote),
                 ("a", ApproveAlways),
+                ("Q", SendHeld),
             ]),
         );
 
@@ -677,6 +682,7 @@ impl Keymap {
             ("x", Interrupt),
             ("X", Stop),
             ("p", UseFirstMessage),
+            ("Q", SendHeld),
         ]));
         tables.insert(Context::AgentTranscript, transcript);
 

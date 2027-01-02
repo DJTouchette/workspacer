@@ -252,7 +252,7 @@ impl ConversationStore {
     }
 
     /// Put `items` and what waits at the end of `log`.
-    fn let_in(
+    pub(super) fn let_in(
         &self,
         session_id: &str,
         log: &mut TailLog,
@@ -264,9 +264,8 @@ impl ConversationStore {
             return None;
         }
         let reset = log.seq == 0;
-        let first_of = log.seq + 1;
-        log.seq += items.len() as u64;
-        log.extend_bounded(items.iter().cloned(), first_of);
+        let numbers = log.number(items.len());
+        log.extend_bounded(items.iter().cloned(), &numbers);
         self.save_soon(session_id, log, Some(&items));
         Some(ConversationDelta {
             session_id: session_id.to_owned(),

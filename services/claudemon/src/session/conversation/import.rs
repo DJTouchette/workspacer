@@ -309,6 +309,7 @@ impl ConversationStore {
         let place = self.saved_place(key).unwrap_or_default();
         let others = place.settled_with.as_ref();
         Ok(!place.lacks
+            && !place.is_outdated()
             && place.has_all_of(path)?
             && others.is_none_or(|others| others.are_as_they_were(path))
             && self.replayed(key, LATEST).is_empty())
@@ -670,6 +671,7 @@ impl ConversationStore {
             lacks: known.lacks,
             // Else the fork's own file is to be settled first, with all of them.
             settled_with: known.settled_with.filter(|others| !others.were_whole()),
+            read_as: known.read_as,
             ..Place::default()
         });
         let mut writer = saver.db.writer();
@@ -829,18 +831,17 @@ impl ConversationStore {
                 items = self.add_whole(key, &mut log, items);
             }
             let reset = log.seq == 0;
-            let first_of = log.seq + 1;
-            log.seq += items.len() as u64;
+            let numbers = log.number(items.len());
             // The rest of a message that is here in part.
             let mut rest = &items[..];
             if log.try_coalesce(&items[0]) {
                 if let Some(last) = log.item_seqs.last_mut() {
-                    *last = first_of;
+                    *last = numbers[0];
                 }
                 rest = &items[1..];
             }
-            let skipped = (items.len() - rest.len()) as u64;
-            log.extend_bounded(rest.iter().cloned(), first_of + skipped);
+            let skipped = items.len() - rest.len();
+            log.extend_bounded(rest.iter().cloned(), &numbers[skipped..]);
             log.sealed = true;
             self.save_soon(key, &mut log, Some(&items));
             let delta = ConversationDelta {

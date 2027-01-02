@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use super::history::HistoryFacts;
+use super::history::{HistoryFacts, Shown};
 use super::{CachedStatements, Db};
 use crate::session::conversation::Reaction;
-use crate::session::state::{transcript_id, Provider, SessionState, SubagentInfo};
+use crate::session::state::{transcript_id, Plan, Provider, SessionState, SubagentInfo, Used};
 use crate::session::windows::{restore_persisted_model_selection, PersistedModelSelection};
 
 /// The row of a session in History, as a backup has it: JSON.
@@ -33,6 +33,8 @@ struct Facts {
     /// Unix seconds.
     created_at: i64,
     last_event_at: i64,
+    used: Option<Used>,
+    plan: Option<Plan>,
     subagents: Value,
     reactions: Vec<Value>,
     /// The provider's own files of it, the one it was in last is the last. By
@@ -82,6 +84,7 @@ impl Db {
         let Some(row) = self.history_row(id)? else {
             return Ok(None);
         };
+        let Shown { used, plan } = self.shown(id)?;
         let guard = self.conn.lock().expect("db mutex poisoned");
         let subagents: Option<String> = guard
             .query_row_cached("SELECT subagents FROM sessions WHERE id = ?1", [id], |r| {
@@ -111,6 +114,8 @@ impl Db {
             first_prompt: row.first_prompt,
             created_at: row.created_at,
             last_event_at: row.last_event_at,
+            used,
+            plan,
             subagents: subagents.as_ref().and_then(json).unwrap_or_default(),
             reactions: reactions.iter().filter_map(json).collect(),
             transcripts,
@@ -191,6 +196,8 @@ impl Db {
             stop_reason: None,
             last_turn: None,
             surfaced_at: None,
+            used: facts.used,
+            plan: facts.plan,
             subagents,
         };
         self.record_history(&[(back, true)])?;
@@ -233,6 +240,8 @@ mod tests {
             stop_reason: None,
             last_turn: None,
             surfaced_at: None,
+            used: Some(Used::default()),
+            plan: None,
             subagents: Vec::new(),
         };
         db.record_history(&[(facts, true)]).unwrap();
@@ -252,6 +261,7 @@ mod tests {
             (1_700_000_000, 1_700_000_100)
         );
         assert_eq!(row.config_root, None, "that account is not here");
+        assert_eq!(db.shown("s1").unwrap().used, Some(Used::default()));
         assert_eq!(row.transcript_path.as_deref(), Some("/else/b.jsonl"));
         assert_eq!(row.earlier_transcripts, ["/somewhere/a.jsonl"]);
         assert!(!row.may_be_anothers);

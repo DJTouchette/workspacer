@@ -448,23 +448,27 @@ undoes it. The one-time migration imports native's legacy `kept_open`.
 Desktop main's `sessions.snapshots` deliberately stays live-only: managers read a missing
 parent row as a dead parent.
 
-**History is permanent and separate from the sidebar.** claudemon never deletes
-session rows. It only trims bulky old events. It persists every provider's
+**History is separate from the sidebar, and permanent** unless the user set how
+long chats are kept. By itself claudemon only trims bulky old events.
+It persists every provider's
 sessions through the update recorder. Claude's and Codex's transcripts are copied,
 and restored before a resume if the provider deleted the original; every
 provider's chat is saved in `chats.db`
 ([saved chats](../modules/claudemon-chat-store.md)). `GET /history` pages
 SQLite, and `sessions.history` exposes it with `hidden`/`onSidebar`
-enrichment. `sessions.forget` is the only removal. Desktop ended rows still
+enrichment. `sessions.forget` is the only removal, by the user or for a chat
+that is older than the period they set (`daemon/retention.rs`).
+Desktop ended rows still
 leave the in-memory store after 30 seconds, and claudemon still evicts stopped
 rows from memory after seven days. Those are memory bounds, not visibility or
 retention rules, because the roster fills evicted sidebar ids from history rows.
 Provider transcript retention is a separate concern. See
 [SQLite persistence](../modules/claudemon-sqlite-store.md).
 
-The desktop History pane still merges per-project Claude transcript listings
-with daemon rows through `sessionHistoryGroups.ts`. Open/live IDs are excluded
-there, to avoid offering a second launch of an already-running session.
+The desktop History pane lists daemon rows only
+(`apps/native/src/ui/sessions/history.rs`). Conversations started in a terminal
+are a list of their own there ("From a terminal", `sessions.outside`), which
+leaves out everything that is a session here already.
 
 ## Manager lineage and restart recovery
 

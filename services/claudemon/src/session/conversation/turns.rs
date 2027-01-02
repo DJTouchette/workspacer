@@ -37,10 +37,11 @@ use std::path::Path;
 
 use time::OffsetDateTime;
 
-use super::codex_file::{Conversation, Others, Told};
+use super::codex_file::{has_more, Conversation, Others, Told};
 use super::decisions::time_of;
 use super::file::{
     hear_words, is_counted, record_id, rest_of, words_of, FilePlace, FileReader, Gain, Place,
+    ReadAs,
 };
 use super::import::{History, PART_BYTES};
 use super::stored::{self, source_of};
@@ -149,7 +150,12 @@ impl ConversationStore {
         let others = known.settled_with.as_ref();
         let may_be_more =
             || others.is_some_and(|others| !others.were_whole() || !others.are_as_they_were(path));
-        let from = from.filter(|_| !importing || !known.lacks && !may_be_more());
+        // One that was read last may go back on what this one has.
+        let others_files = known.files_but(path)?;
+        let is_another = |last: &FilePlace| others_files.contains(last);
+        let from = from
+            .filter(|_| !importing || !known.lacks && !known.is_outdated() && !may_be_more())
+            .filter(|_| !known.file.as_ref().is_some_and(is_another));
         let len = std::fs::metadata(path)?.len();
         let Some(mut file) = reader.conversation(path, from.and(known.tip))? else {
             return Ok(None);
@@ -177,10 +183,15 @@ impl ConversationStore {
         }
         let mut place = Place {
             settled_with,
+            read_as: if from == 0 {
+                ReadAs::default()
+            } else {
+                known.read_as
+            },
             tip: known.tip.filter(|_| from > 0),
             at: known.at.filter(|_| from > 0),
             lacks: known.lacks && from > 0 || settled.problem.is_some(),
-            others: known.files_but(path)?,
+            others: others_files,
             file: None,
             ..known
         };
@@ -223,7 +234,7 @@ impl ConversationStore {
                     settled.is_whole = false;
                     return Ok(Some(settled));
                 }
-                if self.change(key, &since, changes, &place) {
+                if self.change(key, &since, changes, &mut place) {
                     break;
                 }
             }
@@ -407,33 +418,37 @@ impl ConversationStore {
         let last = since.items.iter().rposition(beside::is_streamed);
         let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
         let writes = last.filter(|_| is_writing).map(|at| since.ids[at]);
-        let ends = self.derive_new(key, before, (&mut items, &mut were), from, ends, writes);
-        let over = match over {
-            0 => None,
-            over if over <= same => Some(since.ids[over - 1]),
-            _ => Some(since.seq + ends as u64),
-        };
+        let new = (&mut items, &mut were);
+        let ends = self.derive_new(key, before, new, from, ends, writes);
+        let of_over = if over > same { ends } else { 0 };
         Changes {
             from,
             items,
             were,
             as_was,
-            over,
+            over: over.min(same).checked_sub(1).map(|last| since.ids[last]),
+            of_over,
             writing,
         }
     }
 
     /// Make `changes` in the chat `key`, which then has its files up to
     /// `place`: all of it or none, and that if the log went on since.
-    pub(super) fn change(&self, key: &str, since: &Since, changes: Changes, place: &Place) -> bool {
+    pub(super) fn change(
+        &self,
+        key: &str,
+        since: &Since,
+        changes: Changes,
+        place: &mut Place,
+    ) -> bool {
         let Changes {
             from,
             items,
             were,
             as_was,
+            of_over,
             ..
         } = changes;
-        let mut place = place.clone();
         let (delta, used) = {
             let Some(mut log) = self.logs.get_mut(key) else {
                 return true;
@@ -445,16 +460,6 @@ impl ConversationStore {
             let before = log.used.clone();
             if let Some(from) = from {
                 if let Some(saved) = log.saved.as_mut() {
-                    // Up to where an earlier life got, and was looked at.
-                    let now = |id: u64| match were.iter().rposition(|was| (1..=id).contains(was)) {
-                        Some(at) => since.seq + 1 + at as u64,
-                        None => id,
-                    };
-                    saved.life_from = now(saved.life_from);
-                    if let Some(cursor) = &mut saved.cursor {
-                        cursor.from = now(cursor.from);
-                    }
-                    place.sent = place.sent.map(now);
                     saved.cut_from(from);
                     saved.older = saved.older.filter(|older| *older < from);
                 }
@@ -464,21 +469,37 @@ impl ConversationStore {
                 let kept = log.item_ids.partition_point(|id| *id < from);
                 self.keep_first(key, &mut log, kept);
             }
+            let numbers = log.number(items.len());
+            if let Some(last) = of_over.checked_sub(1) {
+                place.at = Some(numbers[last]);
+            }
+            let seq = log.seq;
+            if from.is_some() {
+                if let Some(saved) = log.saved.as_mut() {
+                    // Up to where an earlier life got, and was looked at.
+                    let now = |id: u64| match were.iter().rposition(|was| (1..=id).contains(was)) {
+                        Some(at) => numbers[at],
+                        None => id,
+                    };
+                    saved.life_from = now(saved.life_from);
+                    if let Some(cursor) = &mut saved.cursor {
+                        cursor.from = now(cursor.from);
+                    }
+                    place.sent = place.sent.map(now);
+                }
+            }
             if let Some(saved) = &mut log.saved {
                 let cursor = saved.cursor.get_or_insert_default();
-                if cursor.files != place {
-                    cursor.files = place;
+                if cursor.files != *place {
+                    cursor.files = place.clone();
                     saved.cursor_saved = false;
                 }
             }
-            let (first_of, added) = (log.seq + 1, items.len() as u64);
-            log.seq += added;
-            let seq = log.seq;
-            if let Some(saved) = log.saved.as_mut().filter(|_| added > 0) {
+            if let Some(saved) = log.saved.as_mut().filter(|_| !items.is_empty()) {
                 // They are nowhere else until they are written.
                 saved.holds_until = seq;
             }
-            log.extend_bounded(items.iter().cloned(), first_of);
+            log.extend_bounded(items.iter().cloned(), &numbers);
             // What an agent writes goes on behind what was last before.
             log.sealed = sealed || !as_was;
             // Nor is it written on if the file has it whole, or something behind.
@@ -492,7 +513,7 @@ impl ConversationStore {
             self.save_soon(key, &mut log, Some(&items));
             log.used.at_least(before);
             let changed = from.is_some();
-            let delta = (changed || added > 0).then(|| ConversationDelta {
+            let delta = (changed || !items.is_empty()).then(|| ConversationDelta {
                 session_id: key.to_owned(),
                 seq: log.seq,
                 epoch: log.epoch.0,
@@ -527,8 +548,10 @@ pub(super) struct Changes {
     pub(super) were: Vec<u64>,
     /// Its last item is the last one still.
     pub(super) as_was: bool,
-    /// The last item then of the turns that are over, if it has a new one.
+    /// The last item before those that is of a turn that is over.
     pub(super) over: Option<u64>,
+    /// So many of the new ones are of such turns.
+    pub(super) of_over: usize,
     /// See [`Told::writing`].
     pub(super) writing: Option<String>,
 }
@@ -1019,12 +1042,28 @@ impl<'a> Matching<'a> {
             || !self.chat.iter().zip(&self.taken).any(may_be)
     }
 
+    /// The chat's result `held`, if the file's `item` has more of what was said.
+    fn more_said(&self, held: usize, item: &ConversationItem) -> Option<ConversationItem> {
+        let (mut held, all) = (self.chat[held].clone(), item);
+        let ConversationItem::ToolResult { content, .. } = &mut held else {
+            return None;
+        };
+        let ConversationItem::ToolResult { content: all, .. } = all else {
+            return None;
+        };
+        has_more(all, content).then(|| content.clone_from(all))?;
+        Some(held)
+    }
+
     /// The file's item `said` as the chat is to have it.
     fn entry(&self, said: usize) -> Entry {
         let (item, found) = (self.file[said].item, &self.found[said]);
         let Some(&first) = found.first() else {
             return Entry::New(Box::new(item.clone()));
         };
+        if let Some(all) = self.more_said(first, item) {
+            return Entry::New(Box::new(all));
+        }
         let Some((whole, mut words)) = words_of(item).zip(self.words(found)) else {
             return Entry::Held(first);
         };

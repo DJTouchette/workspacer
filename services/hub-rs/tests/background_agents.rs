@@ -275,6 +275,14 @@ fn agents_run_from_the_command_line_without_an_app() {
     cli(&["send", "first", "slow", "one"]).is(0);
     let second = cli(&["send", "first", "--wait", "slow", "two"]).is(0);
     assert!(second.out.ends_with("echo: slow two\n"), "{}", second.out);
+    // From its last entries on, each is printed once.
+    cli(&["send", "first", "slow", "three"]).is(0);
+    let followed = cli(&["logs", "first", "--follow", "--json", "--tail", "2"]).is(0);
+    let entries = followed.out.lines().collect::<Vec<_>>();
+    assert!(
+        matches!(entries[..], [two, _, three] if two.contains("echo: slow two") && three.contains("echo: slow three")),
+        "{entries:#?}"
+    );
     cli(&["logs", "nobody"]).is(FAILED).says("no agent called");
     cli(&["approve", "first"]).is(FAILED).says("not waiting");
 

@@ -89,10 +89,8 @@ pub struct Usage {
 /// without another wire change.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RequestedSelection {
-    #[allow(dead_code)]
     #[serde(default)]
     pub model: Option<String>,
-    #[allow(dead_code)]
     #[serde(default, alias = "contextWindow")]
     pub context_window: Option<u64>,
 }
@@ -464,6 +462,10 @@ pub struct Agent {
     /// the hub knows and the desktop app answers.
     #[serde(skip)]
     pub site: Option<String>,
+    /// Why the hub does not send the messages in its queue, and how many: it
+    /// waits for the user's word (`queuePaused`).
+    #[serde(skip)]
+    pub held: Option<String>,
     /// Peer hub this session lives on (federation). `None` — the overwhelmingly
     /// common case, and everything claudemon returns — means local. Remote rows
     /// are built from hub-stamped `sessions.snapshot` events / `sessions.snapshots`
@@ -781,6 +783,14 @@ impl Agent {
     /// True when the agent is actively producing a turn.
     pub fn is_busy(&self) -> bool {
         self.mode.is_responding()
+    }
+
+    /// The model that was asked for, as a launch spells it.
+    pub fn chosen_model(&self) -> Option<String> {
+        let chosen = self.requested_selection.as_ref()?;
+        let model = chosen.model.as_deref()?.trim();
+        let long = self.provider == "claude" && chosen.context_window == Some(1_000_000);
+        (!model.is_empty()).then(|| format!("{model}{}", if long { "[1m]" } else { "" }))
     }
 
     /// True when the session has ended.
@@ -1381,6 +1391,17 @@ impl ConvFold {
         (ti, self.turns[ti].parts.len() - 1)
     }
 
+    /// Whether a call under `id`, which an earlier one has, is another one.
+    fn names_another(&self, id: &str) -> bool {
+        let Some(&(turn, part)) = self.tool_loc.get(id) else {
+            return false;
+        };
+        let earlier = self.turns.get(turn).and_then(|turn| turn.parts.get(part));
+        let has_ended = matches!(earlier, Some(Part::Tool { result, .. }) if result.is_some());
+        let asked = self.turns.iter().rposition(|turn| turn.role == Role::User);
+        has_ended && asked.is_some_and(|asked| turn < asked)
+    }
+
     /// Commit the open text run as one part, trimmed exactly once, and what
     /// waited for its end behind it.
     fn flush_text(&mut self) {
@@ -1459,14 +1480,16 @@ impl ConvFold {
                 }
                 "tool_use" => {
                     // Dedup by id first, so a replayed call vanishes without even
-                    // breaking the coalescing of the text around it.
+                    // breaking the coalescing of the text around it. Some models
+                    // name each turn's first call alike: one that follows a new
+                    // message, with the earlier one settled, is another call.
                     let id = item
                         .get("id")
                         .and_then(|i| i.as_str())
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
                     if let Some(id) = &id {
-                        if !self.seen_tool_ids.insert(id.clone()) {
+                        if !self.seen_tool_ids.insert(id.clone()) && !self.names_another(id) {
                             continue;
                         }
                     }
@@ -3153,6 +3176,29 @@ mod tests {
         assert_eq!(turns[0].parts.len(), 2, "the duplicate call is dropped");
         assert!(matches!(&turns[0].parts[0], Part::Tool { name, .. } if name == "Bash"));
         assert!(matches!(&turns[0].parts[1], Part::Tool { name, .. } if name == "Read"));
+    }
+
+    #[test]
+    fn a_later_turns_call_under_the_same_id_is_shown_with_its_own_result() {
+        let turn = |n: &str| {
+            [
+                serde_json::json!({ "kind": "user_message", "text": n }),
+                serde_json::json!({ "kind": "tool_use", "id": "call_0", "name": "Bash", "input": {"command": n} }),
+                serde_json::json!({ "kind": "tool_result", "tool_use_id": "call_0", "content": n }),
+            ]
+        };
+        let items = [turn("one"), turn("two")].concat();
+        let v = serde_json::json!({ "items": items });
+        let turns = turns_from_conversation(&v, &Transport::Stream);
+        let results: Vec<_> = turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .filter_map(|part| match part {
+                Part::Tool { result, .. } => result.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, ["one", "two"]);
     }
 
     #[test]

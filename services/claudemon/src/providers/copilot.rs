@@ -65,7 +65,7 @@
 //! stdout — renders a totally failed session as a clean completion.
 //!
 //! [`turn_outcome`] is the guard, and it is pure and unit-tested. A turn is a
-//! success only when ALL of: stderr is empty, the terminal `result` event
+//! success only when ALL of: the terminal `result` event
 //! arrived, its `exitCode` is 0, the process exit status is 0, and the turn
 //! produced *something* (assistant text or a tool call). Anything else emits
 //! `AgentUpdate::Error` **before** the `Idle` that returns the session to
@@ -89,7 +89,8 @@
 use crate::agent_shim::{AgentProcess, Dormant, EngineRecord, Found, FoundDormant, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -103,7 +104,7 @@ use tokio::sync::mpsc;
 use directories::BaseDirs;
 
 use super::SpawnExtras;
-use super::{apply_updates, note_user_send, AgentUpdate, Facade, ModelInfo, UsageAcc};
+use super::{apply_updates, note_user_send, says, AgentUpdate, Facade, ModelInfo, UsageAcc};
 use crate::session::conversation::{ConversationItem, Step};
 use crate::session::state::{
     Plan, PlanStatus, PlanStep, SessionMode, SubagentStatus, SubagentUpdate,
@@ -552,16 +553,31 @@ fn subagent_from_notification(data: &Value) -> Option<SubagentUpdate> {
 /// table) is `None`, which the caller treats as "nothing to say about the
 /// plan" rather than as an error: this is an enrichment path, and a session
 /// whose agent never wrote a todo has no db table rows and must not look broken.
-fn session_todos(session_id: &str) -> Option<Plan> {
-    todos_at(
-        &BaseDirs::new()?
-            .home_dir()
-            .join(".copilot")
-            .join("session-state")
-            .join(session_id)
-            .join("session.db"),
-    )
+fn session_todos(session_id: &str, env: &HashMap<String, String>) -> Option<Plan> {
+    todos_at(&state_dir(session_id, env)?.join("session.db"))
 }
+
+/// Where Copilot, started with `env`, keeps session `session_id`.
+fn state_dir(session_id: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
+    let home = match env.get("COPILOT_HOME") {
+        Some(home) => Some(PathBuf::from(home)),
+        None => std::env::var_os("COPILOT_HOME").map(PathBuf::from),
+    };
+    let home = match home.filter(|home| !home.as_os_str().is_empty()) {
+        Some(home) => home,
+        None => BaseDirs::new()?.home_dir().join(".copilot"),
+    };
+    Some(home.join("session-state").join(session_id))
+}
+
+/// Whether Copilot still has the conversation of `session_id`.
+pub(crate) fn remembers(session_id: &str, env: &HashMap<String, String>) -> bool {
+    state_dir(session_id, env).is_some_and(|dir| dir.is_dir())
+}
+
+/// What the chat says when Copilot no longer has the conversation it is of.
+const LOST_MEMORY: &str =
+    "This is a new Copilot conversation. The agent does not remember what was said before.";
 
 /// Read the `todos` table out of one copilot session db. Split from
 /// [`session_todos`] so the query — and the assumption that copilot's own
@@ -802,12 +818,14 @@ pub struct TurnReport {
 /// stderr and still exit 0, with clean JSONL on stdout carrying no error event
 /// at all. So success is proved, not assumed — every one of these must hold:
 ///
-///   * stderr is empty;
 ///   * the terminal `result` event arrived (its absence means the process died
 ///     mid-turn — the "exited 0 with a stderr refusal" shape has no `result`);
 ///   * `result.exitCode == 0`;
 ///   * the process exit status is 0;
 ///   * the turn produced assistant text or a tool call.
+///
+/// What stderr says is the reason when one does not, and only logged when all
+/// do: the CLI also writes there how long it took to unpack itself.
 ///
 /// `Idle` is still emitted last in every case, because the session has to
 /// return to `Input` whatever happened — but it rides *behind* the `Error`, so
@@ -818,7 +836,14 @@ pub fn turn_outcome(report: &TurnReport) -> Vec<AgentUpdate> {
     if report.interrupted {
         return vec![AgentUpdate::Idle];
     }
-    if !report.stderr.is_empty() {
+    let done = report.result_exit_code == Some(0)
+        && report.process_exit_code.unwrap_or(0) == 0
+        && report.produced_output;
+    if done {
+        if !report.stderr.is_empty() {
+            tracing::debug!(stderr = %report.stderr, "copilot finished a turn and wrote to stderr");
+        }
+    } else if !report.stderr.is_empty() {
         out.push(AgentUpdate::Error(report.stderr.clone()));
     } else if report.result_exit_code.is_none() {
         out.push(AgentUpdate::Error(match report.process_exit_code {
@@ -838,7 +863,7 @@ pub fn turn_outcome(report: &TurnReport) -> Vec<AgentUpdate> {
         out.push(AgentUpdate::Error(format!(
             "copilot exited with status {code}"
         )));
-    } else if !report.produced_output {
+    } else {
         out.push(AgentUpdate::Error(
             "copilot finished the turn without producing any output".to_string(),
         ));
@@ -1152,6 +1177,7 @@ impl super::adapter::ProviderAdapter for CopilotAdapter {
                 effort: payload.effort.clone(),
                 yolo: payload.yolo,
                 facade: launch.facade,
+                used: launch.used,
                 extras: SpawnExtras {
                     env: payload.env.clone(),
                     extra_args: payload.extra_args.clone(),
@@ -1194,6 +1220,9 @@ pub struct SpawnConfig {
     pub effort: Option<String>,
     pub yolo: bool,
     pub facade: Facade,
+    /// What the session used in its earlier lives.
+    #[serde(default)]
+    pub used: crate::session::state::Used,
     /// The profile's `COPILOT_HOME` and the auth-token variable it references,
     /// plus any extra argv. Carried, not interpreted — see [`SpawnExtras`].
     ///
@@ -1402,6 +1431,14 @@ impl History {
         self.line(serde_json::json!({ "r": true }));
     }
 
+    /// The turn that carried the role instructions never ran.
+    fn not_briefed(&mut self) {
+        self.session.instructions_sent = false;
+        if let Some(dormant) = &self.dormant {
+            dormant.update(&self.session.engine_record());
+        }
+    }
+
     /// The turn's process never was: its message is the next to be sent.
     fn never_ran(&mut self) {
         self.line(serde_json::json!({ "n": true }));
@@ -1524,6 +1561,7 @@ fn replay_history(
     conv: &ConversationStore,
     session_id: &str,
     expected_servers: &[String],
+    env: &HashMap<String, String>,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
     skip_in_flight: bool,
@@ -1614,6 +1652,7 @@ fn replay_history(
                 session_id,
                 event,
                 expected_servers,
+                env,
                 cur_mode,
                 acc,
                 &mut report,
@@ -1712,6 +1751,7 @@ async fn run_session(
     // they sum (see `usage_from`).
     let mut acc = UsageAcc::new();
     acc.additive();
+    acc.count_on_from(config.used.clone());
     // Copilot splits the trustworthy runtime pair across adjacent events:
     // model.turn_started reports modelInfo's window, then model_call_success
     // reports the same model's per-call prompt_tokens. The accumulator requires
@@ -1743,6 +1783,7 @@ async fn run_session(
                 conv,
                 session_id,
                 &expected_servers,
+                &config.extras.env,
                 &mut cur_mode,
                 &mut acc,
                 revive.turn.is_some(),
@@ -1790,6 +1831,9 @@ async fn run_session(
             history
         }
         None => {
+            if conv.has_saved(session_id) && !remembers(session_id, &config.extras.env) {
+                super::say(conv, session_id, LOST_MEMORY.into());
+            }
             let dormant = Dormant::create(&session.engine_record());
             History::new(session, dormant, conv.is_saved(session_id))
         }
@@ -1882,7 +1926,8 @@ async fn run_session(
         let yolo = yolo_live.load(Ordering::Relaxed);
         // From this turn on the role brief has gone out (or there is none).
         history.start(&text, &model, &effort, yolo, true);
-        let prompt = match pending_instructions.take() {
+        let instructions = pending_instructions.take();
+        let prompt = match &instructions {
             Some(instr) => format!("{instr}\n\n{text}"),
             None => text.clone(),
         };
@@ -1917,6 +1962,11 @@ async fn run_session(
             None,
         )
         .await;
+        if turn.is_err() && instructions.is_some() {
+            // It never ran: the role goes with the next.
+            pending_instructions = instructions;
+            history.not_briefed();
+        }
         if turn.as_ref().is_ok_and(|turn| turn.unheard) {
             queued.push_front((text, true));
         }
@@ -1951,6 +2001,22 @@ async fn run_session(
 /// What the chat says of a turn whose end nobody can tell any more.
 const LOST_TURN: &str = "Workspacer stopped while Copilot worked on this message, and the rest of \
      its answer is lost. Send the message again if you still need it.";
+
+/// What the chat says of a message that `-p` cannot carry.
+const TOO_LONG: &str = "This message is too long for Copilot, and was not sent. Send it in parts, \
+     or put the text into a file in the project and name that file.";
+
+/// Whether the process could not start because of how long its arguments are.
+fn is_too_long(error: &anyhow::Error) -> bool {
+    /// What Windows calls a command line that is too long.
+    const ERROR_FILENAME_EXCED_RANGE: i32 = 206;
+    let of_system = |error: &std::io::Error| {
+        error.kind() == std::io::ErrorKind::ArgumentListTooLong
+            || cfg!(windows) && error.raw_os_error() == Some(ERROR_FILENAME_EXCED_RANGE)
+    };
+    let mut causes = error.chain().filter_map(|cause| cause.downcast_ref());
+    causes.any(of_system)
+}
 
 /// One turn that is over.
 #[derive(Default)]
@@ -2006,11 +2072,16 @@ async fn finish_turn(
         Err(err) => {
             // Couldn't even start the process (missing binary, bad cwd).
             // That is a hard failure of the turn, never an Idle on its own.
+            let why = if is_too_long(&err) {
+                TOO_LONG.into()
+            } else {
+                format!("{err:#}")
+            };
             apply_updates(
                 store,
                 conv,
                 session_id,
-                vec![AgentUpdate::Error(format!("{err:#}")), AgentUpdate::Idle],
+                vec![AgentUpdate::Error(why), AgentUpdate::Idle],
                 cur_mode,
                 acc,
             );
@@ -2133,6 +2204,7 @@ async fn run_turn(
                     session_id,
                     &event,
                     expected_servers,
+                    &config.extras.env,
                     cur_mode,
                     acc,
                     &mut report,
@@ -2171,7 +2243,7 @@ async fn run_turn(
                         history.event(&event);
                         handle_event(
                             store, &said, session_id, &event, expected_servers,
-                            cur_mode, acc, &mut report, &mut text,
+                            &config.extras.env, cur_mode, acc, &mut report, &mut text,
                         );
                         children.hear(&event).await;
                     }
@@ -2276,6 +2348,7 @@ fn handle_event(
     session_id: &str,
     event: &Value,
     expected_servers: &[String],
+    env: &HashMap<String, String>,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
     report: &mut TurnReport,
@@ -2323,7 +2396,7 @@ fn handle_event(
         // own db. Skipped when translation already produced a Plan, so a future
         // CLI that starts carrying the list on the wire wins over the file.
         "session.todos_changed" if !updates.iter().any(|u| matches!(u, AgentUpdate::Plan(_))) => {
-            if let Some(plan) = session_todos(session_id) {
+            if let Some(plan) = session_todos(session_id, env) {
                 updates.push(AgentUpdate::Plan(plan));
             }
         }
@@ -2336,7 +2409,7 @@ fn handle_event(
         // free and a missed one would leave the card a turn stale forever.
         "result" => {
             report.result_exit_code = event.get("exitCode").and_then(Value::as_i64);
-            if let Some(plan) = session_todos(session_id) {
+            if let Some(plan) = session_todos(session_id, env) {
                 updates.push(AgentUpdate::Plan(plan));
             }
         }
@@ -2354,14 +2427,6 @@ fn handle_event(
     if !updates.is_empty() {
         apply_updates(store, conv, session_id, updates, cur_mode, acc);
     }
-}
-
-/// Whether the chat holds `text` among the agent's words.
-fn says(conv: &ConversationStore, session_id: &str, text: &str) -> bool {
-    let (_, items) = conv.snapshot(session_id).unwrap_or_default();
-    items.iter().any(
-        |item| matches!(item, ConversationItem::AssistantText { text: said, .. } if said.contains(text)),
-    )
 }
 
 /// Answer an approval decision loudly.
@@ -2460,7 +2525,17 @@ mod tests {
         store.register_managed("s", "/tmp", "copilot");
         let mut mode = SessionMode::Input;
         let mut acc = UsageAcc::new();
-        let replayed = replay_history(file, &store, &conv, "s", &[], &mut mode, &mut acc, false);
+        let replayed = replay_history(
+            file,
+            &store,
+            &conv,
+            "s",
+            &[],
+            &HashMap::new(),
+            &mut mode,
+            &mut acc,
+            false,
+        );
         assert!(conv.flush_chats(std::time::Duration::from_secs(20)));
         (
             serde_json::to_value(conv.snapshot("s").unwrap().1).unwrap(),
@@ -2530,6 +2605,7 @@ mod tests {
                 "s",
                 &failed,
                 &["workspacer".to_owned()],
+                &HashMap::new(),
                 &mut SessionMode::Responding,
                 &mut UsageAcc::new(),
                 &mut TurnReport::default(),
@@ -2555,7 +2631,17 @@ mod tests {
             store.register_managed("s", "/tmp", "copilot");
             let (mut mode, mut acc) = (SessionMode::Input, UsageAcc::new());
             let file = history(lines);
-            replay_history(&file, &store, &conv, "s", &[], &mut mode, &mut acc, false)
+            replay_history(
+                &file,
+                &store,
+                &conv,
+                "s",
+                &[],
+                &HashMap::new(),
+                &mut mode,
+                &mut acc,
+                false,
+            )
         };
         let now = crate::session::prompt_cache::now_ms();
         let begin = |at: i64| json!({ "s": "look", "r": false, "at": at });
@@ -3532,6 +3618,15 @@ mod tests {
                 AgentUpdate::Idle
             ]
         );
+    }
+
+    #[test]
+    fn what_a_turn_that_went_well_wrote_to_stderr_is_no_error() {
+        let report = TurnReport {
+            stderr: "Package extraction took 5170ms".into(),
+            ..good()
+        };
+        assert_eq!(turn_outcome(&report), vec![AgentUpdate::Idle]);
     }
 
     #[test]

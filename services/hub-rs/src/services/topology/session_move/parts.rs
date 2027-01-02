@@ -552,12 +552,11 @@ impl Parts {
         // Another turn now could change what was packed.
         ensure!(row.packed.is_none(), GONE);
         ready(&self.host.session(&row.session_id)?)?;
-        let mut text = self.host.brief(&row.session_id, params.kind).await?;
-        if text.len() > BRIEF_MAX {
-            text.truncate(text.floor_char_boundary(BRIEF_MAX));
-        }
+        let mut notes = self.host.brief(&row.session_id, params.kind).await?;
+        let text = &mut notes.text;
+        text.truncate(text.floor_char_boundary(BRIEF_MAX));
         atomic_bytes(&file, text.as_bytes(), true)?;
-        Ok(json!({"text": text}))
+        Ok(serde_json::to_value(notes)?)
     }
 
     async fn pack(&self, who: Who, params: PackIt) -> Result<Value> {

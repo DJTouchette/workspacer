@@ -52,7 +52,7 @@ pub(in crate::session::conversation) fn shown(items: &[ConversationItem]) -> Vec
 
 /// The turns of the thread at `path`, with those it went back on.
 fn turns(path: &Path) -> Vec<Turn> {
-    let mut all = Conversation::of(path, None).unwrap();
+    let mut all = Conversation::of(path, None, false).unwrap();
     let turns = std::iter::from_fn(|| all.next(usize::MAX).unwrap());
     turns.collect()
 }
@@ -745,6 +745,80 @@ fn a_rollout_with_items_shows_those() {
     );
 }
 
+/// Before 0.160 the item of a command has only what it said after a pause, and
+/// nothing of a refusal.
+#[test]
+fn what_an_item_lacks_of_an_output_is_what_the_model_was_answered() {
+    let call = |id: &str, name: &str, arguments: Value| {
+        let call = json!({"type": "function_call", "name": name, "call_id": id,
+            "arguments": arguments.to_string()});
+        row("response_item", call)
+    };
+    let output = |id: &str, output: &str| {
+        let answer = json!({"type": "function_call_output", "call_id": id, "output": output});
+        row("response_item", answer)
+    };
+    let ran = |id: &str, said: &str, status: &str| {
+        let item = json!({"type": "CommandExecution", "id": id, "command": ["sh", "-c", id],
+            "status": status, "aggregated_output": said, "exit_code": null});
+        row("event_msg", json!({"type": "item_completed", "item": item}))
+    };
+    let exited = |said: &str| {
+        format!("Chunk ID: 1\nWall time: 2.0 seconds\nProcess exited with code 0\nOutput:\n{said}")
+    };
+    let goes_on = "Chunk ID: 1\nWall time: 1.0 seconds\nProcess running with session ID 7\n\
+                   Output:\none\n";
+    let run = |id: &str| call(id, "exec_command", json!({"cmd": id}));
+    let poll = |id: &str| call(id, "write_stdin", json!({"session_id": 7, "chars": ""}));
+    let hi = json!({"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": "hi"}]});
+    let rows = [
+        row("event_msg", json!({"type": "item_completed", "item": hi})),
+        run("item first"),
+        ran("item first", "two\n", "completed"),
+        output("item first", &exited("one\ntwo\n")),
+        run("output first"),
+        output("output first", &exited("one\ntwo\n")),
+        ran("output first", "two\n", "completed"),
+        run("went on"),
+        output("went on", goes_on),
+        poll("p1"),
+        ran("went on", "two\n", "completed"),
+        output("p1", &exited("two\n")),
+        run("refused"),
+        ran("refused", "", "declined"),
+        output("refused", "exec_command failed: rejected by user"),
+        run("no item"),
+        output("no item", "exec_command failed: rejected by user"),
+        run("older"),
+        output("older", "exec_command failed for `ls`: rejected by user"),
+        // The model is answered less than it said.
+        run("long"),
+        ran("long", "one\ntwo\n", "completed"),
+        output("long", &exited("two\n")),
+        run("other"),
+        ran("other", "two\n", "completed"),
+        output("other", &exited("one\nthree\n")),
+    ];
+    let file = written(&rows);
+    let all = r#""one\ntwo\n" false"#;
+    assert_eq!(
+        tools_told(file.path())
+            .into_iter()
+            .filter(|told| !told.contains(" shell "))
+            .collect::<Vec<_>>(),
+        [
+            format!("item first {all}"),
+            format!("output first {all}"),
+            format!("went on {all}"),
+            r#"refused "exec_command failed: rejected by user" true"#.to_owned(),
+            r#"no item "exec_command failed: rejected by user" true"#.to_owned(),
+            r#"older "exec_command failed for `ls`: rejected by user" true"#.to_owned(),
+            format!("long {all}"),
+            r#"other "two\n" false"#.to_owned(),
+        ]
+    );
+}
+
 #[test]
 fn a_rollout_with_nothing_said_has_nothing_to_go_on_from() {
     let meta = row("session_meta", json!({"id": "t"}));
@@ -797,4 +871,51 @@ fn a_rollout_of_many_rollbacks_is_read_in_little_time() {
     assert_eq!(super::tests::items(file.path(), false).len(), 20_000);
     let took = worked() - before;
     assert!(took.as_secs() < 30, "{took:?}");
+}
+
+/// Reading on after each turn is to take as long in a long rollout as in a new one.
+#[test]
+fn what_is_behind_the_last_known_turn_is_read_without_what_is_before() {
+    let turn = |nth: usize| {
+        let id = format!("t{nth}");
+        let event = |kind: &str, text: &str| {
+            row(
+                "event_msg",
+                json!({"type": kind, "turn_id": id, "message": text}),
+            )
+        };
+        let asked = json!({"type": "function_call", "name": "exec_command", "call_id": "c",
+            "arguments": "{\"cmd\":\"ls\"}"});
+        let said = json!({"type": "function_call_output", "call_id": "c",
+            "output": format!("out {nth}")});
+        vec![
+            event("task_started", ""),
+            event("user_message", &format!("do {nth}")),
+            row("response_item", asked),
+            row("response_item", said),
+            event("agent_message", &format!("did {nth}")),
+            event("task_complete", ""),
+        ]
+    };
+    let mut rows = vec![row("session_meta", json!({"id": "th"}))];
+    rows.extend((0..5).flat_map(turn));
+    let file = written(&rows);
+    let read = |tip: &str, has_earlier: bool| {
+        let tip = record_id(&turn_end(tip));
+        let mut it = Conversation::of(file.path(), Some(tip), has_earlier).unwrap();
+        assert!(it.is_behind);
+        let looked_at = it.parts[0].file.begins.len();
+        let mut all = Vec::new();
+        while let Some(turn) = it.next(usize::MAX).unwrap() {
+            all.extend(turn.items.into_iter().map(|(item, _)| item));
+        }
+        (looked_at, shown(&all))
+    };
+    for (tip, left) in [("t4", 1), ("t3", 2), ("t1", 4)] {
+        let (all, had) = read(tip, false);
+        assert_eq!(all, 5);
+        assert_eq!(read(tip, true), (left, had), "{tip}");
+    }
+    let (_, last) = read("t3", true);
+    assert!(last.iter().any(|item| item.contains("do 4")), "{last:?}");
 }

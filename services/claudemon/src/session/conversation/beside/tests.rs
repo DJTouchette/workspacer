@@ -593,3 +593,27 @@ fn nothing_beside_changes_what_was_said() {
         }
     }
 }
+
+#[test]
+fn what_is_said_before_a_message_leaves_what_follows_from_it() {
+    let conv = a_chat();
+    let mut deltas = conv.subscribe();
+    let mut question = user("see o/r#1");
+    if let ConversationItem::UserMessage { message_id, .. } = &mut question {
+        *message_id = Some("q".into());
+    }
+    conv.push("s", vec![question, tool("t")]);
+    conv.push("s", vec![result("t", "a"), says("On o/")]);
+    conv.put_beside("s", vec![board("b")]);
+    conv.before_message("s", "q", || {
+        conv.push("s", vec![says("Late o/r#0")]);
+    });
+    conv.push("s", vec![says("r#2")]);
+    conv.message_over("s");
+    let chat = chat(&conv);
+    assert_eq!(
+        chat.join(" "),
+        "\"Late o/r#0 @o/r#0 >see o/r#1 @o/r#1 !t =t @t=a \"On o/r#2 @o/r#2 @b"
+    );
+    assert_eq!(heard(&mut deltas), chat);
+}

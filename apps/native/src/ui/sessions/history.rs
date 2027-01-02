@@ -13,7 +13,7 @@ use wks_native::topology::federation::{host_of, there};
 use wks_native::workspace::projects;
 
 const CLEARED_TOOLTIP: &str = "Cleared from the sidebar · show it under its parent again";
-const RECENT_FOOTER: &str = "History keeps every session. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good; the agent's own copy, Claude's or Codex's for example, stays where that program keeps it. A new name shows on every client.";
+const RECENT_FOOTER: &str = "History keeps every session until its chat expires, if you set that in Settings. Hide takes a session off every sidebar on this hub, web included, and keeps it here; a running agent is ended first, so resuming starts it fresh. Delete removes a stopped session from history for good; the agent's own copy, Claude's or Codex's for example, stays where that program keeps it. A new name shows on every client.";
 /// Said where a delete is confirmed.
 const AGENTS_COPY: &str =
     "The agent's own copy, Claude's or Codex's for example, stays where that program keeps it.";

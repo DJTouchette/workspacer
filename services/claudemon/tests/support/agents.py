@@ -28,7 +28,10 @@ def ms():
 
 
 def words(turn, part):
+    """Stops half way while there is a file `mute`."""
     for n in range(1, WORDS + 1):
+        while n > WORDS / 2 and os.path.exists(HOME + '/mute'):
+            time.sleep(0.02)
         yield 't%d-%s%d ' % (turn, part, n)
         time.sleep(0.01)
 
@@ -48,6 +51,13 @@ def hangs():
     """Answers nothing while there is a file `hangs`."""
     while os.path.exists(HOME + '/hangs'):
         time.sleep(0.02)
+
+
+def tells_events():
+    try:
+        return open(HOME + '/hangs').read() == 'events'
+    except OSError:
+        return False
 
 
 def starts():
@@ -80,6 +90,9 @@ def remembered(name):
 
 def copilot():
     turn = remembered(option('--session-id'))
+    os.makedirs('%s/.copilot/session-state/%s' % (HOME, option('--session-id')), exist_ok=True)
+    with open(HOME + '/prompt', 'w') as file:
+        file.write(option('-p'))
 
     def event(kind, data):
         line({'type': kind, 'data': data, 'id': str(uuid.uuid4()), 'timestamp': now()})
@@ -196,8 +209,8 @@ def pi_file(session):
     return '%s/%s_%s.jsonl' % (folder, now().replace(':', '-').replace('.', '-'), session)
 
 
-def typed(inbox, interrupt=None, chat=None):
-    """The messages pasted into the terminal, or a `/compact` by hand, each behind what stood in the composer of `chat`, and a Ctrl-C."""
+def typed(inbox, interrupt=None, chat=None, early=b''):
+    """The messages pasted into the terminal, or a `/compact` by hand, each behind what stood in the composer of `chat`, and a Ctrl-C; `early` is in front of the first."""
     # What was pasted before the terminal was raw ends in a newline.
     typed = b''
     while True:
@@ -231,6 +244,7 @@ def typed(inbox, interrupt=None, chat=None):
                 continue
             if chat:
                 chat.composer = ''
+            line, early = early.decode() + line, b''
             inbox.put(line + (key.group(1) or key.group(2) or b'').decode())
 
 
@@ -654,7 +668,7 @@ def opencode():
     store = HOME + '/opencode'
     os.makedirs(store, exist_ok=True)
     lock = threading.RLock()
-    subscribers, chats, inbox, busy = [], {}, queue.Queue(), set()
+    subscribers, chats, inbox, busy, cards = [], {}, queue.Queue(), set(), {}
     count = [0]
 
     def new_id(kind):
@@ -771,6 +785,14 @@ def opencode():
             id, start = new_id('prt'), ms()
             part(session, of, id, **tool, state={'status': 'pending', 'input': {}, 'raw': ''})
             part(session, of, id, **tool, state={'status': 'running', 'input': request, 'time': {'start': start}})
+            if os.path.exists(HOME + '/asks'):
+                card = new_id('per')
+                with lock:
+                    cards[card] = {'id': card, 'sessionID': session, 'permission': 'bash',
+                                   'patterns': ['ls'], 'metadata': {'command': 'ls'}}
+                    publish('permission.asked', **cards[card])
+                while card in cards:
+                    time.sleep(0.02)
             work()
             part(session, of, id, **tool, state={'status': 'completed', 'input': request, 'output': 'out-%d' % turn,
                                                  'time': {'start': start, 'end': ms()}})
@@ -794,8 +816,10 @@ def opencode():
             self.wfile.write(body)
 
         def do_GET(self):
-            hangs()
             path = self.path.split('?')[0].strip('/').split('/')
+            # With `events` as its text it still tells what happens.
+            if path != ['event'] or not tells_events():
+                hangs()
             if path == ['event']:
                 mine = queue.Queue()
                 with lock:
@@ -814,7 +838,8 @@ def opencode():
                 with lock:
                     self.answer({session: {'type': 'busy'} for session in busy})
             elif path == ['permission']:
-                self.answer([])
+                with lock:
+                    self.answer(list(cards.values()))
             elif path[0] == 'session' and len(path) > 1 and chat(path[1]) is None:
                 self.answer({'name': 'NotFoundError'}, 404)
             elif path[0] == 'session' and path[2:] == ['message']:
@@ -846,6 +871,10 @@ def opencode():
                     inbox.put((session, id))
                 self.answer({})
             else:
+                if path[2:] == ['abort']:
+                    open(HOME + '/aborted', 'w').close()
+                if path[2:3] == ['permissions'] and cards.pop(path[3], None):
+                    publish('permission.replied', sessionID=path[1], requestID=path[3], reply=body['response'])
                 self.answer(True)
 
     starts()
@@ -861,6 +890,7 @@ class Codex:
         self.running, self.steered = None, queue.Queue()
         if thread:
             self.thread, self.path = thread, sorted(glob.glob('%s/.codex/sessions/*/*/*/*-%s*.jsonl' % (HOME, thread)))[-1]
+            self.file = open(self.path, 'a')
         else:
             self.begin(str(uuid.uuid4()))
 
@@ -871,14 +901,16 @@ class Codex:
         os.makedirs(folder, exist_ok=True)
         stamp = datetime.datetime.now().strftime('%Y-%m-%dT%H-%M-%S-%f')
         self.thread, self.path = thread, '%s/rollout-%s-%s%s.jsonl' % (folder, stamp, thread, suffix)
-        meta = {'id': thread, 'cwd': os.getcwd(), 'cli_version': '0.132.0' if self.old else '0.180.0', 'source': 'cli'}
+        # It stays open: that is how a terminal's rollout is known.
+        self.file = open(self.path, 'a')
+        meta = {'id': thread, 'timestamp': now(), 'cwd': os.getcwd(), 'cli_version': '0.132.0' if self.old else '0.180.0', 'source': 'cli'}
         self.write('session_meta', {**meta, **({'history_base': builds_on} if builds_on else {})})
         for row in rows:
             self.write(row['type'], row['payload'])
 
     def write(self, kind, payload):
-        with open(self.path, 'a') as file:
-            file.write(json.dumps({'timestamp': now(), 'type': kind, 'payload': payload}) + '\n')
+        self.file.write(json.dumps({'timestamp': now(), 'type': kind, 'payload': payload}) + '\n')
+        self.file.flush()
 
     def event(self, kind, **payload):
         self.write('event_msg', {'type': kind, **payload})
@@ -1022,6 +1054,14 @@ def codex_server():
     clients, telling, threads, work_to_do = [], threading.Lock(), {}, queue.Queue()
 
     def tell(method, params):
+        if os.path.exists(HOME + '/drops'):
+            # Codex drops a client that reads too slowly, and goes on.
+            os.remove(HOME + '/drops')
+            with telling:
+                for client in clients:
+                    client.shutdown(socket.SHUT_RDWR)
+                clients.clear()
+            time.sleep(4)
         with telling:
             for client in list(clients):
                 try:
@@ -1110,17 +1150,53 @@ def codex_server():
     http.server.ThreadingHTTPServer(('127.0.0.1', port), Server).serve_forever()
 
 
+def trusts_folder():
+    """Ask that, and note what is typed there: an Enter is a yes."""
+    os.write(1, b'\x1b[?25l\x1b[2J\x1b[H  Trust this folder?\r\n\r\n'
+                b'\xe2\x80\xba 1. Trust and continue\r\n  2. Back to Agent Command Center\r\n')
+    while True:
+        typed = os.read(0, 4096)
+        with open(HOME + '/typed-at-question', 'ab') as file:
+            file.write(typed)
+        if b'\r' in typed or b'2' in typed:
+            return b'2' not in typed
+
+
 def codex_terminal():
     """With `--remote`, a client of its server; else the whole Codex."""
     import termios, tty
     tty.setraw(0, termios.TCSANOW)
     inbox = queue.Queue()
+    early = b''
+    if '--remote' not in args and '-c' in args:
+        prompt = b'\x1b[2J\x1b[H\xe2\x80\xba Ask Codex to do anything\r\n\r\n  %s\x1b[1;3H\x1b[?25h'
+        os.write(1, prompt % b'? for shortcuts')
+        # While it starts an Enter does nothing: what was pasted stays in the
+        # composer, before the next message. A title says that it is over.
+        time.sleep(1)
+        while select.select([0], [], [], 0)[0]:
+            early += os.read(0, 4096)
+        early = b'\n'.join(re.findall(rb'\x1b\[200~(.*?)\x1b\[201~', early, re.S))
+        if os.path.exists(HOME + '/asks-trust'):
+            trusted = trusts_folder()
+            os.write(1, b'\x1b]0;project\x07')
+            if not trusted:
+                # It lists all tasks, and has no prompt for this one.
+                os.write(1, b'\x1b[2J\x1b[H  Command Center')
+                while os.read(0, 4096):
+                    pass
+        elif not os.path.exists(HOME + '/no-titles'):
+            os.write(1, b'\x1b]0;project\x07')
+        os.write(1, prompt % b'gpt-5.5 default')
 
     def run():
         starts()
+        # Its rollout is there from the first message on.
+        prompt = inbox.get()
         thread = Codex()
         while True:
-            thread.turn(inbox.get())
+            thread.turn(prompt)
+            prompt = inbox.get()
 
     def ask():
         server = socket.create_connection(('127.0.0.1', int(option('--remote').rsplit(':', 1)[1])))
@@ -1142,7 +1218,7 @@ def codex_terminal():
             request(2, 'turn/start', {'threadId': thread, 'input': text})
 
     threading.Thread(target=ask if '--remote' in args else run, daemon=True).start()
-    typed(inbox)
+    typed(inbox, early=early)
 
 
 if args[:1] == ['serve']:

@@ -75,6 +75,24 @@ fn what_is_put_before_an_answer_is_counted_and_the_answer_is_not_again() {
 }
 
 #[test]
+fn what_makes_room_for_an_earlier_word_is_counted_once() {
+    let conv = ConversationStore::new();
+    let told = listening(&conv);
+    let second = ConversationItem::UserMessage {
+        text: "second".into(),
+        uuid: None,
+        receipt_uuid: None,
+        message_id: Some("m2".into()),
+        timestamp: None,
+    };
+    conv.push("s", vec![second, tool("c2")]);
+    conv.before_message("s", "m2", || {
+        conv.push("s", vec![user("first"), tool("c1")])
+    });
+    assert_eq!(last(&told), ((2, 2), Some("first".into())));
+}
+
+#[test]
 fn a_rewind_in_the_file_leaves_the_totals() {
     let conv = engine(&file());
     let told = listening(&conv);

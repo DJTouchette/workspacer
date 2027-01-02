@@ -268,6 +268,13 @@ impl Workspace {
             && self.shown_read(session).is_some_and(|(has, _)| !has)
     }
 
+    /// What the pane says of a stopped session whose chat was read and holds
+    /// nothing, where that may be for its age ([`Provider::empty_chat`]).
+    pub(in crate::ui) fn empty_chat(&self, session: &Session) -> Option<&'static str> {
+        let (has, _) = self.shown_read(session)?;
+        session.provider.empty_chat().filter(|_| !has)
+    }
+
     /// What a message to a session with [nothing to
     /// resume](Self::nothing_to_resume) says.
     pub(in crate::ui) fn why_nothing_to_resume(&self, session: &Session) -> &'static str {

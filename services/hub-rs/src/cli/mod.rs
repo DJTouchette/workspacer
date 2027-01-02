@@ -5,6 +5,7 @@ mod background;
 mod cleanup;
 mod compat;
 mod dev_watch;
+mod had;
 mod identity;
 mod install;
 mod launcher_paths;

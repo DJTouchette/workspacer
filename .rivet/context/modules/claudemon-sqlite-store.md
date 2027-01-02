@@ -126,8 +126,9 @@ recreate state and replay provider history under the appropriate launch path.
 
 Archive display and retention are separate. Stopped rows older than seven days
 are hidden by the archive predicate and evicted from **memory** by maintenance,
-but **session rows are never deleted**: History is permanent (see
-`docs/session-roster.md` §5). A day after a session ends, maintenance drops
+but **neither deletes a session row**: History is permanent, unless the user set
+how long chats are kept (see `docs/session-roster.md` §5).
+A day after a session ends, maintenance drops
 its hook events (`store/compact.rs`, `daemon::trim_ended_hooks`): every row but
 `UserPromptSubmit` goes, and those stay with an empty payload, because the
 prompt count is their only reader. `first_prompt` is filled from the oldest one
@@ -143,7 +144,9 @@ at most 500 rows with a pause between, as everything else waits for the same
 connection.
 
 The only way a row leaves SQLite is `POST /sessions/:id/forget` (refused for a
-live session). It also deletes the transcript copy, launch preambles, decisions,
+live session), for a delete from History and for a chat that is older than the
+user keeps them (`daemon/retention.rs`). It also deletes the transcript copy,
+launch preambles, decisions,
 reactions, the execution lease, the usage fold (`usage-cache/`), the ACP or
 Antigravity session record, the saved chat (`deleted_sessions`, filled by a
 trigger, is the list of those still to be deleted) and the conversation still in
@@ -223,8 +226,8 @@ append a crash cut short is itself such a beginning, so the next sweep finishes
 it. Before a resume, a missing provider original is restored from the copy
 (without a half line such a crash left: `whole_lines`), never overwriting
 (`create_new`), and only into Claude's projects roots or Codex's
-`sessions` directory. Conversation, transcript and handoff reads fall back to
-the copy.
+`sessions` directory. A chat that is not in `chats.db` yet is imported from the
+copy when no original is left; reads go to `chats.db` only.
 
 Stream Claude sessions have no hooks: their driver counts prompts, main-thread
 tool calls and the first prompt (`raise_use`), and the recorder max-merges them.

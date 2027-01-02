@@ -53,6 +53,8 @@ pub struct Run {
     pub require_resume: bool,
     pub yolo: bool,
     pub facade: Facade,
+    /// What the session used in its earlier lives.
+    pub used: crate::session::state::Used,
 }
 
 /// What differs between ACP agents. One value per session: it owns that
@@ -450,6 +452,13 @@ struct QueuedPrompt {
     is_compact: bool,
 }
 
+/// Marks the prompt at work in the recorded queue.
+const AT_WORK: &str = "at_work";
+
+fn is_at_work(queued: &Value) -> bool {
+    queued[AT_WORK] == true
+}
+
 impl QueuedPrompt {
     /// Words to send as the user's.
     fn text(text: String) -> Self {
@@ -608,9 +617,9 @@ struct Driver<P: Preset> {
     prompts_sent: u64,
     /// Those among them that earlier engines sent.
     replayed_prompts: Vec<String>,
-    /// The queue as recorded for a later engine: its length, and how many
-    /// were sent before it.
-    queue_kept: (usize, u64),
+    /// The queue as recorded for a later engine: its length, whether the
+    /// prompt at work leads it, and how many were sent before it.
+    queue_kept: (usize, bool, u64),
     /// Whose queue that is.
     stint: String,
     parked: VecDeque<ParkedPermission>,
@@ -863,9 +872,13 @@ impl<P: Preset> Driver<P> {
         let run = self.preset.run().clone();
         if self.preset.tools_need_http_mcp() && !self.caps.mcp_http && run.facade.mcp_url.is_some()
         {
-            self.apply(vec![AgentUpdate::Notice(format!(
+            let notice = format!(
                 "{label} does not accept HTTP MCP servers, so Workspacer's tools are not available in this session."
-            ))]);
+            );
+            // Once for a chat, not at every resume.
+            if !crate::providers::says(&self.conv, &self.session_id, &notice) {
+                self.apply(vec![AgentUpdate::Notice(notice)]);
+            }
         }
         let Some(resume) = run.resume.as_deref() else {
             return self.send_new(out).await;
@@ -1076,7 +1089,9 @@ impl<P: Preset> Driver<P> {
             AgentUpdate::UserText(queued.display())
         };
         self.apply(vec![update]);
-        self.prompt_at_work = Some(queued.to_json());
+        let mut at_work = queued.to_json();
+        at_work[AT_WORK] = true.into();
+        self.prompt_at_work = Some(at_work);
         let QueuedPrompt { prompt, is_compact } = queued;
         self.ts.begin_turn();
         set_mode(
@@ -1119,7 +1134,8 @@ impl<P: Preset> Driver<P> {
     fn keep_queue(&mut self) {
         let at_work = self.prompt_at_work.iter();
         let sent = self.prompts_sent - at_work.len() as u64;
-        let now = (at_work.len() + self.pending_prompts.len(), sent);
+        let leads = at_work.len() > 0;
+        let now = (at_work.len() + self.pending_prompts.len(), leads, sent);
         if now == self.queue_kept || (now.0 == 0 && self.queue_kept.0 == 0) {
             return;
         }
@@ -1156,7 +1172,8 @@ impl<P: Preset> Driver<P> {
         let Some(queue) = self.preset.sidecar().queue(&self.session_id) else {
             return;
         };
-        self.queue_kept = (queue.waiting.len(), queue.sent);
+        let leads = queue.waiting.first().is_some_and(is_at_work);
+        self.queue_kept = (queue.waiting.len(), leads, queue.sent);
         let gone = self.prompts_sent.saturating_sub(queue.sent) as usize;
         let mut left = queue.waiting.iter().filter_map(QueuedPrompt::from_json);
         if is_over || queue.stint == self.stint {
@@ -1170,6 +1187,20 @@ impl<P: Preset> Driver<P> {
             .filter(|q| !since.contains(&q.prompt.text))
             .collect();
         self.show_unsent(left, crate::providers::never_got);
+    }
+
+    /// The queue of an agent that left nothing else: the chat has the prompt
+    /// it was at work on, which it was sent.
+    fn leave_what_was_at_work(&mut self) {
+        let queue = self.preset.sidecar().queue(&self.session_id);
+        let leads = queue.is_some_and(|queue| queue.waiting.first().is_some_and(is_at_work));
+        let text = self.pending_prompts.front().map(QueuedPrompt::display);
+        if !leads || text.is_none() || text != self.conv.last_user_message(&self.session_id) {
+            return;
+        }
+        self.pending_prompts.pop_front();
+        let cut_off = crate::providers::cut_off(&self.conv, &self.session_id);
+        self.apply(cut_off.into_iter().collect());
     }
 
     /// The agent stopped before it got what is still queued: the chat keeps
@@ -1991,6 +2022,7 @@ async fn drive<P: Preset>(
         acc.estimate_costs();
     }
     acc.seed_model(run.model.as_deref());
+    acc.count_on_from(run.used.clone());
 
     // An agent whose journal shows nothing was ever written to it was never
     // initialized: `initialize` is the first thing any driver writes. The
@@ -2055,7 +2087,10 @@ async fn drive<P: Preset>(
         cur_mode: SessionMode::Input,
         acc,
         // Never seeded from the launch model: see `TranslateState::current_model`.
-        ts: TranslateState::with_thought_prefix(preset.thought_prefix()),
+        ts: TranslateState {
+            earlier_cost_usd: run.used.cost_usd,
+            ..TranslateState::with_thought_prefix(preset.thought_prefix())
+        },
         next_rpc_id: 1,
         inflight: HashMap::new(),
         acp_session: None,
@@ -2068,7 +2103,7 @@ async fn drive<P: Preset>(
         prompt_at_work: None,
         prompts_sent: 0,
         replayed_prompts: Vec::new(),
-        queue_kept: (0, 0),
+        queue_kept: (0, false, 0),
         stint: agent.stint(),
         parked: VecDeque::new(),
         caps: AgentCaps::default(),
@@ -2108,6 +2143,7 @@ async fn drive<P: Preset>(
     if !picked_up {
         // Of an earlier life of the session, whose end no engine saw.
         d.take_up_queue(true);
+        d.leave_what_was_at_work();
         d.leave_unsent();
     }
     if let Some(Reattach {
@@ -2159,172 +2195,177 @@ async fn drive<P: Preset>(
     let mut held_until = None;
     let mut turns = crate::providers::yielding::Yielding::new();
 
-    loop {
-        turns.let_others().await;
-        if replay.is_empty() {
-            if gone {
-                d.conv.caught_up();
-                break;
-            }
-            if let Some(mut real) = live_stdin.take() {
-                for line in capture.lines() {
-                    let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-                        continue;
-                    };
-                    if rpc_key(&value).is_some_and(|key| !sent_keys.contains(&key)) {
-                        tracing::info!(session = %session_id, "ACP: sending what the previous engine never sent");
-                        write_json_line(&mut real, &value).await?;
-                    }
+    // Also when it cannot be written to any more: what is left is told below.
+    let running = async {
+        loop {
+            turns.let_others().await;
+            if replay.is_empty() {
+                if gone {
+                    d.conv.caught_up();
+                    break;
                 }
-                out = real;
-                d.conv.caught_up();
-                d.finish_replay(&mut out).await;
-                d.take_up_queue(false);
-                if output_unsure {
-                    unanswered = d
-                        .inflight
-                        .keys()
-                        .copied()
-                        .filter(|id| sent_keys.contains(&format!("req:{id}")))
-                        .collect();
-                    if !unanswered.is_empty() {
-                        tracing::warn!(session = %session_id, agent = %label, requests = unanswered.len(), "ACP: the reattached journal may be missing answers to requests still open");
-                        answer_deadline = Some(tokio::time::Instant::now() + load_idle);
-                    }
-                }
-                tracing::info!(session = %session_id, agent = %label, "ACP: reattached and replayed the shim journal");
-                if let Some(waiter) = replayed.take() {
-                    let _ = waiter.send(());
-                }
-            }
-        }
-        let live = live_stdin.is_none();
-        if d.ready {
-            handshake_pending = false;
-        }
-        // The idle clock stands still while the user is asked, and starts
-        // afresh once they answer.
-        let awaiting_user = !d.parked.is_empty();
-        if answer_deadline.is_some() && (awaiting_user || awaited_user) {
-            answer_deadline = Some(tokio::time::Instant::now() + load_idle);
-        }
-        awaited_user = awaiting_user;
-        if live {
-            // Also one that is sent at once.
-            d.keep_queue();
-        }
-        d.dispatch_next_prompt(&mut out).await?;
-        if !live || d.ts.held.is_empty() {
-            held_until = None;
-        } else {
-            held_until.get_or_insert_with(|| tokio::time::Instant::now() + CALL_WAIT);
-        }
-
-        tokio::select! {
-            incoming = next_incoming(&mut replay, &mut stdout_lines) => {
-                match incoming? {
-                    None => break,
-                    Some(Incoming::Received(line)) => {
-                        let was_loading = d.loading.is_some();
-                        d.conv.begin(Step::Said);
-                        d.on_line(&mut out, &line).await?;
-                        d.conv.end();
-                        if live && answer_deadline.is_some() {
-                            unanswered.retain(|id| d.inflight.contains_key(id));
-                            answer_deadline = (!unanswered.is_empty())
-                                .then(|| tokio::time::Instant::now() + load_idle);
+                if let Some(mut real) = live_stdin.take() {
+                    for line in capture.lines() {
+                        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                            continue;
+                        };
+                        if rpc_key(&value).is_some_and(|key| !sent_keys.contains(&key)) {
+                            tracing::info!(session = %session_id, "ACP: sending what the previous engine never sent");
+                            write_json_line(&mut real, &value).await?;
                         }
-                        // A load is timed by its progress; once it is
-                        // answered, what is left of the start is timed anew.
-                        if handshake_pending && live {
-                            if d.loading.is_some() {
-                                handshake_deadline = tokio::time::Instant::now() + load_idle;
-                            } else if was_loading {
-                                handshake_deadline = tokio::time::Instant::now() + handshake;
+                    }
+                    out = real;
+                    d.conv.caught_up();
+                    d.finish_replay(&mut out).await;
+                    d.take_up_queue(false);
+                    if output_unsure {
+                        unanswered = d
+                            .inflight
+                            .keys()
+                            .copied()
+                            .filter(|id| sent_keys.contains(&format!("req:{id}")))
+                            .collect();
+                        if !unanswered.is_empty() {
+                            tracing::warn!(session = %session_id, agent = %label, requests = unanswered.len(), "ACP: the reattached journal may be missing answers to requests still open");
+                            answer_deadline = Some(tokio::time::Instant::now() + load_idle);
+                        }
+                    }
+                    tracing::info!(session = %session_id, agent = %label, "ACP: reattached and replayed the shim journal");
+                    if let Some(waiter) = replayed.take() {
+                        let _ = waiter.send(());
+                    }
+                }
+            }
+            let live = live_stdin.is_none();
+            if d.ready {
+                handshake_pending = false;
+            }
+            // The idle clock stands still while the user is asked, and starts
+            // afresh once they answer.
+            let awaiting_user = !d.parked.is_empty();
+            if answer_deadline.is_some() && (awaiting_user || awaited_user) {
+                answer_deadline = Some(tokio::time::Instant::now() + load_idle);
+            }
+            awaited_user = awaiting_user;
+            if live {
+                // Also one that is sent at once.
+                d.keep_queue();
+            }
+            d.dispatch_next_prompt(&mut out).await?;
+            if !live || d.ts.held.is_empty() {
+                held_until = None;
+            } else {
+                held_until.get_or_insert_with(|| tokio::time::Instant::now() + CALL_WAIT);
+            }
+
+            tokio::select! {
+                incoming = next_incoming(&mut replay, &mut stdout_lines) => {
+                    match incoming? {
+                        None => break,
+                        Some(Incoming::Received(line)) => {
+                            let was_loading = d.loading.is_some();
+                            d.conv.begin(Step::Said);
+                            d.on_line(&mut out, &line).await?;
+                            d.conv.end();
+                            if live && answer_deadline.is_some() {
+                                unanswered.retain(|id| d.inflight.contains_key(id));
+                                answer_deadline = (!unanswered.is_empty())
+                                    .then(|| tokio::time::Instant::now() + load_idle);
+                            }
+                            // A load is timed by its progress; once it is
+                            // answered, what is left of the start is timed anew.
+                            if handshake_pending && live {
+                                if d.loading.is_some() {
+                                    handshake_deadline = tokio::time::Instant::now() + load_idle;
+                                } else if was_loading {
+                                    handshake_deadline = tokio::time::Instant::now() + handshake;
+                                }
+                            }
+                        }
+                        Some(Incoming::Sent(bytes)) => {
+                            if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                                d.replay_sent(&value, &mut sent_keys);
                             }
                         }
                     }
-                    Some(Incoming::Sent(bytes)) => {
-                        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                            d.replay_sent(&value, &mut sent_keys);
+                }
+
+                prompt = prompt_rx.recv(), if live => {
+                    let Some(prompt) = prompt else {
+                        d.terminated_by_us = true;
+                        if let Some(sid) = d.acp_session.clone() {
+                            if preset.closes_sessions() || d.caps.close_session {
+                                let id = d.next_id();
+                                let _ = write_json_line(
+                                    &mut out,
+                                    &p::request(id, "session/close", json!({ "sessionId": sid })),
+                                )
+                                .await;
+                            }
+                        }
+                        break;
+                    };
+                    d.on_prompt(&mut out, prompt).await;
+                }
+
+                Some(decision) = dec_rx.recv(), if live => {
+                    d.on_decision(&mut out, decision).await?;
+                }
+
+                Some(ConfirmedModelSwitch { switch, reply }) = model_rx.recv(), if live => {
+                    d.on_model_switch(&mut out, switch, reply).await?;
+                }
+
+                Some(ManagedPermissionSwitch { mode, reply }) = perm_rx.recv(), if live => {
+                    d.on_permission_switch(&mut out, mode, reply).await?;
+                }
+
+                Some(ManagedSessionControl { action, reply }) = ctl_rx.recv(), if live => {
+                    d.on_session_control(action, reply);
+                }
+
+                Some(()) = int_rx.recv(), if live => {
+                    // Stop: the turn and any approval it is parked on.
+                    if d.cancel_turn(&mut out).await {
+                        d.resolve_card();
+                    }
+                }
+
+                _ = tokio::time::sleep_until(answer_deadline.unwrap_or_else(tokio::time::Instant::now)), if live && answer_deadline.is_some() && d.parked.is_empty() => {
+                    answer_deadline = None;
+                    let reason = format!(
+                        "its answer is not on record (part of what {label} said was lost before this engine took over), and it sent nothing for {} seconds",
+                        load_idle.as_secs_f64()
+                    );
+                    for id in std::mem::take(&mut unanswered) {
+                        if let Some(pending) = d.inflight.remove(&id) {
+                            tracing::warn!(session = %session_id, agent = %label, id, "ACP: giving up on a request whose answer may have been lost");
+                            d.given_up.insert(id);
+                            d.on_response(&mut out, pending, Some(reason.clone()), &Value::Null).await?;
                         }
                     }
                 }
-            }
 
-            prompt = prompt_rx.recv(), if live => {
-                let Some(prompt) = prompt else {
-                    d.terminated_by_us = true;
-                    if let Some(sid) = d.acp_session.clone() {
-                        if preset.closes_sessions() || d.caps.close_session {
-                            let id = d.next_id();
-                            let _ = write_json_line(
-                                &mut out,
-                                &p::request(id, "session/close", json!({ "sessionId": sid })),
-                            )
-                            .await;
-                        }
-                    }
+                _ = tokio::time::sleep_until(held_until.unwrap_or_else(tokio::time::Instant::now)), if held_until.is_some() => {
+                    d.show_held();
+                }
+
+                _ = tokio::time::sleep_until(handshake_deadline), if handshake_pending && !d.ready => {
+                    timed_out = Some(d.loading.is_some());
                     break;
-                };
-                d.on_prompt(&mut out, prompt).await;
-            }
-
-            Some(decision) = dec_rx.recv(), if live => {
-                d.on_decision(&mut out, decision).await?;
-            }
-
-            Some(ConfirmedModelSwitch { switch, reply }) = model_rx.recv(), if live => {
-                d.on_model_switch(&mut out, switch, reply).await?;
-            }
-
-            Some(ManagedPermissionSwitch { mode, reply }) = perm_rx.recv(), if live => {
-                d.on_permission_switch(&mut out, mode, reply).await?;
-            }
-
-            Some(ManagedSessionControl { action, reply }) = ctl_rx.recv(), if live => {
-                d.on_session_control(action, reply);
-            }
-
-            Some(()) = int_rx.recv(), if live => {
-                // Stop: the turn and any approval it is parked on.
-                if d.cancel_turn(&mut out).await {
-                    d.resolve_card();
                 }
-            }
 
-            _ = tokio::time::sleep_until(answer_deadline.unwrap_or_else(tokio::time::Instant::now)), if live && answer_deadline.is_some() && d.parked.is_empty() => {
-                answer_deadline = None;
-                let reason = format!(
-                    "its answer is not on record (part of what {label} said was lost before this engine took over), and it sent nothing for {} seconds",
-                    load_idle.as_secs_f64()
-                );
-                for id in std::mem::take(&mut unanswered) {
-                    if let Some(pending) = d.inflight.remove(&id) {
-                        tracing::warn!(session = %session_id, agent = %label, id, "ACP: giving up on a request whose answer may have been lost");
-                        d.given_up.insert(id);
-                        d.on_response(&mut out, pending, Some(reason.clone()), &Value::Null).await?;
+                _ = tick.tick(), if live && ticks && d.acp_session.is_some() => {
+                    if let Some(sid) = d.acp_session.clone() {
+                        let ids = d.ts.subagent_tool_ids.clone();
+                        preset.after_turn(&store, &session_id, &sid, &ids, false).await;
                     }
-                }
-            }
-
-            _ = tokio::time::sleep_until(held_until.unwrap_or_else(tokio::time::Instant::now)), if held_until.is_some() => {
-                d.show_held();
-            }
-
-            _ = tokio::time::sleep_until(handshake_deadline), if handshake_pending && !d.ready => {
-                timed_out = Some(d.loading.is_some());
-                break;
-            }
-
-            _ = tick.tick(), if live && ticks && d.acp_session.is_some() => {
-                if let Some(sid) = d.acp_session.clone() {
-                    let ids = d.ts.subagent_tool_ids.clone();
-                    preset.after_turn(&store, &session_id, &sid, &ids, false).await;
                 }
             }
         }
-    }
+        anyhow::Ok(())
+    };
+    let ended = running.await;
 
     // Reject any outstanding callers cleanly before exiting.
     for (_, pending) in d.inflight.drain() {
@@ -2345,12 +2386,24 @@ async fn drive<P: Preset>(
     drop(live_stdin);
     d.show_held();
     if gone {
-        d.take_up_queue(true);
+        // When the session was started again before this was read, the queue
+        // is the new agent's.
+        let life = agent.life();
+        let queue = d.preset.sidecar().queue(&session_id);
+        let whose = queue.map(|queue| queue.stint).unwrap_or_default();
+        if whose.is_empty() || whose.split('#').next() == Some(&life) {
+            d.take_up_queue(true);
+        }
         if d.in_flight_prompt {
             let cut_off = crate::providers::cut_off(&d.conv, &session_id);
             d.apply(cut_off.into_iter().collect());
         }
     }
+    let left = crate::providers::left_in(&mut prompt_rx).map(|prompt| QueuedPrompt {
+        prompt,
+        is_compact: false,
+    });
+    d.pending_prompts.extend(left);
     d.leave_unsent();
     // Before its journal goes.
     crate::providers::save_chat(&d.conv, &session_id).await;
@@ -2358,6 +2411,7 @@ async fn drive<P: Preset>(
         store.said_last_words(&session_id);
     }
     let teardown = agent.shutdown(CLOSE_GRACE).await;
+    ended?;
     if d.terminated_by_us || gone {
         return Ok(());
     }
@@ -2764,6 +2818,7 @@ mod reattach_tests {
                 require_resume: false,
                 yolo: false,
                 facade: Default::default(),
+                used: Default::default(),
             },
         });
         let store = crate::session::SessionStore::new();

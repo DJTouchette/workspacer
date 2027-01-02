@@ -151,6 +151,46 @@ pub struct StatusLine {
     pub received_at: Option<OffsetDateTime>,
 }
 
+/// What a session has used so far, all its lives together.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Used {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+impl From<&StatusLine> for Used {
+    fn from(line: &StatusLine) -> Self {
+        Used {
+            model: line.model_display.clone(),
+            input_tokens: line.total_input_tokens,
+            output_tokens: line.total_output_tokens,
+            cached_input_tokens: line.cached_input_tokens,
+            cost_usd: line.cost_usd,
+        }
+    }
+}
+
+impl From<Used> for StatusLine {
+    fn from(used: Used) -> Self {
+        StatusLine {
+            model_display: used.model,
+            total_input_tokens: used.input_tokens,
+            total_output_tokens: used.output_tokens,
+            cached_input_tokens: used.cached_input_tokens,
+            cost_usd: used.cost_usd,
+            ..Default::default()
+        }
+    }
+}
+
 /// Runtime-confirmed active-context occupancy. This is intentionally separate
 /// from the display-oriented `context_used_pct` / `context_window_size` pair:
 /// managed-provider display can fall back to a model table, while an automatic

@@ -53,6 +53,7 @@ function fakeBus() {
   const row = (id) => ({ sessionId: id, cwd: '/w', provider: 'claude', transport: 'stream', status: 'active', ambientState: 'idle', sparse: true, lastActivity: Date.now() });
   window.__row = row;
   window.__bus = async (method, params) => {
+    if (window.__says && window.__says[method]) return window.__says[method](params);
     if (method === 'sessions.snapshots') { if (window.__snapshotsGate) await window.__snapshotsGate; return window.__fleet; }
     if (method === 'sessions.recent') return [{ sessionId: 'old', cwd: '/w', provider: 'claude' }];
     if (method === 'launch.spawn') {
@@ -84,7 +85,7 @@ function fakeBus() {
       setTimeout(() => {
         this.readyState = 1;
         this.onopen && this.onopen();
-        this.deliver({ op: 'hello', scope: 'operator', methods: ['sessions.snapshots', 'sessions.conversation', 'sessions.recent', 'sessions.sendMessage', 'launch.spawn', 'config.get'] });
+        this.deliver({ op: 'hello', scope: 'operator', methods: ['sessions.snapshots', 'sessions.conversation', 'sessions.recent', 'sessions.sendMessage', 'launch.spawn', 'config.get', 'sessionOpen.get'] });
       }, 0);
     }
     deliver(frame) { this.onmessage && this.onmessage({ data: JSON.stringify(frame) }); }
@@ -94,7 +95,7 @@ function fakeBus() {
       window.__calls.push({ method: f.method, params: f.params });
       window.__bus(f.method, f.params).then(
         (result) => this.deliver({ op: 'result', id: f.id, result }),
-        (e) => this.deliver({ op: 'error', id: f.id, error: String(e) }),
+        (e) => this.deliver({ op: 'error', id: f.id, error: e.message, code: e.code }),
       );
     }
     close() { this.readyState = 3; }
@@ -279,6 +280,34 @@ try {
   await spawn.waitForFunction(() => window.__calls.some((c) => c.method === 'sessions.conversation' && c.params.sessionId === 'new-1'));
   check(await spawn.evaluate(() => document.querySelector('#composer')?.classList.contains('show')), 'and stays open once the fleet lists the session');
   await spawn.context().close();
+
+  // ── a message to a chat whose agent has ended ─────────────────────────────
+  const ended = await open('http://hub.test/m', () => {
+    window.__fleet = [{ ...window.__row('s1'), provider: 'pi', status: 'ended' }];
+    window.__says = {
+      'sessionOpen.get': () => ({ version: 1, open: {}, chatsProblem: 'the disk is full' }),
+      'sessions.sendMessage': () => { throw Object.assign(new Error('it has ended'), { code: 'ended' }); },
+      'launch.spawn': () => { throw new Error('no pi here'); },
+    };
+  });
+  const problem = ended.locator('[data-chats]');
+  await problem.getByText('the disk is full').waitFor();
+  await problem.locator('button').click();
+  check(await problem.count() === 0, 'the saved chats notice is told once');
+  await ended.goto('http://hub.test/m?agent=s1');
+  const box = ended.locator('#msg');
+  await box.fill('go on');
+  await ended.locator('#send').click();
+  await ended.locator('#toast').getByText('no pi here').waitFor();
+  check(await box.inputValue() === 'go on', 'what could not be sent stays in the box');
+  await ended.evaluate(() => { window.__says['launch.spawn'] = () => ({ sessionId: 's1', messageQueued: true }); });
+  await ended.locator('#send').click();
+  await ended.waitForFunction(() => document.querySelector('#msg').value === '');
+  const asked = await ended.evaluate(() => window.__calls.filter((c) => /sendMessage|spawn/.test(c.method)).map((c) => c.params));
+  check(asked[0].resumePaused === true, `a paused chat is asked to go on: ${JSON.stringify(asked)}`);
+  const resume = asked.at(-1);
+  check(resume.resumeSessionId === 's1' && resume.message === 'go on' && resume.provider === 'pi', `an ended one is resumed with the message: ${JSON.stringify(resume)}`);
+  await ended.context().close();
 } catch (err) {
   failures.push(`test crashed: ${err.stack || err}`);
 } finally {

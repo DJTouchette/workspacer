@@ -1290,9 +1290,9 @@ fn a_call_with_an_id_of_an_earlier_turn_is_in_the_chat() {
     let mut cur_mode = SessionMode::Input;
     let mut calls = |turn: &str, told: bool, ends: bool| {
         if told {
-            let mut known = crate::session::conversation::Told::default();
-            known.begun.insert(call_key(turn, "call_0"));
-            known.over.insert(call_key(turn, "call_0"));
+            let mut known = crate::session::conversation::Settled::default();
+            known.told.begun.insert(call_key(turn, "call_0"));
+            known.told.over.insert(call_key(turn, "call_0"));
             input.settling.settled(&known);
         }
         let item = json!({ "type": "commandExecution", "id": "call_0", "command": "ls",
@@ -3186,4 +3186,21 @@ fn legacy_turn_failed_and_stale_heads_prune_parked_requests() {
     assert_eq!(d.requests.queue.len(), 1);
     assert_eq!(d.cur_mode, SessionMode::Approval);
     assert_eq!(pending_summary(&d.store, d.sid).as_deref(), Some("ls"));
+}
+
+/// Codex offers files and skills for the word at the cursor, and an Enter would
+/// take one of them instead of sending the message.
+#[test]
+fn a_message_that_ends_in_the_beginning_of_a_name_is_sent_all_the_same() {
+    for (text, is_one) in [
+        ("look at @R", true),
+        ("use\n$skill", true),
+        ("@", true),
+        ("@file is it", false),
+        ("mail me@example.com", false),
+        ("it costs 5$", false),
+        ("", false),
+    ] {
+        assert_eq!(prompt::begins_a_name(text), is_one, "{text:?}");
+    }
 }

@@ -13,6 +13,7 @@
 //   - a chat opened before the first list is read with it, a reconnect reads
 //     what the open chat missed, and a slow linked machine holds nothing back
 //   - an approval or answer names the card it was made on
+import fs from 'node:fs';
 import path from 'node:path';
 import { mock } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -418,6 +419,35 @@ check('one that had is unknown', A.sendUnknown(Object.assign(new Error('offline'
   S.watchConversation(''); S.watchConversation(id); await settle(300);
   check('one that is there again is', !S.isDeleted(s()) && S.canResume(s()));
   S.watchConversation('');
+}
+
+// ── the empty chat of a stopped session ───────────────────────────────────
+{
+  const id = 'ee', row = { sessionId: id, sparse: true, cwd: '/w', mode: 'stopped' };
+  const kernel = fs.readFileSync(path.join(ROOT, 'crates/workspacer-kernel/src/provider.rs'), 'utf8');
+  const says = async (provider, over = {}) => {
+    reply('sessions.snapshots', () => ({ rows: [{ ...row, provider, ...over }], same: [], hashes: {} }));
+    S.refresh(); await settle(300);
+    S.watchConversation(id);
+    const unread = S.emptyChat(S.sessions.get(id));
+    await settle(300);
+    const words = S.emptyChat(S.sessions.get(id));
+    S.watchConversation('');
+    return [unread, words];
+  };
+  reply('sessions.conversation', () => ({ session_id: id, seq: 0, first_seq: 0, items: [] }));
+  const [unread, words] = await says('copilot');
+  check('a chat that may be older than saved chats says so, in the words of the other apps', words && kernel.includes(`"${words}"`), words);
+  check('but not before it was read', unread === '', unread);
+  for (const provider of ['opencode', 'pi']) check(`${provider} says it too`, (await says(provider))[1] === words);
+  for (const provider of ['antigravity', 'acp']) {
+    const more = (await says(provider))[1];
+    check(`${provider} may tell it again`, more.startsWith(words + ' ') && kernel.includes(`"${more}"`), more);
+  }
+  for (const provider of ['claude', 'codex']) check(`${provider} has files of its own`, (await says(provider))[1] === '');
+  check('one that runs just has no messages yet', (await says('copilot', { mode: 'input' }))[1] === '');
+  reply('sessions.conversation', () => ({ session_id: id, seq: 0, first_seq: 0, items: [], deleted: true }));
+  check('one that was deleted says that', (await says('copilot'))[1] === '');
 }
 
 // ── what a switched session carries on ────────────────────────────────────

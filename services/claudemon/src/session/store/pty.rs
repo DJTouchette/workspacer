@@ -330,7 +330,7 @@ impl SessionStore {
         );
     }
 
-    pub(super) fn term_size(&self, session_id: &str) -> (u16, u16) {
+    pub(crate) fn term_size(&self, session_id: &str) -> (u16, u16) {
         self.pty
             .term_sizes
             .get(session_id)

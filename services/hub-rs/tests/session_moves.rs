@@ -24,7 +24,7 @@ use workspacer_hub::{
         scheduling::work_queue::project_links::Link,
         topology::{
             remote_dispatch::{Capabilities, Directory, Provider},
-            session_move::{Activity, Brief, Host, Launch, Session, Started, Told},
+            session_move::{Activity, Brief, Host, Launch, Notes, Session, Started, Told},
         },
     },
 };
@@ -90,6 +90,8 @@ struct Fake {
     trees: PathBuf,
     sessions: Mutex<HashMap<String, Session>>,
     refuse: Mutex<Option<String>>,
+    /// Why the notes that were asked for could not be written.
+    instead: Mutex<Option<String>>,
     provider: Mutex<Provider>,
     links: Mutex<Vec<Link>>,
     launched: Mutex<Vec<(String, PathBuf, Launch, String)>>,
@@ -116,6 +118,7 @@ impl Fake {
             trees,
             sessions: Mutex::default(),
             refuse: Mutex::default(),
+            instead: Mutex::default(),
             provider: Mutex::new(Provider {
                 provider: "claude".into(),
                 found: true,
@@ -172,7 +175,7 @@ impl Host for Fake {
         let session = sessions.get(id).cloned();
         session.ok_or_else(|| anyhow::anyhow!("There is no such session."))
     }
-    fn brief<'a>(&'a self, id: &'a str, kind: Brief) -> Operation<'a, String> {
+    fn brief<'a>(&'a self, id: &'a str, kind: Brief) -> Operation<'a, Notes> {
         Box::pin(async move {
             self.briefs.fetch_add(1, SeqCst);
             self.at("brief").await;
@@ -180,7 +183,10 @@ impl Host for Fake {
             if let Some(session) = self.sessions.lock().unwrap().get_mut(id) {
                 session.turn += "+";
             }
-            Ok(format!("The notes, {kind:?}."))
+            Ok(Notes {
+                text: format!("The notes, {kind:?}."),
+                instead: self.instead.lock().unwrap().clone(),
+            })
         })
     }
     fn capabilities(&self) -> Operation<'_, Capabilities> {
@@ -977,6 +983,18 @@ async fn cancelling_with_the_other_machine_off_says_what_stays_there() {
         "{notes}"
     );
     world.here.assert_clean();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_says_why_the_summary_that_was_chosen_is_not_the_one_that_was_sent() {
+    let world = World::new().await;
+    world.session(&world.there);
+    *world.there.fake.instead.lock().unwrap() = Some("the agent is busy".into());
+    let id = world.begin(json!({"from": "box"})).await;
+    let row = world.settles(&id, "done").await;
+    let notes = row["notes"].to_string();
+    assert!(notes.contains("the agent is busy"), "{notes}");
+    assert_moved(&world, &world.there, &world.here, &row);
 }
 
 #[tokio::test(flavor = "multi_thread")]
