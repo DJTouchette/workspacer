@@ -17,7 +17,7 @@ def rows():
             if r.get('type') == 'user' and not r.get('isMeta'): c = (r.get('message') or {}).get('content'); out.append(c if isinstance(c, str) else '\n'.join(p.get('text') or '' for p in c or []))
     return out
 def look(when):
-    chat = rig.chat(s.id); mine = [str(x) for k, x in chat if 'user' in k and 'ask-' + w in str(x)]; notes = [str(x) for k, x in chat if 'got' in str(x) or 'stopped before' in str(x) or 'did not get' in str(x)]
+    chat = rig.chat(s.id); mine = [str(x) for k, x in chat if 'user' in k and 'ask-' + w in str(x)]; notes = [str(x) for k, x in chat if re.search(r'Claude (may not have got|did not get|stopped before)', str(x))]
     short = lambda x: re.sub(r'x{50,}', 'x...x', x)[:330]
     say_(len(mine) == 1, '%s: in the chat once' % when, [len(mine)] + [short(x) for x in mine]); print('     shown: %r' % [short(x) for x in mine]); say_(all('pasted_content' not in x for x in mine), '%s: shown without the <pasted_content> lines' % when); say_(not notes, '%s: nothing says it is missing' % when, notes)
     say_(len(prompts(w)) == 1, '%s: Claude got it once' % when, [len(prompts(w))] + [short(x) for x in prompts(w)]); print('     row %s, unsent in state.db: %s' % (rig.row(s.id).get('mode'), unsent()))
