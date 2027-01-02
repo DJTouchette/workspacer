@@ -508,6 +508,19 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/:id/items",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_items"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "adds the boards, pull requests, tickets and started agents the hub knows of to the session's saved chat. Shown and searched only: nothing is run, sent to the agent or read from a path. No bus method offers it"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/sessions/:id/input",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

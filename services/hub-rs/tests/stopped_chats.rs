@@ -169,12 +169,14 @@ async fn read_found_and_handed_on(backend: &Backend, project: &Path) {
     ] {
         until("it is found", async || {
             let found = call("sessions.search", json!({"query":query})).await;
-            let hit = found["results"][0].clone();
-            if hit.is_object() {
-                let said = (&hit["session_id"], &hit["kind"], &hit["opening"]);
-                assert_eq!(said, (&json!(of), &json!(kind), &Value::Null), "{found}");
+            // The chat it was started from names it too.
+            let mut hits = found["results"].as_array().unwrap().iter();
+            let hit = hits.find(|hit| hit["session_id"] == of);
+            if let Some(hit) = hit {
+                let said = (&hit["kind"], &hit["opening"]);
+                assert_eq!(said, (&json!(kind), &Value::Null), "{found}");
             }
-            hit.is_object()
+            hit.is_some()
         })
         .await;
     }

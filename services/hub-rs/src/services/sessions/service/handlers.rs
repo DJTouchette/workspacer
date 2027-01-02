@@ -2228,6 +2228,7 @@ mod tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         })
     }
 

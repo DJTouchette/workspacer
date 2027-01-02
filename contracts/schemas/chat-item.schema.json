@@ -398,8 +398,8 @@
       "x-why": "To open it from the chat. Another item for each revision.",
       "x-stored": "board",
       "x-wire": "board",
-      "x-writers": "Nothing yet. The Hub, as it is published",
-      "x-readers": [],
+      "x-writers": "Hub, as it is published: `POST /sessions/:id/items`",
+      "x-readers": ["search"],
       "type": "object",
       "required": ["kind", "id", "title", "revision", "link", "by", "via"],
       "properties": {
@@ -433,8 +433,8 @@
       "x-why": "To find the chat by it, and to open it. Whether it is merged is not here: ask when it is shown. One for each pull request, and another when the action gets stronger. A mentioned one gets no card.",
       "x-stored": "pull_request",
       "x-wire": "pull_request",
-      "x-writers": "Nothing yet. The Hub where it makes or attaches one; the engine for links in messages",
-      "x-readers": [],
+      "x-writers": "Hub, where it makes or attaches one (`POST /sessions/:id/items`); engine, for the addresses in messages and what `gh pr create` or `glab mr create` prints",
+      "x-readers": ["search"],
       "type": "object",
       "required": ["kind", "id", "repo", "number", "action", "link", "by", "via"],
       "properties": {
@@ -469,8 +469,8 @@
       "x-why": "As for a pull request.",
       "x-stored": "ticket",
       "x-wire": "ticket",
-      "x-writers": "Nothing yet. The Hub where one is attached; the engine for links in messages",
-      "x-readers": [],
+      "x-writers": "Hub, where one is attached (`POST /sessions/:id/items`); engine, for the addresses in messages",
+      "x-readers": ["search"],
       "type": "object",
       "required": ["kind", "id", "key", "action", "link", "by", "via"],
       "properties": {
@@ -539,8 +539,8 @@
       "x-why": "To go to it. Apps guess it from the output of tools today.",
       "x-stored": "agent",
       "x-wire": "agent",
-      "x-writers": "Nothing yet. The Hub, as it starts one",
-      "x-readers": [],
+      "x-writers": "Hub, as it starts one: `POST /sessions/:id/items`",
+      "x-readers": ["search"],
       "type": "object",
       "required": ["kind", "id", "label", "provider", "link", "by", "via"],
       "properties": {
