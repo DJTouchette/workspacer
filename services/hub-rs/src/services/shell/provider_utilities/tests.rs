@@ -560,6 +560,20 @@ async fn handoff_summaries_use_the_title_target_and_report_failures_by_reason() 
     );
 }
 #[tokio::test]
+async fn a_turn_of_an_agent_that_writes_no_summaries_is_summed_up_by_the_lookouts_provider() {
+    for (config, agent, by) in [
+        (json!({}), "pi", "pi"),
+        (json!({}), "acp", "claude"),
+        (json!({"provider": "codex"}), "acp", "codex"),
+    ] {
+        let config = json!({"agents": {"lookout": config}});
+        let (_root, service, _) = titled(config, Ok("It built the shed".into()));
+        let outcome = service.summarize_turn(None, None, agent, "p").await;
+        assert_eq!(outcome.text, Ok("It built the shed".into()));
+        assert_eq!(outcome.provider, by);
+    }
+}
+#[tokio::test]
 async fn an_agent_that_writes_no_text_for_us_is_titled_and_summed_up_by_the_lookouts_provider() {
     for (lookout, agent, by) in [
         (json!({}), "pi", "pi"),

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::translate;
 use crate::providers::updates::rfc3339_of_ms;
-use crate::providers::AgentUpdate;
+use crate::providers::{cut_short, AgentUpdate};
 use crate::session::conversation::ConversationItem;
 use crate::session::state::PlanStep;
 
@@ -42,8 +42,16 @@ pub(super) struct Taken {
     /// A text that was being written when this driver joined: all of it comes
     /// at its end, and what its message does meanwhile waits for that.
     open: Option<Open>,
+    /// The last step reached its limit. Unless another follows, that is how
+    /// the turn ends.
+    cut: Option<AgentUpdate>,
+    /// The turn has ended. What was being said then is told only after that,
+    /// with a second end: it is no work, before an answer begins anew.
+    over: bool,
     /// Messages whose tokens were counted.
     counted: HashSet<String>,
+    /// The sessions its `task` calls run in, and those calls.
+    tasks: HashMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -92,8 +100,19 @@ impl Taken {
         self.users.insert(id.to_owned());
     }
 
+    /// The subagent row of the child session `child`: that of the call that
+    /// started it, once the call has said so.
+    pub(super) fn row_of<'a>(&'a self, child: &'a str) -> &'a str {
+        self.tasks.get(child).map_or(child, String::as_str)
+    }
+
     pub(super) fn has_message(&self, id: &str) -> bool {
         self.users.contains(id)
+    }
+
+    /// Whether a text is told once it ends.
+    pub(super) fn awaits_an_end(&self) -> bool {
+        self.open.is_some()
     }
 
     /// What `event` brings that the chat lacks.
@@ -142,13 +161,38 @@ impl Taken {
                 if props["info"]["role"] == "user" {
                     return Vec::new();
                 }
+                let info = &props["info"];
+                self.over &= info["error"].is_object() || !info["time"]["completed"].is_null();
                 translate(event)
             }
             Some("message.part.delta") => return self.delta(props),
-            Some("message.part.updated") => self.part(event),
+            Some("message.part.updated") => {
+                let part = &props["part"];
+                match part["type"].as_str() {
+                    Some("step-start") => self.cut = None,
+                    Some("step-finish") => {
+                        let reason = part["reason"].as_str().unwrap_or_default();
+                        self.cut = cut_short("OpenCode", reason);
+                    }
+                    _ => {}
+                }
+                self.part(event)
+            }
+            Some("session.idle") => {
+                self.over = true;
+                let cut = self.cut.take();
+                return cut.into_iter().chain(translate(event)).collect();
+            }
+            Some("session.error") => {
+                self.cut = None;
+                return translate(event);
+            }
             _ => return translate(event),
         };
         self.count_once(props, &mut updates);
+        if self.over {
+            updates.retain(|update| !matches!(update, AgentUpdate::Busy));
+        }
         updates
     }
 
@@ -247,6 +291,13 @@ impl Taken {
         let Some(call) = part["id"].as_str() else {
             return updates;
         };
+        if let Some(child) = state["metadata"]["sessionId"].as_str() {
+            let row = updates.iter().find_map(|update| match update {
+                AgentUpdate::Subagent(row) => Some(row.id.clone()),
+                _ => None,
+            });
+            self.tasks.extend(row.map(|row| (child.to_owned(), row)));
+        }
         let is_plan = updates.iter().any(|u| matches!(u, AgentUpdate::Plan(_)));
         let known = self.tools.contains_key(call);
         let done = self.tools.entry(call.to_owned()).or_default();
@@ -343,6 +394,10 @@ impl Taken {
         // From here on nothing is told again.
         self.plans.clear();
         self.errors.clear();
+        if at_work.is_none() {
+            self.over = true;
+            self.cut = None;
+        }
         missed
     }
 

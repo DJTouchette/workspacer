@@ -125,7 +125,7 @@ Ambient filesystem tools do not remove selected-object or parameter-shape checks
 The federation hop has a 25-second budget, inside the bus router’s 30-second
 budget. Timeout is not proof a remote side effect did not happen. The facade’s
 fleet-list merge uses a shorter ten-second per-peer budget: a failed peer costs
-its rows rather than corrupting the local listing. Per-session facade calls use
+its rows rather than corrupting the local listing, and the tool's answer names it. Per-session facade calls use
 the supplied hub routing field; preserve that provenance on follow-up actions.
 
 The hello method surface is not a complete live provider inventory. Do not infer

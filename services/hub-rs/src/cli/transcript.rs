@@ -100,7 +100,21 @@ impl Printer {
         }
         out
     }
-    fn item(&mut self, out: &mut String, item: &Value) {
+    /// Go on with the reply `item`, of which `printed` was there before: under
+    /// another id, or with something else behind it.
+    pub fn go_on(&mut self, out: &mut String, item: &Value, printed: &str) {
+        if item["kind"] != "assistant_text" {
+            return self.item(out, item);
+        }
+        let printed = clean(printed).trim_end().to_owned();
+        if self.open.as_ref().is_none_or(|(_, open)| *open != printed) {
+            self.block(out, "");
+        }
+        let id = item["message_id"].as_str().unwrap_or("").to_owned();
+        self.open = Some((id, printed));
+        self.item(out, item);
+    }
+    pub fn item(&mut self, out: &mut String, item: &Value) {
         let text = |key: &str| item[key].as_str().unwrap_or("");
         match text("kind") {
             "assistant_text" => {
@@ -178,6 +192,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn a_reply_that_came_again_goes_on_where_it_was() {
+        let mut printer = Printer::new(false);
+        let reply =
+            |id: &str, text: &str| json!({"kind":"assistant_text","message_id":id,"text":text});
+        let mut out = printer.print(&[reply("m1", "One")]);
+        printer.go_on(&mut out, &reply("m9", "One two"), "One");
+        printer.item(&mut out, &json!({"kind":"compaction"}));
+        printer.go_on(&mut out, &reply("m9", "One two three"), "One two");
+        assert_eq!(out, "One two\n\n[conversation compacted]\n\n three");
+    }
     #[test]
     fn a_growing_reply_is_continued_not_repeated() {
         let mut printer = Printer::new(false);

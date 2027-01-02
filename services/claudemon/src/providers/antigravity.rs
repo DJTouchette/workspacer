@@ -86,6 +86,9 @@ pub struct SpawnConfig {
     pub env: HashMap<String, String>,
     pub yolo: bool,
     pub facade: Facade,
+    /// What the session used in its earlier lives.
+    #[serde(default)]
+    pub used: crate::session::state::Used,
 }
 
 // ── Session sidecar (Workspacer session_id → ACP sessionId) ──────────────────
@@ -242,6 +245,7 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
                 env: payload.env.clone(),
                 yolo: payload.yolo,
                 facade: launch.facade,
+                used: launch.used,
             },
         );
     }
@@ -327,6 +331,7 @@ impl AntigravityPreset {
             require_resume: cfg.require_resume,
             yolo: cfg.yolo,
             facade: cfg.facade.clone(),
+            used: cfg.used.clone(),
         };
         Arc::new(AntigravityPreset {
             cfg,

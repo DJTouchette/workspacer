@@ -31,7 +31,8 @@ Workspacer does two things with an agent, and they couple very differently:
    - **hooks** — each terminal launch carries a `--settings` file that makes
      Claude POST lifecycle events to claudemon (`SessionStart/PreToolUse/PostToolUse/Stop/…`), which drive the
      `SessionMode` state machine (`session/state.rs`).
-   - **JSONL transcript** — claudemon tails `~/.claude` for conversation + usage.
+   - **JSONL transcript** — claudemon tails the one in `~/.claude` into the saved
+     chat (`chats.db`), which is what the apps read, and takes usage from it.
    - **statusLine** — Claude pipes context %/cost/rate-limits to claudemon.
 
    The provider abstraction now exists: `AgentWorkspace.provider`

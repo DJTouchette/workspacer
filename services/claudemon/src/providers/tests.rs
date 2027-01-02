@@ -867,6 +867,7 @@ fn a_turn_cut_short_ends_failed_with_the_reason_its_notice_gives() {
     for (reason, words) in [
         ("refusal", Some("refused")),
         ("max_tokens", Some("token limit")),
+        ("length", Some("token limit")),
         ("max_turn_requests", Some("model requests")),
         ("end_turn", None),
         ("cancelled", None),
@@ -1404,4 +1405,40 @@ fn usage_acc_takes_max_and_latest_model() {
     assert_eq!(acc.input, Some(100));
     assert_eq!(acc.output, Some(20));
     assert_eq!(acc.cost, Some(0.2));
+}
+
+#[test]
+fn a_resumed_sessions_usage_counts_on() {
+    use crate::session::state::Used;
+    let earlier = |cost_usd| Used {
+        model: Some("m".into()),
+        input_tokens: Some(100),
+        output_tokens: Some(10),
+        cached_input_tokens: None,
+        cost_usd,
+    };
+    let mut acc = UsageAcc::new();
+    acc.additive();
+    acc.count_on_from(earlier(Some(3.5)));
+    assert_eq!(acc.status_line().total_input_tokens, Some(100));
+    assert_eq!(acc.status_line().cost_usd, Some(3.5));
+    acc.merge(None, Some(5), Some(1), None, Some(0.5), None, None);
+    let line = acc.status_line();
+    assert_eq!(
+        (line.total_input_tokens, line.total_output_tokens),
+        (Some(105), Some(11))
+    );
+    assert_eq!(line.cost_usd, Some(4.0));
+
+    // What has no price earlier leaves the whole without one.
+    acc.count_on_from(earlier(None));
+    assert_eq!(acc.status_line().cost_usd, None);
+}
+
+#[test]
+fn a_session_that_ended_takes_no_message_it_would_lose() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send("one".to_owned()).unwrap();
+    assert_eq!(left_in(&mut rx).collect::<Vec<_>>(), ["one"]);
+    assert!(tx.send("two".to_owned()).is_err());
 }

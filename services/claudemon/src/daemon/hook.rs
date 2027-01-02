@@ -196,6 +196,12 @@ async fn process(
     // for everything below (gate lookup, park_decision).
     let state = store.ingest(event);
     let session_id = state.session_id.clone();
+    // The end of a Claude may name one that it was not in.
+    let named = payload_snapshot.get("transcript_path");
+    let named = named.and_then(Value::as_str);
+    if let Some(path) = named.filter(|_| event_kind != "SessionEnd") {
+        store.is_named_by(&session_id, path);
+    }
 
     // Park PreToolUse responses if the session has the gate enabled. Claude
     // Code reads our stdout for the decision and uses it to allow/block the

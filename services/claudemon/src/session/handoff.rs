@@ -373,7 +373,10 @@ pub fn build_brief(
         {
             out.push_str(&format!("- Source agent model: {model}\n"));
         }
-        out.push_str(&format!("- Tool calls made: {}\n", s.tool_calls));
+        // Only Claude's are counted: 0 can mean that nobody did.
+        if s.tool_calls > 0 {
+            out.push_str(&format!("- Tool calls made: {}\n", s.tool_calls));
+        }
     }
     if parts.len() > 1 {
         let earlier: Vec<String> = parts[..parts.len() - 1]
@@ -789,6 +792,15 @@ mod tests {
         assert!(brief.contains("`/w/src/auth.rs`"), "read file listed");
         assert!(brief.contains("Fixed the null check"));
         assert!(brief.contains("abc12345-xyz"));
+    }
+
+    #[test]
+    fn brief_says_no_number_of_tool_calls_that_it_does_not_know() {
+        let mut state = SessionState::new("s".into(), None);
+        let calls = done("Edit", json!({ "file_path": "src/login.rs" }));
+        assert!(!build_brief("s", Some(&state), &calls).contains("Tool calls made"));
+        state.tool_calls = 3;
+        assert!(build_brief("s", Some(&state), &calls).contains("- Tool calls made: 3\n"));
     }
 
     /// The source model's reasoning and compaction bookkeeping are not part

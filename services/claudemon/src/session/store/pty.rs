@@ -330,7 +330,7 @@ impl SessionStore {
         );
     }
 
-    pub(super) fn term_size(&self, session_id: &str) -> (u16, u16) {
+    pub(crate) fn term_size(&self, session_id: &str) -> (u16, u16) {
         self.pty
             .term_sizes
             .get(session_id)
@@ -510,6 +510,12 @@ impl SessionStore {
 
     pub fn subscribe_bytes(&self, session_id: &str) -> Option<broadcast::Receiver<Vec<u8>>> {
         self.pty.bytes_tx.get(session_id).map(|e| e.subscribe())
+    }
+
+    /// How many read along what the session's terminal says.
+    pub fn byte_readers(&self, session_id: &str) -> usize {
+        let tx = self.pty.bytes_tx.get(session_id);
+        tx.map_or(0, |tx| tx.receiver_count())
     }
 
     /// Atomically take a snapshot of the ring buffer and subscribe to live

@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::protocol::WrapperMessage;
+use crate::providers::codex_rollout::Terminal;
 use crate::session::store::WrapperHandle;
 use crate::session::unsent::{self, Step};
 use crate::session::{windows::normalize_model_input, ConversationStore, Provider, SessionStore};
@@ -446,6 +447,7 @@ pub fn start_native_pty(
         }
     };
 
+    let terminal = tails_rollout(&payload).then(|| Terminal::new(&pty_handle, &cwd, &payload.argv));
     let (stint, is_new) = (
         pty_handle.stint(),
         resume_from_argv(&payload.argv).is_none() && !tails_rollout(&payload),
@@ -486,12 +488,12 @@ pub fn start_native_pty(
     // Hybrid agents (e.g. Codex): the PTY above is the agent's own TUI (the Term
     // view); additionally tail its rollout transcript so the GUI conversation
     // view is populated from the same live session.
-    if tails_rollout(&payload) {
+    if let Some(terminal) = terminal {
         crate::providers::codex_rollout::spawn_tailer(
             store.clone(),
             conv.clone(),
             session_id.clone(),
-            cwd.clone(),
+            terminal,
             store.spawn_generation(&session_id),
             true,
             None,
@@ -752,7 +754,7 @@ pub fn reattach_native_pty(
                 store.clone(),
                 conv.clone(),
                 session_id.clone(),
-                payload.cwd.clone(),
+                Terminal::new(&handle, &payload.cwd, &payload.argv),
                 store.spawn_generation(&session_id),
                 false,
                 Some(replayed),
@@ -937,6 +939,7 @@ pub(crate) fn strict_resume_problem(payload: &SpawnManagedPayload) -> Option<Str
     let recorded = match &payload.provider {
         Provider::Claude => true,
         Provider::Codex => crate::providers::codex_rollout::thread_for(source).is_some(),
+        Provider::Copilot => crate::providers::copilot::remembers(source, &payload.env),
         Provider::Antigravity => Sidecar::antigravity().lookup(source).is_some(),
         Provider::Acp => payload
             .acp_agent
@@ -1857,6 +1860,8 @@ pub(crate) fn start_native_managed(
         let claude = adapter.bills_claude_account();
         let config_root =
             claude.then(|| crate::session::account_usage::root_from_spawn_env(&payload.env));
+        let goes_on = payload.resume.is_some() && !payload.fork;
+        let used = goes_on.then(|| store.used(db, &session_id));
         store.register_managed_as(
             &session_id,
             &payload.cwd,
@@ -1906,6 +1911,7 @@ pub(crate) fn start_native_managed(
             bin,
             fork: fork.as_ref(),
             facade,
+            used: used.unwrap_or_default(),
             generation,
         });
         first_message_queued
@@ -2360,7 +2366,7 @@ mod tests {
             }
             serde_json::from_value(body).unwrap()
         };
-        for provider in ["codex", "antigravity"] {
+        for provider in ["codex", "copilot", "antigravity"] {
             let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
             assert!(
                 problem.contains("cannot be resumed"),
@@ -2377,7 +2383,7 @@ mod tests {
             .contains("cannot be resumed"));
         // No agent: no record to find.
         assert!(strict_resume_problem(&payload("acp", json!({}))).is_some());
-        for provider in ["copilot", "opencode", "pi"] {
+        for provider in ["opencode", "pi"] {
             let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
             assert!(problem.contains("cannot resume"), "{provider}: {problem}");
         }

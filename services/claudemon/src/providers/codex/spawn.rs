@@ -1,6 +1,7 @@
 //! Session spawn: the app-server/TUI start, the rollout fallback and its
 //! TUI argv.
 
+use std::collections::VecDeque;
 use std::process::Stdio;
 
 use anyhow::Context;
@@ -10,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 use workspacer_kernel::CodexAccess;
 
+use super::screen::Screen;
 use super::*;
 use crate::child_env::SanitizeChildEnvironment;
 use crate::protocol::Signal;
@@ -401,10 +403,14 @@ pub(super) async fn run_rollout_fallback(
     // terminal, and one has just appeared, which is the part they need told.
     from_headless: bool,
     evidence: &mut DriverEvidence,
-    // The fallback TUI an earlier engine left under a shim, the end of its
-    // earlier output, and who waits for its rollout to be read.
-    reattached: Option<(std::sync::Arc<pty::PtyHandle>, Vec<u8>, oneshot::Sender<()>)>,
+    // The fallback TUI an earlier engine left under a shim.
+    reattached: Option<LeftTui>,
 ) -> anyhow::Result<()> {
+    // The messages that were not typed yet, and their ids as far as known.
+    let mut waiting: VecDeque<(Option<String>, String)> = initial_prompts
+        .into_iter()
+        .map(|prompt| (Some(prompt.uuid), prompt.text))
+        .collect();
     let record = ServerRecord {
         cwd: cwd.to_string(),
         model: model.clone(),
@@ -417,8 +423,7 @@ pub(super) async fn run_rollout_fallback(
         facade: facade.clone(),
         extras: extras.clone(),
         ws_url: String::new(),
-    }
-    .engine(session_id, SHIM_FALLBACK);
+    };
     let is_reattach = reattached.is_some();
     // Plain codex TUI (no `--remote`): it owns its own session and writes a rollout.
     let argv = fallback_tui_argv(
@@ -441,19 +446,30 @@ pub(super) async fn run_rollout_fallback(
         evidence.reason = DriverExit::FallbackSpawnFailed;
         let mut replayed = None;
         let way = store.unsent().of(session_id);
-        let mut left = Vec::new();
         let tui = match reattached {
-            Some((tui, replay, waiter)) => {
+            Some(LeftTui {
+                tui,
+                output,
+                replayed: waiter,
+                ..
+            }) => {
                 replayed = Some(waiter);
+                if let Some((cols, rows)) = tui.shim_size() {
+                    store.note_term_size(session_id, cols, rows);
+                }
                 crate::providers::wire_attach_pty(
                     store,
                     session_id,
                     tui.clone(),
                     Some(evidence.generation),
-                    replay,
+                    output,
                 )
                 .context("rewiring the fallback codex TUI")?;
-                left = way.goes_on(tui.stint(), tui.stint_before());
+                // What an earlier engine still had to type goes before what
+                // comes now.
+                let left = way.goes_on(tui.stint(), tui.stint_before()).into_iter();
+                let left = left.filter(|m| m.step == crate::session::unsent::Step::Waiting);
+                waiting.extend(left.map(|message| (Some(message.id), message.text)));
                 tui
             }
             None => crate::providers::spawn_attach_pty_with(
@@ -463,7 +479,7 @@ pub(super) async fn run_rollout_fallback(
                 cwd,
                 &extras.env,
                 Some(evidence.generation),
-                Some(&record),
+                Some(&record.engine(session_id, SHIM_FALLBACK)),
             )
             .context("spawning fallback codex TUI")?,
         };
@@ -501,7 +517,7 @@ pub(super) async fn run_rollout_fallback(
             store.clone(),
             conv.clone(),
             session_id.to_string(),
-            cwd.to_string(),
+            crate::providers::codex_rollout::Terminal::new(&tui, cwd, &argv),
             evidence.generation,
             !is_reattach,
             replayed,
@@ -510,48 +526,109 @@ pub(super) async fn run_rollout_fallback(
         // GUI-composer prompts arrive here; write them into the TUI's PTY (there's no
         // RPC channel in this mode — approvals and everything else happen in the Term).
         let (tx, rx) = mpsc::unbounded_channel::<String>();
-        // What an earlier engine still had to type goes before what comes now.
-        for message in left {
-            if message.step == crate::session::unsent::Step::Waiting {
-                let _ = tx.send(message.text);
-            }
-        }
         store.register_managed_input(session_id, tx);
-        Ok::<_, anyhow::Error>((tui, rx))
+        Ok::<_, anyhow::Error>((tui, rx, store.subscribe_bytes(session_id)))
     });
     let Some(registration) = registration else {
         return Ok(());
     };
-    let (tui, mut rx) = registration?;
+    let (tui, mut rx, output) = registration?;
     let way = store.unsent().of(session_id);
     let prompts = || (store.get(session_id)).map_or(0, |state| state.user_prompts);
-    let mut tui_check = tokio::time::interval(std::time::Duration::from_secs(2));
-
-    // Replay the undelivered ws-path prompts. They were already pushed into the
-    // conversation store when first sent, so only the PTY write happens here. A
-    // short grace period lets the fresh TUI bring up its composer (and enable
-    // bracketed paste) before input lands — best-effort, like all PTY input.
-    if !initial_prompts.is_empty() {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        for prompt in &initial_prompts {
-            way.type_in(&prompt.uuid, &prompt.text, prompts());
-            write_prompt(&tui, &prompt.text).await;
+    let screen = if is_reattach {
+        let mut screen = Screen::of_left(store, session_id).await;
+        // The end of its output need not draw its prompt: another size does.
+        let (cols, rows) = store.term_size(session_id);
+        if let Some(screen) = &mut screen {
+            screen.resized();
         }
-    }
+        let _ = pty::resize(&tui, cols, rows.saturating_sub(1).max(1)).await;
+        for _ in 0..4 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if let Some(screen) = &mut screen {
+                read_screen(screen, store, session_id, &tui).await;
+            }
+        }
+        let _ = pty::resize(&tui, cols, rows).await;
+        screen
+    } else {
+        output.map(|output| Screen::of_new(store, session_id, output))
+    };
+    let Some(mut screen) = screen else {
+        // The session's end, or another life of it, took the terminal away.
+        return Ok(());
+    };
+    let mut tui_check = tokio::time::interval(std::time::Duration::from_secs(2));
+    let mut typing = tokio::time::interval(std::time::Duration::from_millis(100));
+    // Since when a message waits, and whether the chat says what for: an
+    // answer, or only the prompt.
+    let mut since = tokio::time::Instant::now();
+    let (mut told_question, mut told_slow) = (false, false);
+    // The command that was typed last, when, and whether the chat says that
+    // Codex refused it. Nothing is typed behind one that is still there.
+    let mut command: Option<(String, tokio::time::Instant, bool)> = None;
 
     loop {
         tokio::select! {
-            msg = rx.recv() => match msg {
-                Some(text) => {
-                    if !store.owns_generation(session_id, evidence.generation) { break; }
-                    // Prepend the role instructions (once) — same contract as
-                    // the ws path, which is what carries the `wks-result`
-                    // schema. The chat gets the message as the TUI took it,
-                    // from the rollout.
-                    way.type_in_text(&text, prompts());
-                    let sent = with_instructions(&mut pending_instructions, text);
-                    write_prompt(&tui, &sent).await;
+            _ = typing.tick() => {
+                read_screen(&mut screen, store, session_id, &tui).await;
+                if !store.owns_generation(session_id, evidence.generation) { break; }
+                let was_declined = screen.was_declined();
+                if let Some((text, at, is_told)) = &mut command {
+                    match screen.gave_back(text) {
+                        // It may not have come to the Enter.
+                        _ if at.elapsed() < TAKES_A_COMMAND => {}
+                        Some(why) if !std::mem::replace(is_told, true) => {
+                            clear_prompt(&tui, text).await;
+                            let name = text.split_whitespace().next().unwrap_or_default();
+                            let notice = format!(
+                                "Codex did not get this message. “{name}” is a command {why}: {text}"
+                            );
+                            crate::providers::say(conv, session_id, notice);
+                        }
+                        None if at.elapsed() >= ANSWERS_A_COMMAND => command = None,
+                        _ => {}
+                    }
                 }
+                if waiting.is_empty() || command.is_none() && screen.takes_messages() {
+                    since = tokio::time::Instant::now();
+                    (told_question, told_slow) = (false, false);
+                    if let Some((id, text)) = waiting.pop_front() {
+                        // On the record first: none is typed twice.
+                        if let Some(id) = id.or_else(|| way.waiting(&text)) {
+                            way.type_in(&id, &text, prompts());
+                        }
+                        // The role instructions go with the first one: same
+                        // contract as the ws path, which is what carries the
+                        // `wks-result` schema.
+                        let sent = with_instructions(&mut pending_instructions, text);
+                        write_prompt(&tui, &sent).await;
+                        command = sent
+                            .starts_with('/')
+                            .then(|| (sent, tokio::time::Instant::now(), false));
+                    }
+                } else if was_declined {
+                    for (id, text) in waiting.drain(..) {
+                        if let Some(id) = id.or_else(|| way.waiting(&text)) {
+                            way.never_goes(&id);
+                        }
+                    }
+                } else if let Some(answer) = screen.question() {
+                    if !std::mem::replace(&mut told_question, true) {
+                        let notice = crate::providers::asks_something("Codex", answer);
+                        crate::providers::say(conv, session_id, notice);
+                    }
+                } else if since.elapsed() >= crate::providers::SLOW_START
+                    && !told_question
+                    && !std::mem::replace(&mut told_slow, true)
+                {
+                    let notice = crate::providers::shows_no_prompt("Codex");
+                    crate::providers::say(conv, session_id, notice);
+                }
+            }
+            msg = rx.recv() => match msg {
+                // The chat gets the message as the TUI took it, from the rollout.
+                Some(text) => waiting.push_back((None, text)),
                 None => { evidence.reason = DriverExit::InputClosed; break; },
             },
             _ = tui_check.tick() => {
@@ -566,6 +643,35 @@ pub(super) async fn run_rollout_fallback(
     }
     let _ = pty::signal_child(&tui, Signal::Sigkill);
     Ok(())
+}
+
+/// Bring `screen` up to what the TUI has written, and answer what it asks its
+/// terminal, which may be nobody else here.
+async fn read_screen(
+    screen: &mut Screen,
+    store: &SessionStore,
+    session_id: &str,
+    tui: &std::sync::Arc<pty::PtyHandle>,
+) {
+    screen.read(store, session_id).await;
+    let answer = screen.says_where(store, session_id);
+    if !answer.is_empty() {
+        let _ = pty::write_bytes(tui, &answer).await;
+    }
+}
+
+/// How long a command may still be in the prompt before Codex looks at it.
+const TAKES_A_COMMAND: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// How long the next message waits for Codex to refuse a command.
+const ANSWERS_A_COMMAND: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A fallback TUI an earlier engine left under a shim, the end of its output,
+/// and who waits for its rollout to be read.
+pub(super) struct LeftTui {
+    pub(super) tui: std::sync::Arc<pty::PtyHandle>,
+    pub(super) output: Vec<u8>,
+    pub(super) replayed: oneshot::Sender<()>,
 }
 
 /// Argv for the fallback TUI. Same config overrides the app-server path applies
@@ -585,6 +691,9 @@ pub(super) fn fallback_tui_argv(
     let mut argv = vec![bin.to_string()];
     argv.extend(codex_override_args(model, effort, context_window));
     argv.extend(access_args(access));
+    // Since 0.180 a TUI hands its threads to one daemon of all TUIs, which then
+    // has all their rollouts open. Older ones do not mind a feature they lack.
+    argv.extend(["-c", "features.daemon_auto_start=false"].map(str::to_owned));
     // The workspacer MCP facade (and the daemon's AskUserQuestion shim) are
     // plain `-c mcp_servers.*` config overrides — the TUI takes them exactly
     // like the app-server does, so a fallback session keeps its tools.
@@ -633,6 +742,16 @@ mod tests {
     // tools, no role instructions and no `wks-result` contract — silently. From
     // the dispatching manager's side that reads as a worker that ignored its
     // result schema.
+
+    /// Its rollout is known by the process that has it open.
+    #[test]
+    fn the_fallback_tui_keeps_its_threads_to_itself() {
+        let facade = Facade::default();
+        let access = CodexAccess::Full;
+        let argv = fallback_tui_argv("codex", None, None, None, access, "s1", &facade, &[]);
+        let off = ["-c", "features.daemon_auto_start=false"];
+        assert!(argv.windows(2).any(|args| args == off), "{argv:?}");
+    }
 
     #[test]
     fn the_fallback_tui_registers_the_facade_mcp_server() {

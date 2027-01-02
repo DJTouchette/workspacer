@@ -137,6 +137,8 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
     let Some(id) = frame["task_id"].as_str().filter(|id| valid_id(id)) else {
         return false;
     };
+    // Read back after a restart, a start was not now: its transcript says when.
+    let started_at = if state.replaying { 0 } else { now() };
     let position = state.subagents.iter().position(|s| s.id == id);
     if position.is_none() {
         // Only an agent's start opens a row: shells and workflows are tasks,
@@ -151,7 +153,7 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
             id: id.into(),
             agent_type: "Agent".into(),
             status: SubagentStatus::Running,
-            started_at: now(),
+            started_at,
             completed_at: None,
             description: None,
             tool_use_id: None,
@@ -190,7 +192,7 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
             }
             if child.status == SubagentStatus::Complete {
                 child.status = SubagentStatus::Running;
-                child.started_at = now();
+                child.started_at = started_at;
                 child.completed_at = None;
             }
         }
@@ -637,12 +639,11 @@ impl RowSummary {
     }
 
     fn apply(&self, child: &mut SubagentInfo) {
-        if let Some(stamp) = self.started_at {
-            child.started_at = if child.started_at == 0 {
-                stamp
-            } else {
-                child.started_at.min(stamp)
-            };
+        // A start already told stays: the transcript's own stamp is a little
+        // earlier, or the first run's, and clients take an earlier start for
+        // an older run.
+        if let Some(stamp) = self.started_at.filter(|_| child.started_at == 0) {
+            child.started_at = stamp;
         }
         if let Some(model) = &self.model {
             child.model = Some(model.clone());
@@ -657,7 +658,11 @@ impl RowSummary {
         child.tokens = self.tokens;
         child.cost_usd = self.cost_usd;
         child.tool_calls = Some(self.tool_calls);
-        if let Some(completed_at) = self.completed {
+        // An end before the start is that of the run before.
+        let completed = self
+            .completed
+            .filter(|at| at.is_none_or(|at| at >= child.started_at));
+        if let Some(completed_at) = completed {
             child.status = SubagentStatus::Complete;
             child.completed_at = completed_at.or(child.completed_at);
         }
@@ -1240,6 +1245,40 @@ mod tests {
                 .as_deref(),
             Some("Bash")
         );
+    }
+
+    #[test]
+    fn a_childs_start_stays_as_it_was_told_when_its_transcript_says_another() {
+        let mut state = SessionState::new("parent".into(), None);
+        let start = json!({"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"child"});
+        let finish = json!({"type":"system","subtype":"task_updated","task_id":"child","patch":{"status":"completed"}});
+        let written = |before: i64| RowSummary {
+            started_at: Some(now() - before),
+            completed: Some(Some(now() - before + 1)),
+            ..Default::default()
+        };
+        assert!(stream_frame(&mut state, &start));
+        let told = state.subagents[0].started_at;
+        written(3).apply(&mut state.subagents[0]);
+        assert_eq!(state.subagents[0].started_at, told);
+
+        // Its second run is not over because the first one was.
+        stream_frame(&mut state, &finish);
+        stream_frame(&mut state, &start);
+        let again = state.subagents[0].started_at;
+        assert!(again >= told);
+        written(5_000).apply(&mut state.subagents[0]);
+        assert_eq!(state.subagents[0].started_at, again);
+        assert_eq!(state.subagents[0].status, SubagentStatus::Running);
+
+        // Read back after a restart: when it began is in its transcript only.
+        state.subagents.clear();
+        state.replaying = true;
+        stream_frame(&mut state, &start);
+        let summary = written(5_000);
+        summary.apply(&mut state.subagents[0]);
+        assert_eq!(Some(state.subagents[0].started_at), summary.started_at);
+        assert_eq!(state.subagents[0].status, SubagentStatus::Complete);
     }
 
     /// Claude Code writes its context attachments into child transcripts; a

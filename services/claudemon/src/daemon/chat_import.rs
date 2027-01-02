@@ -317,7 +317,7 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
 }
 
 /// Where compressed files of `id` are unpacked, if its chat needs them: one
-/// that has it all lost nothing when they were compressed.
+/// that has it all lost nothing when its own was compressed.
 fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
     let is_whole = conv.has_saved(id) && !conv.is_part(id) && !conv.may_lack(id);
     (!is_whole).then(|| unpacked_dir(db))
@@ -521,7 +521,10 @@ async fn import(
     }
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
-    let _unpacks = files.unpacks;
+    // What it goes on from can be compressed, though its own file is not.
+    let _unpacks = files
+        .unpacks
+        .or_else(|| adapter.unpacks(&unpacked_dir(&db)));
     let paths = files.all;
     let result = tokio::task::spawn_blocking(move || {
         let mut history = History {

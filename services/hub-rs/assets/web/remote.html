@@ -312,7 +312,7 @@
       const id = 'c' + (++callSeq);
       calls.set(id, { resolve, reject });
       ws.send(JSON.stringify({ op: 'call', id, method, params }));
-      const wait = method === 'sessions.sendMessage' ? SEND_ANSWER_MS : 12000;
+      const wait = method === 'sessions.sendMessage' || method === 'launch.spawn' ? SEND_ANSWER_MS : 12000;
       setTimeout(() => { if (calls.has(id)) { calls.delete(id); reject(new Error('timeout')); } }, wait);
     });
   }
@@ -516,14 +516,16 @@
   function renderList() {
     document.body.classList.remove('chat-open');
     titleEl.textContent = 'workspacer remote';
+    const chats = openDoc && typeof openDoc.chatsProblem === 'string' && openDoc.chatsProblem;
+    const notice = chats ? `<div class="empty">There is a problem with your saved chats. ${esc(chats)}</div>` : '';
     const items = [...sessions.values()].filter((s) => !isArchived(s.sessionId)).sort((a, b) =>
       Number(isWaiting(b.state)) - Number(isWaiting(a.state)) ||
       Number(isStopped(a)) - Number(isStopped(b)));
     if (items.length === 0) {
-      main.innerHTML = `<div class="empty">No active dispatches.</div>`;
+      main.innerHTML = `${notice}<div class="empty">No active dispatches.</div>`;
       return;
     }
-    main.innerHTML = '';
+    main.innerHTML = notice;
     for (const s of items) {
       const stopped = isStopped(s);
       const waiting = !stopped && isWaiting(s.state);
@@ -612,14 +614,24 @@
       // If the agent is asking a question, answer it; otherwise send a message.
       const answering = !!(s && s.pendingQuestions && s.pendingQuestions.length);
       const method = answering ? 'sessions.answer' : 'sessions.sendMessage';
-      echoUser(text); // optimistic bubble — survives until the real turn lands
-      doCall(method, { sessionId, text }, answering ? 'Answered' : 'Sent');
+      const echo = echoUser(text); // optimistic bubble — survives until the real turn lands
       input.value = '';
+      // Not taken, or nobody can say: the text goes back to be sent again.
+      const back = () => {
+        if (echo) echo.remove();
+        const box = view.name === 'chat' && view.sessionId === sessionId && $('chatInput');
+        if (box) box.value = [text, box.value].filter(Boolean).join(' ');
+        else unsent.set(sessionId, [unsent.get(sessionId), text].filter(Boolean).join(' '));
+      };
+      const sent = answering ? call(method, { sessionId, text }) : sendMessage(sessionId, text);
+      doCall(sent, answering ? 'Answered' : 'Sent', back);
     };
+    input.value = unsent.get(sessionId) || '';
+    unsent.delete(sessionId);
     $('chatSend').onclick = send;
     input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
-    $('chatInterrupt').onclick = () => doCall('sessions.signal', { sessionId, signal: 'SIGINT' }, 'Interrupted');
-    $('chatStop').onclick      = () => doCall('sessions.signal', { sessionId, signal: 'SIGTERM' }, 'Stopped');
+    $('chatInterrupt').onclick = () => doCall(call('sessions.signal', { sessionId, signal: 'SIGINT' }), 'Interrupted');
+    $('chatStop').onclick      = () => doCall(call('sessions.signal', { sessionId, signal: 'SIGTERM' }), 'Stopped');
     $('tabChat').onclick = () => setTermMode(false);
     $('tabTerm').onclick = () => setTermMode(true);
     wireTermBar();
@@ -860,9 +872,9 @@
       const [yes, no, always] = ask.querySelectorAll('button');
       // The card on screen: an answer never lands on the one behind it.
       const card = s.pendingRequestId ? { requestId: s.pendingRequestId } : {};
-      yes.onclick    = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'yes', ...card }, 'Approved');
-      no.onclick     = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'no', ...card }, 'Denied');
-      always.onclick = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'always', ...card }, 'Approved (always)');
+      yes.onclick    = () => doCall(call('sessions.approve', { sessionId: s.sessionId, decision: 'yes', ...card }), 'Approved');
+      no.onclick     = () => doCall(call('sessions.approve', { sessionId: s.sessionId, decision: 'no', ...card }), 'Denied');
+      always.onclick = () => doCall(call('sessions.approve', { sessionId: s.sessionId, decision: 'always', ...card }), 'Approved (always)');
       maybeScroll();
       return;
     }
@@ -878,8 +890,8 @@
         ${o.description ? `<small>${esc(o.description)}</small>` : ''}</button>`).join('')}
     </div>`;
     for (const btn of ask.querySelectorAll('.opt')) {
-      btn.onclick = () => doCall('sessions.answer',
-        { sessionId: s.sessionId, option: Number(btn.dataset.i) }, 'Answered');
+      btn.onclick = () => doCall(call('sessions.answer',
+        { sessionId: s.sessionId, option: Number(btn.dataset.i) }), 'Answered');
     }
     maybeScroll();
   }
@@ -898,6 +910,7 @@
     const typing = msgs.querySelector('.typing');
     if (typing) msgs.insertBefore(el, typing); else msgs.appendChild(el);
     maybeScroll(true);
+    return el;
   }
 
   async function loadTranscript() {
@@ -1071,13 +1084,33 @@
     }
   }
 
-  async function doCall(method, params, okMsg) {
-    try { await call(method, params); toast(okMsg); refresh(); if (view.name === 'chat') loadTranscript(); }
+  async function doCall(asked, okMsg, failed) {
+    try { await asked; toast(okMsg); refresh(); if (view.name === 'chat') loadTranscript(); }
     catch (e) {
+      if (failed) failed();
       // No answer in time (ours, or the hub's "outcome is unknown"): it may
       // have gone through.
       const unknown = e.message === 'timeout' || /outcome is unknown/i.test(e.message);
       toast(unknown ? 'No answer in time: it may have gone through. Check before trying again.' : 'Failed: ' + e.message);
+    }
+  }
+
+  /** What could not be sent to a chat that is no longer shown, by session. */
+  const unsent = new Map();
+  /** Send to a session. The hub brings a paused one back (`resumePaused`);
+   *  one that has ended is resumed here, except the assistant or a manager:
+   *  the hub decides where their messages go. */
+  async function sendMessage(sessionId, text) {
+    try { return await call('sessions.sendMessage', { sessionId, text, resumePaused: true }); }
+    catch (e) {
+      const ended = e.code ? e.code === 'ended' || e.code === 'gone' : /has ended and cannot accept/i.test(e.message);
+      const s = sessions.get(sessionId);
+      if (!ended || !s || !s.cwd || s.lookout === true || s.isWakeTarget) throw e;
+      const out = await call('launch.spawn', {
+        cwd: s.cwd, provider: s.provider || 'claude', transport: 'stream', resumeSessionId: sessionId, message: text,
+      }).catch((why) => { throw /not authorized/i.test(why.message) ? e : why; });
+      const now = (out && out.sessionId) || sessionId;
+      if (!(out && out.messageQueued)) await call('sessions.sendMessage', { sessionId: now, text });
     }
   }
 
@@ -1142,7 +1175,7 @@
       if (f.op === 'result') {
         const c = calls.get(f.id); if (c) { calls.delete(f.id); c.resolve(f.result); }
       } else if (f.op === 'error' && f.id) {
-        const c = calls.get(f.id); if (c) { calls.delete(f.id); c.reject(new Error(f.error || 'error')); }
+        const c = calls.get(f.id); if (c) { calls.delete(f.id); c.reject(Object.assign(new Error(f.error || 'error'), { code: f.code })); }
       } else if (f.op === 'event') {
         const evt = f.event;
         if (!evt) return;

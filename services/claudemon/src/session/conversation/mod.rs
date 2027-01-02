@@ -356,7 +356,9 @@ pub struct ConversationDelta {
     pub session_id: String,
     /// Per-session sequence of the *last* item in this delta (1-based, counts
     /// items since the log was (re)built). Clients detect gaps by checking
-    /// `seq == last_seq + items.len()` and resync from the snapshot endpoint.
+    /// `seq == last_seq + items.len()` and resync from the snapshot endpoint:
+    /// also once after an engine picked the chat up, whose numbers begin anew
+    /// further up (see [`saving::Before`]).
     pub seq: u64,
     /// Which sequence space `seq` counts in: see [`LogEpoch`].
     pub epoch: u64,
@@ -400,6 +402,10 @@ struct TailLog {
     seq: u64,
     /// The sequence space `seq` currently counts in; new with every rebuild.
     epoch: LogEpoch,
+    /// What comes after the first item is numbered above this, where an
+    /// engine before this one may have given numbers that were never written
+    /// (see [`saving::Before`]).
+    counts_from: u64,
     /// The sequence each retained item carries — parallel to `items`.
     ///
     /// `seq` counts everything ever pushed, including fragments coalesced into
@@ -491,19 +497,27 @@ impl TailLog {
         &self.items[self.item_ids.partition_point(|id| *id <= from)..]
     }
 
+    /// The sequences of the next `count` items, which `seq` now stands behind.
+    /// A chat's first item is always 1: readers take a higher `first_seq` for
+    /// a beginning that is lost.
+    fn number(&mut self, count: usize) -> Vec<u64> {
+        let mut next = || {
+            self.seq = match self.seq {
+                0 => 1,
+                seq => seq.max(self.counts_from) + 1,
+            };
+            self.seq
+        };
+        (0..count).map(|_| next()).collect()
+    }
+
     /// Append items to the in-memory log, enforcing [`MAX_CONVERSATION_ITEMS`]
-    /// by draining the oldest. Preserves ordering and the newest items. Note it
-    /// does NOT touch `seq`: the caller bumps that by the number of items pushed
-    /// so it stays a true running count even as older items are dropped.
-    /// Append items, stamping each with its own sequence, and evict from the
-    /// front past the cap. `first_of` is the sequence of the first appended item.
-    fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, first_of: u64) {
-        let before = self.items.len();
+    /// by draining the oldest. Preserves ordering and the newest items. Each
+    /// has its sequence of `numbers` ([`Self::number`]).
+    fn extend_bounded(&mut self, new: impl IntoIterator<Item = ConversationItem>, numbers: &[u64]) {
         self.items.extend(new);
-        for i in 0..(self.items.len() - before) {
-            self.item_seqs.push(first_of + i as u64);
-            self.item_ids.push(first_of + i as u64);
-        }
+        self.item_seqs.extend(numbers);
+        self.item_ids.extend(numbers);
         self.let_go_of_oldest();
     }
 
@@ -592,7 +606,7 @@ fn goes_on(last: &ConversationItem, item: &ConversationItem) -> bool {
 }
 
 /// Add `item` to the message or thought `last`, if it goes on there.
-fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
+pub(crate) fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
     use ConversationItem as I;
     if !goes_on(last, item) {
         return false;
@@ -646,6 +660,8 @@ pub struct ConversationStore {
     /// The file each session's last read with no live log replayed, for the
     /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
     idle: idle::IdleMemo,
+    /// What was there when this engine began, once it is known.
+    before: Arc<std::sync::OnceLock<saving::Before>>,
     /// The saved chats, once an engine opened them (see [`saving`]).
     chats: Arc<std::sync::OnceLock<saving::Chats>>,
     /// Sessions whose saved chat was deleted: a driver still winding down must
@@ -679,6 +695,7 @@ impl ConversationStore {
             reactions: Arc::new(DashMap::new()),
             writing: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
+            before: Default::default(),
             chats: Default::default(),
             deleted: Arc::new(DashMap::new()),
             source: None,
@@ -931,8 +948,7 @@ impl ConversationStore {
                 self.save_soon(session_id, &mut log, None);
                 return;
             }
-            let first_of = log.seq + 1;
-            log.seq += items.len() as u64;
+            let numbers = log.number(items.len());
             // The delta broadcast below is unchanged either way — live clients
             // still stream token by token. Only the retained log folds, so an
             // item means a message again for anything adopting the snapshot.
@@ -945,7 +961,7 @@ impl ConversationStore {
                     *last = now;
                 }
             } else {
-                log.extend_bounded(items.iter().cloned(), first_of);
+                log.extend_bounded(items.iter().cloned(), &numbers);
             }
             log.sealed = false;
             self.save_soon(session_id, &mut log, Some(&items));
@@ -1045,6 +1061,15 @@ impl ConversationStore {
         })
     }
 
+    /// What the user said last.
+    pub fn last_user_message(&self, session_id: &str) -> Option<String> {
+        let log = self.logs.get(session_id)?;
+        log.items.iter().rev().find_map(|item| match item {
+            ConversationItem::UserMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
     /// Add `items` before the message or thought `id` that is being written at
     /// the log's end: more of it goes on where it is then (`reset`). Messages
     /// of the user's may wait behind it; results that got behind it, as nobody
@@ -1099,9 +1124,8 @@ impl ConversationStore {
             let mut items: Vec<_> = results.into_iter().chain(items).collect();
             self.keep_first(session_id, &mut log, kept);
             self.keep_news(session_id, &mut log, &mut items);
-            let first = log.seq + 1;
-            log.seq += (items.len() + behind.len()) as u64;
-            log.extend_bounded(items.into_iter().chain(behind), first);
+            let numbers = log.number(items.len() + behind.len());
+            log.extend_bounded(items.into_iter().chain(behind), &numbers);
             self.save_soon(session_id, &mut log, None);
             ConversationDelta {
                 session_id: session_id.to_string(),
@@ -1123,19 +1147,51 @@ impl ConversationStore {
     /// found (nothing changes otherwise). A saved chat is cut in the store too,
     /// and its numbers go on from where they were: they name its items for good.
     pub fn truncate_before_user(&self, session_id: &str, uuid: &str) -> bool {
-        let delta = {
-            let Some(mut log) = self.logs.get_mut(session_id) else {
-                return false;
-            };
-            let Some(kept) = items_before_user(&log.items, uuid) else {
-                return false;
-            };
-            // What waits is of what goes.
-            log.beside.cut();
-            self.keep_first(session_id, &mut log, kept.len())
+        let at = |items: &[ConversationItem]| Some(items_before_user(items, uuid)?.len());
+        self.cut(session_id, at).is_some()
+    }
+
+    /// Say something before the user's message `message_id` that became known
+    /// only after it: `say` says it, and what was cut for that comes after it
+    /// again. At the end if the log has no such message.
+    pub(crate) fn before_message(&self, session_id: &str, message_id: &str, say: impl FnOnce()) {
+        let is_it = |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { message_id: Some(id), .. } if id == message_id);
+        let later = self.cut(session_id, |items| items.iter().position(is_it));
+        say();
+        let Some((later, writing, waiting)) = later else {
+            return;
+        };
+        self.end_message(session_id, true);
+        let delta = self.logs.get_mut(session_id).and_then(|mut log| {
+            // What follows from these is among them.
+            let delta = self.let_in(session_id, &mut log, later);
+            log.beside.writing = writing;
+            log.beside.waiting = waiting;
+            delta
+        });
+        if let Some(delta) = delta {
+            self.broadcast(delta);
+        }
+    }
+
+    /// Cut a log before the item `at` names. Returns what it loses, whether
+    /// that ends in a message that is being written, and what waited for it.
+    fn cut(
+        &self,
+        session_id: &str,
+        at: impl FnOnce(&[ConversationItem]) -> Option<usize>,
+    ) -> Option<(Vec<ConversationItem>, bool, Vec<ConversationItem>)> {
+        let (delta, lost) = {
+            let mut log = self.logs.get_mut(session_id)?;
+            let kept = at(&log.items)?;
+            let lost = log.items[kept..].to_vec();
+            let writing = std::mem::take(&mut log.beside.writing);
+            let waiting = std::mem::take(&mut log.beside.waiting);
+            let delta = self.keep_first(session_id, &mut log, kept);
+            (delta, (lost, writing, waiting))
         };
         let _ = self.tx.send(delta);
-        true
+        Some(lost)
     }
 
     /// Cut the log, its lock held by the caller, after its first `kept` items.

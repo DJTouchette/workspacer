@@ -238,7 +238,16 @@ async fn run_controlled(
             crate::session::usage::sweep_persisted_usage(
                 sessions.iter().filter_map(|s| s.transcript_path.as_deref()),
             );
+            let ids: Vec<_> = sessions.iter().map(|session| session.id.clone()).collect();
             store.hydrate(sessions);
+            for id in ids {
+                match db.shown(&id) {
+                    Ok(shown) => store.restore_shown(&id, shown),
+                    Err(err) => {
+                        tracing::warn!(session = %id, ?err, "its usage and plan could not be read")
+                    }
+                }
+            }
             store.hydrate_execution(&db);
             tracing::info!(count, "hydrated prior sessions from db");
             // Before the first list is served, and before a session still
@@ -537,6 +546,7 @@ async fn open_picked_up(
     (session_id, provider): (&str, &str),
     dir: &std::path::Path,
 ) {
+    conv.was_here(session_id);
     let id = crate::session::state::Provider::from(provider);
     let Some(adapter) = crate::providers::adapter::managed_adapter(&id) else {
         return;
@@ -672,12 +682,27 @@ async fn reattach_shims(
             let _ = std::fs::remove_dir_all(&older.dir);
         }
     }
+    // Their chats, all before the first driver starts: what that saves can hold
+    // up each later read while another program keeps the file.
+    for (session_id, left) in &revived {
+        conv.set_decisions(session_id, db.decisions(session_id));
+        let of = (session_id.as_str(), left.record.provider.as_str());
+        open_picked_up(store, conv, db, of, &left.dir).await;
+    }
+    for (session_id, shim) in &newest {
+        if revived.contains_key(session_id) {
+            continue;
+        }
+        // Instructions sent at launch, so a replayed transcript drops them.
+        conv.set_launch_preambles(session_id, db.launch_preambles(session_id));
+        conv.set_decisions(session_id, db.decisions(session_id));
+        let of = (session_id.as_str(), shim.record.provider.as_str());
+        open_picked_up(store, conv, db, of, &shim.dir).await;
+    }
     for (session_id, record) in revived {
         let turn = newest.remove(&session_id);
         let provider = record.record.provider.clone();
         let dir = record.dir.clone();
-        conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(store, conv, db, (&session_id, &provider), &dir).await;
         let replay = store.replaying(&session_id);
         match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
             Some(replayed) => {
@@ -692,10 +717,6 @@ async fn reattach_shims(
     }
     for (session_id, shim) in newest {
         let (provider, transport) = (shim.record.provider.clone(), shim.record.transport.clone());
-        // Instructions sent at launch, so a replayed transcript drops them.
-        conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
-        conv.set_decisions(&session_id, db.decisions(&session_id));
-        open_picked_up(store, conv, db, (&session_id, &provider), &shim.dir).await;
         if shim.dead {
             // Its session is over, whatever its driver makes of it: only the
             // chat takes in what the agent said.
@@ -750,7 +771,8 @@ async fn reattach_shims(
         } else if let Some(state) = state.filter(|state| state.provider.is_claude()) {
             let its: Vec<_> = state.transcripts().cloned().collect();
             match db.was_put_in(&session_id, &its) {
-                Ok(Some(path)) => store.leaves_anothers(&session_id, path),
+                Ok(Some((path, true))) => store.leaves_anothers(&session_id, path),
+                Ok(Some((path, false))) => store.was_put_in(&session_id, path),
                 Ok(None) => {}
                 Err(err) => tracing::warn!(?err, "looking where a terminal was put failed"),
             }

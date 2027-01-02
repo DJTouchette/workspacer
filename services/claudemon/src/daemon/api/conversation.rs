@@ -494,14 +494,14 @@ const NOT_READ: &str = "this chat could not be read from its transcript";
 /// behind it or without it.
 pub(super) struct Retained {
     conv: ConversationStore,
-    /// Only a part of it is there, and why.
-    part: Option<String>,
+    /// Why it, or a part of it, cannot be read now.
+    unread: Option<String>,
 }
 
 impl Retained {
     fn whole(&self) -> anyhow::Result<()> {
-        match &self.part {
-            Some(why) => Err(anyhow::anyhow!("{NOT_READ}: {why}")),
+        match &self.unread {
+            Some(why) => Err(anyhow::anyhow!("{why}")),
             None => Ok(()),
         }
     }
@@ -577,12 +577,7 @@ pub(super) fn unreadable(err: &anyhow::Error) -> Response {
 
 /// Why nothing is shown of stopped session `id`, when its chat may well be
 /// saved in a file that cannot be opened now.
-pub(super) fn withheld(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    db: &Db,
-    id: &str,
-) -> Option<anyhow::Error> {
+fn withheld(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str) -> Option<String> {
     let why = conv.chats_unavailable()?;
     let provider = match store.get(id) {
         Some(state) if state.mode != SessionMode::Stopped => return None,
@@ -591,7 +586,7 @@ pub(super) fn withheld(
     };
     crate::providers::adapter::managed_adapter(&provider)
         .is_some()
-        .then(|| anyhow::anyhow!("this chat cannot be read now: {why}"))
+        .then(|| format!("this chat cannot be read now: {why}"))
 }
 
 /// `id`'s conversation: the one answer every reader in the engine works from.
@@ -607,9 +602,20 @@ pub(super) async fn retained_conversation(
     // What went wrong is kept (`ConversationStore::import_note`). A chat that
     // was whole is shown as it is then.
     let brought = crate::daemon::chat_import::bring_up_whole(conv, db, id, store.get(id)).await;
+    let part = brought.err().filter(|_| conv.is_part(id));
+    let not_read = |why| format!("{NOT_READ}: {why}");
+    let unread = if conv.has_conversation(id) || conv.has_saved(id) {
+        part.map(not_read)
+    } else {
+        // Not an empty chat: one that is there and could not be read.
+        match conv.import_note(id) {
+            Some(ImportNote::Failed(why)) => Some(not_read(why)),
+            _ => withheld(store, conv, db, id),
+        }
+    };
     Retained {
         conv: conv.clone(),
-        part: brought.err().filter(|_| conv.is_part(id)),
+        unread,
     }
 }
 
@@ -723,14 +729,6 @@ pub(super) async fn get_conversation(
         Err(err) => return unreadable(&err),
     };
     let Some(mut window) = window else {
-        // Not an empty chat: one that is there and could not be read.
-        if let Some(ImportNote::Failed(why)) = conv.import_note(&id) {
-            let why = format!("{NOT_READ}: {why}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, why).into_response();
-        }
-        if let Some(why) = withheld(&store, &conv, &db, &id) {
-            return unreadable(&why);
-        }
         // Nothing read, so nothing named: a reader cannot be told that a file
         // which was not there still is not, and reads again after ready.
         let mut reply =

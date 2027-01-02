@@ -7,7 +7,7 @@ import { bus, call, can, machineName, SPAWN_ANSWER_MS } from '../bus.js';
 import {
   sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, forgetSession,
   historyAvailable, historyNext, historySearch, historyMissing, archiveReady,
-  isArchived, setArchived, status, titleOf, modelOf, providerOf, seed,
+  isArchived, setArchived, status, isLive, titleOf, modelOf, providerOf, seed,
 } from '../store.js';
 import { esc, ic, mark, spinner, when, basename, modelName, errText } from '../util.js';
 import { notice, setHtml } from '../ui.js';
@@ -110,15 +110,18 @@ export function mount(root, ctx, params) {
   };
   // How far the hub is with saving the chats of earlier sessions from their
   // transcripts: {summary, running, waiting, gone, failed, problem}.
-  let saving = null, importTimer = 0;
+  let saving = null, importTimer = 0, importRead = false;
   const goesOn = () => !!saving && !saving.problem && (saving.running || saving.waiting > 0);
   async function readImport(again) {
     clearTimeout(importTimer); importTimer = 0;
     const method = again ? 'sessions.importChats' : 'sessions.chatImport';
-    if (!bus.connected || !can(method)) return;
+    // Asked again once there is a hub to ask (update).
+    importRead = bus.connected && can(method);
+    if (!importRead) return;
     try { saving = await call(method, {}); } catch (e) {
       if (again) { notice('Could not save the chats: ' + errText(e), 'error'); return; }
       saving = null;   // an older hub
+      importRead = e.message !== 'offline';
     }
     if (!root.isConnected) return;
     update();
@@ -184,7 +187,7 @@ export function mount(root, ctx, params) {
     const out = new Map();
     for (const s of sessions.values()) {
       const st = status(s);
-      out.set(s.sessionId, { id: s.sessionId, title: titleOf(s), cwd: s.cwd, provider: providerOf(s), model: modelOf(s), at: s.lastActivity || 0, st, live: true, hub: s.hub, row: null });
+      out.set(s.sessionId, { id: s.sessionId, title: titleOf(s), cwd: s.cwd, provider: providerOf(s), model: modelOf(s), at: s.lastActivity || 0, st, live: true, running: isLive(s), hub: s.hub, row: null });
     }
     const add = (r, matched) => {
       if (!r || !r.sessionId) return;
@@ -208,7 +211,6 @@ export function mount(root, ctx, params) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(r);
     }
-    const running = (r) => r.live && !['Ended', 'Paused', 'Stopped'].includes(r.st.label);
     const html = [...groups].map(([name, list]) => `<div class="hgroup"><div class="hh">${ic('folder', 's14 muted')}${esc(name)}<span class="faint">${list.length}</span></div>
       <div class="group">${list.map((r) => {
         const isHidden = hidden(r.id, r.row);
@@ -217,10 +219,10 @@ export function mount(root, ctx, params) {
         if (isHidden && (!r.hub || isArchived(r.id))) actions.push(`<button class="btn sm" data-unhide="${esc(r.id)}">Unhide</button>`);
         // A message in the open chat resumes it. An older hub cannot say enough
         // of one that is in no list to open it.
-        if (r.live || historyAvailable) actions.push(`<button class="btn sm${running(r) ? ' primary' : ''}" data-open="${esc(r.id)}" data-hub="${esc(r.hub || '')}">Open</button>`);
+        if (r.live || historyAvailable) actions.push(`<button class="btn sm${r.running ? ' primary' : ''}" data-open="${esc(r.id)}" data-hub="${esc(r.hub || '')}">Open</button>`);
         else actions.push(`<button class="btn sm" data-resume="${esc(r.id)}"${can('launch.spawn') ? '' : ' disabled'}>Resume…</button>`);
         if (historyAvailable && (!r.hub || r.row)) {
-          actions.push(`<button class="btn sm danger-text" data-forget="${esc(r.id)}" data-hub="${esc(r.hub || '')}"${running(r) ? ' disabled title="Stop the session before deleting it from history"' : ''}>Delete…</button>`);
+          actions.push(`<button class="btn sm danger-text" data-forget="${esc(r.id)}" data-hub="${esc(r.hub || '')}"${r.running ? ' disabled title="Stop the session before deleting it from history"' : ''}>Delete…</button>`);
         }
         return `<div class="hrow"><div class="tx"><div class="n">${esc(r.title)}${isHidden ? ' <span class="badge muted">Hidden</span>' : ''}</div>
           <div class="m"><span class="dot t-${r.st.tone}"></span><span class="t-${r.st.tone} w5">${esc(r.st.label)}</span><span class="faint">·</span>${mark(r.provider, 's12')}<span>${esc(modelName(r.model) || r.provider)}</span><span class="faint">·</span><span>${esc(when(r.at))}</span></div></div>${actions.join('')}</div>`;
@@ -228,6 +230,7 @@ export function mount(root, ctx, params) {
     $('[data-list]').innerHTML = html || (searchable(query) && tab !== 'hidden' ? '<div class="hnote">No session is called that.</div>' : `<div class="empty">${ic('history', 's20 muted')}<b>${tab === 'hidden' ? 'Nothing hidden' : query ? 'No matches' : 'No history yet'}</b></div>`);
     // Not asked yet, or the connection was lost while it was.
     if (bus.connected && !searchTimer && !searched && searchable(query) && !(found && found.query === query)) search();
+    if (!importRead) readImport();
     setHtml($('[data-import]'), importHtml());
     setHtml($('[data-found]'), foundHtml());
     const without = query ? (historySearch && historySearch.query === query && historySearch.missing) || '' : historyMissing;

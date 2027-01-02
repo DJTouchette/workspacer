@@ -248,6 +248,7 @@ pub(super) fn handle_message_inner(
                     acc,
                 );
             }
+            input.settling.talks_to(&value["result"]);
             return;
         }
         if id == Some(2) {
@@ -255,6 +256,7 @@ pub(super) fn handle_message_inner(
                 tracing::warn!(session = %session_id, error = %err, "codex thread/resume failed; retrying");
             } else {
                 *subscribed = true;
+                input.is_unjoined = false;
                 tracing::info!(session = %session_id, thread = ?thread_id, "codex: rejoined thread — GUI stream subscribed");
                 if let (Some(sw), Some(tid)) = (pending_switch.take(), thread_id.as_deref()) {
                     switch_model(out_tx, req_id, tid, sw, input);
@@ -337,6 +339,7 @@ pub(super) fn handle_message_inner(
     // missed its response — stop the discover/retry loop.
     if !*subscribed && (method.starts_with("turn/") || method.starts_with("item/")) {
         *subscribed = true;
+        input.is_unjoined = false;
         if let (Some(sw), Some(tid)) = (pending_switch.take(), thread_id.as_deref()) {
             switch_model(out_tx, req_id, tid, sw, input);
         }

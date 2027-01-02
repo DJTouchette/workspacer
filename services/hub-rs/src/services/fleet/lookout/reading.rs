@@ -60,7 +60,8 @@ pub struct Reading {
     pub unchanged: bool,
     /// Conversation entries (sequence numbers) the read could not reach:
     /// between the cursor and the oldest page read, or, in a rebuild, before
-    /// it. About, not exact: one entry can be updated more than once.
+    /// it. About, not exact: one entry can be updated more than once, and an
+    /// engine leaves out numbers, very many, when it picks a chat up again.
     pub unread: u64,
 }
 

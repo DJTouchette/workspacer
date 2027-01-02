@@ -159,6 +159,38 @@ fn where_every_call_has_the_same_id_one_is_known_by_what_it_says() {
 }
 
 #[test]
+fn a_result_that_has_only_the_end_gets_the_rest() {
+    let result = |id: &str, content: &str| ConversationItem::ToolResult {
+        tool_use_id: id.into(),
+        content: content.into(),
+        is_error: true,
+        timestamp: None,
+    };
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "one\ntwo\n"),
+        tool("b"),
+        result("b", "rejected by user"),
+        tool("c"),
+        result("c", "two\n"),
+    ];
+    let mut chat = all.clone();
+    chat[2] = result("a", "two\n");
+    chat[4] = result("b", "");
+    chat[6] = result("c", "one\ntwo\n");
+    let (entries, ..) = in_order(&chat, &[turn(&all, true)], (true, true));
+    let now = entries.iter().map(|entry| match entry {
+        Entry::Held(at) => chat[*at].clone(),
+        Entry::New(item) => (**item).clone(),
+    });
+    let mut whole = all;
+    whole[6] = chat[6].clone();
+    let text = |items: &[ConversationItem]| format!("{items:?}");
+    assert_eq!(text(&now.collect::<Vec<_>>()), text(&whole));
+}
+
+#[test]
 fn old_output_that_was_removed_does_not_come_back_where_ids_repeat() {
     let result = |content: &str| ConversationItem::ToolResult {
         tool_use_id: "call_0".into(),
@@ -219,7 +251,7 @@ fn settled_with_links(heard: Vec<Vec<ConversationItem>>, all: &[ConversationItem
     if let Some(over) = changes.over {
         assert!(over <= since.seq + changes.items.len() as u64);
     }
-    assert!(conv.change("s", &since, changes, &Place::default()));
+    assert!(conv.change("s", &since, changes, &mut Place::default()));
     conv.message_over("s");
     let (_, items) = conv.snapshot("s").unwrap();
     words(&items).join(" ")

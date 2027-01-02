@@ -130,6 +130,28 @@ The actual registered store channels determine control availability:
   the editor is up and bracketed paste is on. Pi 1.12 sets its title (`ESC ]0;`) once it
   takes messages, so the driver holds the first ones until then. Without a title for 60 s
   it types them all the same, and the chat says so.
+- A Codex without an app-server is a plain TUI. A message typed there ends with an Enter,
+  which at a question of Codex's is an answer: whether to trust the folder, how to sign in,
+  which model to use (0.155 asks when one is gone), whether a command may run. So each
+  message waits for its prompt, however long that takes (`codex/screen.rs`, which follows
+  the screen): the cursor is in it, where a question hides the cursor. 0.155 and 0.180 show
+  a prompt before they come to ask, with only `? for shortcuts` under it. Codex is up once
+  it sets a title or says `ESC ]7501;state=idle` (0.180, also with titles off), or once more
+  than that is under the prompt. The chat says what a message waits for, and a later engine
+  gets it from the shim's record (`ServerRecord::waiting`). 0.180 goes to its list of tasks
+  when the folder is not trusted: the message is given up, and the chat says so.
+- The rollout of such a terminal is the one that a process in it has open to write to
+  (`codex_rollout/held.rs`), also when it is an older one that its user went back to. Nothing
+  in a rollout says which of two terminals in a folder it is of. 0.180 can hand the threads of
+  all TUIs to one daemon, which then has the files open: the driver turns that off
+  (`features.daemon_auto_start=false`; any `-c` does). A `/sessions/spawn` with
+  `rollout_provider: "codex"` has to do that in its own `argv`, or its chat stays empty.
+- Windows does not say who has a file open (`codex_rollout/scan.rs`). There it is the one
+  rollout of the folder whose thread began after the terminal's process did, which no session
+  has, and which no other terminal there can have written: one that was running when the
+  thread began, and whose own rollout is not known. Two that start together stay without a
+  chat rather than get each other's. An older thread is found only when the command says
+  `resume`.
 - Pi TUI retains input/decision plumbing but lacks the RPC path’s model and
   interrupt controls. Normal Workspacer Pi launch remains refused.
 - The rollout reader registers no interactive control channels. Any terminal
@@ -492,7 +514,8 @@ under spawn-authorized roots and reads known children within that parent's
 `subagents` directory. This supplies standalone native metadata without relying
 on Electron's hook setup. Hooks enrich child rows without claiming the managed
 parent's mode, pending decisions or background-task counts. Async artifact scans
-are fenced against newer hooks and changed session generations. Parent Input is
+are fenced against newer hooks and changed session generations. A start once told
+stays: the native app takes an earlier `startedAt` for an older run. Parent Input is
 not completion evidence for a detached child.
 
 The parent-scoped `sessions.subagentConversation` route now serves Claude and
@@ -1023,8 +1046,16 @@ Behaviour worth knowing before changing the driver:
   during an approval goes through the same `cancel_turn` and resolves the card.
 - `refusal`, `max_tokens` and `max_turn_requests` stop reasons become `CutShort`: a notice, and
   a `last_turn` that `failed` with the same words. Claude (`stop_reason` of the result) does the same
-  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode do not say it: both may go on
-  after such a stop (Pi compacts and retries, OpenCode's step can have a tool call). Copilot's JSON
+  (`providers::cut_short`): it is the turn's end there. Pi and OpenCode may go on after such a stop
+  (Pi retries, or compacts and goes on; OpenCode's step can have a tool call), so they say it once
+  they gave up: OpenCode at `session.idle` (`Taken::cut`), Pi over RPC at `agent_settled`, a Pi
+  terminal once it says so to its terminal: Pi 1.12 writes OSC 7501 (`state=working|blocked|done|error|idle`)
+  with `PI_PROGRAM_STATUS=1`, and is `working` through a retry's wait and a compaction
+  (`pi::follow_status`). One that does not say: after 30 s without a new line (`GIVES_UP_AFTER`).
+  Its file alone cannot tell: Pi writes `context_edit` before every retry, but also after a `length`
+  stop it then rests on. Until then the row stays at work. A later good end in the turn takes it
+  back. What ended so while no engine ran is not told. OpenCode tells a failed answer and `session.idle`
+  again after the end: an answer that is over is no work (`Taken::take`). Copilot's JSON
   output (1.0.129) does not say that a content filter ended a turn; at the token limit it goes on itself.
 - An exit before the session started, or mid-turn, is an error that names the
   agent; the driver waits up to 500 ms for stderr before reporting it.

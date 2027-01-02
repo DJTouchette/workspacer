@@ -109,6 +109,28 @@ fn hash(bytes: &[u8]) -> u64 {
     })
 }
 
+/// Counted up when more is read from a file than before: a chat of an earlier
+/// count is settled whole once more.
+const READ_AS: u32 = 1;
+
+/// What [`READ_AS`] was when a chat was last settled whole. A new one has
+/// nothing from before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Serialize, Deserialize)]
+pub(super) struct ReadAs(u32);
+
+impl ReadAs {
+    /// Of a place that was saved without one.
+    fn before() -> Self {
+        Self(0)
+    }
+}
+
+impl Default for ReadAs {
+    fn default() -> Self {
+        Self(READ_AS)
+    }
+}
+
 /// How much of the provider's files a chat holds, saved with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -133,6 +155,8 @@ pub(super) struct Place {
     /// settled again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) settled_with: Option<Others>,
+    #[serde(default = "ReadAs::before")]
+    pub(super) read_as: ReadAs,
     /// Messages sent into a running turn were looked for in the files up to
     /// this item (see [`Held::steered`])...
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,6 +183,12 @@ impl Place {
     pub(super) fn all_found(&mut self, last: u64) {
         self.sent = Some(last);
         self.found.clear();
+    }
+
+    /// More would be read from its files now.
+    pub(super) fn is_outdated(&self) -> bool {
+        let was_settled = self.at.is_some() || self.settled_with.is_some();
+        was_settled && self.read_as < ReadAs::default()
     }
 
     pub(super) fn files(&self) -> impl Iterator<Item = &FilePlace> {
@@ -532,6 +562,7 @@ pub(super) struct Joining {
     with_known: bool,
     lacks: bool,
     settled_with: Option<Others>,
+    read_as: ReadAs,
 }
 
 /// What a line adds to the chat.
@@ -617,6 +648,7 @@ impl Joining {
             with_known: matches!(tip, Tip::Before(tip) if tip > from),
             lacks: place.lacks,
             settled_with: place.settled_with.clone(),
+            read_as: place.read_as,
         })
     }
 
@@ -790,6 +822,7 @@ impl Joining {
             at: None,
             lacks: self.lacks,
             settled_with: self.settled_with.clone(),
+            read_as: self.read_as,
             sent: self.sent,
             found: self.found.clone(),
             file: Some(file),

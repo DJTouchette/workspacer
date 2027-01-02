@@ -96,6 +96,10 @@ const READERS: &[(&str, &str)] = &[
         "finds rollouts, and follows that of a Codex terminal into its chat",
     ),
     (
+        "services/claudemon/src/providers/codex_rollout/scan.rs",
+        "which of them a running Codex terminal is on",
+    ),
+    (
         "services/claudemon/src/providers/pi.rs",
         "follows the file of a Pi terminal into its chat",
     ),
@@ -165,6 +169,10 @@ const READERS: &[(&str, &str)] = &[
         "keeps our copy of the file, and where the file is",
     ),
     // What goes on in a running session, which only the provider's files say.
+    (
+        "services/claudemon/src/providers/codex/settling.rs",
+        "brings what a driver did not hear of a turn into the chat",
+    ),
     (
         "services/claudemon/src/providers/codex/refusals.rs",
         "commands that Codex refused without telling its driver",

@@ -521,8 +521,10 @@ impl Service {
     /// Summarise one finished turn for the Lookout from a prepared prompt.
     /// `provider` and `model` are `agents.lookout.summaryProvider` and
     /// `summaryModel`; absent, the automatic title target for the session's
-    /// own harness (`agent_provider`). Tool-less with the briefs' limits; the
-    /// caller bounds concurrency, rate and the deadline.
+    /// own harness (`agent_provider`), or for the Lookout's where that one
+    /// (a custom ACP agent) writes no text for us: the Lookout reads the
+    /// session anyway. Tool-less with the briefs' limits; the caller bounds
+    /// concurrency, rate and the deadline.
     pub async fn summarize_turn(
         &self,
         provider: Option<&str>,
@@ -531,13 +533,17 @@ impl Service {
         prompt: &str,
     ) -> BriefOutcome {
         let config = self.config.get();
-        let mut target = match provider.filter(|p| text::TITLE_PROVIDERS.contains(p)) {
+        let writes = |provider: &&str| text::TITLE_PROVIDERS.contains(provider);
+        let lookout = config["agents"]["lookout"]["provider"].as_str();
+        let own = Some(agent_provider).filter(writes);
+        let own = own.or(lookout.filter(writes)).unwrap_or("claude");
+        let mut target = match provider.filter(writes) {
             Some(provider) => text::TitleTarget {
                 provider: provider.to_owned(),
                 model: (provider == "claude").then(|| "haiku".into()),
                 explicit: false,
             },
-            None => text::title_target(&config, agent_provider),
+            None => text::title_target(&config, own),
         };
         if let Some(model) = model {
             target.model = Some(model.to_owned());

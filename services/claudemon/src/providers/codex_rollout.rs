@@ -24,6 +24,16 @@ use crate::session::conversation::{CodexFile, Following, ReadsAlong};
 use crate::session::state::{PendingOwner, PendingWrite, SessionMode};
 use crate::session::{ConversationStore, SessionStore};
 
+#[cfg(unix)]
+mod held;
+#[cfg(any(windows, test))]
+mod scan;
+
+#[cfg(unix)]
+use held::Search;
+#[cfg(windows)]
+use scan::Search;
+
 /// What one rollout line says of the session's state. Its chat is read by
 /// [`CodexFile`].
 ///
@@ -187,25 +197,7 @@ pub fn record_home(session_id: &str, home: Option<&str>) {
     write_sidecar(session_id, "home", home);
 }
 
-/// Compare two filesystem paths for equality, tolerant of the differences that
-/// crop up between the cwd we spawn Codex with and the one it records in
-/// `session_meta`: separator style (`\` vs `/`), a trailing separator, and — on
-/// Windows — case. Without this the exact-string match in `discover_rollout`
-/// can miss the right rollout and leave the GUI view empty.
-fn paths_eq(a: &str, b: &str) -> bool {
-    fn norm(s: &str) -> String {
-        let t = s.replace('\\', "/");
-        let t = t.trim_end_matches('/');
-        if cfg!(windows) {
-            t.to_lowercase()
-        } else {
-            t.to_string()
-        }
-    }
-    norm(a) == norm(b)
-}
-
-/// Upper bound on the first line [`rollout_cwd`] will read. `session_meta`
+/// Upper bound on the first line [`rollout_meta`] will read. `session_meta`
 /// carries the base instructions, so it is tens of KB, not bytes — but the rest
 /// of the file is the whole conversation and can run to megabytes.
 const MAX_META_LINE_BYTES: u64 = 4 * 1024 * 1024;
@@ -235,13 +227,6 @@ fn rollout_meta(path: &Path) -> (Option<Value>, bool) {
     };
     let meta = (row["type"] == "session_meta").then(|| row["payload"].take());
     (meta, complete)
-}
-
-/// The folder a rollout's session ran in; and as with [`rollout_meta`].
-fn rollout_cwd(path: &Path) -> (Option<String>, bool) {
-    let (meta, complete) = rollout_meta(path);
-    let cwd = meta.and_then(|meta| Some(meta["cwd"].as_str()?.to_owned()));
-    (cwd, complete)
 }
 
 /// The rollouts of the subagents in the one at `main`, and of theirs, by their
@@ -889,163 +874,52 @@ fn rollout_files(sessions_root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The `rollout-*.jsonl` files directly in `dir` (no recursion), with mtimes.
-fn rollouts_in(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter(|e| is_rollout(&e.path()))
-        .filter_map(|e| Some((e.path(), e.metadata().and_then(|m| m.modified()).ok()?)))
-        .collect()
-}
-
-/// The `YYYY/MM/DD` directories a rollout created between `since` and `now`
-/// can be in. Codex names the directory from its LOCAL clock; this build has
-/// no local-offset source, but a local date is always within a day of the UTC
-/// one, so every UTC date from the day before `since` to the day after `now`
-/// covers both readings at any offset (and a midnight crossed mid-poll).
-fn day_dirs(
-    sessions_root: &Path,
-    since: std::time::SystemTime,
-    now: std::time::SystemTime,
-) -> Vec<PathBuf> {
-    let day = time::Duration::days(1);
-    let first = (time::OffsetDateTime::from(since) - day).date();
-    let last = (time::OffsetDateTime::from(now.max(since)) + day).date();
-    let mut dirs = Vec::new();
-    let mut date = first;
-    // Bounded: discovery spans minutes, so this is 3-4 days; a wild clock jump
-    // must not turn it into a walk of years.
-    while date <= last && dirs.len() < 8 {
-        dirs.push(
-            sessions_root
-                .join(date.year().to_string())
-                .join(format!("{:02}", u8::from(date.month())))
-                .join(format!("{:02}", date.day())),
-        );
-        let Some(next) = date.next_day() else { break };
-        date = next;
-    }
-    dirs
-}
-
-/// One discovery pass, blocking: list the candidate rollouts modified at/after
-/// `cutoff` — in the day directories `since` can have written to, or the whole
-/// tree when `full` — and return the newest whose `session_meta.cwd` matches.
-/// Files whose complete first line named another cwd go into `rejected` and are
-/// not opened again on later passes.
-fn scan_for_rollout(
-    sessions_root: &Path,
-    cwd: &str,
-    since: std::time::SystemTime,
-    cutoff: std::time::SystemTime,
-    full: bool,
-    rejected: &mut std::collections::HashSet<PathBuf>,
-) -> Option<PathBuf> {
-    let mut candidates: Vec<(PathBuf, std::time::SystemTime)> = if full {
-        collect_rollouts(sessions_root)
-    } else {
-        // The root itself too: a flat layout costs one listing to honour.
-        std::iter::once(sessions_root.to_path_buf())
-            .chain(day_dirs(sessions_root, since, std::time::SystemTime::now()))
-            .flat_map(|dir| rollouts_in(&dir))
-            .collect()
-    };
-    candidates.retain(|(p, m)| *m >= cutoff && !rejected.contains(p));
-    // Newest first, so the first cwd match is the most recent session.
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
-    for (path, _) in candidates {
-        match rollout_cwd(&path) {
-            (Some(c), _) if paths_eq(&c, cwd) => return Some(path),
-            (_, true) => {
-                rejected.insert(path);
-            }
-            (_, false) => {}
-        }
-    }
-    None
-}
-
-/// Overall discovery budget, and the backoff between passes.
-const DISCOVERY_BUDGET: Duration = Duration::from_secs(180);
+/// The backoff between discovery passes.
 const DISCOVERY_FIRST_DELAY: Duration = Duration::from_millis(250);
 const DISCOVERY_MAX_DELAY: Duration = Duration::from_secs(2);
-/// How often a pass walks the whole sessions tree instead of the day dirs — a
-/// backstop should Codex ever lay rollouts out somewhere [`day_dirs`] misses.
-const DISCOVERY_FULL_WALK_EVERY: Duration = Duration::from_secs(30);
+/// The terminal of a Codex whose rollout is looked for.
+pub(crate) struct Terminal {
+    pub(crate) cwd: String,
+    /// The process in it; `None` once that is gone.
+    pub(crate) process: Option<u32>,
+    /// Whether its command goes on with an earlier thread. Needed where nobody
+    /// says who has a file open.
+    #[cfg_attr(unix, allow(dead_code))]
+    pub(crate) resumes: bool,
+}
 
-/// Find the rollout file for a session we just spawned in `cwd`: the newest
-/// rollout, modified at/after `since`, whose `session_meta.cwd` matches.
-///
-/// Polls until the rollout appears or the session ends. Codex can take well over
-/// the old 20s budget to write its first `session_meta` — a cold start pays for
-/// model + MCP startup and a large base-instruction flush — and if we gave up
-/// first, the rollout showed up orphaned and the GUI view stayed empty forever
-/// (the Term/PTY still worked). Waiting is cheap: a pass lists only the day
-/// directories the rollout can be in and reads one line per new candidate, off
-/// the async workers, and the polls back off from 250ms to 2s. We bail the
-/// instant the session is deregistered so a dead or never-recording session
-/// can't poll forever. The ceiling is a backstop, not the expected path.
+impl Terminal {
+    pub(crate) fn new(pty: &crate::wrapper::pty::PtyHandle, cwd: &str, argv: &[String]) -> Self {
+        Self {
+            cwd: cwd.to_owned(),
+            process: pty.child_pid(),
+            resumes: argv.iter().any(|arg| arg == "resume"),
+        }
+    }
+}
+
+/// Find the rollout of a session's terminal. It polls until there is one or the
+/// session ends: Codex writes it with the first message, which can wait for an
+/// answer of the user's for as long as they like.
 async fn discover_rollout(
     store: &SessionStore,
     session_id: &str,
-    cwd: &str,
-    since: std::time::SystemTime,
+    terminal: &Terminal,
 ) -> Option<PathBuf> {
-    let sessions_root = codex_home()?.join("sessions");
-    // A small grace window before `since` guards against coarse mtime / clock skew.
-    let cutoff = since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-    // ~3 min backstop — long enough for any realistic cold start, bounded so a
-    // session that never records eventually stops scanning.
-    let deadline = tokio::time::Instant::now() + DISCOVERY_BUDGET;
-    let mut last_full = tokio::time::Instant::now();
+    let mut search = Search::new(terminal);
     let mut delay = DISCOVERY_FIRST_DELAY;
-    let mut rejected = std::collections::HashSet::new();
-    loop {
-        if !runs(store, session_id) {
-            return None;
+    while runs(store, session_id) {
+        let (sessions, id) = (store.clone(), session_id.to_owned());
+        let pass = tokio::task::spawn_blocking(move || (search.pass(&sessions, &id), search));
+        let (found, back) = pass.await.ok()?;
+        if found.is_some() {
+            return found;
         }
-        let full = last_full.elapsed() >= DISCOVERY_FULL_WALK_EVERY;
-        if full {
-            last_full = tokio::time::Instant::now();
-        }
-        let (root, want) = (sessions_root.clone(), cwd.to_owned());
-        let (found, back) = tokio::task::spawn_blocking(move || {
-            let found = scan_for_rollout(&root, &want, since, cutoff, full, &mut rejected);
-            (found, rejected)
-        })
-        .await
-        .ok()?;
-        rejected = back;
-        if let Some(path) = found {
-            if !of_another(store, session_id, &path) {
-                return Some(path);
-            }
-            // The next one in this folder may be ours.
-            rejected.insert(path);
-            continue;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
+        search = back;
         tokio::time::sleep(delay).await;
         delay = (delay * 3 / 2).min(DISCOVERY_MAX_DELAY);
     }
-}
-
-/// Whether another session that runs has the thread whose rollout is at `path`,
-/// or this one left it.
-fn of_another(store: &SessionStore, session_id: &str, path: &Path) -> bool {
-    let thread = thread_in(path);
-    if thread.is_some() && thread == left_thread(session_id) {
-        return true;
-    }
-    recorded_threads()
-        .into_iter()
-        .any(|(session, of)| session != session_id && Some(of) == thread && runs(store, &session))
+    None
 }
 
 /// Follow the rollout of a Codex TUI in a plain PTY, which just started or was
@@ -1056,15 +930,22 @@ pub(crate) fn spawn_tailer(
     store: SessionStore,
     conv: ConversationStore,
     session_id: String,
-    cwd: String,
+    terminal: Terminal,
     generation: u64,
     is_new: bool,
     // Dropped once the state and the chat are as the rollout has them.
     replayed: Option<oneshot::Sender<()>>,
 ) {
     tokio::spawn(async move {
-        let whose = (session_id.as_str(), cwd.as_str());
-        let _reading = follow_terminal(&store, &conv, whose, generation, is_new, replayed).await;
+        let _reading = follow_terminal(
+            &store,
+            &conv,
+            (&session_id, &terminal),
+            generation,
+            is_new,
+            replayed,
+        )
+        .await;
         // Nobody adds to the chat any more; what the rollout still gains is
         // added when it is read next.
         store.with_generation(&session_id, generation, || {
@@ -1082,13 +963,12 @@ pub(crate) fn spawn_tailer(
 async fn follow_terminal(
     store: &SessionStore,
     conv: &ConversationStore,
-    (session_id, cwd): (&str, &str),
+    (session_id, terminal): (&str, &Terminal),
     generation: u64,
     is_new: bool,
     mut replayed: Option<oneshot::Sender<()>>,
 ) -> Option<ReadsAlong> {
-    let since = std::time::SystemTime::now();
-    let (id, owner, dir) = (session_id.to_owned(), conv.clone(), cwd.to_owned());
+    let (id, owner, dir) = (session_id.to_owned(), conv.clone(), terminal.cwd.clone());
     let known = tokio::task::spawn_blocking(move || {
         let path = if is_new {
             leave_thread(&id);
@@ -1110,13 +990,13 @@ async fn follow_terminal(
             if let Some(replayed) = replayed.take() {
                 let _ = replayed.send(());
             }
-            discover_rollout(store, session_id, cwd, since)
+            discover_rollout(store, session_id, terminal)
                 .await
                 .map(|path| (conv.reads_along(session_id, &path), path))
         }
     };
     let Some((reading, path)) = known else {
-        tracing::warn!(session = %session_id, %cwd, "codex rollout not found; GUI view will stay empty");
+        tracing::info!(session = %session_id, cwd = %terminal.cwd, "the session ended without a codex rollout");
         return None;
     };
     tracing::info!(session = %session_id, path = %path.display(), "following codex rollout");
@@ -1181,6 +1061,8 @@ async fn tail(
     let thread = thread_in(&path);
     if let Some(thread) = &thread {
         record_thread(session_id, thread);
+        // Also if the user went back to the one it had left.
+        write_sidecar(session_id, "left", None);
     }
     let silent = conv.silent(session_id);
     // What the rollout already holds is the past.
@@ -1555,19 +1437,6 @@ mod tests {
     }
 
     #[test]
-    fn paths_eq_tolerates_separators_and_trailing_slash() {
-        assert!(paths_eq("/work/repo", "/work/repo/"));
-        assert!(paths_eq("C:\\work\\repo", "C:/work/repo"));
-        assert!(!paths_eq("/work/repo", "/work/other"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn paths_eq_is_case_insensitive_on_windows() {
-        assert!(paths_eq("C:\\Work\\Repo", "c:/work/repo"));
-    }
-
-    #[test]
     fn token_count_context_comes_from_last_not_cumulative() {
         // `total_token_usage` is cumulative across the session; the context
         // meter must read `last_token_usage` (what the latest request actually
@@ -1739,7 +1608,7 @@ mod tests {
     }
 
     #[test]
-    fn rollout_cwd_reads_only_the_first_line() {
+    fn only_the_first_line_of_a_rollout_is_read_for_its_meta() {
         let dir = std::env::temp_dir().join(format!("wks-rollout-cwd-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rollout-a.jsonl");
@@ -1748,69 +1617,14 @@ mod tests {
         let mut bytes = format!("\n{}", meta_line("/w/a")).into_bytes();
         bytes.extend(std::iter::repeat_n(0xff, 1 << 20));
         std::fs::write(&path, bytes).unwrap();
-        assert_eq!(rollout_cwd(&path), (Some("/w/a".into()), true));
+        let (meta, is_final) = rollout_meta(&path);
+        assert_eq!((&meta.unwrap()["cwd"], is_final), (&json!("/w/a"), true));
         // A first line still being written is not final.
         std::fs::write(&path, r#"{"type":"session_meta","payload":{"cwd":"/w"#).unwrap();
-        assert_eq!(rollout_cwd(&path), (None, false));
+        assert_eq!(rollout_meta(&path), (None, false));
         // A complete line that is not session_meta is final.
         std::fs::write(&path, "{\"type\":\"event_msg\"}\n").unwrap();
-        assert_eq!(rollout_cwd(&path), (None, true));
+        assert_eq!(rollout_meta(&path), (None, true));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn day_dirs_span_the_utc_day_either_side() {
-        let root = Path::new("/s");
-        // 2026-10-23T00:30Z: local time anywhere is the 22nd, 23rd or 24th.
-        let since = std::time::UNIX_EPOCH + Duration::from_secs(1_792_715_400);
-        let dirs = day_dirs(root, since, since + Duration::from_secs(60));
-        assert_eq!(
-            dirs,
-            ["22", "23", "24"]
-                .iter()
-                .map(|d| root.join("2026").join("10").join(d))
-                .collect::<Vec<_>>()
-        );
-        // Polling across midnight adds the new day's neighbour.
-        let dirs = day_dirs(root, since, since + Duration::from_secs(86_400));
-        assert_eq!(
-            dirs.last().unwrap(),
-            &root.join("2026").join("10").join("25")
-        );
-    }
-
-    #[test]
-    fn discovery_finds_a_rollout_in_todays_dir_and_skips_old_days() {
-        let root = std::env::temp_dir().join(format!("wks-rollout-scan-{}", uuid::Uuid::new_v4()));
-        let since = std::time::SystemTime::now();
-        let cutoff = since - Duration::from_secs(5);
-        let today = day_dirs(&root, since, since)[1].clone();
-        std::fs::create_dir_all(&today).unwrap();
-        let other = today.join("rollout-1-other.jsonl");
-        std::fs::write(&other, meta_line("/w/other")).unwrap();
-        let mine = today.join("rollout-2-mine.jsonl");
-        std::fs::write(&mine, meta_line("/w/mine/")).unwrap();
-        let mut rejected = std::collections::HashSet::new();
-        assert_eq!(
-            scan_for_rollout(&root, "/w/mine", since, cutoff, false, &mut rejected).as_deref(),
-            Some(mine.as_path())
-        );
-        // Another session's rollout is read once, then never opened again.
-        std::fs::remove_file(&mine).unwrap();
-        assert!(scan_for_rollout(&root, "/w/mine", since, cutoff, false, &mut rejected).is_none());
-        assert!(rejected.contains(&other));
-
-        // A fresh file in a long-past day dir is outside the day scan; only the
-        // periodic full walk sees it.
-        let old = root.join("2020").join("01").join("01");
-        std::fs::create_dir_all(&old).unwrap();
-        let stray = old.join("rollout-3-mine.jsonl");
-        std::fs::write(&stray, meta_line("/w/mine")).unwrap();
-        assert!(scan_for_rollout(&root, "/w/mine", since, cutoff, false, &mut rejected).is_none());
-        assert_eq!(
-            scan_for_rollout(&root, "/w/mine", since, cutoff, true, &mut rejected).as_deref(),
-            Some(stray.as_path())
-        );
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

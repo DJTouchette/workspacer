@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::providers::updates::conversation_item;
 use crate::providers::AgentUpdate;
-use crate::session::conversation::{call_key, turn_end, Settled, Told};
+use crate::session::conversation::{call_key, turn_end, CodexFile, Settled, Told};
 use crate::session::ConversationStore;
 
 /// Where the chat of a driver's session is with the thread's rollout.
@@ -14,8 +14,21 @@ pub(super) struct Settling {
     missed: bool,
     /// What it has from the rollout. The same can still be told live.
     told: Told,
+    /// That is from a whole rollout: later ones need only its last turns.
+    read_all: bool,
     /// The message or thought that is being written.
     writing: Option<String>,
+    /// Codex tells only what a command said last, if it paused.
+    tells_ends: bool,
+}
+
+/// Whether the Codex that answers `initialize` with `result` is older than
+/// 0.160. What it does not tell of a command's output is in the rollout.
+fn tells_ends(result: &Value) -> bool {
+    let named = result["userAgent"].as_str().unwrap_or_default();
+    let version = named.split_once('/').map_or("", |(_, version)| version);
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    matches!((parts.next().flatten(), parts.next().flatten()), (Some(0), Some(minor)) if minor < 160)
 }
 
 impl Settling {
@@ -24,15 +37,31 @@ impl Settling {
         self.missed = true;
     }
 
+    /// Codex answered `initialize` with `result`.
+    pub(super) fn talks_to(&mut self, result: &Value) {
+        self.tells_ends = tells_ends(result);
+    }
+
     /// Whether the chat is to be settled before the end of a turn is taken in
     /// (blocking, a small read).
     pub(super) fn is_due(&self, conv: &ConversationStore, session_id: &str) -> bool {
         self.missed || conv.has_loose_ends(session_id)
     }
 
-    /// The chat was settled, and has these calls from the rollout.
-    pub(super) fn settled(&mut self, told: &Told) {
+    /// What reads the rollout to settle the chat.
+    pub(super) fn reader(&self) -> CodexFile {
+        match self.read_all {
+            true => CodexFile::read_before(),
+            false => CodexFile::new(false),
+        }
+    }
+
+    /// The chat was settled, and has the calls from the rollout that `settled`
+    /// tells of.
+    pub(super) fn settled(&mut self, settled: &Settled) {
+        let told = &settled.told;
         self.told.add(told);
+        self.read_all |= !settled.is_put_off && settled.problem.is_none();
         self.writing = told.writing.clone().or(self.writing.take());
     }
 
@@ -78,6 +107,10 @@ impl Settling {
         let turn = params["turnId"].as_str().unwrap_or_default();
         let id = params["item"]["id"].as_str().unwrap_or_default();
         let (mut known, mut left) = (Vec::new(), Vec::new());
+        // Nor of one that was refused, whatever its version, more than that.
+        self.missed |= method == "item/completed"
+            && params["item"]["type"] == "commandExecution"
+            && (self.tells_ends || params["item"]["status"] == "declined");
         for update in updates.drain(..) {
             let is_known = match &update {
                 AgentUpdate::ToolUse { id, .. } => self.told.begun.contains(&call_key(turn, id)),
@@ -171,6 +204,33 @@ mod tests {
         );
         let another = json!({ "turnId": "t2", "item": { "id": "c2" } });
         assert_eq!(left(&mut settling, "item/completed", &another), 1);
+    }
+
+    #[test]
+    fn a_command_that_codex_did_not_tell_all_of_is_looked_up_in_the_rollout() {
+        let conv = ConversationStore::new();
+        let over = json!({ "turnId": "t", "item": { "type": "commandExecution", "id": "c" } });
+        for (agent, is_due) in [
+            (
+                "workspacer/0.149.0 (Ubuntu 24.4.0; x86_64) unknown (workspacer; 0.1)",
+                true,
+            ),
+            ("workspacer/0.159.3-alpha.1 (Mac OS 15; arm64)", true),
+            ("workspacer/0.160.0 (Ubuntu 24.4.0; x86_64)", false),
+            ("workspacer/1.2.0 (Ubuntu 24.4.0; x86_64)", false),
+            ("", false),
+        ] {
+            let mut settling = Settling::default();
+            settling.talks_to(&json!({ "userAgent": agent }));
+            settling.known("item/started", &over, &mut Vec::new());
+            assert!(!settling.is_due(&conv, "s"));
+            settling.known("item/completed", &over, &mut Vec::new());
+            assert_eq!(settling.is_due(&conv, "s"), is_due, "{agent}");
+            let mut refused = over.clone();
+            refused["item"]["status"] = "declined".into();
+            settling.known("item/completed", &refused, &mut Vec::new());
+            assert!(settling.is_due(&conv, "s"), "{agent}");
+        }
     }
 
     #[test]

@@ -24,9 +24,15 @@
 //! person stopped it and asked for that ([`Leftovers`]).
 
 mod end;
+#[cfg(unix)]
+mod files;
 mod table;
 
 pub(crate) use end::Leftovers;
+#[cfg(unix)]
+pub(crate) use files::written_in_terminal;
+#[cfg(windows)]
+pub(crate) use table::started;
 
 use serde::{Deserialize, Serialize};
 use std::{

@@ -26,7 +26,7 @@ use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
 use crate::session::pasted::start_without_mark;
-use crate::session::state::{transcript_id, SubagentInfo};
+use crate::session::state::{transcript_id, Plan, SubagentInfo, Used};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
     SessionMode, SessionState,
@@ -72,7 +72,18 @@ pub struct HistoryFacts {
     pub last_turn: Option<crate::session::state::TurnEnd>,
     /// See [`SessionState::surfaced_at`].
     pub surfaced_at: Option<i64>,
+    /// `None` for Claude, whose transcript tells.
+    pub used: Option<Used>,
+    pub plan: Option<Plan>,
     pub subagents: Vec<SubagentInfo>,
+}
+
+/// What a session's row showed that neither its chat nor its transcript is
+/// asked for.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub used: Option<Used>,
+    pub plan: Option<Plan>,
 }
 
 impl HistoryFacts {
@@ -109,6 +120,10 @@ impl HistoryFacts {
             stop_reason: state.stop_reason.clone(),
             last_turn: state.last_turn_on_record(),
             surfaced_at: state.surfaced_at,
+            used: (state.status_line.as_ref())
+                .filter(|_| !state.provider.is_claude())
+                .map(Used::from),
+            plan: state.plan.clone(),
             subagents: state.subagents.clone(),
         }
     }
@@ -380,8 +395,10 @@ const RECORD_SET: &str = "
     stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END,
     last_turn = ?19,
     surfaced_at = COALESCE(?20, sessions.surfaced_at),
-    subagents = COALESCE(?21, sessions.subagents),
-    earlier_transcripts = COALESCE(?22, sessions.earlier_transcripts)";
+    used = COALESCE(?21, sessions.used),
+    plan = COALESCE(?22, sessions.plan),
+    subagents = COALESCE(?23, sessions.subagents),
+    earlier_transcripts = COALESCE(?24, sessions.earlier_transcripts)";
 
 impl Db {
     /// Begin the list of the Claude sessions that an engine without one left in
@@ -539,8 +556,8 @@ impl Db {
 
     /// The transcript of another session that an engine without such a list put
     /// the session `id` in, now that its hooks told that it never left its
-    /// first. `its` are its own.
-    pub fn was_put_in(&self, id: &str, its: &[String]) -> Result<Option<String>> {
+    /// first, and whether anything says whose it is. `its` are its own.
+    pub fn was_put_in(&self, id: &str, its: &[String]) -> Result<Option<(String, bool)>> {
         let Some(first) = its.first().and_then(|path| transcript_id(path)) else {
             return Ok(None);
         };
@@ -578,10 +595,11 @@ impl Db {
             }
             found
         };
-        match found {
-            Some(path) if self.is_anothers(id, &path)? => Ok(Some(path)),
-            _ => Ok(None),
-        }
+        let Some(path) = found else {
+            return Ok(None);
+        };
+        let is_known = self.is_anothers(id, &path)?;
+        Ok(Some((path, is_known)))
     }
 
     /// Whether anything says that the transcript at `path` is of another session
@@ -733,6 +751,19 @@ impl Db {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let sql = format!("SELECT {ROW_COLUMNS} FROM sessions s WHERE s.id = ?1");
         Ok(guard.query_row_cached(&sql, [id], row).optional()?)
+    }
+
+    pub fn shown(&self, id: &str) -> Result<Shown> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let sql = "SELECT used, plan FROM sessions WHERE id = ?1";
+        let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        let row: Option<(Option<String>, Option<String>)> =
+            guard.query_row_cached(sql, [id], read).optional()?;
+        let (used, plan) = row.unwrap_or_default();
+        Ok(Shown {
+            used: used.and_then(|json| serde_json::from_str(&json).ok()),
+            plan: plan.and_then(|json| serde_json::from_str(&json).ok()),
+        })
     }
 
     /// Delete a session from History: its row and everything kept about it, in
@@ -911,6 +942,10 @@ impl Db {
     }
 }
 
+fn as_json(value: Option<&impl serde::Serialize>) -> Option<String> {
+    value.and_then(|value| serde_json::to_string(value).ok())
+}
+
 fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
     let requested_model = f.requested.as_ref().map(|s| s.legacy_model.as_str());
     let identity = f.requested.as_ref().map(|s| s.selection.model.as_str());
@@ -940,16 +975,12 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         super::derive_name_from_cwd(&f.cwd),
         f.first_prompt,
         f.stop_reason,
-        f.last_turn
-            .as_ref()
-            .and_then(|turn| serde_json::to_string(turn).ok()),
+        as_json(f.last_turn.as_ref()),
         f.surfaced_at,
-        (!f.subagents.is_empty())
-            .then(|| serde_json::to_string(&f.subagents).ok())
-            .flatten(),
-        (!f.transcripts.is_empty())
-            .then(|| serde_json::to_string(&f.transcripts).ok())
-            .flatten(),
+        as_json(f.used.as_ref()),
+        as_json(f.plan.as_ref()),
+        as_json((!f.subagents.is_empty()).then_some(&f.subagents)),
+        as_json((!f.transcripts.is_empty()).then_some(&f.transcripts)),
     ];
     if create {
         tx.execute_cached(
@@ -959,10 +990,11 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
                     user_prompt_count, first_prompt, ended_at, stop_reason, last_turn,
-                    surfaced_at, subagents, earlier_transcripts
+                    surfaced_at, used, plan, subagents, earlier_transcripts
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
                            ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
-                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20, ?21, ?22)
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END, ?19, ?20,
+                           ?21, ?22, ?23, ?24)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,
@@ -2153,7 +2185,7 @@ mod tests {
         let (first, put) = (("a", 1, begins, "a"), ("a", 2, begins, "b2"));
         let others = ("a", 3, "Stop", "b2");
         let own = ("a", 4, "UserPromptSubmit", "a");
-        let left = Some("/p/b2.jsonl".to_owned());
+        let left = Some(("/p/b2.jsonl".to_owned(), true));
         assert_eq!(was(&[first, put, others, own], &["a"]), left);
         assert_eq!(was(&[first, put, others], &["a"]), None);
         // It found nothing to resume in its first.
@@ -2165,7 +2197,8 @@ mod tests {
         assert_eq!(was(&[first, put, others, own], &["a", "b2"]), None);
         // Nobody else is known to be in there.
         let nobodys = ("a", 2, begins, "c");
-        assert_eq!(was(&[first, nobodys, own], &["a"]), None);
+        let whose = Some(("/p/c.jsonl".to_owned(), false));
+        assert_eq!(was(&[first, nobodys, own], &["a"]), whose);
         // It went on in a third one later.
         let third = ("a", 5, begins, "a3");
         assert_eq!(was(&[first, put, own, third], &["a", "a3"]), left);

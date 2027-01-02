@@ -28,7 +28,8 @@ const check = (ok, what, detail = '') => { checks++; if (!ok) failures.push(what
 
 function fakeBus(source) {
   const sidebarOf = new Function('return ' + source)();
-  const now = Date.now(), t0 = now - 400 * 60000, iso = (n) => new Date(t0 + n * 60000).toISOString();
+  // All of it was yesterday: a line of today has its time, and is no other's.
+  const now = Date.now(), t0 = new Date(now).setHours(-22, 0, 0, 0), iso = (n) => new Date(t0 + n * 60000).toISOString();
   const rows = ['long', 'short', 'moved', 'turn', 'worker', 'grow', 'far', 'near', 'number', 'twice', 'rich', 'slash', 'alike', 'goes'].map((id) => ({ sessionId: id, cwd: '/w/a', label: id, provider: 'claude', transport: 'stream', status: 'active', mode: 'idle', ambientState: 'idle', compacting: false, sparse: true, lastActivity: now, subagents: [] }));
   // 200 questions, each with a tool call and a reply; one reply says it.
   const long = [];
@@ -69,6 +70,11 @@ function fakeBus(source) {
   chats.before = seqs(times(66, (i) => [U(`Before ${i}`, i), ...(i === 60 ? times(45, (k) => [A(`Step ${k}`, i), ...T(`b${k}`, i)]) : T('b' + i, i)), A(`Ended ${i}`, i + 1 / 6)]));
   chats.goes = seqs(times(60, (i) => alike(i, `Went on ${i}`)));
   const w = window;
+  const unseen = [];
+  w.__finish = () => {
+    unseen.push('done', 'stuck');
+    for (const id of ['done', 'stuck']) rows.push({ ...rows[0], sessionId: id, label: id, ...(id === 'done' && { status: 'ended', mode: 'stopped' }), lastTurn: { outcome: 'finished', at: now } });
+  };
   w.__turns = (from, n) => { chats.alike = seqs([...chats.alike, ...times(n, (i) => alike(from + i, `Answer ${from + i}`))]); };
   w.__at = (n) => t0 + n * 60000;
   w.__grow = () => chats.grow.push({ ...U('New question', 50), seq: 3 }, { ...A('Fresh walrus here ' + pad, 51), seq: 4 });
@@ -106,7 +112,7 @@ function fakeBus(source) {
     if (method === 'launch.spawn') { rows.push({ ...rows[0], sessionId: 'old', label: 'old' }); return { sessionId: 'old' }; }
     if (method === 'sessionRead.get' && w.__read) return { at: w.__read };
     if (method === 'sessions.sendMessage') return p.sessionId === 'moved' ? { redirected: true, sessionId: 'short' } : {};
-    if (method === 'sidebar.get') return sidebarOf(rows);
+    if (method === 'sidebar.get') return sidebarOf(rows, { unseen });
     if (method === 'sessionTriage.get') return { version: 1, pinned: {}, later: {}, done: {}, resurfaced: {} };
     if (method === 'sessionArchive.get') return { version: 1, archived: {} };
     if (method === 'sessionOpen.get') return { version: 1, open: Object.fromEntries(rows.map((r) => [r.sessionId, now])), ended: {} };
@@ -468,6 +474,18 @@ page.once('dialog', (d) => d.accept());
 await page.click('[data-forget="away"]');
 await waits(() => window.__calls.some((c) => c.method === 'hub:studio/sessions.forget'));
 check((await calls('sessions.forget')).length === 0, 'and deletes one on the machine it is on');
+
+// ── one that finished and stopped can be deleted ───────────────────────────
+await page.evaluate(() => { window.__finish(); window.__socket.readyState = 3; window.__socket.onclose({}); location.hash = '#/history'; });
+await page.waitForSelector('input[type="search"]'); await page.fill('input', '');
+await waits(() => document.querySelector('[data-forget="done"]'));
+check(await page.evaluate(() => !document.querySelector('[data-forget="done"]').disabled && document.querySelector('[data-forget="stuck"]').disabled), 'a stopped session can be deleted whatever its last turn came to, a live one cannot');
+
+// ── a page loaded on History, before there is a hub to ask ─────────────────
+await page.addInitScript(() => { window.__saving = { running: false, saved: 12, gone: 0, waiting: 0, failed: [], problem: null, summary: 'The chats of 12 sessions are saved.' }; });
+await page.reload();
+await page.waitForSelector('input[type="search"]');
+check(await waits(() => /The chats of 12 sessions are saved/.test(document.querySelector('[data-import]').textContent)).then(() => true, () => false), 'it says how far the saving of earlier chats is');
 
 await browser.close(); server.close();
 check(errors.length === 0, 'no page errors', errors.join('; '));

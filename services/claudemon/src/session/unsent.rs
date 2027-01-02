@@ -309,7 +309,7 @@ impl OnTheWay {
     }
 
     /// It waits for nothing any more: [`watch`] tells about it.
-    pub(super) fn never_goes(&self, id: &str) {
+    pub(crate) fn never_goes(&self, id: &str) {
         self.kept(|kept| {
             if let Some(message) = kept.messages.iter_mut().find(|message| message.id == id) {
                 message.stint = Some(String::new());
@@ -407,15 +407,15 @@ impl OnTheWay {
         .flatten()
     }
 
-    /// [`Self::type_in`] for a driver that only has the text.
-    pub(crate) fn type_in_text(&self, text: &str, prompts: u64) {
-        let id = self.kept(|kept| {
-            let mut waiting = kept.messages.iter().filter(|m| m.step == Step::Waiting);
+    /// The first message with this `text` that waits, for a driver that only has
+    /// that.
+    pub(crate) fn waiting(&self, text: &str) -> Option<String> {
+        self.kept(|kept| {
+            let waits = |m: &&Message| m.step == Step::Waiting && !kept.is_stale(m);
+            let mut waiting = kept.messages.iter().filter(waits);
             Some(waiting.find(|m| m.text == text)?.id.clone())
-        });
-        if let Some(id) = id.flatten() {
-            self.type_in(&id, text, prompts);
-        }
+        })
+        .flatten()
     }
 
     /// The agent has it, or the user knows that it does not.

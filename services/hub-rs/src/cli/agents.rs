@@ -3,7 +3,9 @@
 //! Each is a call or two on the hub's bus; what a launch, a message or an
 //! approval may do is decided there.
 use super::{
-    CommandLine, background, print_json,
+    CommandLine, background,
+    had::{Before, Had, ids},
+    print_json,
     target::{self, Kind, Target, exit, stop},
     transcript::{self, Printer},
     watch::{Outcome, State, Turn, Watch, last_reply, worst},
@@ -957,6 +959,18 @@ pub(super) fn shown<'a>(listed: &'a [Value], open: &Value, all: bool) -> Vec<(&'
     });
     shown
 }
+/// The machines that are linked to this hub. Their sessions are not in its
+/// lists.
+async fn linked(client: &Client) -> Vec<String> {
+    let peers = client.call("federation.peers", json!({})).await;
+    let peers = peers.ok().and_then(|peers| peers.as_array().cloned());
+    let names = peers.into_iter().flatten().filter_map(|peer| {
+        let name = transcript::line(peer["name"].as_str()?, 40);
+        (!name.is_empty()).then_some(name)
+    });
+    names.collect()
+}
+
 pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Result<i32> {
     let target = target::require(args).await?;
     let client = target.connect().await?;
@@ -964,6 +978,10 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
     let listed = match (listed?, all) {
         (listed, true) => with_older(&client, listed).await?,
         (listed, false) => listed,
+    };
+    let linked = match args.json {
+        true => Vec::new(),
+        false => linked(&client).await,
     };
     client.close();
     let shown = shown(&listed, &open, all);
@@ -1045,6 +1063,9 @@ pub(super) async fn ps(args: &CommandLine, all: bool, out: &mut dyn Write) -> Re
         {
             writeln!(out, "  {held}")?;
         }
+    }
+    if !linked.is_empty() {
+        writeln!(out, "Not listed: the sessions on {}.", linked.join(", "))?;
     }
     Ok(0)
 }
@@ -1147,7 +1168,7 @@ pub(super) async fn logs(
         }
         return Ok(0);
     }
-    let read = watch.conversation(&id, None).await?;
+    let read = watch.whole_conversation(&id).await?;
     watch.close();
     let items = tail(&read, logs.tail, args.json);
     if args.json {
@@ -1183,11 +1204,31 @@ fn tail(read: &Value, count: Option<u32>, all: bool) -> &[Value] {
     };
     &items[start..]
 }
-/// Whether `read` counts its entries from another start than the read before
-/// it, which ended at `seen` in `epoch`. A new agent has no transcript at
-/// first, so no epoch either: what comes after that is its first entries.
-fn counts_anew(seen: Option<u64>, epoch: &Value, read: &Value) -> bool {
-    seen.is_some_and(|seen| seen > 0) && read["epoch"] != *epoch
+/// How `read` goes on from the read before it.
+#[derive(Debug, PartialEq)]
+enum GoesOn {
+    Here,
+    /// From another start: some of what was said before may have another
+    /// number now, or come again, also when `read` ends before that.
+    Anew,
+    /// The same, of an engine that gives entries no numbers: nobody can tell
+    /// what of it is new.
+    Unnumbered,
+}
+/// How `read` goes on from one that ended at `seen` in `epoch`. A new agent has
+/// no transcript at first, so no epoch either: what comes after that is its
+/// first entries.
+fn goes_on(seen: Option<u64>, epoch: &Value, read: &Value) -> GoesOn {
+    let Some(seen) = seen.filter(|seen| *seen > 0 && read["epoch"] != *epoch) else {
+        return GoesOn::Here;
+    };
+    if read["item_ids"].is_array() {
+        GoesOn::Anew
+    } else if read["seq"].as_u64().unwrap_or(0) < seen {
+        GoesOn::Unnumbered
+    } else {
+        GoesOn::Here
+    }
 }
 /// Print the transcript as it is written, until the turn ends.
 #[allow(clippy::too_many_arguments)]
@@ -1207,7 +1248,8 @@ async fn follow(
     let mut printer = Printer::new(full);
     let mut seen: Option<u64> = None;
     let mut epoch = Value::Null;
-    // Entries after `seen` already printed (`--json`).
+    let mut had = Had::default();
+    // Entries after `seen` already printed (`--json`), if they have no ids.
     let mut printed = 0;
     // The request already shown: someone may settle it anywhere.
     let mut asked = Value::Null;
@@ -1215,28 +1257,59 @@ async fn follow(
         // The state first: what the turn said is then certainly in the read.
         let outcome = turn.look(&mut watch).await?;
         let mut read = watch.conversation(id, seen).await?;
-        if counts_anew(seen, &epoch, &read) {
-            // The hub restarted and counts anew: nothing before is repeated.
-            seen = read["seq"].as_u64();
-            read["items"] = json!([]);
+        if seen.is_none() {
+            had.begin(&read);
+        }
+        if read["epoch"] != epoch {
             printed = 0;
+        }
+        match goes_on(seen, &epoch, &read) {
+            GoesOn::Here => {}
+            GoesOn::Anew => {
+                read = watch.conversation(id, None).await?;
+                had.begun_anew(&read);
+            }
+            // Nothing is repeated.
+            GoesOn::Unnumbered => read["items"] = json!([]),
         }
         let count = count.filter(|_| seen.is_none() && printed == 0);
         let items = tail(&read, count, args.json);
+        // Entries before those, which the count leaves out.
+        let all = tail(&read, None, true);
+        let left_out = all.len() - items.len();
+        let id_of = |nth: usize| ids(&read).get(nth).and_then(Value::as_u64);
+        for (nth, item) in all.iter().take(left_out).enumerate() {
+            had.get(id_of(nth), item);
+        }
+        let numbered = (left_out..).map(id_of).zip(items);
         if args.json {
             // Whole entries only, and the last one may still be growing. The
-            // place in the transcript stays until then, so it is read again.
+            // place in the transcript stays before it, so it is read again.
             let whole = items.len() - usize::from(outcome.is_none() && !items.is_empty());
-            for item in items.iter().take(whole).skip(printed) {
-                print_json(out, item)?;
+            for (id, item) in numbered.take(whole).skip(printed) {
+                if had.get(id, item) != Before::All {
+                    print_json(out, item)?;
+                }
             }
-            printed = printed.max(whole);
             if whole == items.len() {
                 seen = read["seq"].as_u64().or(seen);
                 printed = 0;
+            } else if let Some(next) = id_of(left_out + whole) {
+                seen = Some(next - 1);
+                printed = 0;
+            } else {
+                printed = printed.max(whole);
             }
         } else {
-            write!(out, "{}", printer.print(items))?;
+            let mut text = String::new();
+            for (id, item) in numbered {
+                match had.get(id, item) {
+                    Before::Nothing => printer.item(&mut text, item),
+                    Before::Part(before) => printer.go_on(&mut text, item, &before),
+                    Before::All => {}
+                }
+            }
+            write!(out, "{text}")?;
             seen = read["seq"].as_u64().or(seen);
         }
         epoch = read["epoch"].clone();
@@ -1856,14 +1929,21 @@ mod tests {
 
     #[test]
     fn a_transcript_that_begins_is_not_one_that_starts_over() {
-        let read = json!({"seq":2,"epoch":7,"items":[{}, {}]});
-        assert!(!counts_anew(None, &Value::Null, &read));
+        let mut read = json!({"seq":2,"epoch":7,"items":[{}, {}],"item_ids":[1, 2]});
+        assert_eq!(goes_on(None, &Value::Null, &read), GoesOn::Here);
         // Read before the agent had a transcript.
-        assert!(!counts_anew(Some(0), &Value::Null, &read));
-        assert!(!counts_anew(Some(1), &json!(7), &read));
-        assert!(counts_anew(Some(9), &json!(6), &read));
+        assert_eq!(goes_on(Some(0), &Value::Null, &read), GoesOn::Here);
+        assert_eq!(goes_on(Some(1), &json!(7), &read), GoesOn::Here);
+        // Whether it has come as far as the one before or not.
+        for seen in [1, 9] {
+            assert_eq!(goes_on(Some(seen), &json!(6), &read), GoesOn::Anew);
+        }
         // A paused agent's transcript has no epoch until it runs again.
-        assert!(counts_anew(Some(9), &Value::Null, &read));
+        assert_eq!(goes_on(Some(9), &Value::Null, &read), GoesOn::Anew);
+        // An older engine.
+        read["item_ids"] = Value::Null;
+        assert_eq!(goes_on(Some(9), &json!(6), &read), GoesOn::Unnumbered);
+        assert_eq!(goes_on(Some(1), &json!(6), &read), GoesOn::Here);
     }
 
     #[test]

@@ -65,8 +65,30 @@ impl Provider {
     pub fn resumable(&self) -> bool {
         matches!(
             self,
-            Provider::Claude | Provider::Codex | Provider::Antigravity | Provider::Acp
+            Provider::Claude
+                | Provider::Codex
+                | Provider::Copilot
+                | Provider::Antigravity
+                | Provider::Acp
         )
+    }
+
+    /// What the empty chat of a stopped session says. Claude and Codex keep
+    /// files that earlier chats are imported from (`None`); of the others
+    /// nothing tells a session in which nothing was said from one that ran
+    /// before chats were saved, so it is true of both. An agent behind ACP can
+    /// recite its conversation when it is resumed, and an empty chat takes it.
+    /// `/m-next` has the same words (`js/store.js`, `emptyChat`).
+    pub fn empty_chat(&self) -> Option<&'static str> {
+        match self {
+            Provider::Copilot | Provider::Pi | Provider::OpenCode => Some(
+                "This chat is empty, or from before Workspacer saved chats of this agent.",
+            ),
+            Provider::Antigravity | Provider::Acp => Some(
+                "This chat is empty, or from before Workspacer saved chats of this agent. Resuming it may bring it back.",
+            ),
+            Provider::Claude | Provider::Codex | Provider::Unknown(_) => None,
+        }
     }
 }
 
@@ -125,6 +147,20 @@ mod tests {
         assert_eq!(String::from(Provider::Unknown("x".into())), "x");
         assert_eq!(Provider::Codex, "codex");
         assert!(Provider::Claude.is_claude());
+    }
+
+    #[test]
+    fn an_empty_chat_says_why_only_where_no_file_has_it() {
+        let words = |provider: Provider| provider.empty_chat();
+        let old = words(Provider::Copilot).unwrap();
+        assert_eq!(words(Provider::Pi), Some(old));
+        assert_eq!(words(Provider::OpenCode), Some(old));
+        for provider in [Provider::Antigravity, Provider::Acp] {
+            assert!(words(provider).unwrap().starts_with(old));
+        }
+        for provider in [Provider::Claude, Provider::Codex, "gemini".into()] {
+            assert_eq!(words(provider), None);
+        }
     }
 
     #[test]

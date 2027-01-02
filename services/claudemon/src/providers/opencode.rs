@@ -168,16 +168,14 @@ pub fn translate_scoped(event: &Value, own_session: Option<&str>) -> Vec<AgentUp
 /// What a subagent session's own event contributes to the PARENT's snapshot:
 /// a line on that agent's row, and nothing else.
 ///
-/// Keyed by the child's session id, which is not the id the `task` tool call
-/// produced a row under — so this is additive detail on a second row rather
-/// than an update to the first. That is honest (both really are the same piece
-/// of delegated work, but nothing on the wire we've verified links them), and
-/// it is the reason `subagentDrillIn` is false for opencode: we can see the
-/// child working without being able to show what it did.
+/// `row` is that of the `task` call that started it ([`Taken::row_of`]), or the
+/// child's own session id when no call is known to have. `subagentDrillIn` is
+/// false for opencode: we can see the child working without being able to show
+/// what it did.
 ///
 /// What it asks permission for is the user's to answer as the parent's is:
 /// the child waits for that, and the parent for the child.
-fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
+fn child_activity(event: &Value, row: &str) -> Vec<AgentUpdate> {
     let ty = event.get("type").and_then(Value::as_str).unwrap_or("");
     if matches!(ty, "permission.asked" | "permission.updated") {
         return translate(event);
@@ -191,7 +189,7 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
     // working fine would read as failed.
     if ty == "session.idle" || ty == "session.error" {
         return vec![AgentUpdate::Subagent(SubagentUpdate {
-            id: child_session.to_string(),
+            id: row.to_string(),
             agent_type: None,
             status: SubagentStatus::Complete,
             description: None,
@@ -220,7 +218,7 @@ fn child_activity(event: &Value, child_session: &str) -> Vec<AgentUpdate> {
         return Vec::new();
     };
     vec![AgentUpdate::Subagent(SubagentUpdate {
-        id: child_session.to_string(),
+        id: row.to_string(),
         // The child session's message names the agent that owns it.
         agent_type: props
             .and_then(|p| p.get("info"))
@@ -690,12 +688,25 @@ fn reply_permission(client: &reqwest::Client, base: &str, asked: &ParkedPermissi
     });
 }
 
+/// Stop the running turn. Fire-and-forget like the other posts: the abort's
+/// effect arrives on the /event stream as `session.idle`, which translate()
+/// maps to Idle, so the mode stays as it is here.
+fn abort(client: &reqwest::Client, base: &str, oc_id: &str) {
+    let c = client.clone();
+    let url = format!("{base}/session/{oc_id}/abort");
+    tokio::spawn(async move {
+        if let Err(err) = c.post(url).send().await {
+            tracing::warn!(?err, "opencode abort POST failed");
+        }
+    });
+}
+
 /// A permission request parked awaiting the user's decision. The store's pending
 /// is a single slot, so only the FIFO *head* is surfaced as the displayed card;
 /// later requests (parallel tool calls) wait parked and re-surface via
 /// [`resolve_permission`] when the head is answered — keeping the displayed card
 /// and the answered request in sync (mirrors codex/claude_stream discipline).
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ParkedPermission {
     id: String,
     /// The OpenCode session that asks: ours, or a subagent's.
@@ -884,7 +895,7 @@ struct ServerNow {
     messages: Vec<Value>,
     busy: bool,
     /// Requests nobody has answered, of ours and of its subagents.
-    permissions: Vec<Value>,
+    permissions: Option<Vec<Value>>,
 }
 
 impl ServerNow {
@@ -896,12 +907,12 @@ impl ServerNow {
             get(client, format!("{base}/permission")),
         );
         let list = |value: Option<Value>| match value {
-            Some(Value::Array(list)) => list,
-            _ => Vec::new(),
+            Some(Value::Array(list)) => Some(list),
+            _ => None,
         };
         let kind = status.as_ref().map(|all| &all[oc_id]["type"]);
         Self {
-            messages: list(messages),
+            messages: list(messages).unwrap_or_default(),
             busy: kind.is_some_and(|kind| kind == "busy" || kind == "retry"),
             permissions: list(permissions),
         }
@@ -1072,7 +1083,7 @@ async fn run_session(
     yolo: bool,
     facade: &Facade,
     // A server (and attach TUI) an earlier engine left under shims.
-    reattached: Option<Reattached>,
+    mut reattached: Option<Reattached>,
 ) -> anyhow::Result<()> {
     let mut record = ServeRecord {
         cwd: cwd.to_string(),
@@ -1085,6 +1096,7 @@ async fn run_session(
         unsent: Vec::new(),
         unread: 0,
         stint: String::new(),
+        asked: Default::default(),
     };
     // Before the server is up, which takes seconds: what is sent meanwhile is
     // in the chat at once, and a stop ends the start.
@@ -1102,6 +1114,18 @@ async fn run_session(
     let was_working = store.get(session_id).is_some_and(|s| s.turn_continues);
     if running && was_working {
         note_user_send(store, session_id, &mut cur_mode);
+    }
+    // Permission ids awaiting a decision, FIFO: a queue (not one slot) so
+    // concurrent permission requests don't drop each other and stall the agent.
+    let mut pending_perms = std::collections::VecDeque::new();
+    if let Some(asked) = reattached
+        .as_mut()
+        .filter(|_| !yolo)
+        .map(|r| std::mem::take(&mut r.asked))
+    {
+        for parked in asked {
+            park_permission(store, session_id, &mut cur_mode, &mut pending_perms, parked);
+        }
     }
     let mut left = Vec::new();
     let mut left_by_the_last = false;
@@ -1165,42 +1189,93 @@ async fn run_session(
     // The chat has what this engine was left.
     drop(shows_left);
 
+    // Route approval decisions from the HTTP API to us.
+    let (dtx, mut drx) = mpsc::unbounded_channel::<crate::session::ManagedDecision>();
+    // Structural interrupt (POST /sessions/:id/signal SIGINT): OpenCode's
+    // server has a native turn abort (`POST /session/:id/abort`) that stops the
+    // running turn while keeping the session alive: same semantics as codex's
+    // `turn/interrupt`. Without this channel the signal falls through to a
+    // Ctrl-C byte into the attach-TUI PTY (a mirror, and absent entirely when
+    // the attach failed), so clients with no PTY (mobile remote, the inbox,
+    // wks-tui) couldn't stop a runaway turn at all.
+    let (itx, mut irx) = mpsc::unbounded_channel::<()>();
+    let answers = || {
+        store.register_managed_decision(session_id, dtx.clone());
+        store.register_managed_interrupt(session_id, itx.clone());
+    };
+    // One that runs on has a turn to stop, however late it answers.
+    if record.oc_id.is_some() {
+        answers();
+    }
+
+    // The first message shown before the chat had all that was said earlier.
+    let mut ahead = None;
+    let mut stopped = false;
     let joined = {
-        let joining = join(&client, &base, earlier.as_deref(), record.oc_id.is_some());
+        let running = record.oc_id.clone();
+        let joining = async {
+            let joined = join(&client, &base, earlier.as_deref(), running.is_some()).await?;
+            // What the chat missed, asked for now that the stream tells the
+            // rest.
+            let now = match joined.is_new {
+                true => None,
+                false => Some(ServerNow::ask(&client, &base, &joined.oc_id).await),
+            };
+            anyhow::Ok((joined, now))
+        };
         let slow = tokio::time::sleep(super::SLOW_START);
         tokio::pin!(joining, slow);
         let mut is_slow = false;
         loop {
-            record.keep(session_id, &child, &outbox);
+            record.keep(session_id, &child, &outbox, &pending_perms);
             tokio::select! {
                 joined = &mut joining => break joined.map(Some),
                 () = child.exited() => break Err(anyhow::anyhow!("it stopped")),
                 () = &mut slow, if !is_slow => {
                     is_slow = true;
-                    held.show(conv, session_id);
+                    ahead = ahead.or(held.show(conv, session_id).into_iter().next());
                     super::say(conv, session_id, super::still_starting("OpenCode"));
                 }
                 msg = rx.recv() => match msg {
                     Some(text) => {
                         held.0.push(outbox.take_in(text));
                         // On the record first: one that is shown is not lost.
-                        record.keep(session_id, &child, &outbox);
-                        if earlier.is_none() || is_slow {
-                            held.show(conv, session_id);
+                        record.keep(session_id, &child, &outbox, &pending_perms);
+                        // One that runs had time to say what the chat missed
+                        // before any client was answered.
+                        if earlier.is_none() || running.is_some() || is_slow {
+                            ahead = ahead.or(held.show(conv, session_id).into_iter().next());
                         }
                         note_user_send(store, session_id, &mut cur_mode);
                     }
                     None => break Ok(None), // managed input dropped → session terminated
                 },
+                Some(decision) = drx.recv() => {
+                    let card = decision.request_id.as_deref();
+                    if let Some(asked) = resolve_permission(store, session_id, &mut cur_mode, &mut pending_perms, card) {
+                        reply_permission(&client, &base, &asked, decision.approve);
+                    }
+                }
+                Some(()) = irx.recv() => {
+                    if let Some(oc_id) = &running {
+                        abort(&client, &base, oc_id);
+                    }
+                    ahead = ahead.or(held.show(conv, session_id).into_iter().next());
+                    stopped = true;
+                    drop_waiting(conv, session_id, &mut outbox);
+                }
             }
         }
     };
     drop(starts_on);
-    let Joined {
-        oc_id,
-        is_new,
-        events,
-    } = match joined {
+    let (
+        Joined {
+            oc_id,
+            is_new,
+            events,
+        },
+        now,
+    ) = match joined {
         Ok(Some(joined)) => joined,
         ended => {
             held.show(conv, session_id);
@@ -1233,9 +1308,7 @@ async fn run_session(
         }
     }
 
-    // Route approval decisions from the HTTP API to us.
-    let (dtx, mut drx) = mpsc::unbounded_channel::<crate::session::ManagedDecision>();
-    store.register_managed_decision(session_id, dtx);
+    answers();
     // Live model switch (POST /sessions/:id/model): OpenCode applies the model
     // per message, so we hold the current selection here and stamp it on each
     // turn — a switch just updates it (and best-effort sets it session-wide so
@@ -1243,15 +1316,6 @@ async fn run_session(
     let mut model = model;
     let (mtx, mut mrx) = mpsc::unbounded_channel::<ModelSwitch>();
     store.register_managed_model_switch(session_id, mtx);
-    // Structural interrupt (POST /sessions/:id/signal SIGINT): OpenCode's
-    // server has a native turn abort (`POST /session/:id/abort`) that stops the
-    // running turn while keeping the session alive — same semantics as codex's
-    // `turn/interrupt`. Without this channel the signal falls through to a
-    // Ctrl-C byte into the attach-TUI PTY (a mirror, and absent entirely when
-    // the attach failed), so clients with no PTY — mobile remote, the inbox,
-    // wks-tui — couldn't stop a runaway turn at all.
-    let (itx, mut irx) = mpsc::unbounded_channel::<()>();
-    store.register_managed_interrupt(session_id, itx);
     // Approval policy, live-switchable via `/permission-mode`: the adapter
     // mediates every permission event on the `/event` stream, so flipping this
     // flag changes whether the next request auto-approves without touching the
@@ -1306,21 +1370,14 @@ async fn run_session(
 
     let mut stream = events.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
-    // The id of the permission currently awaiting the user's decision (non-YOLO).
-    // Permission ids awaiting a decision, FIFO — a queue (not one slot) so
-    // concurrent permission requests don't drop each other and stall the agent.
-    let mut pending_perms: std::collections::VecDeque<ParkedPermission> =
-        std::collections::VecDeque::new();
     let mut taken = Taken::in_chat(&conv.snapshot(session_id).unwrap_or_default().1);
     // Role instructions to prepend to the first turn only (supervisors).
     let mut pending_instructions: Option<String> = facade.instructions.clone();
     // How the sending of a message ended, as far as that is known.
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(String, Result<(), String>)>();
 
-    // What the chat missed, asked for now that the stream tells the rest.
     let mut works = false;
-    if !is_new {
-        let now = ServerNow::ask(&client, &base, &oc_id).await;
+    if let Some(now) = now {
         if now.messages.iter().any(|m| m["info"]["role"] == "user") {
             pending_instructions = None;
         }
@@ -1345,7 +1402,12 @@ async fn run_session(
             past
         });
         let missed = taken.missed(&now.messages, now.busy);
-        take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        let nothing = missed.is_empty();
+        let take_in = || take_in_missed(store, conv, session_id, missed, &mut cur_mode, &mut acc);
+        match ahead.as_deref().filter(|_| !nothing) {
+            Some(first) => conv.before_message(session_id, first, take_in),
+            None => take_in(),
+        }
         if let Some((_, how)) = ended {
             match how {
                 Some(AgentUpdate::Error(why)) => store.note_turn_fault(session_id, Some(&why)),
@@ -1360,6 +1422,10 @@ async fn run_session(
             taken.sent(&id);
         }
         works = now.busy;
+        if works && stopped {
+            // One that hung can have lost the first.
+            abort(&client, &base, &oc_id);
+        }
         if now.busy {
             set_mode(
                 store,
@@ -1369,7 +1435,14 @@ async fn run_session(
                 &mut cur_mode,
             );
         }
-        for request in now.permissions {
+        if let Some(asked) = &now.permissions {
+            let open = |id: &str| asked.iter().any(|request| request["id"] == id);
+            let over = pending_perms.iter().filter(|parked| !open(&parked.id));
+            for id in over.map(|p| p.id.clone()).collect::<Vec<_>>() {
+                settle_permission(store, session_id, &mut cur_mode, &mut pending_perms, &id);
+            }
+        }
+        for request in now.permissions.unwrap_or_default() {
             let asked = serde_json::json!({ "type": "permission.asked", "properties": request });
             for request in translate(&asked) {
                 let yolo = yolo_live.load(Ordering::Relaxed);
@@ -1388,7 +1461,7 @@ async fn run_session(
             }
         }
     }
-    if running && was_working && !works && outbox.waiting().is_empty() {
+    if running && (was_working || stopped) && !works && outbox.waiting().is_empty() {
         let over = vec![AgentUpdate::Idle];
         apply_updates(store, conv, session_id, over, &mut cur_mode, &mut acc);
     }
@@ -1396,12 +1469,13 @@ async fn run_session(
         let _ = replayed.send(());
     }
 
+    ahead.take_if(|_| !taken.awaits_an_end());
     let mut turns = super::yielding::Yielding::new();
     loop {
         turns.let_others().await;
         let next = outbox.next();
         // Off the record first: what is on it was never sent.
-        record.keep(session_id, &child, &outbox);
+        record.keep(session_id, &child, &outbox, &pending_perms);
         if let Some(Message { id, text }) = next {
             // The role instructions go out once, and not into the chat.
             let text = match pending_instructions.take() {
@@ -1432,7 +1506,7 @@ async fn run_session(
                         if data.is_empty() { continue; }
                         let Ok(value) = serde_json::from_str::<Value>(data) else { continue };
                         let mut updates = match event_session_id(&value) {
-                            Some(theirs) if theirs != oc_id => child_activity(&value, theirs),
+                            Some(theirs) if theirs != oc_id => child_activity(&value, taken.row_of(theirs)),
                             _ => {
                                 if value["type"] == "message.updated" {
                                     outbox.heard_of(&value["properties"]["info"]);
@@ -1440,6 +1514,8 @@ async fn run_session(
                                 taken.event(&value)
                             }
                         };
+                        // The end of what was being written back then.
+                        let late = ahead.take_if(|_| !taken.awaits_an_end());
                         if let Some(answered) = answered_permission(&value) {
                             settle_permission(store, session_id, &mut cur_mode, &mut pending_perms, answered);
                         }
@@ -1455,7 +1531,11 @@ async fn run_session(
                                 reply_permission(&client, &base, &asked, true);
                             }
                         }
-                        apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                        let show = || apply_updates(store, conv, session_id, updates, &mut cur_mode, &mut acc);
+                        match late {
+                            Some(first) => conv.before_message(session_id, &first, show),
+                            None => show(),
+                        }
                     }
                 }
                 Some(Err(err)) => {
@@ -1501,16 +1581,8 @@ async fn run_session(
             },
             intr = irx.recv() => match intr {
                 Some(()) => {
-                    // Fire-and-forget like the other posts: the abort's effect
-                    // arrives on the /event stream as `session.idle`, which
-                    // translate() already maps to Idle — no mode change here.
-                    let c = client.clone();
-                    let url = format!("{base}/session/{oc_id}/abort");
-                    tokio::spawn(async move {
-                        if let Err(err) = c.post(url).send().await {
-                            tracing::warn!(?err, "opencode abort POST failed");
-                        }
-                    });
+                    abort(&client, &base, &oc_id);
+                    drop_waiting(conv, session_id, &mut outbox);
                 }
                 None => break,
             },
@@ -1557,6 +1629,13 @@ async fn run_session(
     child.stop();
     attach_pty.kill();
     Ok(())
+}
+
+/// A stop is meant for what waits to be sent, too.
+fn drop_waiting(conv: &ConversationStore, session_id: &str, outbox: &mut Outbox) {
+    if let Some(notice) = super::never_got("OpenCode", outbox.drop_waiting()) {
+        super::say(conv, session_id, notice);
+    }
 }
 
 /// The server goes with messages the agent has not begun to answer.
@@ -1608,6 +1687,9 @@ struct ServeRecord {
     unread: usize,
     #[serde(default)]
     stint: String,
+    /// The permissions nobody has answered.
+    #[serde(default)]
+    asked: std::collections::VecDeque<ParkedPermission>,
 }
 
 impl ServeRecord {
@@ -1620,9 +1702,19 @@ impl ServeRecord {
         }
     }
 
-    /// Record what waits to be sent, if that has changed.
-    fn keep(&mut self, session_id: &str, server: &Serve, outbox: &Outbox) {
-        if self.unread != outbox.unread() || !outbox.waiting().iter().eq(&self.unsent) {
+    /// Record what waits to be sent or answered, if that has changed.
+    fn keep(
+        &mut self,
+        session_id: &str,
+        server: &Serve,
+        outbox: &Outbox,
+        asked: &std::collections::VecDeque<ParkedPermission>,
+    ) {
+        if self.unread != outbox.unread()
+            || !outbox.waiting().iter().eq(&self.unsent)
+            || self.asked != *asked
+        {
+            self.asked = asked.clone();
             self.unread = outbox.unread();
             self.unsent = outbox.waiting().iter().cloned().collect();
             server.update_record(session_id, self);
@@ -1720,6 +1812,8 @@ struct Reattached {
     /// See [`ServeRecord::unsent`].
     unsent: Vec<Message>,
     stint: String,
+    /// See [`ServeRecord::asked`].
+    asked: std::collections::VecDeque<ParkedPermission>,
     /// The attach TUI and the end of its earlier output, if it survived.
     attach: Option<(Arc<pty::PtyHandle>, Vec<u8>)>,
     /// Told once the chat has what was said meanwhile.
@@ -1867,6 +1961,7 @@ pub fn reattach_session(
                 oc_id: record.oc_id.clone(),
                 unsent: record.unsent.clone(),
                 stint: record.stint.clone(),
+                asked: record.asked.clone(),
                 attach,
                 replayed,
             })

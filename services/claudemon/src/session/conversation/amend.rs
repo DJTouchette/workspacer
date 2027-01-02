@@ -76,10 +76,11 @@ impl ConversationStore {
                 were,
                 as_was: true,
                 over: None,
+                of_over: 0,
                 writing: None,
             };
-            let place = self.saved_place(key).unwrap_or_default();
-            if self.change(key, &since, changes, &place) {
+            let mut place = self.saved_place(key).unwrap_or_default();
+            if self.change(key, &since, changes, &mut place) {
                 return true;
             }
         }
@@ -151,11 +152,12 @@ impl ConversationStore {
                 were: kept.iter().map(|at| since.ids[*at]).collect(),
                 as_was: kept.last() == Some(&(since.ids.len() - 1)),
                 over: None,
+                of_over: 0,
                 writing: None,
             };
             let ends_earlier = !changes.as_was;
-            let place = self.saved_place(key).unwrap_or_default();
-            if self.change(key, &since, changes, &place) {
+            let mut place = self.saved_place(key).unwrap_or_default();
+            if self.change(key, &since, changes, &mut place) {
                 if let Some(mut log) = self.logs.get_mut(key).filter(|_| ends_earlier) {
                     log.beside.cut();
                 }

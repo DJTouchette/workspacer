@@ -255,12 +255,7 @@ impl App {
         let drv = self.driver_for(&sid);
         let roster = self.roster();
         let tx = self.tx.clone();
-        let default_profile = self
-            .profiles
-            .iter()
-            .find(|p| p.is_default)
-            .or_else(|| self.profiles.first())
-            .cloned();
+        let default_profile = self.default_profile();
         let source = self.all_agents.iter().find(|a| a.session_id == *sid);
         let held = source.and_then(|agent| handed_on(agent, &target));
         self.set_toast("Building handoff brief…");

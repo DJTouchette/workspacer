@@ -413,6 +413,15 @@ async fn a_fork_whose_beginning_cannot_be_unpacked_is_tried_until_it_can() {
     std::fs::write(&path, format!("{meta}\n{rows}")).unwrap();
     assert_eq!(home.said("fork").await, ["one", "two", "three", "four"]);
     assert!(!conv.may_lack("fork"));
+
+    // It went back in a terminal, and nothing was missing before.
+    let back = json!({ "type": "thread_rolled_back", "num_turns": 1 });
+    let back = row("event_msg", back);
+    std::fs::write(&path, format!("{meta}\n{rows}{back}\n")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(home.said("fork").await, ["one", "two", "three"]);
+        assert!(!conv.may_lack("fork"));
+    }
 }
 
 /// As one that ended the engine twice is.

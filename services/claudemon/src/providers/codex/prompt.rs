@@ -7,16 +7,17 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::Message;
 use workspacer_kernel::CodexAccess;
 
+use super::hearing::Hearing;
+use super::rejoin::{cannot_go_on, Rejoin};
 use super::settling::Settling;
 use super::*;
 use crate::protocol::Signal;
 use crate::providers::SpawnExtras;
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, Facade, UsageAcc};
 use crate::session::codex_access::{CodexAccessHandle, LiveCodexAccess};
-use crate::session::conversation::{codex_turns, turn_end, CodexFile, Settled, Step};
+use crate::session::conversation::{codex_turns, turn_end, Settled, Step};
 use crate::session::state::SessionMode;
 use crate::session::store::ManagedSessionControl;
 use crate::session::unsent::{self, Step as Came};
@@ -61,8 +62,27 @@ pub(super) async fn write_prompt(tui: &Arc<pty::PtyHandle>, text: &str) {
     let body = text.trim_end_matches(['\r', '\n']);
     let mut bytes = b"\x1b[200~".to_vec();
     bytes.extend_from_slice(body.as_bytes());
+    if begins_a_name(body) {
+        bytes.push(b' ');
+    }
     bytes.extend_from_slice(b"\x1b[201~\r");
     let _ = pty::write_bytes(tui, &bytes).await;
+}
+
+/// Whether `text` ends in the beginning of a file's or a skill's name: Codex
+/// lists the ones it could be, and an Enter picks one of them.
+pub(super) fn begins_a_name(text: &str) -> bool {
+    let last = text.rsplit(char::is_whitespace).next();
+    last.is_some_and(|word| word.starts_with(['@', '$']))
+}
+
+/// Take out of a fallback TUI's prompt what is in it, `text` and nothing else,
+/// wherever the cursor is: each key clears what is behind or before it in its
+/// line, or the break there.
+pub(super) async fn clear_prompt(tui: &Arc<pty::PtyHandle>, text: &str) {
+    let keys = 2 * text.lines().count().max(1);
+    let keys = [vec![b'\x0b'; keys], vec![b'\x15'; keys]].concat();
+    let _ = pty::write_bytes(tui, &keys).await;
 }
 
 /// A Codex app-server an earlier engine left under a shim, reconnected.
@@ -88,6 +108,13 @@ pub(super) struct Reattached {
 /// brought up to its rollout without it. Shorter than the engine's start waits.
 const ANSWERS_SLOWLY: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Whether the chat has something behind the last turn that is over in the rollout.
+async fn is_unsettled(conv: &ConversationStore, session_id: &str) -> bool {
+    let (conv, session) = (conv.clone(), session_id.to_owned());
+    let unsettled = tokio::task::spawn_blocking(move || conv.is_unsettled(&session));
+    unsettled.await.unwrap_or(true)
+}
+
 /// How long after that Codex's own account of a message may still come.
 const TELLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -101,12 +128,13 @@ async fn settle(
 ) -> Option<Settled> {
     let thread = thread?.to_owned();
     let (conv, session) = (conv.clone(), session_id.to_owned());
+    let reader = settling.reader();
     let read = tokio::task::spawn_blocking(move || {
         // None before the thread's first turn.
         let Some(path) = crate::providers::codex_rollout::rollout_for_thread(&thread) else {
             return Ok(None);
         };
-        conv.catch_up(&session, &path, &CodexFile::new(false))
+        conv.catch_up(&session, &path, &reader)
     });
     let settled = read
         .await
@@ -118,8 +146,54 @@ async fn settle(
             return None;
         }
     };
-    settling.settled(&settled.told);
+    settling.settled(&settled);
     Some(settled)
+}
+
+/// How long after its connection a Codex that is gone is seen to be.
+const EXITS_WITHIN: std::time::Duration = std::time::Duration::from_millis(500);
+
+const DROPPED: &str = "Codex closed its connection to Workspacer, so this session stopped.";
+
+/// How long a Codex that dropped the connection may take to end its turn.
+const ENDS_ALONE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Codex goes on with its `turn` though it dropped the connection, and writes
+/// an answer down only as it is over. Waits until it did, unless the user ends
+/// or interrupts it: it is stopped then. Messages that come meanwhile are held.
+#[allow(clippy::too_many_arguments)]
+async fn until_it_is_over(
+    conv: &ConversationStore,
+    session_id: &str,
+    (thread, turn): (Option<&str>, &str),
+    settling: &mut Settling,
+    child: &mut AppServer,
+    rx: &mut mpsc::UnboundedReceiver<ManagedPrompt>,
+    irx: &mut mpsc::UnboundedReceiver<()>,
+    held: &mut VecDeque<ManagedPrompt>,
+) {
+    let give_up = tokio::time::sleep(ENDS_ALONE);
+    tokio::pin!(give_up);
+    let mut look = tokio::time::interval(std::time::Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            _ = look.tick() => {
+                let settled = settle(conv, session_id, thread, settling).await;
+                if settled.is_some_and(|settled| settled.is_up_to(&turn_end(turn))) {
+                    return;
+                }
+            }
+            prompt = rx.recv() => match prompt {
+                Some(prompt) => held.push_back(prompt),
+                None => break,
+            },
+            _ = irx.recv() => break,
+            _ = child.exited() => break,
+            () = &mut give_up => break,
+        }
+    }
+    crate::providers::unless_leaving().await;
+    settle(conv, session_id, thread, settling).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,7 +369,8 @@ pub(super) async fn run_session(
     let shown = conv;
     let conv = &conv.from_source(session_id, &child.life());
     conv.caught_up();
-    let (ws_write, mut ws_read) = ws_stream.split();
+    let (ws_write, ws_read) = ws_stream.split();
+    let mut hearing = Hearing::of(ws_read);
 
     // Serialize all outgoing JSON-RPC through one task that owns the ws sink, so
     // the several send sites (handshake, turns, approval replies) never contend
@@ -484,6 +559,7 @@ pub(super) async fn run_session(
     // id 1 = initialize, 2 = thread/resume, 100 = thread/loaded/list poll,
     // 101 = thread/start (headless); the user's turns take ids from 3 up.
     let mut req_id: u64 = 2;
+    let mut rejoin: Option<Rejoin> = None;
     // Headless bootstrap: no TUI to discover — this client starts the thread.
     // Sent right behind `initialize` (the out task serializes them in order);
     // `handle_message` picks the thread id off the id-101 response (or the
@@ -500,6 +576,7 @@ pub(super) async fn run_session(
         // send neither param and keep codex's resolved defaults.
         match (&thread_id, &fork) {
             (Some(tid), _) => {
+                rejoin = Some(Rejoin::asked(std::time::Instant::now()));
                 let _ = out_tx.send(thread_resume_request(
                     tid,
                     headless,
@@ -568,6 +645,7 @@ pub(super) async fn run_session(
     let mut input = TurnInput {
         way: way.clone(),
         settings_update: aux.initialize_capabilities().is_some(),
+        is_unjoined: rejoin.is_some(),
         ..Default::default()
     };
     // Which turn each of our messages landed in, for compact / revert / fork.
@@ -586,11 +664,7 @@ pub(super) async fn run_session(
     // The thread may be in the middle of a turn when we join it, or about to
     // begin one. What we do not hear of that is only in its rollout, like what
     // the source of a fork did after its chat was copied.
-    let is_unsettled = {
-        let (conv, session) = (conv.clone(), session_id.to_owned());
-        tokio::task::spawn_blocking(move || conv.is_unsettled(&session))
-    };
-    if joins_running || fork.is_some() || is_unsettled.await.unwrap_or(true) {
+    if joins_running || fork.is_some() || is_unsettled(conv, session_id).await {
         input.settling.missed();
     }
     let mut asks_of_turn = joins_running;
@@ -631,159 +705,167 @@ pub(super) async fn run_session(
         turns.let_others().await;
         let mut incoming: Option<ManagedPrompt> = None;
         tokio::select! {
-            msg = ws_read.next() => match msg {
-                Some(Ok(Message::Text(text))) => {
-                    // One ws frame may carry one JSON-RPC object or several
-                    // newline-delimited ones; handle each line independently.
-                    for line in text.split('\n') {
-                        let line = line.trim();
-                        if line.is_empty() { continue; }
-                        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
-                        // Our history controls' answers never reach the
-                        // turn machinery; a confirmed revert cuts the shown
-                        // conversation where the dropped turns began.
-                        if let Some(cut) = history.settle(&value) {
-                            if let Some(uuid) = cut {
-                                let cut = store.with_generation(session_id, evidence.generation, || {
-                                    conv.truncate_before_user(session_id, &uuid);
-                                });
-                                if cut.is_none() { break 'driver DriverExit::Superseded; }
-                            }
-                            continue;
+            heard = hearing.next() => match heard {
+                Ok(value) => {
+                    // Our history controls' answers never reach the
+                    // turn machinery; a confirmed revert cuts the shown
+                    // conversation where the dropped turns began.
+                    if let Some(cut) = history.settle(&value) {
+                        if let Some(uuid) = cut {
+                            let cut = store.with_generation(session_id, evidence.generation, || {
+                                conv.truncate_before_user(session_id, &uuid);
+                            });
+                            if cut.is_none() { break 'driver DriverExit::Superseded; }
                         }
-                        // Responses to the extras' own requests never reach the chat path.
-                        match store.with_generation(session_id, evidence.generation, || {
-                            aux.intercept(&value, store, conv, &out_tx, thread_id.as_deref())
-                        }) {
-                            None => break 'driver DriverExit::Superseded,
-                            Some(true) => continue,
-                            Some(false) => {}
-                        }
-                        let value = match &fork {
-                            Some(fork) if thread_id.is_none() => super::tui::refuse_source(value, &fork.thread),
-                            _ => value,
+                        continue;
+                    }
+                    // Responses to the extras' own requests never reach the chat path.
+                    match store.with_generation(session_id, evidence.generation, || {
+                        aux.intercept(&value, store, conv, &out_tx, thread_id.as_deref())
+                    }) {
+                        None => break 'driver DriverExit::Superseded,
+                        Some(true) => continue,
+                        Some(false) => {}
+                    }
+                    let value = match &fork {
+                        Some(fork) if thread_id.is_none() => super::tui::refuse_source(value, &fork.thread),
+                        _ => value,
+                    };
+                    let method = value["method"].as_str().unwrap_or_default();
+                    let params = &value["params"];
+                    let of = params["threadId"].as_str();
+                    let own = of.is_none() || of == thread_id.as_deref();
+                    let turn_over = own && matches!(method, "turn/completed" | "turn/failed");
+                    let turn = params.pointer("/turn/id").or_else(|| params.get("turnId"));
+                    let turn = turn.and_then(Value::as_str).filter(|_| turn_over);
+                    let mut heard_all = false;
+                    if let Some(turn) = turn {
+                        let settled = if input.settling.is_due(conv, session_id) {
+                            Some(settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await)
+                        } else {
+                            None
                         };
-                        let method = value["method"].as_str().unwrap_or_default();
-                        let params = &value["params"];
-                        let of = params["threadId"].as_str();
-                        let own = of.is_none() || of == thread_id.as_deref();
-                        let turn_over = own && matches!(method, "turn/completed" | "turn/failed");
-                        let turn = params.pointer("/turn/id").or_else(|| params.get("turnId"));
-                        let turn = turn.and_then(Value::as_str).filter(|_| turn_over);
-                        let mut heard_all = false;
-                        if let Some(turn) = turn {
-                            let settled = if input.settling.is_due(conv, session_id) {
-                                Some(settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await)
-                            } else {
-                                None
-                            };
-                            heard_all = input.settling.turn_over(turn, settled.as_ref().map(Option::as_ref));
+                        heard_all = input.settling.turn_over(turn, settled.as_ref().map(Option::as_ref));
+                    }
+                    let (mut torn, mut theirs) = (false, None);
+                    if own {
+                        torn = messages.is_torn(conv, session_id, method, params);
+                        theirs = history.observe(method, params);
+                    }
+                    // One the user typed in the TUI.
+                    let typed = theirs.filter(|sent| !headless && !conv.has_message(session_id, &sent.uuid));
+                    let typed = typed.filter(|sent| !input.settling.has_message(conv, session_id, params, &sent.text));
+                    let was_subscribed = subscribed;
+                    let told = refusals.follow(&value, thread_id.as_deref(), policy.access.get());
+                    conv.begin(Step::Said);
+                    let applied = store.with_generation(session_id, evidence.generation, || {
+                        if let Some(sent) = typed {
+                            conv.push(session_id, vec![sent.echo()]);
                         }
-                        let (mut torn, mut theirs) = (false, None);
-                        if own {
-                            torn = messages.is_torn(conv, session_id, method, params);
-                            theirs = history.observe(method, params);
+                        if !told.before.is_empty() {
+                            apply_updates(store, conv, session_id, told.before, &mut cur_mode, &mut acc);
                         }
-                        // One the user typed in the TUI.
-                        let typed = theirs.filter(|sent| !headless && !conv.has_message(session_id, &sent.uuid));
-                        let typed = typed.filter(|sent| !input.settling.has_message(conv, session_id, params, &sent.text));
-                        let was_subscribed = subscribed;
-                        let told = refusals.follow(&value, thread_id.as_deref(), policy.access.get());
-                        conv.begin(Step::Said);
-                        let applied = store.with_generation(session_id, evidence.generation, || {
-                            if let Some(sent) = typed {
-                                conv.push(session_id, vec![sent.echo()]);
-                            }
-                            if !told.before.is_empty() {
-                                apply_updates(store, conv, session_id, told.before, &mut cur_mode, &mut acc);
-                            }
-                            if live_status.observe(&value, store, conv, session_id, thread_id.as_deref()) {
-                                return;
-                            }
-                            let silent = torn.then(|| conv.silent(session_id));
-                            handle_message(
-                                &value, store, silent.as_ref().unwrap_or(conv), session_id, &out_tx,
-                                &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
-                                &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
-                                &mut pending_switch, headless,
-                            );
-                            if own && method == "item/completed" {
-                                let rest = messages.rest(conv, session_id, params);
-                                if !rest.is_empty() {
-                                    apply_updates(store, conv, session_id, rest, &mut cur_mode, &mut acc);
-                                }
-                            }
-                            if !told.after.is_empty() {
-                                apply_updates(store, conv, session_id, told.after, &mut cur_mode, &mut acc);
-                            }
-                        });
-                        // Up to here the chat has all that is in the rollout: but
-                        // for a message that Codex has not taken yet.
-                        if let Some(turn) = turn.filter(|_| heard_all && history.expected.is_empty()) {
-                            conv.heard(&turn_end(turn));
+                        if live_status.observe(&value, store, conv, session_id, thread_id.as_deref()) {
+                            return;
                         }
-                        conv.end();
-                        if applied.is_none() { break 'driver DriverExit::Superseded; }
-                        let joined = joins_running && subscribed && !was_subscribed;
-                        if joined || own && method == "thread/reverted" {
+                        let silent = torn.then(|| conv.silent(session_id));
+                        handle_message(
+                            &value, store, silent.as_ref().unwrap_or(conv), session_id, &out_tx,
+                            &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
+                            &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
+                            &mut pending_switch, headless,
+                        );
+                        if own && method == "item/completed" {
+                            let rest = messages.rest(conv, session_id, params);
+                            if !rest.is_empty() {
+                                apply_updates(store, conv, session_id, rest, &mut cur_mode, &mut acc);
+                            }
+                        }
+                        if !told.after.is_empty() {
+                            apply_updates(store, conv, session_id, told.after, &mut cur_mode, &mut acc);
+                        }
+                    });
+                    // Up to here the chat has all that is in the rollout: but
+                    // for a message that Codex has not taken yet.
+                    if let Some(turn) = turn.filter(|_| heard_all && history.expected.is_empty()) {
+                        conv.heard(&turn_end(turn));
+                    }
+                    conv.end();
+                    if applied.is_none() { break 'driver DriverExit::Superseded; }
+                    rejoin.take_if(|_| subscribed);
+                    let refused = rejoin.as_mut().and_then(|it| it.refused(&value, std::time::Instant::now()));
+                    if let Some(why) = refused {
+                        // Nobody tells how its turn goes on, but its file does.
+                        if is_behind || was_working {
                             settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
                             is_behind = false;
-                            // The engine may have gone before it showed them.
-                            let lost = doubted.iter().filter(|m| !way.is_shown(conv, &m.id));
-                            let lost = lost.map(|m| Prompt::of(Some(m.id.clone()), &m.text).echo());
-                            let lost = lost.collect();
-                            if store.with_generation(session_id, evidence.generation, || {
-                                conv.push(session_id, lost);
-                            }).is_none() { break 'driver DriverExit::Superseded; }
-                        }
-                        let answer = value["result"].is_object() && value["id"] == 2;
-                        if answer && std::mem::take(&mut asks_of_turn) {
-                            let turn = super::reattach::last_turn(&value["result"]["thread"]);
-                            let told = turn.filter(|turn| match turn.ended_at {
-                                Some(at) => picked_up && !store.knows_end(session_id, at),
-                                None => true,
-                            });
-                            let nothing_ran = was_working && told.is_none();
-                            if let Some(turn) = told {
-                                let applied = store.with_generation(session_id, evidence.generation, || {
-                                    let _past = turn.past(store, session_id);
-                                    let silent = turn.is_shown(conv, session_id).then(|| conv.silent(session_id));
-                                    for frame in &turn.frames {
-                                        handle_message(
-                                            frame, store, silent.as_ref().unwrap_or(conv), session_id, &out_tx,
-                                            &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
-                                            &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
-                                            &mut pending_switch, headless,
-                                        );
-                                    }
-                                });
-                                if applied.is_none() { break 'driver DriverExit::Superseded; }
-                            }
-                            if nothing_ran && store.with_generation(session_id, evidence.generation, || {
-                                apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
-                            }).is_none() { break 'driver DriverExit::Superseded; }
-                        }
-                        // Refused, a hybrid asks again.
-                        if answer || headless && value["id"] == 2 {
-                            if let Some(replayed) = replayed.take() {
-                                let _ = replayed.send(());
-                            }
+                            was_working &= is_unsettled(conv, session_id).await;
                         }
                         if store.with_generation(session_id, evidence.generation, || {
-                            aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed);
-                            aux.hold_goal(conv, &out_tx, thread_id.as_deref());
+                            if !input.held.is_empty() {
+                                crate::providers::say(conv, session_id, cannot_go_on(&why));
+                            }
+                            if !was_working {
+                                apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
+                            }
                         }).is_none() { break 'driver DriverExit::Superseded; }
-                        if subscribed && !readiness_logged {
-                            readiness_logged = true;
-                            tracing::info!(session = %session_id, provider = "codex", stage = "thread_subscribed",
-                                elapsed_ms = protocol_started.elapsed().as_millis() as u64, "spawn-timing");
+                    }
+                    let joined = joins_running && subscribed && !was_subscribed;
+                    if joined || own && method == "thread/reverted" {
+                        settle(conv, session_id, thread_id.as_deref(), &mut input.settling).await;
+                        is_behind = false;
+                        // The engine may have gone before it showed them.
+                        let lost = doubted.iter().filter(|m| !way.is_shown(conv, &m.id));
+                        let lost = lost.map(|m| Prompt::of(Some(m.id.clone()), &m.text).echo());
+                        let lost = lost.collect();
+                        if store.with_generation(session_id, evidence.generation, || {
+                            conv.push(session_id, lost);
+                        }).is_none() { break 'driver DriverExit::Superseded; }
+                    }
+                    let answer = value["result"].is_object() && value["id"] == 2;
+                    if answer && std::mem::take(&mut asks_of_turn) {
+                        let turn = super::reattach::last_turn(&value["result"]["thread"]);
+                        let told = turn.filter(|turn| match turn.ended_at {
+                            Some(at) => picked_up && !store.knows_end(session_id, at),
+                            None => true,
+                        });
+                        let nothing_ran = was_working && told.is_none();
+                        if let Some(turn) = told {
+                            let applied = store.with_generation(session_id, evidence.generation, || {
+                                let _past = turn.past(store, session_id);
+                                let silent = turn.is_shown(conv, session_id).then(|| conv.silent(session_id));
+                                for frame in &turn.frames {
+                                    handle_message(
+                                        frame, store, silent.as_ref().unwrap_or(conv), session_id, &out_tx,
+                                        &mut thread_id, &mut subscribed, &mut pending_prompts, &mut req_id,
+                                        &mut cur_mode, &mut acc, &policy, &mut requests, &mut input,
+                                        &mut pending_switch, headless,
+                                    );
+                                }
+                            });
+                            if applied.is_none() { break 'driver DriverExit::Superseded; }
+                        }
+                        if nothing_ran && store.with_generation(session_id, evidence.generation, || {
+                            apply_updates(store, conv, session_id, vec![AgentUpdate::Idle], &mut cur_mode, &mut acc);
+                        }).is_none() { break 'driver DriverExit::Superseded; }
+                    }
+                    // Refused, a hybrid asks again.
+                    if answer || headless && value["id"] == 2 {
+                        if let Some(replayed) = replayed.take() {
+                            let _ = replayed.send(());
                         }
                     }
+                    if store.with_generation(session_id, evidence.generation, || {
+                        aux.observe(&value, store, conv, &out_tx, thread_id.as_deref(), subscribed);
+                        aux.hold_goal(conv, &out_tx, thread_id.as_deref());
+                    }).is_none() { break 'driver DriverExit::Superseded; }
+                    if subscribed && !readiness_logged {
+                        readiness_logged = true;
+                        tracing::info!(session = %session_id, provider = "codex", stage = "thread_subscribed",
+                            elapsed_ms = protocol_started.elapsed().as_millis() as u64, "spawn-timing");
+                    }
                 }
-                Some(Ok(Message::Close(_))) => break DriverExit::WebsocketClose,
-                None => break DriverExit::WebsocketEof,
-                Some(Ok(_)) => {} // ping/pong/binary — ignore
-                Some(Err(_)) => break DriverExit::WebsocketReadFailed,
+                Err(end) => break end,
             },
             () = &mut slow, if replayed.is_some() && !is_slow => {
                 is_slow = true;
@@ -856,10 +938,16 @@ pub(super) async fn run_session(
                     expire_parked(store, session_id, &out_tx, &mut requests, &mut cur_mode, now, input.turns.running());
                     if let Some(tid) = thread_id.as_deref() {
                         input.watchdog(now, &out_tx, &mut req_id, tid, &policy);
+                        let waits = was_working || !input.held.is_empty();
+                        if rejoin.as_mut().is_some_and(|it| it.asks_now(false, waits, now)) {
+                            let _ = out_tx.send(thread_resume_request(tid, headless, policy.access.get(), policy.access.stated()));
+                        }
                     }
                 }).is_none() { break DriverExit::Superseded; }
                 // A message it was sent before shows in the turn that took it.
-                let is_settled = !doubted.is_empty() && !is_behind && !input.turns.running();
+                // While it is not joined, only its file says that the turn goes on.
+                let is_at_work = input.turns.running() || rejoin.is_some() && was_working;
+                let is_settled = !doubted.is_empty() && !is_behind && !is_at_work;
                 settled_since = is_settled.then(|| settled_since.unwrap_or(now));
                 if settled_since.is_some_and(|since| now - since >= TELLS_WITHIN) {
                     let left = way.left();
@@ -947,8 +1035,8 @@ pub(super) async fn run_session(
                 Some(stop) => aux.stop_task(stop, &out_tx, thread_id.as_deref().filter(|_| subscribed)),
                 None => stop_open = false,
             },
-            result = writer.join_next() => break result.and_then(Result::ok).unwrap_or(DriverExit::WriterTaskFailed),
-            status = child.exited() => {
+            result = writer.join_next(), if hearing.is_empty() => break result.and_then(Result::ok).unwrap_or(DriverExit::WriterTaskFailed),
+            status = child.exited(), if hearing.is_empty() => {
                 break if status.is_ok() { DriverExit::ChildExited } else { DriverExit::ChildWaitFailed };
             }
         }
@@ -1032,15 +1120,29 @@ pub(super) async fn run_session(
             prompt.text = with_instructions(&mut pending_instructions, text);
             history.expect(prompt.clone());
             match &thread_id {
-                Some(tid) => input.submit_images(
-                    &out_tx,
-                    &mut req_id,
-                    tid,
-                    prompt,
-                    images,
-                    delivery,
-                    &policy,
-                ),
+                Some(tid) => {
+                    input.submit_images(
+                        &out_tx,
+                        &mut req_id,
+                        tid,
+                        prompt,
+                        images,
+                        delivery,
+                        &policy,
+                    );
+                    let now = std::time::Instant::now();
+                    if rejoin
+                        .as_mut()
+                        .is_some_and(|it| it.asks_now(true, true, now))
+                    {
+                        let _ = out_tx.send(thread_resume_request(
+                            tid,
+                            headless,
+                            policy.access.get(),
+                            policy.access.stated(),
+                        ));
+                    }
+                }
                 // Thread not open yet — buffer the (already-wrapped) prompt;
                 // the buffer is text, so images travel as path markers to the
                 // uploads (the daemon's copies are not needed) — and say so.
@@ -1075,6 +1177,34 @@ pub(super) async fn run_session(
     };
     crate::providers::unless_leaving().await;
     evidence.reason = reason;
+    let is_dropped = !needs_fallback
+        && matches!(
+            reason,
+            DriverExit::WebsocketClose
+                | DriverExit::WebsocketEof
+                | DriverExit::WebsocketReadFailed
+                | DriverExit::WebsocketWriteFailed
+        )
+        && tokio::time::timeout(EXITS_WITHIN, child.exited())
+            .await
+            .is_err();
+    // It would wait for an answer that it cannot get any more.
+    let goes_on = is_dropped && requests.queue.is_empty();
+    if let Some(turn) = input.turns.active.clone().filter(|_| goes_on) {
+        let of = (thread_id.as_deref(), turn.as_str());
+        let settling = &mut input.settling;
+        until_it_is_over(
+            conv,
+            session_id,
+            of,
+            settling,
+            &mut child,
+            &mut rx,
+            &mut irx,
+            &mut held_back,
+        )
+        .await;
+    }
     // Messages still waiting for a turn go to the rollout fallback as text,
     // their images as markers to the uploads; the daemon's copies go now.
     let held_images = input.held.iter().any(|held| !held.images.is_empty());
@@ -1112,6 +1242,9 @@ pub(super) async fn run_session(
         });
     } else if store.owns_generation(session_id, evidence.generation) {
         // The last of the chat, whatever comes of the agent now.
+        if is_dropped {
+            crate::providers::say(conv, session_id, DROPPED.into());
+        }
         unsent::settle(store, conv, session_id).await;
         store.said_last_words(session_id);
     }

@@ -8,7 +8,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::conversation::{retained_conversation, unreadable, withheld};
+use super::conversation::{retained_conversation, unreadable};
 use super::*;
 use crate::session::conversation::changed_files::Gather;
 
@@ -81,11 +81,6 @@ pub(super) async fn get_changed_files(
             pages_before += 1;
         }
         before = first;
-    }
-    if position.is_none() {
-        if let Some(why) = withheld(&store, &conv, &db, &id) {
-            return unreadable(&why);
-        }
     }
     let (seq, epoch, first_seq) = position.unwrap_or_default();
     older_omitted |= p.since.is_none_or(|since| since < first_seq) && log.truncated(&id);
