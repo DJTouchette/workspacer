@@ -106,7 +106,8 @@ pub enum FileChange {
     Unknown,
 }
 
-/// What an error is about.
+/// What an error is about. Only [`Self::Turn`] may mean that
+/// the agent did not do its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorScope {
@@ -138,6 +139,35 @@ pub(super) fn known_error<'de, D: Deserializer<'de>>(
 }
 
 impl ConversationItem {
+    /// An error of this chat's agent, whoever words it: as text for what knows
+    /// no other form (`contracts/agent-error-marker-cases.json`), and as data.
+    /// `id` is of this one alone, and the same whenever it is read again.
+    pub(crate) fn agent_error(
+        id: String,
+        scope: ErrorScope,
+        message: &str,
+        timestamp: Option<String>,
+    ) -> Self {
+        Self::AssistantText {
+            // Apps from before `error` put the next text behind this one:
+            // without the line's end it runs into what this says.
+            text: format!("{}: {message}\n", super::reactions::ERROR),
+            message_id: None,
+            timestamp,
+            error: Some(Box::new(ChatError {
+                id,
+                scope,
+                message: message.to_owned(),
+                by: By {
+                    who: Who::Agent,
+                    session: None,
+                    tool_use_id: None,
+                },
+                link: None,
+            })),
+        }
+    }
+
     /// What a linked item links to; `None` for what was said or done.
     pub fn linked(&self) -> Option<&Linked> {
         match self {

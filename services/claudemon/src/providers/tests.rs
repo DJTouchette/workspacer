@@ -656,11 +656,59 @@ fn error_update_surfaces_conversation_item() {
     }
 }
 
+/// Every provider's errors take this way into the chat.
+#[test]
+fn each_error_is_an_item_of_its_own_that_says_what_failed() {
+    let (store, conv) = (SessionStore::new(), ConversationStore::new());
+    store.register_managed("s", "/tmp", "pi");
+    let mut mode = SessionMode::Responding;
+    for updates in [
+        vec![
+            AgentUpdate::AssistantText("Hm".into()),
+            AgentUpdate::SideError("extension".into()),
+            AgentUpdate::Error("lost".into()),
+        ],
+        // One by one they come this way too.
+        vec![AgentUpdate::Error("lost again".into())],
+        vec![AgentUpdate::AssistantText("Done".into())],
+    ] {
+        apply_updates(&store, &conv, "s", updates, &mut mode, &mut UsageAcc::new());
+    }
+    let items = serde_json::to_value(conv.snapshot("s").unwrap().1).unwrap();
+    let items = items.as_array().unwrap();
+    let said: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let error = &item["error"];
+            let text = item["text"].as_str().unwrap();
+            (text, error["scope"].as_str(), error["message"].as_str())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("Hm", None, None),
+            ("⚠️ Error: extension\n", Some("session"), Some("extension")),
+            ("⚠️ Error: lost\n", Some("turn"), Some("lost")),
+            ("⚠️ Error: lost again\n", Some("turn"), Some("lost again")),
+            ("Done", None, None),
+        ]
+    );
+    let ids: std::collections::HashSet<_> = items[1..4]
+        .iter()
+        .map(|item| item["error"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    for error in &items[1..4] {
+        assert_eq!(error["error"]["by"], serde_json::json!({"who": "agent"}));
+        assert!(error.get("message_id").is_none(), "{error}");
+    }
+}
+
 /// The WRITER half of contracts/agent-error-marker-cases.json.
 ///
-/// There is no structured error field on the wire: an AgentUpdate::Error
-/// becomes an ordinary assistant turn prefixed with a marker (see the arm
-/// in apply_updates for why). The hub's worker-failure reader reads that
+/// An AgentUpdate::Error becomes an assistant turn prefixed with a marker, for
+/// readers that do not know its `error` field. The hub's worker-failure reader reads that
 /// prefix to tell a worker that DIED from one that FINISHED — a manager
 /// that cannot tell those apart records a crash as a landed outcome — so
 /// the prefix is a cross-process contract, and this pins our side of it
@@ -687,7 +735,9 @@ fn error_marker_matches_the_cross_language_contract() {
     );
     let (_seq, items) = conv.snapshot("s-marker").expect("conversation exists");
     match &items[0] {
-        ConversationItem::AssistantText { text, .. } => {
+        ConversationItem::AssistantText { text, error, .. } => {
+            let message = error.as_ref().map(|error| error.message.as_str());
+            assert_eq!(message, Some("Credit balance is too low."));
             assert_eq!(
                 text.as_str(),
                 format!("{marker}Credit balance is too low.\n"),
@@ -769,7 +819,7 @@ fn turns_that_fail_in_the_same_words_are_each_in_the_chat() {
             }
         }
         let chat = serde_json::to_string(&conv.snapshot("s").unwrap().1).unwrap();
-        assert_eq!(chat.matches("400 no").count(), 3, "{chat}");
+        assert_eq!(chat.matches("Error: 400 no").count(), 3, "{chat}");
     }
 }
 

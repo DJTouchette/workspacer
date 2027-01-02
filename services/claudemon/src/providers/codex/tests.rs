@@ -1975,7 +1975,8 @@ fn a_failed_turn_says_why_once() {
         json!({"method": "turn/completed", "params": {"threadId": "th",
         "turn": {"id": "u1", "status": "failed", "error": error}}}),
     );
-    assert_eq!(d.conversation_text().matches("the model broke").count(), 1);
+    let text = d.conversation_text();
+    assert_eq!(text.matches("Error: the model broke").count(), 1, "{text}");
     let end = d.store.get(d.sid).unwrap().last_turn.unwrap();
     assert_eq!(
         serde_json::to_value(&end).unwrap()["reason"],
