@@ -27,6 +27,7 @@ use super::{
 };
 use crate::session::{SessionMode, SessionStore};
 use crate::store::chats::owner;
+use serde::Deserialize;
 use std::time::{Duration, Instant};
 
 /// An agent that is said to rest may still be writing for this long after its
@@ -83,6 +84,22 @@ impl Beside {
     pub(super) fn cut(&mut self) {
         self.writing = false;
         self.waiting.clear();
+    }
+
+    /// What waits, as it is saved.
+    pub(super) fn to_save(&self) -> Vec<serde_json::Value> {
+        let waiting = self.waiting.iter();
+        waiting
+            .filter_map(|item| serde_json::to_value(item).ok())
+            .collect()
+    }
+
+    /// The engine before had `saved` wait, and was killed.
+    pub(super) fn waits_again(&mut self, saved: &[serde_json::Value]) {
+        let items = saved
+            .iter()
+            .filter_map(|item| ConversationItem::deserialize(item).ok());
+        self.waiting.splice(0..0, items);
     }
 
     /// An agent begins, or goes on, to say what the chat has.
@@ -176,9 +193,11 @@ impl ConversationStore {
                 return self.push(session_id, items);
             };
             log.beside.waiting.append(&mut items);
-            match log.beside.writing || log.beside.replaying {
-                true => None,
-                false => self.let_in(session_id, log, Vec::new()),
+            if log.beside.writing || log.beside.replaying {
+                self.save_soon(session_id, log, None);
+                None
+            } else {
+                self.let_in(session_id, log, Vec::new())
             }
         };
         if let Some(delta) = delta {

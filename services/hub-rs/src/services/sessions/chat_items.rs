@@ -148,8 +148,9 @@ impl ChatItems {
     /// plain link is no item, and neither is what has no page:
     /// the schema wants an address to open. So these are left out:
     /// - a pull request named by its key alone;
-    /// - a Jira or Linear key where no Jira site is set up (acli knows its own
-    ///   site, but asking it takes seconds);
+    /// - a Linear key, and a Jira key where no site is set up, or where its
+    ///   project is not listed in the settings and Jira does not have the ticket
+    ///   or cannot be asked;
     /// - `#12` outside a repository, or in one of Azure DevOps;
     /// - `owner/name#12` of a repository that is neither the folder's nor listed
     ///   in the settings: it may be on any server.
@@ -178,7 +179,7 @@ impl ChatItems {
             (Kind::Ticket, None) if self.queue.is_some() => {
                 let (items, session) = (self.clone(), session.to_owned());
                 let (reference, cwd) = (reference.clone(), cwd.map(Path::to_path_buf));
-                // Git is asked for the folder's repository.
+                // Jira is asked for the ticket, or git for the folder's repository.
                 tokio::spawn(async move {
                     let (key, title) = (&reference.key, reference.title.as_deref());
                     if let Some(url) = items.page(key, cwd).await
@@ -193,9 +194,11 @@ impl ChatItems {
     }
 
     /// The page of the ticket `key`, as the settings and the repository in
-    /// `cwd` have it. Nothing is asked over the network.
+    /// `cwd` have it. Only Jira may be asked over the network.
     async fn page(&self, key: &str, cwd: Option<PathBuf>) -> Option<String> {
-        if let Some(page) = self.tickets.as_ref().and_then(|tickets| tickets.page(key)) {
+        if let Some(tickets) = &self.tickets
+            && let Some(page) = tickets.page(key).await
+        {
             return Some(page);
         }
         let (project, number) = key.rsplit_once('#')?;
@@ -423,6 +426,30 @@ mod tests {
         assert!(kept.try_recv().is_err());
     }
 
+    /// A Jira with a project `OPS`, and `PROJ`, for which it is not asked.
+    struct HasOps;
+
+    impl jira::Acli for HasOps {
+        fn run<'a>(
+            &'a self,
+            args: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send + 'a>> {
+            Box::pin(async move {
+                match args[3].as_str() {
+                    key @ "OPS-3" => Ok(json!({
+                        "key": key, "self": "https://acme.atlassian.net/rest/api/3/issue/1",
+                        "fields": {"summary": "Disk full", "status": {"name": "To Do"}},
+                    })
+                    .to_string()),
+                    key @ "ENG-12" => {
+                        anyhow::bail!("acli failed: work item {key} does not exist")
+                    }
+                    _ => anyhow::bail!("acli failed: not signed in"),
+                }
+            })
+        }
+    }
+
     #[tokio::test]
     async fn a_key_alone_is_looked_up_in_the_settings_and_the_repository() {
         let dir = tempfile::tempdir().unwrap();
@@ -437,14 +464,13 @@ mod tests {
                 .status();
             assert!(git.unwrap().success());
         }
+        // `ENG` is a team in Linear, whose keys look the same.
         let settings = jira::Settings {
             site: Some("https://acme.atlassian.net".into()),
+            projects: vec!["PROJ".into()],
             ..Default::default()
         };
-        let tickets = Tickets::for_tests(
-            settings,
-            jira::Transport::Acli(Arc::new(jira::AcliBinary("no-such-acli".into()))),
-        );
+        let tickets = Tickets::for_tests(settings, jira::Transport::Acli(Arc::new(HasOps)));
         let links = Arc::new(Links::memory());
         let prs = Arc::new(PullRequests::for_tests("http://127.0.0.1:9", links));
         let (with_jira, _) = ChatItems::kept(Some(Arc::new(tickets)), Some(prs.clone()));
@@ -457,6 +483,14 @@ mod tests {
                 None,
                 Some("https://acme.atlassian.net/browse/PROJ-7"),
             ),
+            (
+                &with_jira,
+                "OPS-3",
+                None,
+                Some("https://acme.atlassian.net/browse/OPS-3"),
+            ),
+            (&with_jira, "ENG-12", there.clone(), None),
+            (&with_jira, "DOWN-1", None, None),
             (&without, "PROJ-7", there.clone(), None),
             (
                 &with_jira,

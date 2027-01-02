@@ -76,6 +76,10 @@ pub(super) struct Cursor {
     /// [`super::file`]). Not of one life.
     #[serde(skip_serializing_if = "file::Place::is_none")]
     pub(super) files: file::Place,
+    /// What waits for the end of a message ([`super::beside`]): nobody says it
+    /// again. The writer puts it here, and an engine takes it from here again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) waiting: Vec<serde_json::Value>,
 }
 
 impl Cursor {

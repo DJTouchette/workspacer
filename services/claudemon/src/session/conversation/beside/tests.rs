@@ -435,6 +435,53 @@ fn a_message_the_last_engine_heard_to_its_end_has_its_links_without_a_replay() {
 }
 
 #[test]
+fn what_waits_is_kept_when_the_engine_is_killed() {
+    let pieces = [Does::Says(vec![says("Hel")]), Does::Says(vec![says("lo")])];
+    // The driver tells it again or not, or another agent goes on.
+    for (life, again) in [("life", true), ("life", false), ("another", false)] {
+        let path = file();
+        let (conv, source) = engine_on(&path);
+        play(&source, &pieces[..1]);
+        conv.put_beside("s", vec![board("b")]);
+        assert!(conv.save_now("s", LONG));
+        conv.close_chats_as_killed();
+        drop((conv, source));
+
+        // Killed again before anything comes of it.
+        for _ in 0..2 {
+            let conv = that_derives(engine(&path));
+            open(&conv, "s");
+            conv.close_chats_as_killed();
+        }
+
+        let conv = that_derives(engine(&path));
+        open(&conv, "s");
+        let source = conv.from_source("s", life);
+        play(&source, &pieces[..usize::from(again)]);
+        source.caught_up();
+        let all = if life == "life" {
+            assert_eq!(chat(&conv), ["\"Hel"]);
+            play(&source, &pieces[1..]);
+            play(&source, &[Does::Rests]);
+            vec!["\"Hello", "@b"]
+        } else {
+            play(&source, &[Does::Says(vec![user("on")])]);
+            vec!["\"Hel", "@b", ">on"]
+        };
+        assert_eq!(chat(&conv), all, "{life} {again}");
+        // And it waits no more.
+        conv.put_beside("s", vec![board("c")]);
+        assert!(conv.save_now("s", LONG));
+        conv.close_chats_as_killed();
+        drop((conv, source));
+        let conv = that_derives(engine(&path));
+        open(&conv, "s");
+        assert!(conv.logs.get("s").unwrap().beside.waiting.is_empty());
+        assert_eq!(chat(&conv), [&all[..], &["@c"]].concat());
+    }
+}
+
+#[test]
 fn a_message_goes_on_though_its_agent_is_said_to_rest() {
     let conv = a_chat();
     let sessions = crate::session::SessionStore::new();

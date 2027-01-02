@@ -3,6 +3,8 @@
 //! another agent started. They go to the chat's end, or behind the message that
 //! is being written; one the chat has already is left out.
 
+use std::time::Duration;
+
 use axum::{extract::Path, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -14,6 +16,8 @@ use crate::session::SessionMode;
 /// The most of them at once, and how long one may be (bytes of JSON).
 const MOST: usize = 100;
 const LONGEST: usize = 16 * 1024;
+/// How long the answer waits for them to be on the disk.
+const SAVED_WITHIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ItemsPayload {
@@ -94,7 +98,14 @@ pub(super) async fn post_items(
         return refuse(StatusCode::NOT_FOUND, "no chat of that session");
     }
     // It may read what the chat names from the disk.
-    let added = tokio::task::spawn_blocking(move || conv.put_beside(&id, items)).await;
+    let added = tokio::task::spawn_blocking(move || {
+        conv.put_beside(&id, items);
+        // The Hub says it once, and no agent says it again.
+        if !conv.save_now(&id, SAVED_WITHIN) {
+            tracing::debug!(%id, "what the hub added to a chat is not saved yet");
+        }
+    })
+    .await;
     match added {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(err) => {
@@ -144,6 +155,29 @@ mod tests {
         assert_eq!(read["items"].as_array().unwrap().len(), 1, "{read}");
         assert_eq!(read["items"][0]["title"], "Load");
         assert!(read["items"][0]["timestamp"].is_string());
+    }
+
+    /// The Hub says it once.
+    #[tokio::test]
+    async fn what_was_taken_in_is_on_the_disk() {
+        let path = crate::testtmp::db_path("api-test-items");
+        let engine = || {
+            let mut state = test_state();
+            state.conv = crate::session::conversation::ConversationStore::new();
+            state.conv.save_chats_in(&path, &state.db);
+            state
+        };
+        let state = engine();
+        state.store.register_managed("s", "/repo", "claude");
+        state.conv.open_chat("s", "claude", Some("/repo"), None);
+        let added = post(&state, "s", json!({"items": [board()]})).await;
+        assert_eq!(added, StatusCode::OK);
+        state.conv.close_chats_as_killed();
+        drop(state);
+
+        let state = engine();
+        let chat = state.conv.whole_chat("s").unwrap();
+        assert_eq!(chat.map(|chat| chat.items.len()), Some(1));
     }
 
     #[tokio::test]

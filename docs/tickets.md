@@ -22,7 +22,7 @@ tickets:
     site: https://acme.atlassian.net
     email: you@acme.com                       # Jira Cloud only
     tokenFile: ~/.config/workspacer/jira-token
-    projects: [PROJ]                          # optional: what #123 tries
+    projects: [PROJ]                          # optional: what #123 tries, and whose keys are Jira's without asking it
 ```
 
 Then sign in, one of two ways:

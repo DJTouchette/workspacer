@@ -51,7 +51,7 @@ async fn a_chat_has_what_was_made_attached_and_started_from_it() {
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = json!({
         "acp": {"agents": [{"id": "walrus", "name": "Walrus", "command": agent}]},
-        "tickets": {"jira": {"site": "https://acme.atlassian.net"}},
+        "tickets": {"jira": {"site": "https://acme.atlassian.net", "projects": ["PROJ"]}},
     });
     Config::open(root.join("config/config.yaml"))
         .save(config, true)
