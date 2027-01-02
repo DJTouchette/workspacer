@@ -35,6 +35,8 @@ impl ConversationStore {
     /// is not saved stays until its session's goes.
     pub fn close_child(&self, key: &str) {
         self.writing.remove(key);
+        // What it said last is a whole message.
+        self.end_message(key, true);
         self.end_saved(key);
     }
 

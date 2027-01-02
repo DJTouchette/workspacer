@@ -2,18 +2,24 @@
 mod confirmation;
 mod deletes;
 mod handoff;
+mod linked;
 pub(crate) mod summary;
 use crate::runtime::params::lenient;
 use crate::services::launch::agent_lifecycle::{Forgotten, Lifecycle, Phase};
+use crate::services::launch::agent_task;
 use crate::services::sessions::forget::Forgetters;
 use crate::services::sessions::row::SessionRow;
-use crate::{Handle, protocol::Event};
+use crate::{Handle, federation::Routes, protocol::Event, runtime::Caller};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 pub(crate) use confirmation::ConfirmedControls;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use workspacer_kernel::{MODEL_NEXT_START as NEXT_START, SessionId, methods, search_text::Words};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
@@ -43,7 +49,7 @@ struct Target {
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
 }
-/// `sessions.history { cursor?, limit?, query?, cwd? }`, checked by
+/// `sessions.history { cursor?, limit?, query?, cwd?, linked? }`, checked by
 /// [`history_query`].
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -52,21 +58,28 @@ struct History {
     limit: Value,
     query: Value,
     cwd: Value,
+    linked: Value,
 }
-/// `sessions.search { query, limit? }`, checked by [`search_query`].
+/// `sessions.search { query, limit?, cursor?, linked? }`, checked by
+/// [`search_query`].
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Search {
     query: Value,
     limit: Value,
+    cursor: Value,
+    linked: Value,
 }
-/// `sessions.find { sessionId, query }`.
+/// `sessions.find { sessionId, query, item? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Find {
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
     query: Value,
+    /// The item of a search's match, which is named wherever it is.
+    #[serde(deserialize_with = "lenient")]
+    item: Option<u64>,
 }
 /// `sessions.setPermissionMode { sessionId, mode }`.
 #[derive(Deserialize, Default)]
@@ -155,6 +168,8 @@ struct Controls {
     /// What the hub keeps about a session, dropped with it.
     forgetters: Forgetters,
     deletes: deletes::Deletes,
+    /// The linked machines, for a search or History that asks them too.
+    linked: Arc<OnceLock<Routes>>,
 }
 impl Controls {
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
@@ -400,7 +415,49 @@ impl Controls {
         self.stamp_parents(rows.as_array_mut().into_iter().flatten());
         Ok(rows)
     }
-    /// `sessions.history`: one page of the permanent history store.
+    /// The other machines `caller` may ask through this hub.
+    fn machines(&self, caller: &Caller) -> Option<&Routes> {
+        self.linked.get().filter(|_| linked::may_ask(caller))
+    }
+    /// `sessions.history`: one page of the permanent history store, and with
+    /// `linked` of those of the linked machines.
+    async fn history_of(&self, caller: Caller, params: History) -> Result<Value> {
+        let routes = self.machines(&caller);
+        if !linked::asked(methods::SESSIONS_HISTORY, &params.linked)? {
+            let mut reply = self.history(params).await?;
+            reply["machines"] = linked::unasked(routes).into();
+            return Ok(reply);
+        }
+        let from = linked::Cursors::parse(methods::SESSIONS_HISTORY, &params.cursor)?;
+        // What no machine takes is not sent to one.
+        let first = History {
+            cursor: Value::Null,
+            ..params
+        };
+        history_query(&first)?;
+        let limit = first
+            .limit
+            .as_u64()
+            .map_or(usize::MAX, |limit| limit as usize);
+        let mut asked = json!({});
+        for (key, value) in [
+            ("limit", &first.limit),
+            ("query", &first.query),
+            ("cwd", &first.cwd),
+        ] {
+            if !value.is_null() {
+                asked[key] = value.clone();
+            }
+        }
+        let home = |cursor: String| {
+            self.history(History {
+                cursor: cursor.into(),
+                ..first
+            })
+        };
+        linked::history(routes, asked, limit, from, home).await
+    }
+    /// One page of this machine's history store.
     async fn history(&self, params: History) -> Result<Value> {
         let query = history_query(&params)?;
         let page = self
@@ -425,14 +482,47 @@ impl Controls {
         }
         Ok(reply)
     }
-    /// `sessions.search`: text said in any session (live logs and stopped
-    /// or history transcripts), newest sessions first, with this hub's own
-    /// session names applied.
-    async fn search(&self, params: Search) -> Result<Value> {
+    /// `sessions.search`: what was said in any session, the best matches first,
+    /// and with `linked` on the linked machines too.
+    async fn search_of(&self, caller: Caller, params: Search) -> Result<Value> {
+        let routes = self.machines(&caller);
+        if !linked::asked(methods::SESSIONS_SEARCH, &params.linked)? {
+            let mut reply = self.search(params).await?;
+            reply["machines"] = linked::unasked(routes).into();
+            return Ok(reply);
+        }
+        let from = linked::Cursors::parse(methods::SESSIONS_SEARCH, &params.cursor)?;
+        let first = Search {
+            cursor: Value::Null,
+            ..params
+        };
+        search_query(&first)?;
+        let limit = search_limit(&first);
+        let asked = json!({"query": first.query, "limit": limit});
+        let home = |cursor: String| {
+            self.search(Search {
+                cursor: cursor.into(),
+                ..first
+            })
+        };
+        linked::search(routes, asked, limit, from, home).await
+    }
+    /// What was said here, with this hub's own session names applied.
+    async fn search(&self, mut params: Search) -> Result<Value> {
+        let references = references_from(&mut params)?;
         let query = search_query(&params)?;
-        let mut reply = self.request("GET", format!("/search{query}"), None).await?;
-        self.search_references(&params, &mut reply);
+        let mut reply = if params.cursor == SAID_ALL {
+            json!({"query": params.query, "results": [], "truncated": false})
+        } else {
+            self.request("GET", format!("/search{query}"), None).await?
+        };
+        if let Some(from) = references {
+            self.search_references(&params, from, &mut reply);
+        }
+        linked::cut(&mut reply, search_limit(&params));
         let name = self.namer();
+        let records = self.lifecycle.as_ref().map(|l| l.records());
+        let records = records.unwrap_or_default();
         for hit in reply["results"].as_array_mut().into_iter().flatten() {
             let (Some(id), cwd) = (
                 hit["session_id"].as_str().map(str::to_owned),
@@ -440,6 +530,15 @@ impl Controls {
             ) else {
                 continue;
             };
+            // The task another agent gave it.
+            let opening = hit.as_object_mut().and_then(|hit| hit.remove("opening"));
+            if let (Some(opening), Some(record)) = (opening, records.get(&id))
+                && opening
+                    .as_str()
+                    .is_some_and(|text| record.metadata[agent_task::KEY] == agent_task::mark(text))
+            {
+                hit["kind"] = "assistant".into();
+            }
             let named = name(&id, &cwd);
             if !named.is_empty() {
                 hit["title"] = named.into();
@@ -454,30 +553,45 @@ impl Controls {
         segment(id)?;
         let text = query_text(methods::SESSIONS_FIND, &params.query)?;
         let text: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-        let path = format!("/sessions/{id}/find?q={text}");
+        let item = params.item.map(|item| format!("&item={item}"));
+        let path = format!("/sessions/{id}/find?q={text}{}", item.unwrap_or_default());
         self.request("GET", path, None).await
     }
     /// Put the sessions whose attached tickets, pull requests or links match
-    /// first in a search reply, one `reference` hit each.
-    fn search_references(&self, params: &Search, reply: &mut Value) {
+    /// first in a search reply, one `reference` hit each, `from` that one on.
+    /// What does not fit comes with the next page.
+    fn search_references(&self, params: &Search, from: usize, reply: &mut Value) {
         let (Some(store), Some(text)) = (&self.references, params.query.as_str()) else {
             return;
         };
         let words = Words::new(text);
         let number = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
-        if words.chars() < 2 && !words.iter().any(number) {
+        if !words.is_enough() && !words.iter().any(number) {
             return;
         }
         let found = store.search(&words);
-        if found.is_empty() {
+        if found.len() <= from {
             return;
         }
+        let all = found.len();
+        // They leave room for what was said.
+        let fit = MAX_REFERENCE_HITS.min(search_limit(params).div_ceil(2));
+        let to = all.min(from + fit);
+        // The place after `shown` of them, and after `said` of what was said.
+        let after = |shown: usize, said: &Value| match said.as_str() {
+            said if shown < all => json!(format!("{REFERENCES}{shown}.{}", said.unwrap_or(""))),
+            said => said.into(),
+        };
+        let start = [&reply["from"], &params.cursor]
+            .into_iter()
+            .find(|at| at.is_string());
+        let start = start.cloned().unwrap_or_default();
         let results = reply["results"].as_array().cloned().unwrap_or_default();
         let rows = self.rows.read().unwrap();
-        let mut hits: Vec<Value> = found
-            .into_iter()
-            .take(MAX_REFERENCE_HITS)
-            .map(|(id, refs)| {
+        let mut hits: Vec<Value> = { found.into_iter().enumerate() }
+            .take(to)
+            .skip(from)
+            .map(|(nth, (id, refs))| {
                 let cwd = rows
                     .get(id.as_str())
                     .and_then(|row| row["cwd"].as_str().map(str::to_owned))
@@ -500,11 +614,25 @@ impl Controls {
                     "snippet": snippet,
                     "timestamp": chrono::DateTime::from_timestamp_millis(at)
                         .map(|at| at.to_rfc3339()),
+                    // What was said comes after these.
+                    "cursor": after(nth + 1, &start),
                 })
             })
             .collect();
         drop(rows);
-        hits.extend(results);
+        hits.extend(results.into_iter().map(|mut hit| {
+            hit["cursor"] = after(to, &hit["cursor"]);
+            hit
+        }));
+        if to < all {
+            // Nothing more was said, but there are more of these.
+            let end = match &reply["next"] {
+                Value::Null => SAID_ALL.into(),
+                next => next.clone(),
+            };
+            reply["next"] = after(to, &end);
+            reply["truncated"] = true.into();
+        }
         reply["results"] = Value::Array(hits);
     }
     /// What a live switch acts from: the session's launch generation and
@@ -994,9 +1122,35 @@ fn history_query(p: &History) -> Result<String> {
 }
 
 const MAX_SEARCH_LIMIT: u64 = 100;
+/// Matches when nobody says how many, as the engine has it.
+const DEFAULT_SEARCH_LIMIT: u64 = 30;
 
-/// Sessions a search lists for their attached references.
+fn search_limit(p: &Search) -> usize {
+    p.limit.as_u64().unwrap_or(DEFAULT_SEARCH_LIMIT) as usize
+}
+
+/// Sessions a page of a search lists for their attached references.
 const MAX_REFERENCE_HITS: usize = 10;
+/// Before the engine's cursor while there are more of them: how many were
+/// listed.
+const REFERENCES: char = 'r';
+/// In the place of the engine's cursor when it has no more.
+const SAID_ALL: &str = "-";
+
+/// Which attached reference a page of a search begins at, taken out of its
+/// cursor; `None` when all were listed.
+fn references_from(params: &mut Search) -> Result<Option<usize>> {
+    let Some(cursor) = params.cursor.as_str().filter(|cursor| !cursor.is_empty()) else {
+        return Ok(Some(0));
+    };
+    let Some(rest) = cursor.strip_prefix(REFERENCES) else {
+        return Ok(None);
+    };
+    let (from, said) = rest.split_once('.').unwrap_or((rest, ""));
+    let from = { from.parse() }.map_err(|_| anyhow::anyhow!("sessions.search: invalid cursor"))?;
+    params.cursor = said.into();
+    Ok(Some(from))
+}
 
 /// What `method` is to look for, trimmed.
 fn query_text<'a>(method: &str, query: &'a Value) -> Result<&'a str> {
@@ -1016,6 +1170,14 @@ fn search_query(p: &Search) -> Result<String> {
     let text = query_text(methods::SESSIONS_SEARCH, &p.query)?;
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("q", text);
+    match &p.cursor {
+        Value::Null => {}
+        Value::String(cursor) if cursor.is_empty() => {}
+        Value::String(cursor) if cursor.len() <= 200 => {
+            query.append_pair("cursor", cursor);
+        }
+        _ => bail!("sessions.search: invalid cursor"),
+    }
     match &p.limit {
         Value::Null => {}
         value => {
@@ -1166,6 +1328,7 @@ fn controls(services: &crate::services::Services) -> Option<Controls> {
         references: services.session_references(),
         forgetters: services.forgetters.clone(),
         deletes: Default::default(),
+        linked: services.linked_machines.clone(),
     })
 }
 /// Registers the handoff briefs, which are Launch's (`launch::install`
@@ -1241,18 +1404,16 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         &service,
         |s, p| async move { s.recent(p).await },
     );
-    route(
-        registrar,
-        methods::SESSIONS_HISTORY,
-        &service,
-        |s, p| async move { s.history(p).await },
-    );
-    route(
-        registrar,
-        methods::SESSIONS_SEARCH,
-        &service,
-        |s, p| async move { s.search(p).await },
-    );
+    let of = service.clone();
+    registrar.typed(methods::SESSIONS_HISTORY, move |caller, params| {
+        let of = of.clone();
+        async move { of.history_of(caller, params).await }
+    });
+    let of = service.clone();
+    registrar.typed(methods::SESSIONS_SEARCH, move |caller, params| {
+        let of = of.clone();
+        async move { of.search_of(caller, params).await }
+    });
     route(
         registrar,
         methods::SESSIONS_FIND,
@@ -1497,6 +1658,7 @@ mod tests {
             references: None,
             forgetters: Default::default(),
             deletes: Default::default(),
+            linked: Default::default(),
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
             let target = || parse(json!({"sessionId":invalid.clone()}));
@@ -1848,6 +2010,7 @@ mod history_tests {
             references: None,
             forgetters,
             deletes: deletes::Deletes::open(Some(unfinished.clone())),
+            linked: Default::default(),
         };
         let http = reqwest::Client::new();
         let hook = |event: &str, id: &str| {
@@ -1992,6 +2155,52 @@ mod history_tests {
         assert_eq!(hit["title"], "Probe project");
         let searched = controls.search(parse(json!({"query":"proj-1"}))?).await?;
         assert_eq!(searched["results"], json!([]));
+        // More of them than a page has room for come with the next ones.
+        let all: Vec<String> = (10..22).map(|n| format!("s{n}")).collect();
+        let references = controls.references.clone().unwrap();
+        for id in &all {
+            let ticket = Draft {
+                key: Some("PROJ-77".into()),
+                ..Default::default()
+            };
+            references.attach(id, admit(ticket, Source::User, 1)?)?;
+        }
+        let caller = crate::runtime::Caller {
+            call_id: 1,
+            activity_seq: 1,
+            federated: false,
+            connection_id: 1,
+            authenticated_host: true,
+            trusted: true,
+            scope: String::new(),
+            plugin_id: String::new(),
+            token_id: String::new(),
+            relay_scope: None,
+            shows_browsers: false,
+            decider: None,
+            hub_service: false,
+        };
+        for (limit, linked) in [(1, false), (3, false), (3, true), (5, true), (30, true)] {
+            let (mut seen, mut cursor) = (Vec::new(), Value::Null);
+            loop {
+                let asked =
+                    json!({"query":"proj-77","limit":limit,"linked":linked,"cursor":cursor});
+                let page = controls.search_of(caller.clone(), parse(asked)?).await?;
+                let hits = page["results"].as_array().unwrap();
+                assert!(hits.len() <= limit);
+                seen.extend(
+                    hits.iter()
+                        .map(|hit| hit["session_id"].as_str().unwrap().to_owned()),
+                );
+                assert_eq!(page["truncated"], page["next"].is_string(), "{page}");
+                cursor = page["next"].clone();
+                if cursor.is_null() {
+                    break;
+                }
+            }
+            seen.sort();
+            assert_eq!(seen, all, "{limit} a page");
+        }
 
         // Recents still list the live in-memory row.
         let recent = controls.recent(parse(json!({}))?).await?;

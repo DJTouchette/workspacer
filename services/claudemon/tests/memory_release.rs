@@ -35,6 +35,7 @@ fn a_forgotten_chats_memory_goes_back_to_the_system() {
                         text: text.clone(),
                         message_id: None,
                         timestamp: None,
+                        error: None,
                     };
                     store.push(&format!("ends-{n}"), vec![item(), item()]);
                     if i % 8 == 0 {

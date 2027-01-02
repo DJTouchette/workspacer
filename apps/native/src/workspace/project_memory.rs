@@ -48,4 +48,7 @@ pub struct ProjectMemory {
     #[serde(default)]
     pub user: Vec<Note>,
     pub projects: Vec<ProjectNotes>,
+    /// What is wrong with them, if anything: a file that could not be read.
+    #[serde(default)]
+    pub problem: String,
 }

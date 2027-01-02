@@ -12,7 +12,7 @@ use workspacer_kernel::methods;
 use crate::bus::BusClient;
 use crate::claudemon::Claudemon;
 use crate::profiles;
-use crate::types::{search_lines, turns_from_conversation, SessionMode};
+use crate::types::SessionMode;
 
 use super::roster::Roster;
 use super::{AppMsg, SpawnForm};
@@ -64,27 +64,6 @@ pub(super) async fn fetch_transcript(
             limit,
             error: error.to_string(),
         },
-    });
-}
-
-/// Fetch a session's conversation and emit its searchable lines for the content
-/// index. Always sends a (possibly empty) result so the modal's `pending`
-/// counter still decrements when a fetch fails.
-pub(super) async fn fetch_search_index(
-    cm: &Claudemon,
-    tx: &UnboundedSender<AppMsg>,
-    session_id: String,
-    name: String,
-    transport: crate::types::Transport,
-) {
-    let lines = match cm.conversation(&session_id).await {
-        Ok(v) => search_lines(&turns_from_conversation(&v, &transport)),
-        Err(_) => Vec::new(),
-    };
-    let _ = tx.send(AppMsg::SearchEntries {
-        session_id,
-        name,
-        lines,
     });
 }
 

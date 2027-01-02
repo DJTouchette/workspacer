@@ -372,6 +372,7 @@ fn a_plan_and_an_error_are_met_again_without_doubling() {
         text: "⚠️ Error: no credit\n".into(),
         message_id: None,
         timestamp: None,
+        error: None,
     };
     let mut chat = vec![said("msg_1", "go"), steps("pending")];
     let new = |chat: &[ConversationItem]| -> Vec<AgentUpdate> {

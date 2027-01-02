@@ -67,6 +67,7 @@ fn what_is_put_before_an_answer_is_counted_and_the_answer_is_not_again() {
         text: "half".into(),
         message_id: Some("m1".into()),
         timestamp: None,
+        error: None,
     };
     conv.push("s", vec![user("first"), answer, user("waits")]);
     assert!(conv.push_before("s", "m1", vec![tool("c1")]));

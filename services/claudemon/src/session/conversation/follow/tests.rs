@@ -659,11 +659,19 @@ fn a_call_that_only_the_rollout_has_goes_before_the_answer_that_is_being_written
     assert_ne!(epoch(), before);
     says_to(&driver, &[words("a reply")]);
     assert_eq!(said(&conv), ONE_CALL);
+    let found = || {
+        let words = workspacer_kernel::search_text::Words::new("half reply");
+        let found = conv.search(&words, None, 30, &Default::default()).unwrap();
+        found.hits.iter().map(|hit| hit.item).collect::<Vec<_>>()
+    };
+    let moved = found();
+    assert_eq!(moved.len(), 1, "once, though the file has the half of it");
     thread.write(1, false, &with_calls(&["call_one"], Some("half a reply")));
     assert_eq!(catches_up(&conv, &rollout), ONE_CALL);
     conv.close_chats(false, LONG);
     conv.forget("s");
     assert_eq!(said(&conv), ONE_CALL);
+    assert_eq!(found(), moved);
 }
 
 /// As above, but the agent ended too: an import reads the rest.

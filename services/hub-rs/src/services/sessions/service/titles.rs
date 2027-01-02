@@ -20,13 +20,14 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::mpsc;
+use workspacer_kernel::chat_item::Pieces;
 
 /// Concurrent title calls per hub (the shared generator also caps at 4).
 const PARALLEL: usize = 4;
 
 /// The opening exchange of a daemon conversation window: the first user
 /// message and the first assistant text after it.
-pub(super) fn opening(items: &Value) -> (Option<String>, Option<String>) {
+pub(crate) fn opening(items: &Value) -> (Option<String>, Option<String>) {
     let items = items.as_array().map(Vec::as_slice).unwrap_or(&[]);
     let text = |item: &Value| {
         item["text"]
@@ -41,10 +42,19 @@ pub(super) fn opening(items: &Value) -> (Option<String>, Option<String>) {
     else {
         return (None, None);
     };
-    let reply = items[first + 1..]
-        .iter()
-        .filter(|item| item["kind"] == "assistant_text" && item["notice"] != true)
-        .find_map(text);
+    let (mut reply, mut pieces) = (String::new(), Pieces::default());
+    for item in &items[first + 1..] {
+        let kind = item["kind"].as_str().unwrap_or("");
+        let is_more = pieces.is_more(kind, item["message_id"].as_str());
+        if kind != "assistant_text" || item["notice"] == true {
+            continue;
+        }
+        if !is_more && !reply.trim().is_empty() {
+            break;
+        }
+        reply.push_str(item["text"].as_str().unwrap_or(""));
+    }
+    let reply = Some(reply.trim().to_owned()).filter(|reply| !reply.is_empty());
     (text(&items[first]), reply)
 }
 

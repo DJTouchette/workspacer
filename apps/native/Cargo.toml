@@ -23,7 +23,7 @@ workspacer-hub = { path = "../../services/hub-rs", optional = true }
 workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 # Electron import snapshots live SQLite stores (src/embedded/electron_import.rs);
 # the same rusqlite claudemon already links.
-rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 anyhow = "1"
 base64 = "0.22"
 flate2 = "1"
