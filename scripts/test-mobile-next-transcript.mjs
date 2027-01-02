@@ -369,6 +369,14 @@ for (const no of ['', '#here', 'javascript:alert(1)', 'data:text/html,x', 'vscod
       assert.ok(count(html, 'class="toolcard') === 1 && count(html, 'data-open="5b1c"') === 1 && html.includes('Read it all') === !html.includes('class="workline"') && html.includes('Reviewer &lt;b&gt;'), html);
     }
   }
+  for (const b of both([user, spawn, started, { ...done('sp', 'no room for it'), is_error: true }])) assert.ok(b.join('').includes('>Failed<'), 'a failed start says so: ' + b.join(''));
+  // A question's receipt stands in place of its call, not of what came of it.
+  const answered = (id) => ({ kind: 'decision', subject: 'question', outcome: 'answered', tool_use_id: id, questions: [{ question: 'Q?', answer: 'a' }] });
+  for (const b of both([user, spawn, answered('sp'), started, done('sp', '{"sessionId":"5b1c"}')])) assert.equal(count(b.join(''), 'data-open="5b1c"'), 1, b.join(''));
+  for (const b of both([user, publish, answered('p'), receipt, { ...board, id: hex }])) assert.equal(count(b.join(''), 'toolcard board'), 1, b.join(''));
+  // What hung on a decision at the start of the window stays before what came next.
+  const first = render(fold([answered('sp'), pr, user, spawn])).join('');
+  assert.ok(first.indexOf('toolcard made') >= 0 && first.indexOf('toolcard made') < first.indexOf('class="you"'), first);
   const alone = render(fold([user, agent])).join('');
   assert.ok(alone.includes('Reviewer &lt;b&gt;') && alone.includes('Working') && !alone.includes('Review<'), 'a known session by its own name and state: ' + alone);
   sessions.clear();

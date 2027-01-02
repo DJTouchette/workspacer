@@ -1614,7 +1614,11 @@ export function applyItems(st, items, s) {
       const [asked] = early >= 0 ? st.turns.splice(early, 1) : [];
       if (asked) tc.decision = asked.decision;
       st.turns.push({ role: 'assistant', content: '', timestamp: at, toolCalls: [tc] });
-      if (asked && asked.made) { const on = st.turns[Math.max(0, early - 1)]; on.made = [...(on.made || []), ...asked.made]; }
+      if (asked && asked.made) {
+        if (!early) st.turns.unshift({ role: 'assistant', content: '', timestamp: asked.timestamp, holder: true });
+        const on = st.turns[Math.max(0, early - 1)];
+        on.made = [...(on.made || []), ...asked.made];
+      }
     } else if (kind === 'tool_result') {
       const tc = st.tools.get(it.tool_use_id);
       if (tc) {

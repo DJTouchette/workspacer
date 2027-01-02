@@ -354,7 +354,7 @@ button.h { width: 100%; min-height: 32px; text-align: left; }
 .toolcard .h .tg { color: var(--wks-muted); font-family: var(--wks-font-mono); font-size: var(--wks-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .quote { border-left: 2px solid var(--wks-border); padding-left: 10px; font-size: var(--wks-body); color: var(--wks-prose); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .quote.big { font-size: var(--wks-label); }
-.childrow { margin-left: 6px; border-left: 1px solid var(--wks-border); padding: 4px 0 4px 12px; display: flex; flex-direction: column; justify-content: center; gap: 3px; width: calc(100% - 6px); min-height: var(--tap); }
+.childrow { margin-left: 6px; border-left: 1px solid var(--wks-border); padding: 4px 0 4px 12px; display: flex; flex-direction: column; gap: 3px; width: calc(100% - 6px); }
 .childrow .a { display: flex; align-items: center; gap: 7px; font-size: var(--wks-body); font-weight: 500; min-width: 0; }
 .childrow .a > span:not(.st):not(.spin) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .childrow .a .st { margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: var(--wks-meta); white-space: nowrap; }

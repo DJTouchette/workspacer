@@ -434,7 +434,8 @@ function madeIn(turns) {
   const made = turns.flatMap((t) => t.made || []).filter((m) => m.kind === 'board' || m.kind === 'agent');
   if (made.length) for (const t of turns) for (const tc of t.toolCalls || []) {
     const spawn = isSpawn(tc), board = spawn ? null : boardOf(tc);
-    if (!spawn && !board) continue;
+    // A question's or a plan's receipt is drawn in place of its call.
+    if ((!spawn && !board) || isReceipt(tc.decision)) continue;
     const id = spawn ? spawnedId(tc) : board.id, all = made.filter((m) => m.kind === (spawn ? 'agent' : 'board'));
     const m = all.find((x) => x.call && x.call === tc.id)
       || all.find((x) => (spawn ? x.id === id : x.id.replace(/-/g, '').toLowerCase() === id && x.revision === board.version));
@@ -715,7 +716,7 @@ export function transcriptBlocks(turns, ctx) {
       if (isSpawn(tc)) {
         flushWork();
         const agent = made.at.get(tc), html = spawnHtml(tc, s, agent);
-        folds.push({ at: out.length, shows: spawnShows(tc, s) ? html : agent ? madeHtml(agent, s) : denials([tc]) });
+        folds.push({ at: out.length, shows: spawnShows(tc, s) || (agent && tc.status === 'failed') ? html : agent ? madeHtml(agent, s) : denials([tc]) });
         out.push(html);
         continue;
       }
