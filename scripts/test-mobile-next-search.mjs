@@ -29,7 +29,7 @@ const check = (ok, what, detail = '') => { checks++; if (!ok) failures.push(what
 function fakeBus(source) {
   const sidebarOf = new Function('return ' + source)();
   const now = Date.now(), t0 = now - 400 * 60000, iso = (n) => new Date(t0 + n * 60000).toISOString();
-  const rows = ['long', 'short', 'moved', 'turn', 'worker', 'grow', 'far', 'near', 'number', 'twice', 'rich', 'slash'].map((id) => ({ sessionId: id, cwd: '/w/a', label: id, provider: 'claude', transport: 'stream', status: 'active', mode: 'idle', ambientState: 'idle', compacting: false, sparse: true, lastActivity: now, subagents: [] }));
+  const rows = ['long', 'short', 'moved', 'turn', 'worker', 'grow', 'far', 'near', 'number', 'twice', 'rich', 'slash', 'alike'].map((id) => ({ sessionId: id, cwd: '/w/a', label: id, provider: 'claude', transport: 'stream', status: 'active', mode: 'idle', ambientState: 'idle', compacting: false, sparse: true, lastActivity: now, subagents: [] }));
   // 200 questions, each with a tool call and a reply; one reply says it.
   const long = [];
   for (let i = 1; i <= 200; i++) {
@@ -60,7 +60,12 @@ function fakeBus(source) {
     near: seqs(times(14, (i) => [U('N' + i, i + 1), A(i === 13 ? 'walrus end' : `Reply ${i} ${pad}`, i + 1)])),
     number: seqs([U('Look at it', 1), A('1423 files, and PR 42 is merged ' + pad, 2), U('ok', 3), A('z ' + pad, 4)]),
   };
+  // Every turn takes ten seconds, so "Worked for 10 sec" says nothing of which.
+  const alike = (i, a) => [U(`Ask ${i}`, i), ...T('k' + i, i), A(a, i + 1 / 6)];
+  chats.alike = seqs(times(140, (i) => alike(i, i === 60 ? 'walrus sixty' : `Answer ${i}`)));
+  rows.at(-1).mode = 'responding'; // read often
   const w = window;
+  w.__turns = (from, n) => { chats.alike = seqs([...chats.alike, ...times(n, (i) => alike(from + i, `Answer ${from + i}`))]); };
   w.__at = (n) => t0 + n * 60000;
   w.__grow = () => chats.grow.push({ ...U('New question', 50), seq: 3 }, { ...A('Fresh walrus here ' + pad, 51), seq: 4 });
   w.__later = () => { w.__late = [hit('short', 'user', 'nothing much', 1)]; };
@@ -257,6 +262,43 @@ await page.evaluate(() => { location.hash = '#/'; });
 await page.waitForSelector('[data-say]');
 await open('twice', 'walrus', 20);
 await lands('root cause is', 'an earlier failed read does not end it');
+// ── a match that is read while the agent goes on ───────────────────────────
+await open('alike', 'walrus', 60);
+await lands('walrus sixty', 'a match far up a chat whose turns look the same');
+const line = await page.evaluate(() => { // one of the lines that are the same at the top of the view
+  const scroll = document.querySelector('[data-scroll]');
+  const found = [...document.querySelectorAll('[data-tx] p')].find((p) => p.textContent.includes('walrus sixty'));
+  const work = [...document.querySelectorAll('[data-tx] .meta-line')].findLast((l) => l.getBoundingClientRect().top < found.getBoundingClientRect().top);
+  scroll.scrollTop += work.getBoundingClientRect().top - scroll.getBoundingClientRect().top + 4;
+  return [...work.parentNode.children].filter((el) => el.outerHTML === work.outerHTML).length;
+});
+check(line > 10, 'the line at the top is one of many', line);
+await page.waitForTimeout(400);
+const before = await place('walrus sixty');
+const stays = async (what) => {
+  const now = await place('walrus sixty');
+  check(!!now && Math.abs(now.top - before.top) < 2, what, JSON.stringify([before, now]));
+};
+for (const [from, n, what] of [[140, 1, 'stays where it is as a turn comes'], [141, 2, 'and two more'], [143, 60, 'and a great many at once']]) {
+  await page.evaluate(([f, c]) => window.__turns(f, c), [from, n]);
+  await waits((last) => (document.querySelector('[data-tx]')?.textContent || '').includes(last), `Answer ${from + n - 1}`);
+  await page.waitForTimeout(300);
+  await stays(what);
+}
+check(await page.evaluate(async () => {
+  // Which element is which: blocks leave and join at either end, and between.
+  const { patchBlocks } = await import('./js/ui.js');
+  const parent = document.createElement('div'), b = (t) => `<p>${t}</p>`, W = 'same';
+  const put = (...all) => { patchBlocks(parent, all.map(b)); return [...parent.children]; };
+  const was = put('1', W, '2', W, '3', W);
+  const top = put('2', W, '3', W, '4', W);
+  const ok = top.slice(0, 4).every((el, i) => el === was[i + 2]);
+  const more = put('0', W, '2', W, '3', W, '4', W);
+  const both = more.slice(2).every((el, i) => el === top[i]);
+  const cut = put(W, '3', W, W, '4', W);
+  return ok && both && cut[0] === top[1] && cut[1] === top[2] && cut[2] === top[3] && cut[5] === top[5]
+    && parent.textContent === 'same3samesame4same' && put(W, W).length === 2 && put().length === 0;
+}), 'of blocks that read the same each stays with its neighbours');
 await open('far', 'walrus', 0.5);
 await waits(() => /further back/.test(document.getElementById('notice').textContent));
 check(true, 'one past what the page reads is said, and no other is shown in its place');

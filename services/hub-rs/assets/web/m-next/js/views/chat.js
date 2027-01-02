@@ -528,6 +528,10 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     const fresh = blocks.findIndex(isNewLine);
     if (land && fresh >= 0) shown = Math.max(shown, blocks.length - fresh + STEP);
     if (growOnLoad && !st.loadingOlder) { growOnLoad = false; shown += STEP; }
+    // Who reads further up keeps what is drawn there, whatever comes below.
+    const earlier = st.windowFirst > 0 && st.windowFirst < drawnFirst;
+    const came = drawn && !pin.pinned && !earlier ? Math.max(0, blocks.length - total) : 0;
+    shown += came; drawnShown += came;
     hiddenBlocks = Math.max(0, blocks.length - shown);
     const visible = blocks.slice(hiddenBlocks);
     total = blocks.length; lead = 0;
@@ -538,7 +542,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     // Keep what you are reading where it is when blocks land above it.
     const anchor = pin.pinned ? null : firstVisible();
     const below = scroll.scrollHeight - scroll.scrollTop;
-    const older = shown > drawnShown || (st.windowFirst > 0 && st.windowFirst < drawnFirst);
+    const older = shown > drawnShown || earlier;
     drawnShown = shown; drawnFirst = st.windowFirst || 0;
     patchBlocks(tx, visible);
     tickWorked(tx);
@@ -565,7 +569,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
     open.has(key) ? open.delete(key) : open.add(key);
     renderTranscript();
     // What opened must not push its own line out of the window of blocks.
-    if (hiddenBlocks && total > was) { shown += total - was; renderTranscript(); }
+    if (pin.pinned && hiddenBlocks && total > was) { shown += total - was; renderTranscript(); }
     const line = [...tx.querySelectorAll('.workline > button')].find((b) => b.dataset.toggle === key);
     if (line) { scroll.scrollTop += line.getBoundingClientRect().top - top; pin.sync(); }
     lookAsk();

@@ -655,7 +655,9 @@ that are in none (5,000 at most, the chats used last first).
 A search goes from the chat used last back until it has 200 matches, sorts those, and the cursor
 goes on from there (`Place`). It holds when the search began and which chats the group has, so
 nothing that matched then is left out because somebody wrote or deleted meanwhile: a chat used
-since is looked through in the last group, where its matches may come a second time. An import
+since is looked through in the last group, where its matches may come a second time. Later
+pages leave out what was said since the search began: it would take one of the chat's three
+places from a match still to come. An import
 dates a chat to when something was said in it, so `ChatDb::brought_up` keeps which ones moved
 that way. Clients drop doubles by session, agent and `item`. Each hit has the `cursor` after it, for a hub that shows
 only a part of a page. A chat shows three matches at most; the last says `more: true`.
