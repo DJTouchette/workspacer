@@ -3051,9 +3051,11 @@ async fn a_late_journal_does_not_take_the_message_of_the_agent_after_it() {
         .await;
     tokio::time::sleep(Duration::from_millis(600)).await;
     let state = journal.parent().unwrap().to_owned();
-    tokio::task::spawn_blocking(move || std::fs::write(&journal, said).unwrap())
-        .await
-        .unwrap();
+    // The engine waits for somebody to write, and may be gone before it is done.
+    let wrote = tokio::task::spawn_blocking(move || std::fs::write(&journal, said));
+    if let Err(err) = wrote.await.unwrap() {
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
     engine
         .until("the journal is done with", async |_| !state.exists())
         .await;
