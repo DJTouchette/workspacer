@@ -5,6 +5,7 @@
 //! its items: it is read when it is looked at. Where a provider keeps a file
 //! of its subagents (Claude, Codex) their chats are imported from it instead.
 
+use super::beside::{is_streamed, last_said};
 use super::{child_chat, ConversationStore};
 use crate::store::chats::owner;
 
@@ -24,6 +25,11 @@ impl ConversationStore {
             }
             let cwd = conv.cwd_of(&session);
             conv.open_log(&child, &provider, cwd.as_deref(), chat, false);
+            // What it said last may have been saved, and its end not heard.
+            if let Some(mut log) = conv.logs.get_mut(&child) {
+                let last = last_said(&log.items);
+                log.beside.writing = last.is_some_and(is_streamed);
+            }
         });
         if let Err(err) = opened.await {
             tracing::warn!(session = %session_id, ?err, "a subagent's chat was not opened");
@@ -57,6 +63,36 @@ impl ConversationStore {
             if !self.end_saved(&key) {
                 self.logs.remove(&key);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::session::conversation::saving::tests::{engine, file, open, says, tool, LONG};
+    use crate::session::conversation::ConversationItem;
+
+    /// The engine stops between what a subagent says and the next thing it does.
+    #[tokio::test]
+    async fn a_link_in_what_was_said_last_is_kept_over_a_restart_and_once() {
+        let path = file();
+        {
+            let conv = engine(&path);
+            open(&conv, "s");
+            let child = conv.open_child("s", "a", "opencode").await;
+            conv.push(&child, vec![says("See https://github.com/o/r/pull/12")]);
+            assert!(conv.flush_chats(LONG));
+        }
+        let conv = engine(&path);
+        open(&conv, "s");
+        for call in ["c1", "c2"] {
+            let child = conv.open_child("s", "a", "opencode").await;
+            conv.push(&child, vec![tool(call)]);
+            let (_, items) = conv.snapshot(&child).unwrap();
+            conv.close_child(&child);
+            assert!(conv.flush_chats(LONG));
+            let is_link = |item: &&ConversationItem| item.linked().is_some();
+            assert_eq!(items.iter().filter(is_link).count(), 1, "{items:?}");
         }
     }
 }

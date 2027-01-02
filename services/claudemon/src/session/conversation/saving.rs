@@ -850,6 +850,8 @@ impl Saver {
     }
 
     /// What the saved chat of `session_id` says it was used for (blocking).
+    /// Not its row: after a kill that may count what was never written, and is
+    /// heard again.
     fn used(&self, session_id: &str) -> Option<SessionUse> {
         let about = self.db.about(session_id).inspect_err(
             |err| tracing::error!(session = %session_id, ?err, "a saved chat could not be counted"),

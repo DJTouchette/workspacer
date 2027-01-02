@@ -90,8 +90,8 @@ CREATE TABLE IF NOT EXISTS reading (
     far   INTEGER NOT NULL
 );";
 
-/// Columns of `chats` added to version 1 later. NULL in a chat last written by
-/// an engine from before.
+/// Columns of `chats` added to version 1 later. An engine from before leaves
+/// them as they are, so a chat can hold more than they say.
 const ADDED_COLUMNS: [&str; 2] = [
     // All ever said to the agent and all its tool calls, also those a cut took
     // out of the chat.
@@ -696,9 +696,9 @@ impl ChatDb {
         let found = lock(&self.read)
             .prepare_cached(
                 "SELECT provider, cwd, created_at, updated_at,
-                        COALESCE(prompts, (SELECT COUNT(*) FROM items
+                        MAX(COALESCE(prompts, 0), (SELECT COUNT(*) FROM items
                           WHERE chat = c.rowid AND kind = 'user_message')),
-                        COALESCE(tool_calls, (SELECT COUNT(*) FROM items
+                        MAX(COALESCE(tool_calls, 0), (SELECT COUNT(*) FROM items
                           WHERE chat = c.rowid AND kind = 'tool_use')),
                         (SELECT body FROM items
                           WHERE chat = c.rowid AND kind = 'user_message' ORDER BY id LIMIT 1)
@@ -1401,6 +1401,13 @@ mod tests {
             db.writer().save(&[more]).unwrap();
         }
         assert_eq!(counts(&db), (4, 8));
+        // An engine from before went on with it, and left the totals alone.
+        let mut more = batch("a", 4..=9, "a");
+        more.rows
+            .iter_mut()
+            .for_each(|row| row.kind = "user_message".into());
+        db.writer().save(&[more]).unwrap();
+        assert_eq!(counts(&db), (7, 8));
     }
 
     #[test]
