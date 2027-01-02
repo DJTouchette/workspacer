@@ -91,7 +91,14 @@ pub(super) fn source_of(item: &ConversationItem) -> Option<String> {
         ConversationItem::UserMessage {
             uuid, receipt_uuid, ..
         } => id("u", uuid.as_ref().or(receipt_uuid.as_ref())?),
-        ConversationItem::AssistantText { message_id, .. } => id("m", message_id.as_ref()?),
+        ConversationItem::AssistantText {
+            text, message_id, ..
+        } => id(
+            "m",
+            message_id
+                .as_ref()
+                .filter(|_| !super::reactions::is_error(text))?,
+        ),
         ConversationItem::AssistantQuestions { item_id, .. } => id("m", item_id.as_ref()?),
         // Live thinking is counted within its message (`msg_x:0`).
         ConversationItem::Reasoning { item_id, .. } => id("k", item_id.split(':').next()?),

@@ -9,6 +9,7 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod amend;
 mod claude_file;
 mod codex_file;
 mod decisions;
@@ -28,6 +29,7 @@ mod tail;
 mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
+mod turns;
 
 use std::sync::Arc;
 
@@ -40,10 +42,10 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use crate::store::chats::child_chat;
-pub use claude_file::{claude_says_anything, ClaudeFile};
+pub use claude_file::{by_last_words, claude_says_anything, ClaudeFile, StillThere};
 pub use codex_file::{
-    codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end, CodexFile,
-    CodexTurns,
+    call_key, codex_row_items, codex_says_anything, codex_turns, injected_context, turn_end,
+    CodexFile, CodexTurns, Told,
 };
 pub use decisions::{DecidedQuestion, Decision, Outcome, Subject};
 pub use file::{record_id, FileReader, Record, TakenBack};
@@ -59,6 +61,7 @@ pub(crate) use search::{said, Found, Hit, Place, Stop};
 pub use source::Step;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
+pub use turns::{Settled, MISSING};
 
 const CONV_BROADCAST_CAPACITY: usize = 1024;
 /// Cap on the conversation items retained in memory per session. A live
@@ -71,9 +74,7 @@ const CONV_BROADCAST_CAPACITY: usize = 1024;
 /// the true total so gap detection / resync stay correct — a late joiner
 /// adopting the snapshot simply gets the most-recent window.
 const MAX_CONVERSATION_ITEMS: usize = 5000;
-/// How far back from the newest item the dedupe lookups
-/// ([`ConversationStore::has_call`], [`ConversationStore::compacted_this_turn`])
-/// look. A completed item lands within a turn of its deltas.
+/// How far back from the newest item one is looked for that more is heard of.
 const RECENT_SCAN: usize = 200;
 
 /// A bounded tail of one session's log; see [`ConversationStore::snapshot_window`].
@@ -364,6 +365,30 @@ struct TailLog {
     /// What comes next is from another life of the agent than the last item:
     /// text and reasoning without an id of its own starts an item.
     sealed: bool,
+    most: Most,
+}
+
+/// How many items a log holds: [`MAX_CONVERSATION_ITEMS`], but in tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Most(usize);
+
+impl Default for Most {
+    fn default() -> Self {
+        Self(MAX_CONVERSATION_ITEMS)
+    }
+}
+
+impl Most {
+    /// What is read of a file, or written, at once.
+    fn part(self) -> usize {
+        self.0 / 10
+    }
+
+    /// What a saved one holds at most while nothing can be written: beyond it,
+    /// its oldest unsaved items are lost.
+    fn unsaved(self) -> usize {
+        4 * self.0
+    }
 }
 
 /// Whether a tool call's `input` does not say yet what it does. OpenCode says
@@ -382,7 +407,7 @@ impl TailLog {
     /// Items of the chat below this id are only in the store.
     fn held_from(&self) -> u64 {
         let first = self.item_ids.first().copied().unwrap_or(self.seq + 1);
-        let cut = self.saved.as_ref().and_then(|saved| saved.cut);
+        let cut = self.saved.as_ref().and_then(saving::Saved::cut);
         first.min(cut.unwrap_or(u64::MAX))
     }
 
@@ -420,10 +445,10 @@ impl TailLog {
     /// there; anything else is gone, and said to be.
     fn let_go_of_oldest(&mut self) {
         let saved = self.saved.as_ref();
-        let keeps = saved.map_or(MAX_CONVERSATION_ITEMS, saving::Saved::keeps);
+        let keeps = saved.map_or(self.most.0, |saved| saved.keeps(self.most));
         let overflow = self.items.len().saturating_sub(keeps);
         let (overflow, lost) = match &mut self.saved {
-            Some(saved) => saved.evictable(overflow, &self.item_seqs),
+            Some(saved) => saved.evictable(overflow, &self.item_seqs, self.most),
             None => (overflow, overflow > 0),
         };
         self.history_truncated |= lost;
@@ -480,7 +505,7 @@ impl TailLog {
 }
 
 /// Add `item` to the message or thought `last`, if it goes on there.
-fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
+pub(crate) fn coalesce(last: &mut ConversationItem, item: &ConversationItem) -> bool {
     match (item, last) {
         (
             ConversationItem::AssistantText {
@@ -557,6 +582,7 @@ pub struct ConversationStore {
     /// This handle is a driver's, and what it pushes comes from its agent
     /// (see [`source`]).
     source: Option<Arc<source::Source>>,
+    most: Most,
 }
 
 impl ConversationStore {
@@ -581,6 +607,16 @@ impl ConversationStore {
             chats: Default::default(),
             deleted: Arc::new(DashMap::new()),
             source: None,
+            most: Most::default(),
+        }
+    }
+
+    /// A store whose logs hold no more than `items`.
+    #[cfg(test)]
+    pub(crate) fn that_holds(items: usize) -> Self {
+        Self {
+            most: Most(items),
+            ..Self::new()
         }
     }
 
@@ -601,13 +637,14 @@ impl ConversationStore {
             .saved_place(session_id)
             .is_some_and(|place| place.file.is_some());
         let current = || {
-            let path = std::path::PathBuf::from(self.idle.path(session_id)?);
+            let paths = self.idle.paths(session_id)?;
+            let path = paths.last()?;
             // A Codex thread can go on in another file.
-            let thread = crate::providers::codex_rollout::thread_in(&path);
+            let thread = crate::providers::codex_rollout::thread_in(path);
             let goes_on = thread.is_none_or(|thread| {
-                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(&path)
+                crate::providers::codex_rollout::rollout_for_thread(&thread).as_ref() == Some(path)
             });
-            Some(goes_on && self.is_up_to(session_id, &path).ok()?)
+            Some(goes_on && self.is_up_to_all(session_id, &paths))
         };
         (!read || current() == Some(true)).then_some(name)
     }
@@ -617,9 +654,10 @@ impl ConversationStore {
         self.idle.len()
     }
 
-    /// The saved chat of `session_id` has all of the file at `path`.
-    pub fn note_read(&self, session_id: &str, path: &std::path::Path) {
-        self.idle.note(session_id, &path.to_string_lossy());
+    /// The saved chat of `session_id` has all of the files at `paths`, the
+    /// one it is in last.
+    pub fn note_read(&self, session_id: &str, paths: &[std::path::PathBuf]) {
+        self.idle.note(session_id, paths);
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources
@@ -724,38 +762,6 @@ impl ConversationStore {
             .get(session_id)
             .filter(|l| l.begun())
             .map(|l| (l.seq, l.first_seq(), l.items.clone()))
-    }
-
-    /// Whether the end of the log holds the call `call`, or its `result`.
-    pub fn has_call(&self, session_id: &str, call: &str, result: bool) -> bool {
-        self.logs.get(session_id).is_some_and(|log| {
-            log.items
-                .iter()
-                .rev()
-                .take(RECENT_SCAN)
-                .any(|item| match item {
-                    ConversationItem::ToolUse { id, .. } => !result && id == call,
-                    ConversationItem::ToolResult { tool_use_id, .. } => {
-                        result && tool_use_id == call
-                    }
-                    _ => false,
-                })
-        })
-    }
-
-    /// Whether a compaction boundary was recorded since the latest user
-    /// message, so a provider that reports one compaction twice (Codex's
-    /// deprecated `thread/compacted` beside its `contextCompaction` item)
-    /// leaves a single boundary.
-    pub fn compacted_this_turn(&self, session_id: &str) -> bool {
-        self.logs.get(session_id).is_some_and(|l| {
-            l.items
-                .iter()
-                .rev()
-                .take(RECENT_SCAN)
-                .take_while(|i| !matches!(i, ConversationItem::UserMessage { .. }))
-                .any(|i| matches!(i, ConversationItem::Compaction { .. }))
-        })
     }
 
     /// The sequence of the last item pushed to `session_id`'s live log; 0
@@ -935,6 +941,64 @@ impl ConversationStore {
             ConversationItem::UserMessage { text, .. } => Some(text.clone()),
             _ => None,
         })
+    }
+
+    /// Add `items` before the message or thought `id` that is being written at
+    /// the log's end: more of it goes on where it is then (`reset`). Messages
+    /// of the user's may wait behind it; results that got behind it, as nobody
+    /// knew yet that it goes on, are put before it too. Whether it is there.
+    pub fn push_before(&self, session_id: &str, id: &str, items: Vec<ConversationItem>) -> bool {
+        if self.replays_what_is_saved(session_id) {
+            return false;
+        }
+        let delta = {
+            let Some(mut log) = self.logs.get_mut(session_id) else {
+                return false;
+            };
+            let is_it = |item: &ConversationItem| match item {
+                ConversationItem::AssistantText { message_id, .. } => {
+                    message_id.as_deref() == Some(id)
+                }
+                ConversationItem::Reasoning { item_id, .. } => {
+                    item_id.split(':').next() == Some(id)
+                }
+                _ => false,
+            };
+            let waits =
+                |item: &ConversationItem| matches!(item, ConversationItem::UserMessage { .. });
+            let is_result =
+                |item: &ConversationItem| matches!(item, ConversationItem::ToolResult { .. });
+            let end = log.items.iter().rev();
+            let end = end.take_while(|item| is_it(item) || waits(item) || is_result(item));
+            let mut end = log
+                .items
+                .iter()
+                .enumerate()
+                .skip(log.items.len() - end.count());
+            let Some((kept, _)) = end.find(|(_, item)| is_it(item)) else {
+                return false;
+            };
+            let (results, behind): (Vec<_>, Vec<_>) =
+                log.items[kept..].iter().cloned().partition(is_result);
+            if results.is_empty() && items.is_empty() {
+                return true;
+            }
+            let items: Vec<_> = results.into_iter().chain(items).collect();
+            self.keep_first(session_id, &mut log, kept);
+            let numbers = log.number(items.len() + behind.len());
+            log.extend_bounded(items.into_iter().chain(behind), &numbers);
+            self.save_soon(session_id, &mut log, None);
+            ConversationDelta {
+                session_id: session_id.to_string(),
+                seq: log.seq,
+                epoch: log.epoch.0,
+                reset: true,
+                items: log.items.clone(),
+                reactions: None,
+            }
+        };
+        let _ = self.tx.send(delta);
+        true
     }
 
     /// Cut a managed session's log just before the user message whose `uuid`

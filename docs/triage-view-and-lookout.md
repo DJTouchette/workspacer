@@ -74,9 +74,14 @@ a key is pressed.
 | `working` | It, or an agent it handed work to, is at work | blue bar |
 
 A row without one asks nothing; its title is dimmed and it does not say "Idle".
-Beside **SESSIONS**, one count per mark says how many rows show it (Later and
-Done are not counted). Clicking a count lists only those rows, with their
-managers and workers, as a search does; clicking it again lists all. The collapsed rail shows the same marks.
+A paused one says so, as quietly.
+Beside **SESSIONS**, one count per mark says how many rows show it, or, with no
+mark, how many there are (Later and Done are not counted; they have their own).
+Clicking a count lists only those rows, with their
+managers and workers, as a search does; clicking it again lists all. In native,
+a session opened from that list stays in it although opening it clears its mark,
+and a session started under a filter that would hide it ends the filter. The
+collapsed rail shows the same marks.
 
 **Rows** gain a relative time (`4m`, `2h`, `Tue`) taken from `resurfacedAt`.
 
@@ -118,8 +123,9 @@ managers and workers, as a search does; clicking it again lists all. The collaps
   after Bring back it stays. Sending it a message or an answer brings it back
   too; typing in its terminal, or writing from a linked hub, does not.
 - Archiving (including the cleanup prompt) or forgetting a Session drops its
-  triage entries, so an invisible pin never counts against the cap. Undoing
-  an archive does not put them back.
+  triage entries, so an invisible pin never counts against the cap. Restoring
+  one does not put them back; the desktop app's Undo, offered for a few seconds
+  after an archive, sets the pin, Later or Done mark again (a pin goes last).
 
 ### Hub state: `sessionTriage`
 
@@ -223,6 +229,9 @@ written by another writer reads as Juno. Blank or null resets it to Juno.
   something needs you (warning). Unread fleet events are not shown: they
   clear only when the Lookout takes a turn. The dot is the
   hub's summary of the fleet, not the agent's state, so it costs no tokens.
+  Its own conversation has a mark beside the name, as a session row has. While
+  nothing in the fleet needs you, the line says how its turn went wrong, or that
+  it is paused.
 - Provider is configurable (`agents.lookout.provider/model`) and can be
   **any** Provider the facade supports. Defaults to a cheap model.
 - It uses the ordinary facade tools (list sessions, read conversation, send

@@ -26,6 +26,19 @@ impl Drop for Scratch {
     }
 }
 
+/// Puts something at `path` that is there and cannot be read.
+pub(crate) fn cannot_be_read(path: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(path, path).unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir(path).unwrap();
+}
+
+/// Takes away what is at `path`, if there is anything.
+pub(crate) fn is_away(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+}
+
 pub(crate) fn transcript_fixture(rows: &[Value]) -> (Scratch, String) {
     let dir = Scratch::new();
     let project = dir.0.join(".claude/projects/-work");
@@ -1696,27 +1709,6 @@ fn assistant(text: &str) -> ConversationItem {
         message_id: None,
         timestamp: None,
     }
-}
-
-#[test]
-fn a_boundary_counts_once_per_turn() {
-    let conv = ConversationStore::new();
-    assert!(!conv.compacted_this_turn("s"));
-    conv.push("s", vec![user_with("u1", "go")]);
-    assert!(!conv.compacted_this_turn("s"));
-    conv.push(
-        "s",
-        vec![ConversationItem::Compaction {
-            trigger: None,
-            pre_tokens: None,
-            post_tokens: None,
-            timestamp: None,
-        }],
-    );
-    conv.push("s", vec![assistant("done")]);
-    assert!(conv.compacted_this_turn("s"));
-    conv.push("s", vec![user_with("u2", "again")]);
-    assert!(!conv.compacted_this_turn("s"), "a new user turn resets it");
 }
 
 /// A revert cuts the log before the dropped turn's user message and

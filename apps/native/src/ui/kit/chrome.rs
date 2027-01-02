@@ -141,6 +141,34 @@ pub(in crate::ui) fn assistant_mark(size: f32, p: Palette) -> gpui::Svg {
 
 /// The badge for any provider and display name (sessions and child agents).
 pub(in crate::ui) fn brand_badge(provider: &Provider, name: String, p: Palette, size: f32) -> Div {
+    let color = provider_glyph_source(provider, p).map_or(p.accent, |(_, color)| color);
+    badge(provider, name, p, size, color, false)
+}
+
+/// [`brand_badge`] in a sidebar row that stands on `fill`: its name is small
+/// text there. On a row that steps back (`recedes`) the name is grey and the
+/// mark faint.
+pub(in crate::ui) fn row_badge(
+    provider: &Provider,
+    name: String,
+    p: Palette,
+    size: f32,
+    fill: u32,
+    recedes: bool,
+) -> Div {
+    let brand = provider_glyph_source(provider, p).map_or(p.accent, |(_, color)| color);
+    let color = if recedes { p.muted } else { brand };
+    badge(provider, name, p, size, p.legible(color, fill), recedes)
+}
+
+fn badge(
+    provider: &Provider,
+    name: String,
+    p: Palette,
+    size: f32,
+    name_color: u32,
+    faint: bool,
+) -> Div {
     let source = provider_glyph_source(provider, p);
     let (mark, color) = (
         source.map(|(path, _)| path),
@@ -156,24 +184,29 @@ pub(in crate::ui) fn brand_badge(provider: &Provider, name: String, p: Palette, 
         .items_center()
         .gap(px(5.))
         .min_w_0()
-        .child(match mark {
-            Some(path) => gpui::svg()
-                .path(path)
-                .size(px(size))
+        .child(
+            div()
                 .flex_shrink_0()
-                .text_color(rgb(color))
-                .into_any_element(),
-            None => Icon::new(IconName::Bot)
-                .size(px(size))
-                .flex_shrink_0()
-                .text_color(rgb(color))
-                .into_any_element(),
-        })
+                .when(faint, |d| d.opacity(0.7))
+                .child(match mark {
+                    Some(path) => gpui::svg()
+                        .path(path)
+                        .size(px(size))
+                        .flex_shrink_0()
+                        .text_color(rgb(color))
+                        .into_any_element(),
+                    None => Icon::new(IconName::Bot)
+                        .size(px(size))
+                        .flex_shrink_0()
+                        .text_color(rgb(color))
+                        .into_any_element(),
+                }),
+        )
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(color))
+                .text_color(rgb(name_color))
                 .child(name),
         )
 }

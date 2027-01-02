@@ -27,10 +27,7 @@ pub(in crate::session::conversation) fn records(path: &Path, child: bool) -> Vec
     .unwrap();
     file.looked_over();
     for_each_line(path, 0, len, |line, end| {
-        let mut record = file.read(line, end);
-        let rest = record.rest.take().into_iter().flatten();
-        record.items.extend(rest.flatten());
-        records.push(record);
+        records.push(file.read(line, end));
         true
     })
     .unwrap();
@@ -52,7 +49,21 @@ pub(in crate::session::conversation) fn shown(items: &[ConversationItem]) -> Vec
         .collect()
 }
 
+/// The turns of the thread at `path`, with those it went back on.
+fn turns(path: &Path) -> Vec<Turn> {
+    let mut all = Conversation::of(path, None).unwrap();
+    let turns = std::iter::from_fn(|| all.next(usize::MAX).unwrap());
+    turns.collect()
+}
+
 pub(in crate::session::conversation) fn items(path: &Path, child: bool) -> Vec<ConversationItem> {
+    if !child {
+        let turns = turns(path).into_iter().filter(|turn| turn.gone.is_none());
+        return turns
+            .flat_map(|turn| turn.items)
+            .map(|(item, _)| item)
+            .collect();
+    }
     let records = records(path, child).into_iter();
     records.flat_map(|record| record.items).collect()
 }
@@ -115,15 +126,21 @@ fn a_thread_that_went_back_reads_on_from_the_file_it_builds_on() {
 }
 
 #[test]
-fn a_thread_that_went_back_names_the_first_message_it_dropped() {
+fn a_thread_that_went_back_says_which_turns_are_gone() {
     let _home = home("0.180");
     let newest = rollout_for_thread("01a2cc97-58bf-7bd1-854f-653d2e1a9207").unwrap();
-    let back: Vec<_> = records(&newest, false)
+    let gone = turns(&newest)
         .into_iter()
-        .flat_map(|record| record.took_back)
-        .map(|back| back.uuid)
+        .filter(|turn| turn.gone.is_some());
+    let gone = gone.flat_map(|turn| {
+        assert!(turn.gone.flatten().is_some(), "and when");
+        turn.items.into_iter().map(|(item, _)| item)
+    });
+    let sent: Vec<_> = shown(&gone.collect::<Vec<_>>())
+        .into_iter()
+        .filter(|item| item.starts_with('>'))
         .collect();
-    assert_eq!(back, ["our-three"]);
+    assert_eq!(sent, ["> three", "> four"]);
 }
 
 #[test]
@@ -727,6 +744,80 @@ fn a_rollout_with_items_shows_those() {
     );
 }
 
+/// Before 0.160 the item of a command has only what it said after a pause, and
+/// nothing of a refusal.
+#[test]
+fn what_an_item_lacks_of_an_output_is_what_the_model_was_answered() {
+    let call = |id: &str, name: &str, arguments: Value| {
+        let call = json!({"type": "function_call", "name": name, "call_id": id,
+            "arguments": arguments.to_string()});
+        row("response_item", call)
+    };
+    let output = |id: &str, output: &str| {
+        let answer = json!({"type": "function_call_output", "call_id": id, "output": output});
+        row("response_item", answer)
+    };
+    let ran = |id: &str, said: &str, status: &str| {
+        let item = json!({"type": "CommandExecution", "id": id, "command": ["sh", "-c", id],
+            "status": status, "aggregated_output": said, "exit_code": null});
+        row("event_msg", json!({"type": "item_completed", "item": item}))
+    };
+    let exited = |said: &str| {
+        format!("Chunk ID: 1\nWall time: 2.0 seconds\nProcess exited with code 0\nOutput:\n{said}")
+    };
+    let goes_on = "Chunk ID: 1\nWall time: 1.0 seconds\nProcess running with session ID 7\n\
+                   Output:\none\n";
+    let run = |id: &str| call(id, "exec_command", json!({"cmd": id}));
+    let poll = |id: &str| call(id, "write_stdin", json!({"session_id": 7, "chars": ""}));
+    let hi = json!({"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": "hi"}]});
+    let rows = [
+        row("event_msg", json!({"type": "item_completed", "item": hi})),
+        run("item first"),
+        ran("item first", "two\n", "completed"),
+        output("item first", &exited("one\ntwo\n")),
+        run("output first"),
+        output("output first", &exited("one\ntwo\n")),
+        ran("output first", "two\n", "completed"),
+        run("went on"),
+        output("went on", goes_on),
+        poll("p1"),
+        ran("went on", "two\n", "completed"),
+        output("p1", &exited("two\n")),
+        run("refused"),
+        ran("refused", "", "declined"),
+        output("refused", "exec_command failed: rejected by user"),
+        run("no item"),
+        output("no item", "exec_command failed: rejected by user"),
+        run("older"),
+        output("older", "exec_command failed for `ls`: rejected by user"),
+        // The model is answered less than it said.
+        run("long"),
+        ran("long", "one\ntwo\n", "completed"),
+        output("long", &exited("two\n")),
+        run("other"),
+        ran("other", "two\n", "completed"),
+        output("other", &exited("one\nthree\n")),
+    ];
+    let file = written(&rows);
+    let all = r#""one\ntwo\n" false"#;
+    assert_eq!(
+        tools_told(file.path())
+            .into_iter()
+            .filter(|told| !told.contains(" shell "))
+            .collect::<Vec<_>>(),
+        [
+            format!("item first {all}"),
+            format!("output first {all}"),
+            format!("went on {all}"),
+            r#"refused "exec_command failed: rejected by user" true"#.to_owned(),
+            r#"no item "exec_command failed: rejected by user" true"#.to_owned(),
+            r#"older "exec_command failed for `ls`: rejected by user" true"#.to_owned(),
+            format!("long {all}"),
+            r#"other "two\n" false"#.to_owned(),
+        ]
+    );
+}
+
 #[test]
 fn a_rollout_with_nothing_said_has_nothing_to_go_on_from() {
     let meta = row("session_meta", json!({"id": "t"}));
@@ -776,5 +867,6 @@ fn a_rollout_of_many_rollbacks_is_read_in_little_time() {
     assert_eq!(back.sum::<usize>(), 20_000);
     let items = records.iter().map(|record| record.items.len());
     assert_eq!(items.sum::<usize>(), 20_000);
+    assert_eq!(super::tests::items(file.path(), false).len(), 20_000);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }

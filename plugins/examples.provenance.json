@@ -75,8 +75,8 @@
       "source": "services/hub/examples/transcript-timeline/ui/index.html",
       "destination": "plugins/examples/transcript-timeline/ui/index.html",
       "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092",
-      "destinationSha256": "8879add7c12da52fcd00a4b0b22030fc8ce64c7d076d7c30f9bdf17bbc21946b",
-      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode."
+      "destinationSha256": "ad14d8f5c0128e66de9cd8a7126328091e0ecdafd60674c9569d2588136a67fb",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode. It connects again by itself, and a streamed answer that grows is shown once."
     }
   ]
 }

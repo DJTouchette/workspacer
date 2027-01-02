@@ -21,10 +21,12 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::daemon::spawn::ForkedChat;
-use crate::providers::adapter::{adapter_for, session_adapter, ProviderAdapter};
+use crate::providers::adapter::{adapter_for, managed_adapter, session_adapter, ProviderAdapter};
 use crate::providers::codex_rollout::Unpacking;
-use crate::session::conversation::{child_chat, ConversationStore, History, Imported};
-use crate::session::state::{Provider, Transport};
+use crate::session::conversation::{
+    by_last_words, child_chat, ConversationStore, History, Imported, StillThere, MISSING,
+};
+use crate::session::state::{transcript_id, Provider, Transport};
 use crate::session::{SessionMode, SessionState, SessionStore};
 use crate::store::chats::ImportNote;
 use crate::store::history::HistoryRow;
@@ -56,13 +58,12 @@ struct Files {
     adapter: &'static dyn ProviderAdapter,
     cwd: Option<String>,
     provider: Provider,
-    main: Option<PathBuf>,
-    /// Those before that one, oldest first.
-    earlier: Vec<PathBuf>,
+    /// In the order they are read: the one something was said in last is last.
+    all: Vec<PathBuf>,
     /// Something was said in it.
     used: bool,
     unpacks: Option<Unpacking>,
-    /// Why there is no `main`, if there is one that cannot be unpacked.
+    /// Why there is none, if there is one that cannot be unpacked.
     problem: Option<String>,
 }
 
@@ -76,7 +77,8 @@ async fn bring_up(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
-    bring_up_or_hold(conv, db, id, state, false).await
+    let found = bring_up_or_hold(conv, db, id, state, (false, false));
+    found.await.map(|_| ())
 }
 
 /// [`bring_up`] for somebody who needs all of the chat now, to show it or
@@ -87,18 +89,59 @@ pub(crate) async fn bring_up_whole(
     id: &str,
     state: Option<SessionState>,
 ) -> Result<(), String> {
-    bring_up_or_hold(conv, db, id, state, true).await
+    let found = bring_up_or_hold(conv, db, id, state, (true, false));
+    found.await.map(|_| ())
 }
 
+/// [`bring_up_whole`] for a session that is being resumed. What of its chat
+/// cannot be read now would come behind what is said from here on, so the chat
+/// says that it is missing.
+pub(crate) async fn bring_up_to_go_on(
+    conv: &ConversationStore,
+    db: &Db,
+    (id, provider): (&str, &str),
+    state: Option<SessionState>,
+) {
+    let missing = match bring_up_or_hold(conv, db, id, state, (true, true)).await {
+        Ok(true) => return,
+        // Should its file come back, it may have more than the chat.
+        Ok(false) => None,
+        Err(why) => {
+            tracing::warn!(session = %id, %why, "a session goes on without all of its history");
+            Some(format!("{MISSING}{why}"))
+        }
+    };
+    if missing.is_some() || conv.has_saved(id) {
+        let (conv, id, provider) = (conv.clone(), id.to_owned(), provider.to_owned());
+        let said = tokio::task::spawn_blocking(move || {
+            // Nobody runs it yet, and what is said in a chat that is not open
+            // is not saved.
+            let chat = conv.load_chat(&id);
+            conv.open_chat(&id, &provider, None, chat);
+            if let Some(missing) = missing {
+                crate::providers::say(&conv, &id, missing);
+            }
+            let adapter = managed_adapter(&Provider::from(provider.as_str()));
+            let file = adapter.and_then(|adapter| adapter.chat_file(false));
+            if file.is_some_and(|file| file.names_turns()) {
+                conv.lacks_some(&id);
+            }
+            conv.forget(&id);
+        });
+        let _ = said.await;
+    }
+}
+
+/// Whether its files were found, or somebody has them open.
 async fn bring_up_or_hold(
     conv: &ConversationStore,
     db: &Db,
     id: &str,
     state: Option<SessionState>,
-    hold: bool,
-) -> Result<(), String> {
+    (hold, goes_on): (bool, bool),
+) -> Result<bool, String> {
     if conv.is_deleting(id) {
-        return Ok(());
+        return Ok(true);
     }
     // A terminal's chat is read from its transcript a moment after that is
     // written. While the agent is at work there is always more to come.
@@ -112,38 +155,39 @@ async fn bring_up_or_hold(
         conv.until_read(id, wait).await;
     }
     if conv.is_driven(id) {
-        return Ok(());
+        return Ok(true);
     }
     // Nothing more to look up for the usual one: a file that did not grow.
-    let path = match state.as_ref().filter(|_| conv.has_saved(id)) {
-        Some(state) => session_adapter(state).source_transcript(state).await,
-        None => None,
+    let paths = match state.as_ref().filter(|_| conv.has_saved(id)) {
+        Some(state) => session_adapter(state).transcripts(state).await,
+        None => Vec::new(),
     };
-    if let Some(path) = path {
+    if !paths.is_empty() {
         let (conv, key) = (conv.clone(), id.to_owned());
         let current = tokio::task::spawn_blocking(move || {
-            let current = conv.is_up_to(&key, &path).unwrap_or(false);
+            let current = conv.is_up_to_all(&key, &paths);
             if current {
-                conv.note_read(&key, &path);
+                conv.note_read(&key, &paths);
             }
             current
         });
         if current.await.unwrap_or(false) {
-            return Ok(());
+            return Ok(true);
         }
     }
     let row = history_row(db, id).await;
     // A look through every project folder is for the one chance to get it.
     let everywhere = !conv.has_saved(id) && conv.import_note(id) != Some(ImportNote::Gone);
     let Some(files) = files_of(id, state, row, everywhere, unpack_into(conv, db, id)).await else {
-        return Ok(());
+        return Ok(false);
     };
-    import(conv, db, id, files, (false, hold)).await?;
+    let is_found = !files.all.is_empty();
+    import(conv, db, id, files, (false, hold, goes_on)).await?;
     // Who reads it along may have opened it meanwhile.
     if conv.is_driven(id) && !wait.is_zero() {
         conv.until_read(id, wait).await;
     }
-    Ok(())
+    Ok(is_found)
 }
 
 async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
@@ -155,9 +199,9 @@ async fn history_row(db: &Db, id: &str) -> Option<HistoryRow> {
 }
 
 /// Where compressed files of `id` are unpacked, if its chat needs them: one
-/// that has it all lost nothing when they were compressed.
+/// that has it all lost nothing when its own was compressed.
 fn unpack_into(conv: &ConversationStore, db: &Db, id: &str) -> Option<PathBuf> {
-    let is_whole = conv.has_saved(id) && !conv.is_part(id);
+    let is_whole = conv.has_saved(id) && !conv.is_part(id) && !conv.may_lack(id);
     (!is_whole).then(|| unpacked_dir(db))
 }
 
@@ -185,12 +229,21 @@ async fn files_of(
     let adapter = adapter_for(&probe.provider, &probe.transport);
     adapter.chat_file(false)?;
     let unpacks = unpack_into.and_then(|dir| adapter.unpacks(&dir));
+    // An earlier engine may have copied another session's.
+    let copy = row.as_ref().and_then(|row| {
+        let copy = row.copy.as_ref()?;
+        let of = transcript_id(&copy.original)?;
+        let own = row.earlier_transcripts.iter().chain(&row.transcript_path);
+        let mut own = own.filter_map(|path| transcript_id(path)).chain([id]);
+        own.any(|own| own == of).then_some(copy)
+    });
     let recorded = [
         probe.transcript_path.take(),
         row.as_ref().and_then(|row| row.transcript_path.clone()),
-        row.as_ref()
-            .and_then(|row| Some(row.copy.as_ref()?.original.clone())),
+        copy.map(|copy| copy.original.clone()),
     ];
+    let mut earlier = std::mem::take(&mut probe.earlier_transcripts);
+    earlier.extend(row.iter().flat_map(|row| row.earlier_transcripts.clone()));
     let was_at = recorded.iter().flatten().next().map(PathBuf::from);
     let mut main = None;
     for path in recorded.into_iter().flatten() {
@@ -202,14 +255,16 @@ async fn files_of(
             }
         }
     }
-    let mut earlier = Vec::new();
-    for path in std::mem::take(&mut probe.earlier_transcripts) {
+    let mut all = Vec::new();
+    let known = main.as_ref().or(was_at.as_ref());
+    let now = known.and_then(|path| path.to_str());
+    for path in crate::session::state::all_but(earlier, now) {
         let path = PathBuf::from(path);
         if crate::session::transcript::path_is_allowed(&path) && is_file(&path).await {
-            earlier.push(path);
+            all.push(path);
         }
     }
-    if main.is_none() && earlier.is_empty() {
+    if main.is_none() && all.is_empty() {
         // Not recorded, or moved: with its folder, or to another account's.
         probe.transcript_path = None;
         main = adapter.find_transcript(&probe, everywhere).await;
@@ -218,18 +273,25 @@ async fn files_of(
     if main.is_none() {
         let unpacks = unpacks.as_ref();
         problem = unpacks.and_then(|unpacks| unpacks.problem(id, was_at.as_deref()));
-        let copy = row.and_then(|row| Some(PathBuf::from(row.copy?.copy)));
+        let copy = copy.map(|copy| PathBuf::from(&copy.copy));
         main = match copy {
             Some(copy) if is_file(&copy).await => Some(copy),
             _ => None,
         };
     }
+    all.extend(main);
+    if all.len() > 1 {
+        let sorted = tokio::task::spawn_blocking(move || {
+            by_last_words(&mut all);
+            all
+        });
+        all = sorted.await.ok()?;
+    }
     Some(Files {
         adapter,
         cwd: probe.cwd,
         provider: probe.provider,
-        main: main.or_else(|| earlier.pop()),
-        earlier,
+        all,
         used,
         unpacks,
         problem,
@@ -260,9 +322,9 @@ async fn import(
     db: &Db,
     id: &str,
     files: Files,
-    (slowly, hold): (bool, bool),
+    (slowly, hold, goes_on): (bool, bool, bool),
 ) -> Result<(), String> {
-    let Some(main) = files.main else {
+    if files.all.is_empty() {
         if let Some(why) = files.problem {
             note(conv, id, Some(ImportNote::Failed(why.clone()))).await;
             return Err(why);
@@ -271,48 +333,51 @@ async fn import(
             note(conv, id, Some(ImportNote::Gone)).await;
         }
         return Ok(());
-    };
-    let mut children = files.adapter.child_chat_files(&main).await;
-    for path in &files.earlier {
+    }
+    let mut children = Vec::new();
+    for path in &files.all {
         children.extend(files.adapter.child_chat_files(path).await);
     }
     let (owner, db, key) = (conv.clone(), db.clone(), id.to_owned());
     let (adapter, provider, cwd) = (files.adapter, files.provider, files.cwd);
-    let _unpacks = files.unpacks;
-    let mut earlier = files.earlier;
+    // What it goes on from can be compressed, though its own file is not.
+    let _unpacks = files
+        .unpacks
+        .or_else(|| adapter.unpacks(&unpacked_dir(&db)));
+    let paths = files.all;
     let result = tokio::task::spawn_blocking(move || {
-        let history = History {
+        let mut history = History {
             preambles: db.launch_preambles(&key),
             decisions: db.decisions(&key),
             cwd: cwd.clone(),
             slowly,
             hold,
+            goes_on,
+            there: StillThere::of(paths.clone()),
+            more: true,
         };
         let reader = || adapter.chat_file(false).expect("asked above");
-        let read = |path: &Path| owner.import_chat(&key, provider.as_str(), path, reader, &history);
-        // What the chat lacks of the ones before comes first.
-        if !earlier.is_empty() && !owner.is_up_to(&key, &main).unwrap_or(false) {
-            earlier.push(main.clone());
-            let from = owner.behind_from(&key, &earlier);
-            earlier.pop();
-            for path in earlier.iter().skip(from) {
-                read(path)?;
-            }
+        let mut done = Imported::Not;
+        for (ix, path) in paths.iter().enumerate() {
+            history.more = ix + 1 < paths.len();
+            done = owner.import_chat(&key, provider.as_str(), path, reader, &history)?;
         }
-        let done = read(&main)?;
-        owner.note_read(&key, &main);
-        import_children(&owner, adapter, &key, cwd, children, slowly);
-        anyhow::Ok(done)
+        owner.note_read(&key, &paths);
+        let children = import_children(&owner, adapter, &key, cwd, children, slowly);
+        anyhow::Ok((done, children))
     });
     let result = match result.await {
         Ok(result) => result.map_err(|err| format!("{err:#}")),
         Err(err) => Err(err.to_string()),
     };
     match result {
-        Ok(Imported::Not) => Ok(()),
-        Ok(Imported::Whole) => {
+        Ok((Imported::Not, _)) => Ok(()),
+        Ok((Imported::Whole, children)) => {
             let is_empty = !conv.has_saved(id) && !conv.has_conversation(id);
-            note(conv, id, is_empty.then_some(ImportNote::Empty)).await;
+            let empty = is_empty.then_some(ImportNote::Empty);
+            // Its own chat is saved all the same.
+            let noted = children.err().map(ImportNote::Failed);
+            note(conv, id, noted.or(empty)).await;
             Ok(())
         }
         Err(why) => {
@@ -323,7 +388,8 @@ async fn import(
     }
 }
 
-/// Bring the chats of the subagents of `id` up to their files (blocking).
+/// Bring the chats of the subagents of `id` up to their files (blocking), or
+/// say why one of them is not.
 fn import_children(
     conv: &ConversationStore,
     adapter: &dyn ProviderAdapter,
@@ -331,23 +397,26 @@ fn import_children(
     cwd: Option<String>,
     children: Vec<(String, PathBuf)>,
     slowly: bool,
-) {
+) -> Result<(), String> {
     let history = History {
         cwd,
         slowly,
         ..History::default()
     };
     if adapter.chat_file(true).is_none() {
-        return;
+        return Ok(());
     }
+    let mut result = Ok(());
     let reader = || adapter.chat_file(true).expect("asked above");
     for (agent, path) in children {
         let (key, provider) = (child_chat(id, &agent), adapter.provider());
         // One that cannot be read holds up no other, nor its parent.
         if let Err(err) = conv.import_chat(&key, provider.as_str(), &path, reader, &history) {
             tracing::warn!(session = %id, %agent, ?err, "a subagent's chat could not be saved");
+            result = Err(format!("the chat of its subagent {agent}: {err:#}"));
         }
     }
+    result
 }
 
 async fn note(conv: &ConversationStore, id: &str, note: Option<ImportNote>) {
@@ -471,7 +540,7 @@ async fn pass(store: &SessionStore, conv: &ConversationStore, db: &Db) {
             .await
             {
                 looked_at += 1;
-                let _ = import(conv, db, &id, files, (true, false)).await;
+                let _ = import(conv, db, &id, files, (true, false, false)).await;
             }
             tokio::time::sleep(REST).await;
         }
@@ -634,7 +703,7 @@ pub(crate) async fn status(store: &SessionStore, conv: &ConversationStore, db: &
     for row in unknown {
         let id = row.id.clone();
         let files = files_of(&id, None, Some(row), false, None).await;
-        waiting += u64::from(files.is_some_and(|files| files.main.is_some()));
+        waiting += u64::from(files.is_some_and(|files| !files.all.is_empty()));
     }
     let failed = failed
         .into_iter()

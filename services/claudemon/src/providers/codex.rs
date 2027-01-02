@@ -31,15 +31,19 @@
 mod adapter;
 mod client;
 mod extras;
+#[cfg(test)]
+mod joining_tests;
 mod messages;
 mod models;
 mod persistent;
 mod prompt;
 mod reattach;
 mod refusals;
+mod rejoin;
 mod requests;
 mod rpc;
 mod screen;
+mod settling;
 mod spawn;
 #[cfg(test)]
 mod tests;

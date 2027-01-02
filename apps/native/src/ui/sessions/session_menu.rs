@@ -18,7 +18,7 @@ pub(in crate::ui) struct SessionMenu {
 pub(in crate::ui) use wks_native::kernel::sidebar::menu::{Facts, Item, TriageFacts, items};
 
 /// The icon a row draws, by the name the shared menu gives it.
-fn icon(item: Item) -> IconName {
+pub(in crate::ui) fn icon(item: Item) -> IconName {
     match item.icon() {
         "arrow-right" => IconName::ArrowRight,
         "arrow-left" => IconName::ArrowLeft,
@@ -189,7 +189,16 @@ impl Workspace {
         root: &str,
         cx: &App,
     ) -> Vec<Item> {
-        items(self.session_menu_facts(session, root, cx))
+        let mut items = items(self.session_menu_facts(session, root, cx));
+        // A finished child is cleared, not archived: with an agent still at
+        // work under it, it waits for that.
+        let roster = &self.view.sessions.roster;
+        if roster.iter().any(|s| s.id == session.parent_session_id)
+            && wks_native::sessions::child_agents::session_finished(session)
+        {
+            items.retain(|item| *item != Item::Archive);
+        }
+        items
     }
 
     fn session_menu_facts(&self, session: &Session, root: &str, cx: &App) -> Facts {
@@ -210,8 +219,7 @@ impl Workspace {
             archived: self.archived(session.id.as_str()),
             beside: self.may_open_beside(session.id.as_str()),
             own_window: self.may_open_in_window(session.id.as_str()),
-            finished_child: !session.parent_session_id.is_empty()
-                && wks_native::sessions::child_agents::session_finished(session),
+            finished_child: !session.parent_session_id.is_empty() && self.clearable_child(session),
             folder_here: !remote && !cwd.is_empty() && std::path::Path::new(cwd).is_dir(),
             has_folder: !cwd.is_empty(),
             continue_there: offer == Some(Offer::There),
@@ -258,7 +266,8 @@ impl Workspace {
         let rows = self.session_menu_items(session, menu.root.as_str(), cx);
         let title = self.session_title(session);
         let close = menu_closer(cx, |this| this.session_menu = None);
-        let mut list = menu_surface("session-menu", p)
+        let mut list = self
+            .with_menu_keys(menu_surface("session-menu", p), cx)
             .max_w(px(MENU_MAX_WIDTH))
             .gap(px(MENU_GAP))
             .child(
@@ -274,13 +283,18 @@ impl Workspace {
                     .child(title),
             );
         let mut group = 0;
+        // After the title.
+        let mut at = 1;
         for item in rows {
             if item.group() != group {
                 group = item.group();
                 list = list.child(menu_divider(p));
+                at += 1;
             }
             let danger = item.danger();
-            list = list.child(
+            let row = self.menu_stop(
+                at,
+                item.id(),
                 menu_row(
                     item.id(),
                     format!("session-menu-{}", item.id()),
@@ -293,6 +307,8 @@ impl Workspace {
                     cx.listener(move |this, _, window, cx| this.run_session_menu(item, window, cx)),
                 ),
             );
+            list = list.child(row);
+            at += 1;
         }
         Some(menu_layer(
             "session-menu-backdrop",
@@ -310,6 +326,19 @@ impl Workspace {
         else {
             return;
         };
+        self.run_session_item(item, id, root, window, cx);
+    }
+
+    /// Do `item` on the session `id`, listed under `root`, if it is still
+    /// offered.
+    pub(in crate::ui) fn run_session_item(
+        &mut self,
+        item: Item,
+        id: SessionId,
+        root: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Read now, not when painted: the row may have changed since.
         let Some(session) = self
             .view
@@ -402,7 +431,7 @@ impl Workspace {
                     );
                 }
             }
-            Item::Clear => self.clear_children(vec![super::sidebar::session_clear(&session)], cx),
+            Item::Clear => self.clear_child(&session, cx),
             Item::Archive | Item::Restore => self.archive_from_ui(id.as_str(), window, cx),
         }
         cx.notify();

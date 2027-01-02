@@ -13,6 +13,7 @@ pub mod elicitation;
 pub mod history;
 pub mod inventory;
 pub mod kept_drafts;
+pub mod linked_rows;
 pub mod lookout;
 pub mod message_queue;
 pub mod outside;

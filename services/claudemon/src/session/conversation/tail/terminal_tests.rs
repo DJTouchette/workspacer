@@ -7,7 +7,7 @@ use super::*;
 
 /// An engine with the terminal session `s`, whose agent it just started or
 /// picked up.
-fn terminal(chats: &Path) -> (SessionStore, ConversationStore) {
+pub(super) fn terminal(chats: &Path) -> (SessionStore, ConversationStore) {
     let store = SessionStore::new();
     store.register_managed("s", "/work", "claude");
     store.set_transport("s", Transport::Pty);
@@ -98,8 +98,8 @@ async fn who_reads_a_terminals_chat_gets_what_was_just_written() {
         });
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            drop(reading);
             tail_one(&store, &conv, "s", &path).await.unwrap();
+            drop(reading);
         })
     };
     let tailed = tails_later(true);
@@ -140,6 +140,113 @@ async fn a_rewind_in_the_terminal_takes_the_messages_out_of_the_chat() {
     // The rows stay in the file; the next engine leaves them there.
     let next = terminal(&chats);
     assert_eq!(tail(&next, &transcript).await, rewound);
+}
+
+/// A `/branch` copies the messages with their ids.
+#[tokio::test]
+async fn a_rewind_in_a_branch_keeps_what_the_first_conversation_has() {
+    let chats = file();
+    let engine = terminal(&chats);
+    let mut one = Transcript::new();
+    one.says("u1", "one");
+    one.replies("a1", "first");
+    let there = one.tip.clone();
+    one.says("u2", "two");
+    one.replies("a2", "second");
+    tail(&engine, &one).await;
+    let mut branch = one.copied("branch.jsonl");
+    for file in [&one, &branch] {
+        let path = file.path.to_str().unwrap();
+        engine.0.edit_state("s", |state| {
+            state.goes_on_in(path);
+        });
+    }
+    tail(&engine, &branch).await;
+    branch.tip = there.clone();
+    branch.says("u3", "three");
+    branch.replies("a3", "third");
+    tail(&engine, &branch).await;
+    one.says("u4", "four");
+    one.replies("a4", "fourth");
+    let all = ["> one", "first", "> two", "second"];
+    let all = [&all[..], &["> three", "third", "> four", "fourth"]].concat();
+    assert_eq!(tail(&engine, &one).await, all);
+    // Then there too.
+    one.tip = there;
+    one.says("u5", "five");
+    let left = ["> one", "first", "> three", "third", "> five"];
+    assert_eq!(tail(&engine, &one).await, left);
+}
+
+/// Two background agents came back, and each time the API refused.
+#[tokio::test]
+async fn a_second_error_in_a_turn_is_in_the_chat_wherever_the_engine_stopped() {
+    let error = "⚠️ Error: API Error: 400 no\n";
+    for stops in 0..16 {
+        let chats = file();
+        let mut engine = terminal(&chats);
+        let mut file = Transcript::new();
+        file.says("u1", "one");
+        file.replies("a1", "first");
+        file.says("u2", "two");
+        file.replies("a2", "second");
+        tail(&engine, &file).await;
+        for nth in 0..2 {
+            file.says(
+                &format!("n{nth}"),
+                "<task-notification>\n<status>completed</status>\n</task-notification>",
+            );
+            if stops & 1 << (2 * nth) != 0 {
+                tail(&engine, &file).await;
+                engine = terminal(&chats);
+            }
+            file.fails(&format!("e{nth}"), "API Error: 400 no");
+            tail(&engine, &file).await;
+            if stops & 2 << (2 * nth) != 0 {
+                engine = terminal(&chats);
+            }
+        }
+        // A `/branch` copies them.
+        for file in [&file, &file.copied("branch.jsonl")] {
+            let chat = tail(&engine, file).await.concat();
+            let whole = format!("> onefirst> twosecond{error}{error}");
+            assert_eq!(chat, whole, "{stops}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rewind_takes_nothing_of_another_conversation_out_of_the_chat() {
+    let chats = file();
+    let engine = terminal(&chats);
+    let mut one = Transcript::new();
+    one.says("u1", "one");
+    one.replies("a1", "first");
+    let there = one.tip.clone();
+    one.says("u2", "two");
+    one.replies("a2", "second");
+    tail(&engine, &one).await;
+    let mut other = Transcript::new();
+    other.says(
+        "clear",
+        "<command-name>/clear</command-name><command-args></command-args>",
+    );
+    other.says("v1", "three");
+    other.replies("b1", "third");
+    tail(&engine, &other).await;
+    one.says("u4", "four");
+    one.replies("a4", "fourth");
+    assert_eq!(tail(&engine, &one).await.len(), 9);
+    one.tip = there;
+    one.says("u5", "two, better");
+    let mut chat = tail(&engine, &one).await;
+    assert!(chat.remove(2).contains("SlashCommand"), "{chat:?}");
+    let rewound = ["> one", "first", "> three", "third", "> two, better"];
+    assert_eq!(chat, rewound);
+    let next = terminal(&chats);
+    chat = tail(&next, &one).await;
+    chat.remove(2);
+    assert_eq!(chat, rewound);
 }
 
 #[tokio::test]
@@ -211,4 +318,41 @@ async fn a_chat_read_while_the_tailer_opens_it_has_everything_once() {
         // The importer has not ended the chat of a session that runs.
         assert!(engine.1.is_driven("s"));
     }
+}
+
+/// An engine that kept no list left it in another session's transcript, which
+/// that one goes on in.
+#[tokio::test]
+async fn a_terminals_chat_loses_anothers_words_once_it_is_known_to_be_in_its_own() {
+    let mut own = Transcript::new();
+    own.says("u1", "one");
+    own.replies("a1", "first");
+    let mut others = Transcript::new();
+    others.says("u2", "theirs");
+    others.replies("a2", "told them");
+    let path = |transcript: &Transcript| transcript.path.to_str().unwrap().to_owned();
+    let named = others.path.with_file_name("two.jsonl");
+    std::fs::rename(&others.path, &named).unwrap();
+    others.path = named;
+    for transcript in [&own, &others] {
+        crate::session::transcript::allow_root(transcript.path.parent().unwrap().to_path_buf());
+    }
+    let engine = terminal(&file());
+    engine.0.edit_state("s", |state| {
+        state.transcript_path = Some(path(&others));
+        state.earlier_transcripts = vec![path(&own)];
+        state.may_be_anothers = true;
+    });
+    engine.0.is_in_anothers("s");
+    while tail(&engine, &others).await.len() < 4 {}
+    own.says("u3", "two");
+    others.says("u4", "theirs too");
+    while tail(&engine, &others).await.len() < 5 {}
+    engine
+        .0
+        .edit_state("s", |state| state.goes_on_in(&path(&own)));
+    for _ in 0..4 {
+        tail(&engine, &own).await;
+    }
+    assert_eq!(said(&engine.1, "s"), ["> one", "first", "> two"]);
 }

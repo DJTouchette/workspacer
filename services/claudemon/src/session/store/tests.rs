@@ -888,6 +888,40 @@ fn queued_message_dropped_when_session_ends() {
 }
 
 #[test]
+fn a_message_queued_behind_a_clear_waits_for_the_next_conversation() {
+    let store = SessionStore::new();
+    let (h, mut rx) = handle_with_rx();
+    store.register_spawn("s1", "/w", h);
+    for text in ["/clear", "then this", "and this"] {
+        let queued = store.submit_message("s1", text.into());
+        assert_eq!(queued, MessageOutcome::Queued);
+    }
+    let mut typed = || -> String {
+        let bytes = std::iter::from_fn(|| match rx.try_recv().ok()? {
+            WrapperMessage::Input { bytes } => B64.decode(bytes).ok(),
+            _ => Some(Vec::new()),
+        });
+        String::from_utf8(bytes.flatten().collect()).unwrap()
+    };
+    store.ingest(hook("SessionStart", "s1", "/w"));
+    let first = typed();
+    assert!(
+        first.contains("/clear") && !first.contains("this"),
+        "{first}"
+    );
+    let mut ended = hook("SessionEnd", "s1", "/w");
+    ended.payload.insert("reason".into(), "clear".into());
+    store.ingest(ended);
+    assert_eq!(typed(), "");
+    store.ingest(hook("SessionStart", "s1", "/w"));
+    let rest = typed();
+    assert!(
+        rest.contains("then this") && rest.contains("and this"),
+        "{rest}"
+    );
+}
+
+#[test]
 fn message_for_unknown_session_reports_no_session() {
     let store = SessionStore::new();
     assert_eq!(
@@ -928,6 +962,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -948,6 +983,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -968,6 +1004,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -988,6 +1025,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1065,10 +1103,11 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
     crate::session::transcript::allow_root(&dir);
 
     // 1M output tokens of opus — a real, non-zero bill.
-    let row = serde_json::json!({
+    let row = |id: &str| {
+        let row = serde_json::json!({
         "type": "assistant",
         "message": {
-            "id": "msg-1",
+            "id": id,
             "model": "claude-opus-4-8",
             "usage": {
                 "input_tokens": 0,
@@ -1077,12 +1116,15 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
                 "output_tokens": 1_000_000
             }
         }
-    });
+        });
+        format!("{row}\n")
+    };
     let path = dir.join("restored.jsonl");
-    std::fs::write(&path, format!("{}\n", serde_json::to_string(&row).unwrap())).unwrap();
-    // The same again, from before a `/clear`.
-    let earlier = dir.join("earlier.jsonl");
-    std::fs::copy(&path, &earlier).unwrap();
+    std::fs::write(&path, row("msg-2") + &row("msg-3")).unwrap();
+    // Begun anew with a `/clear`; `/branch` copies what was said.
+    let earlier = ["cleared.jsonl", "branched.jsonl"].map(|name| dir.join(name));
+    std::fs::write(&earlier[0], row("msg-1")).unwrap();
+    std::fs::write(&earlier[1], row("msg-2")).unwrap();
 
     let store = SessionStore::new();
     store.hydrate(vec![crate::store::RestoredSession {
@@ -1096,7 +1138,8 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         requested_model: None,
         requested_selection: None,
         transcript_path: Some(path.to_str().unwrap().to_string()),
-        earlier_transcripts: vec![earlier.to_str().unwrap().to_string()],
+        earlier_transcripts: earlier.map(|path| path.to_str().unwrap().into()).into(),
+        may_be_anothers: false,
         config_root: None,
         provider: None,
         transport: None,
@@ -1113,7 +1156,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         "a restored session must bill what its transcript says, got {u:?}",
     );
     let once = crate::session::usage::usage_for_path(state.transcript_path.as_deref());
-    assert_eq!(u.cost_usd, 2.0 * once.cost_usd, "and those before it");
+    assert_eq!(u.cost_usd, 1.5 * once.cost_usd, "and those before it");
     assert_eq!(u.model.as_deref(), Some("claude-opus-4-8"));
 }
 
@@ -1142,6 +1185,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             }),
             transcript_path: Some("/home/u/.claude/projects/-work/restored.jsonl".into()),
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1163,6 +1207,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1217,6 +1262,7 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
         }),
         transcript_path: None,
         earlier_transcripts: Vec::new(),
+        may_be_anothers: false,
         config_root: None,
         provider: None,
         transport: None,
@@ -1274,6 +1320,18 @@ fn two_terminals() -> SessionStore {
         assert_eq!(said_in(&store, id, "SessionStart", id, Some("startup")), id);
     }
     store
+}
+
+/// An earlier engine recorded another Claude's hooks as its.
+#[test]
+fn a_terminal_that_is_found_running_is_where_its_row_says() {
+    let store = two_terminals();
+    let hooks = ["by-hand", "a"].map(|id| with_file("UserPromptSubmit", id, None));
+    store.restore_hook_state("a", &hooks);
+    let row = store.get("a").unwrap();
+    assert_eq!(row.mode, SessionMode::Responding);
+    assert!(row.transcript_path.unwrap().ends_with("/a.jsonl"));
+    assert!(row.earlier_transcripts.is_empty());
 }
 
 #[test]
@@ -1340,6 +1398,15 @@ fn a_hook_that_does_not_say_its_terminal_is_never_taken_for_another_session() {
     assert_eq!(said("SessionStart", "by-hand", Some("startup")), "by-hand");
     assert_eq!(said("SessionEnd", "by-hand", None), "by-hand");
     assert_eq!(said("SessionStart", "by-hand2", Some("clear")), "by-hand2");
+    // One of those ended right before as well.
+    assert_eq!(said("SessionEnd", "a", None), "a");
+    assert_eq!(said("SessionStart", "x", Some("clear")), "x");
+
+    let store = two_terminals();
+    let said = |event: &str, id: &str, source| {
+        let state = store.ingest(with_file(event, id, source));
+        state.session_id
+    };
     // A terminal of an engine from before: its last conversation has just ended.
     assert_eq!(said("SessionEnd", "a", None), "a");
     assert_eq!(said("SessionStart", "a2", Some("clear")), "a");
@@ -1348,6 +1415,34 @@ fn a_hook_that_does_not_say_its_terminal_is_never_taken_for_another_session() {
     assert_eq!(said("SessionEnd", "a2", None), "a");
     assert_eq!(said("SessionEnd", "b", None), "b");
     assert_eq!(said("SessionStart", "a3", Some("clear")), "a3");
+}
+
+#[test]
+fn a_terminal_that_was_cleared_under_an_earlier_engine_is_known_by_its_transcript() {
+    let store = two_terminals();
+    store.edit_state("a", |row| {
+        row.goes_on_in("/home/.claude/projects/repo/a2.jsonl");
+    });
+    for (event, id, source) in [
+        ("UserPromptSubmit", "a2", None),
+        ("SessionEnd", "a2", None),
+        ("SessionStart", "a3", Some("clear")),
+        ("UserPromptSubmit", "a3", None),
+        // A `/branch`.
+        ("SessionEnd", "a3", None),
+        ("SessionStart", "a4", Some("fork")),
+    ] {
+        assert_eq!(store.ingest(with_file(event, id, source)).session_id, "a");
+    }
+
+    // What its row names may be another's.
+    let store = two_terminals();
+    store.edit_state("a", |row| {
+        row.goes_on_in("/home/.claude/projects/repo/a2.jsonl");
+        row.may_be_anothers = true;
+    });
+    let prompt = with_file("UserPromptSubmit", "a2", None);
+    assert_eq!(store.ingest(prompt).session_id, "a2");
 }
 
 // A statusLine payload arrives with Claude's own session id; where its address
@@ -1848,10 +1943,7 @@ fn a_pty_first_message_waits_for_the_input_transition() {
     assert!(store.queue_first_message("p1", "do the thing", None));
     // Not drained by a managed registration it has nothing to do with, and
     // not lost: it is still queued for the Input flush.
-    assert_eq!(
-        store.take_pending_messages("p1"),
-        vec!["do the thing".to_string()]
-    );
+    assert_eq!(queued_texts(&store, "p1"), vec!["do the thing".to_string()]);
 }
 
 // A fast start: its `SessionStart` was here before the message was queued.
@@ -1863,7 +1955,12 @@ fn a_pty_already_at_its_prompt_gets_its_first_message() {
     store.ingest(hook("SessionStart", "p1", "/tmp"));
     assert!(store.queue_first_message("p1", "do the thing", None));
     assert!(rx.try_recv().is_ok(), "nothing else would type it");
-    assert!(store.take_pending_messages("p1").is_empty());
+    assert!(queued_texts(&store, "p1").is_empty());
+}
+
+fn queued_texts(store: &SessionStore, session_id: &str) -> Vec<String> {
+    let queued = store.take_pending_prompts(session_id);
+    queued.into_iter().map(|(text, _)| text).collect()
 }
 
 #[test]
@@ -1888,7 +1985,7 @@ fn accepted_pty_model_control_survives_later_chat_at_queue_capacity() {
         store.submit_message("p1", "later-chat".into()),
         MessageOutcome::Queued
     );
-    let queued = store.take_pending_messages("p1");
+    let queued = queued_texts(&store, "p1");
     assert_eq!(queued.len(), MAX_PENDING_MESSAGES);
     assert!(
         queued.iter().any(|text| text == "/model opus[1m]"),
@@ -1915,7 +2012,7 @@ fn ordinary_model_shaped_chat_remains_evictable_at_queue_capacity() {
         MessageOutcome::Queued,
     );
 
-    let queued = store.take_pending_messages("p1");
+    let queued = queued_texts(&store, "p1");
     assert_eq!(queued.len(), MAX_PENDING_MESSAGES);
     assert_eq!(
         queued.first().map(String::as_str),
@@ -1950,7 +2047,7 @@ fn a_new_pty_model_control_reclaims_ordinary_capacity_but_not_protected_capacity
         "a structural control can be guaranteed by evicting ordinary chat",
     );
 
-    let queued = store.take_pending_messages("p1");
+    let queued = queued_texts(&store, "p1");
     assert_eq!(queued.len(), MAX_PENDING_MESSAGES);
     assert!(queued.iter().any(|text| text == "/model sonnet"));
     assert!(queued.iter().any(|text| text == "/model opus"));

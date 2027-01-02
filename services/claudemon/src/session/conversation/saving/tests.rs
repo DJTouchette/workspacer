@@ -451,13 +451,13 @@ fn a_chat_that_cannot_be_saved_is_held_only_so_far_and_says_what_is_gone() {
         let items = (0..count).map(|n| tool(&n.to_string()));
         conv.push("s", items.collect());
     };
-    push(MAX_UNSAVED_ITEMS);
+    push(4 * MAX_CONVERSATION_ITEMS);
     assert!(!conv.history_truncated("s"));
     push(10);
     assert!(conv.history_truncated("s"));
     let chat = chat(&conv, "s").unwrap();
     assert!(chat.truncated);
-    assert_eq!(chat.items.len(), MAX_UNSAVED_ITEMS);
+    assert_eq!(chat.items.len(), 4 * MAX_CONVERSATION_ITEMS);
     let window = conv.snapshot_window("s", None, None, None).unwrap();
     assert_eq!(window.first_seq, 11);
 }
@@ -630,6 +630,29 @@ fn a_message_taken_back_is_taken_back_from_the_store_and_numbers_go_on() {
     assert!(conv.flush_chats(LONG));
     let next = engine(&path);
     assert_eq!(all(&next, "s"), ["user: one", "agent: a", "user: instead"]);
+}
+
+#[test]
+fn what_was_taken_back_does_not_come_again_with_the_session_before_it_is_written() {
+    let conv = engine(&file());
+    open(&conv, "s");
+    let mut first = user("one");
+    if let ConversationItem::UserMessage { uuid, .. } = &mut first {
+        *uuid = Some("u1".into());
+    }
+    conv.push("s", vec![first, says("a")]);
+    assert!(conv.flush_chats(LONG));
+    refuse_writes(&conv, true);
+    assert!(conv.truncate_before_user("s", "u1"));
+    conv.forget("s");
+    open(&conv, "s");
+    conv.push("s", vec![user("instead")]);
+    assert_eq!(all(&conv, "s"), ["user: instead"]);
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!(window.first_seq, 3, "there is nothing before it");
+    refuse_writes(&conv, false);
+    assert!(conv.flush_chats(LONG));
+    assert_eq!(all(&conv, "s"), ["user: instead"]);
 }
 
 #[test]

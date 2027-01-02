@@ -157,6 +157,10 @@ pub enum ImportNote {
     Failed(String),
 }
 
+/// A file that was the end of this many engines in a row is not read again by
+/// itself.
+pub const LEFT_OUT_AFTER: u32 = 2;
+
 /// What is known of a saved chat without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Head {
@@ -191,6 +195,9 @@ pub struct About {
     /// The stored body of the first of them.
     pub first_prompt: Option<String>,
 }
+
+/// One of [`ChatDb::turns`]: a message's id, or a body.
+type Turn = (Option<String>, Option<String>);
 
 /// What [`Writer::save`] did beside writing.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -445,6 +452,31 @@ impl ChatDb {
         )?;
         let sources = found.query_map([session_id, agent_id], |r| r.get(0))?;
         Ok(sources.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the chat has the item `id`.
+    pub fn has_item(&self, session_id: &str, agent_id: &str, id: u64) -> Result<bool> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT 1 FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2 AND i.id = ?3",
+        )?;
+        Ok(found.exists(params![session_id, agent_id, number(id)])?)
+    }
+
+    /// The chat's messages, by their ids, and the bodies of what is said there
+    /// without one, in order.
+    pub fn turns(&self, session_id: &str, agent_id: &str) -> Result<Vec<Turn>> {
+        let conn = lock(&self.read);
+        let mut found = conn.prepare_cached(
+            "SELECT i.source, CASE WHEN i.kind = 'assistant_text' THEN i.body END
+               FROM items i JOIN chats c ON c.rowid = i.chat
+              WHERE c.session_id = ?1 AND c.agent_id = ?2
+                AND (i.kind = 'user_message' OR i.kind = 'assistant_text' AND i.source IS NULL)
+              ORDER BY i.id",
+        )?;
+        let turns = found.query_map([session_id, agent_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(turns.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The bodies of the user's messages that have no id of the provider's own,
@@ -791,21 +823,29 @@ impl Writer<'_> {
     }
 
     /// The import of the chat `key` begins, which got as `far` as this before.
-    /// How many engines it was the end of: none that got further, or that ended
-    /// in order ([`Self::end_reading`]).
-    pub fn begin_reading(&mut self, key: &str, far: u64) -> Result<u32> {
-        let before = self
+    /// `false`: it was the end of `most` engines, not counting any that got
+    /// further, or that ended in order ([`Self::end_reading`]). One that was
+    /// left out stays so, as its chat also gets longer by being used.
+    pub fn begin_reading(&mut self, key: &str, far: u64, most: u32) -> Result<bool> {
+        let (before, got) = self
             .conn
-            .prepare_cached("SELECT times FROM reading WHERE chat = ?1 AND far >= ?2")?
-            .query_row(params![key, number(far)], |r| r.get::<_, u32>(0))
+            .prepare_cached("SELECT times, far FROM reading WHERE chat = ?1 AND far >= ?2")?
+            .query_row(params![key, number(far)], |r| {
+                Ok((r.get::<_, u32>(0)?, r.get::<_, i64>(1)?))
+            })
             .optional()?
-            .unwrap_or(0);
+            .unwrap_or((0, number(far)));
+        let is_left_out = before >= most;
+        let (times, far) = match is_left_out {
+            true => (before, i64::MAX),
+            false => (before + 1, got),
+        };
         self.conn
             .prepare_cached(
                 "INSERT OR REPLACE INTO reading (chat, times, far) VALUES (?1, ?2, ?3)",
             )?
-            .execute(params![key, before + 1, number(far)])?;
-        Ok(before)
+            .execute(params![key, times, far])?;
+        Ok(!is_left_out)
     }
 
     /// That import is over, or its engine stops in order; `None` for all.

@@ -30,10 +30,6 @@ pub(super) struct TurnTracker {
     /// notification). Bounds how long a message may wait on a turn that may
     /// have ended unseen — see [`TurnInput::watchdog`].
     pub(super) last_activity: Option<std::time::Instant>,
-    /// The chat was brought up to the rollout in the middle of this turn: its
-    /// calls may be told of again. Those of the next are new, whatever their
-    /// ids: a model may count from `call_0` in every turn.
-    pub(super) told_by_rollout: bool,
 }
 
 impl TurnTracker {
@@ -54,7 +50,6 @@ impl TurnTracker {
         if let Some(id) = self.active.take() {
             self.finished = Some(id);
         }
-        self.told_by_rollout = false;
         self.starting = false;
         self.interrupt_wanted = false;
     }
@@ -99,7 +94,6 @@ impl TurnTracker {
                     })
                     .or_else(|| self.active.clone());
                 self.active = None;
-                self.told_by_rollout = false;
                 self.finished = id;
                 self.starting = false;
                 self.interrupt_wanted = false;
@@ -118,8 +112,6 @@ impl TurnTracker {
 
     pub(super) fn started(&mut self, id: String) -> Option<String> {
         self.starting = false;
-        // The end of the one before was not heard of.
-        self.told_by_rollout &= self.active.as_ref().is_none_or(|active| *active == id);
         self.active = Some(id.clone());
         std::mem::take(&mut self.interrupt_wanted).then_some(id)
     }
@@ -542,6 +534,8 @@ pub(super) struct TurnInput {
     pub(super) turns: TurnTracker,
     pub(super) inflight: HashMap<u64, Inflight>,
     pub(super) held: VecDeque<Held>,
+    /// Codex has not taken the thread up yet, so messages are held.
+    pub(super) is_unjoined: bool,
     /// Images already handed to codex (`localImage` copies the daemon owns),
     /// deleted once the turn that read them ends ([`Self::reap_images`]).
     pub(super) sent_images: Vec<crate::session::images::ImageInput>,
@@ -553,6 +547,7 @@ pub(super) struct TurnInput {
     /// A model/effort switch the next `turn/start` carries, on a session
     /// without `settings_update`.
     pub(super) next_switch: Option<crate::session::ModelSwitch>,
+    pub(super) settling: super::settling::Settling,
 }
 
 /// The access level one request states, until codex answers it.
@@ -754,7 +749,7 @@ impl TurnInput {
         thread_id: &str,
         policy: &TurnPolicy,
     ) {
-        if self.steer_pending() {
+        if self.is_unjoined || self.steer_pending() {
             return;
         }
         let Some(front) = self.held.front() else {
@@ -814,7 +809,7 @@ impl TurnInput {
         let Some(front) = self.held.front() else {
             return false;
         };
-        if self.steer_pending() {
+        if self.is_unjoined || self.steer_pending() {
             return false;
         }
         let quiet_since = self
@@ -870,8 +865,7 @@ impl TurnInput {
                     self.next_switch = Some(switch);
                 }
                 self.turns.start_failed();
-                // Its resume was refused: the files of the thread, or of the one
-                // it was forked from, are gone.
+                // Its files are gone, or those of the one it was forked from.
                 let mut updates = vec![AgentUpdate::Error(
                     if msg.starts_with("thread not found") {
                         "Codex no longer has this conversation. Hand it off to go on with it in a new session.".into()

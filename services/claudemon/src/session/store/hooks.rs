@@ -120,25 +120,36 @@ impl SessionStore {
         if is_another { id } else { terminal }.to_owned()
     }
 
-    /// The terminal that `event` begins the next conversation of, where the
-    /// hook does not say: an earlier engine launched it. Its last conversation
-    /// has just ended in the same folder, and nothing else has.
-    fn left_for(&self, event: &HookEvent) -> Option<String> {
+    /// The terminal that `event` is of, where the hook does not say: an
+    /// earlier engine launched it. Its last hook named this conversation, or
+    /// it begins its next one: the last has just ended in the same folder, and
+    /// nothing else has, also none that was begun by hand.
+    fn terminal_of(&self, event: &HookEvent) -> Option<String> {
+        if self.states.contains_key(&event.session_id) {
+            return None;
+        }
+        let is_in = |row: &SessionState| {
+            let id = crate::session::state::transcript_id(row.transcript_path.as_deref()?);
+            let is_it = id? == event.session_id && !row.may_be_anothers;
+            Some(is_it && self.wrapper(&row.session_id).is_some())
+        };
+        if let [one] = &self.list_where(|row| is_in(row).unwrap_or(false))[..] {
+            return Some(one.session_id.clone());
+        }
         let source = event.payload.get("source").and_then(Value::as_str);
-        if event.event != "SessionStart"
-            || !matches!(source, Some("clear" | "resume"))
-            || self.states.contains_key(&event.session_id)
-        {
+        if event.event != "SessionStart" || source == Some("startup") {
             return None;
         }
         let cwd = event.cwd.as_ref()?;
+        let is_open = |row: &SessionState| self.wrapper(&row.session_id).is_some();
+        let just_now = OffsetDateTime::now_utc() - std::time::Duration::from_secs(10);
         let ended = self.list_where(|row| {
             row.cwd.as_ref() == Some(cwd)
                 && row.last_event.as_deref() == Some("SessionEnd")
-                && self.wrapper(&row.session_id).is_some()
+                && row.updated_at > just_now
         });
         match &ended[..] {
-            [one] => Some(one.session_id.clone()),
+            [one] if is_open(one) => Some(one.session_id.clone()),
             _ => None,
         }
     }
@@ -157,7 +168,7 @@ impl SessionStore {
 
         if let Some(canonical) = self.aliases.get(&event.session_id).map(|e| e.clone()) {
             event.session_id = canonical;
-        } else if let Some(canonical) = self.left_for(&event) {
+        } else if let Some(canonical) = self.terminal_of(&event) {
             self.aliases
                 .insert(event.session_id.clone(), canonical.clone());
             event.session_id = canonical;
@@ -235,6 +246,9 @@ impl SessionStore {
             let became_stopped = entry.mode == SessionMode::Stopped;
             (entry.clone(), became_input, became_stopped)
         };
+        // After a `/clear` or `/resume` the same terminal goes on.
+        let reason = event.payload.get("reason").and_then(Value::as_str);
+        let goes_on = event.event == "SessionEnd" && matches!(reason, Some("clear" | "resume"));
         // Drain or drop any queued chat messages — done outside the `states`
         // entry lock above (flush touches `pty.wrappers`, not `states`).
         if became_input {
@@ -244,7 +258,7 @@ impl SessionStore {
             self.input_since
                 .insert(event.session_id.clone(), tokio::time::Instant::now());
             self.schedule_pending_flush(&event.session_id);
-        } else if became_stopped {
+        } else if became_stopped && !goes_on {
             self.clear_pending_messages(&event.session_id);
         }
         if matches!(event.event.as_str(), "SessionStart" | "SessionEnd" | "Stop") {

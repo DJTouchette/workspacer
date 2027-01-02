@@ -15,6 +15,9 @@ use wks_native::topology::hosts::{self, AgentUse, Resources};
 const TITLE: &str = "This machine is overloaded";
 /// Agents the sidebar's card lists; the Hosts page has the rest.
 const LISTED: usize = 3;
+/// A window lower than this shows the card without its agents: the sessions
+/// need the room, and the Hosts page has them.
+const LOW: f32 = 700.;
 /// A stopped agent's processes have eight seconds to end and the next
 /// reading comes within fifteen. Listed longer than that, it can be stopped
 /// again.
@@ -233,7 +236,11 @@ impl Workspace {
     }
 
     /// The warning below the sidebar's search.
-    pub(in crate::ui) fn render_overload_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(in crate::ui) fn render_overload_banner(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let p = self.palette();
         let machine = self.overload_warning()?;
         let since = machine.overload.as_ref()?.since;
@@ -266,6 +273,7 @@ impl Workspace {
         let asked = agents
             .iter()
             .position(|agent| self.overload.confirm.as_deref() == Some(&agent.session));
+        let low = asked.is_none() && unzoom(window.viewport_size().height) < LOW;
         let rows = asked.map_or(0..LISTED, |ix| ix..ix + 1);
         for (ix, agent) in agents.into_iter().enumerate() {
             if !rows.contains(&ix) {
@@ -288,37 +296,60 @@ impl Workspace {
             .bg(rgb(p.surface))
             .flex()
             .flex_col()
-            .gap_2()
-            .child(chrome::notice_line(TITLE, chrome::Tone::Warning, p))
-            .child(caption(machine.overload_line()))
-            .child(list);
+            .gap_2();
+        let title = chrome::notice_line(TITLE, chrome::Tone::Warning, p);
+        let line = caption(machine.overload_line());
         if asked.is_some() {
-            return Some(card);
+            return Some(card.child(title).child(line).child(list));
         }
-        Some(
-            card.children(over.or_else(|| note.map(caption))).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
+        let show_host = self
+            .quiet_button("overload-hosts", "Show host", IconName::ChartPie, true)
+            .debug_selector(|| "overload-hosts".into())
+            .on_click(
+                cx.listener(|this, _, window, cx| this.open_feature(Screen::Hosts, window, cx)),
+            );
+        let dismiss = match low {
+            true => self.icon_button("overload-dismiss", "Not now", IconName::Close, true),
+            false => self.quiet_button("overload-dismiss", "Not now", IconName::Close, true),
+        };
+        let dismiss = dismiss
+            .debug_selector(|| "overload-dismiss".into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.overload.dismissed = Some(since);
+                this.overload.confirm = None;
+                cx.notify();
+            }));
+        if low {
+            // Two lines, each with its button.
+            let row = || div().flex().items_center().gap_2();
+            return Some(
+                card.gap_0()
                     .child(
-                        self.quiet_button("overload-hosts", "Show host", IconName::ChartPie, true)
-                            .debug_selector(|| "overload-hosts".into())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_feature(Screen::Hosts, window, cx)
-                            })),
+                        row()
+                            .child(div().flex_1().min_w_0().child(title))
+                            .child(dismiss),
                     )
                     .child(
-                        self.quiet_button("overload-dismiss", "Not now", IconName::Close, true)
-                            .debug_selector(|| "overload-dismiss".into())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.overload.dismissed = Some(since);
-                                this.overload.confirm = None;
-                                cx.notify();
-                            })),
+                        row()
+                            .child(line.flex_1().min_w_0().truncate())
+                            .child(show_host.flex_shrink_0()),
                     ),
-            ),
+            );
+        }
+        Some(
+            card.child(title)
+                .child(line)
+                .child(list)
+                .children(over.or_else(|| note.map(caption)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(show_host)
+                        .child(dismiss),
+                ),
         )
     }
 

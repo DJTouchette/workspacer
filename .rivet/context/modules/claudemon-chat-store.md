@@ -15,6 +15,7 @@ related_paths:
   - "services/claudemon/src/session/conversation/codex_file.rs"
   - "services/claudemon/src/session/conversation/follow.rs"
   - "services/claudemon/src/session/conversation/import.rs"
+  - "services/claudemon/src/session/conversation/amend.rs"
   - "services/claudemon/src/session/conversation/doubles.rs"
   - "services/claudemon/src/session/conversation/tail.rs"
   - "services/claudemon/src/daemon/chat_import.rs"
@@ -39,8 +40,10 @@ recreates the file, and only a delete from History removes a chat.
 | `conversation/saving.rs` | who writes when; open, forget, delete, every read |
 | `conversation/source.rs` | what a driver must say so nothing is saved twice or lost |
 | `conversation/file.rs` | what of a provider's file a chat lacks |
+| `conversation/turns.rs` | putting Codex's turns in order that a driver heard only a part of |
 | `conversation/claude_file.rs`, `codex_file.rs` | how Claude's transcript and Codex's rollout are read |
 | `conversation/import.rs` | adding that to a chat nobody runs |
+| `conversation/amend.rs` | changes in the middle of a chat: a late result, a rewind |
 | `conversation/doubles.rs` | what an engine from before saved Claude and Codex chats added a second time |
 | `conversation/tail.rs`, `follow.rs` | adding it to one that runs: a Claude terminal's, and Codex's |
 | `daemon/chat_import.rs` | when: on demand, and all of History in the background |
@@ -248,23 +251,56 @@ transcript.
    the chat has: its later rows add only the rest.
 2. `Place::tip`: the last record a driver heard, or the one a fork was made at. All
    before it was heard, or is not to be shown.
-3. The ids. An item without one goes with the item before it.
+3. The ids. An item without one goes with the item before it. Only an error is known by the
+   message it came after and by being one of the API's, else by its text (`Held::failed`): a
+   driver hears of it apart from its record, and two in a row are one item.
 
-What is new goes behind what the chat has of the lines before it (`Gained::after`,
-`in_place`), within the last 200 items; mostly that is the end. Where it is not, the chat is
-cut there and its items are added again behind the new ones, in a new epoch: a Codex call
-that only the rollout has would else stand in the middle of the answer that was being
-written when the engine ended. A new message of the user's always goes to the end.
+What is new goes to the end, but a result that comes late in front of the next message of the
+user (`amend.rs`, which also takes back only what a rewind took back in its own file, and no
+file of the set still has). A Codex thread's own chat is not read this way, see "Turns heard in
+part" below; its subagents' are.
 
 A file that was cut, rewritten, moved or deleted never takes anything out of the chat, and a
 new file (`/clear`, a resume with another id) goes on in the same chat: the hooks of a
 terminal say which terminal they are of (see
 [session-lifecycle](../domains/session-lifecycle.md)), never its folder; a stream's
-frames name the conversation they are of. The row's `transcript_path` is the last file and
-`earlier_transcripts` the ones before it: what the chat lacks of those is read first
-(`behind_from`), and never again what it has, as an error has no id to be known by. A resume,
-a fork and a move to another account go on in the last one that says anything
-(`daemon::spawn::claude_transcripts`). A fork nothing was said in has no file, as Claude
+frames name the conversation they are of (those of one that died while no engine listened
+are in its shim's journal: `observe_conversations`).
+
+The transcripts of a Claude session are a set: `transcript_path` is the current one and
+`earlier_transcripts` all of them, the current one included, as an earlier engine moves
+`transcript_path` and keeps no list. Any of them may be missing, grow or come back (a
+`/resume` typed back, an earlier engine that goes on in the first file). `file::Place` keeps
+how far each was read, told apart by its content, and each is read to its end once, in the
+order of their last words (`by_last_words`). The tail of a terminal looks at the others
+whenever their length changed (`Tail::past`). `tail/walk_tests.rs` walks through all of this
+at random. Subagents' files are beside each of them (`claude_subagents::artifacts`), and the
+usage is one fold over all, as `/branch` copies messages with their ids.
+
+An earlier engine gave what a `/clear` began to the terminal of the folder that was started
+last, and nothing tells for certain whose it is. So nothing is moved to another session: such a
+row keeps what it names, and its chat is the session's first transcript and then that one. At
+start `Db::list_transcripts` begins the list of such a row, once. The one it names is in the
+list only if the session's own hooks show that its first one ended right before, and nobody else
+can have been in the folder (no other session there at that time, no hook of another
+conversation, no session or row of its own for it). In any other case the list lacks it
+(`may_be_anothers`, also of a row that an earlier engine moved on later): a resume goes by the
+session's own id, and a terminal that still runs is not known by it. Once such a session goes on
+in its own, the chat loses the words of the other one if something says that they are another
+session's (`Db::is_anothers`, `ConversationStore::leave`), as it did in that engine. A hook that
+names the first one in the middle of its conversation (no `SessionStart`) says so too: the
+session never left it. A terminal that was open all along is in the other one if its own hooks
+went on there right after they ended the first, and nobody else ended one then
+(`Db::went_on_itself`). If that cannot be told, the other one is read on into its chat until a
+hook does: two that were cleared at the same moment had their hooks mixed up, and the chat of the
+one that is in there would stand still. Limits: where nothing says so the words stay, as they may be its own; and
+until then the same words can be in two sessions.
+
+An engine that ends before it has taken those words out leaves that to the next one, which finds
+it in the hooks of a terminal that still runs (`Db::was_put_in`).
+A resume, a fork and a move to another account go on in the one with the newest words
+(`daemon::spawn::claude_transcripts`); a terminal's hooks tell of a `/resume`, so there the
+row's current one comes first. A fork nothing was said in has no file, as Claude
 writes it with its first message: its resume forks the source again, where the chat of the
 fork ends (`outside::fork_again_if_unwritten`). What a rewind left behind stays in the transcript as a branch of the `parentUuid`
 tree: `claude_file` leaves it out, and a rewind seen while the chat grows
@@ -302,7 +338,10 @@ An import that lost something all the same fails, and its place stays where it w
 empty chat) or `failed`
 (tried again when opened or asked). `reading` has the imports that are going on. An engine
 that finds one there did not end in order; after two in a row without getting any further the
-file is left out, with the reason, until somebody asks again. It covers imports only: a file
+file is left out, with the reason, until somebody asks again: also when its session is used
+meanwhile, and a subagent's file is told of with its parent. A resume in the app tries it once
+more, and when a history cannot be read then, the chat says what is missing before it goes on
+(`bring_up_to_go_on`): later it would come behind the new words. It covers imports only: a file
 that a running session reads is read again. A session that is being deleted is left alone
 (`is_deleting`); a delete that a crash cut off is finished before the first import.
 `GET /chats/import` is the state (`gone_titles`: the first five without a file), `POST` clears the notes and starts. The hub has
@@ -353,9 +392,55 @@ turn the chat has whole.
 | proposed plan, async message | the plan item's id, the call's id | all seen |
 | a review's answer | its `msg_…`; before that `<turn>/review` live, unnamed in the file | 0.155 |
 
-The place (`Place::tip`) is only ever the end of a turn (`turn_end`), so a kill within a turn
-reads that turn again and joins it by id. Seen with 0.104, 0.118, 0.132, 0.142, 0.149, 0.155,
-0.160 and 0.180.
+**Turns heard in part** (`turns.rs`). Codex goes on without the engine, and there are calls it
+tells no driver of at all (`view_image` of a file that is not there, `get_goal`, bad arguments,
+an unknown tool). So no item of a turn that an engine joined has a place by itself, and no
+single item is ever placed: that was tried twice. `settle` lays what the chat has behind a
+place beside what the rollout has behind it, and writes the chat again, in a new epoch, from
+where the two differ.
+
+- **The place** is the end of a turn: `Place::tip` names it in the rollout (`turn_end`), and
+  `Place::at` is the chat's last item up to it. It holds only if it proves itself: the turn is
+  in the conversation as it is now, and the chat still has that item (`proven`). If not, after
+  a fork, a revert, a turn taken back outside or an import that failed (`Place::lacks`), the
+  whole rollout is read and the whole chat settled against it. Nothing is ever added at the
+  end because the place is not known, and who changes a chat behind the file's back clears it
+  or takes it back with the chat.
+- The rollout says what there is, once, and in which order; an item that both have stays as
+  the chat has it. What only the chat has (a notice, a decision, the part of an answer that
+  was broken off) stays in its turn, behind what it followed, and an answer that is not in the
+  file yet is the last. A row leaves the chat only because its turn was taken back
+  (`Conversation` knows all turns of a thread, those that are gone too), or because an engine
+  that was killed had added it twice.
+- Nothing leaves it unless `Conversation::is_whole`: every rollout of the thread and of those
+  it builds on was found, opened and read from its first line to its end, and the first one
+  builds on no other. With the middle one of three missing, the first looks like one that was
+  left behind. So with any of them missing, cut, compressed or unreadable, what the others say
+  is added and put in order, and nothing goes. `Place::settled_with` keeps which others there
+  were and how each stood (length and time), and the same of its own if anything was not whole:
+  once that changes, the next import settles the whole chat again. A turn that was heard moves
+  the place on, but not that. Behind the end of a turn that is in its own rollout only that one
+  counts.
+- An id names an item only within its turn (`call_key`): a model may count its calls from
+  `call_0` in each. Where it calls every one `call_0`, what the call says tells them apart.
+  The same text sent twice is told apart by its turn.
+- It is done as an engine joins, at the end of the first turn it hears end, when a frame says
+  what the chat has already, and by the import. What the rollout told is then not taken again
+  from the wire (`Told`, `codex/settling.rs`).
+- A long turn is more than a log holds: until it is written none of it goes from memory
+  (`Saved::holds_until`).
+
+`providers/codex/joining_tests.rs` plays random sessions of a made-up Codex (its rows and
+frames come in the order that 0.180 was recorded to have) with engines that are killed, forks,
+reverts, turns outside and failed imports, and compares each chat with an import of the same
+rollouts into an empty store (`WKS_JOINING_FROM`, `WKS_JOINING_COUNT` for more of them;
+`WKS_ONCE_FROM`, `WKS_ONCE_COUNT` for the sessions that went wrong once). In a turn of which no
+engine missed anything, the calls Codex tells nobody of are not in the chat. A second test takes
+away, cuts or breaks any one of the rollouts for a while (`WKS_SPOILS_FROM`,
+`WKS_SPOILS_COUNT`): nothing may go meanwhile, and all is right once it is back. It lets pass what
+is listed below for such a file.
+
+Seen with 0.104, 0.118, 0.132, 0.142, 0.149, 0.155, 0.160 and 0.180.
 
 Easy to get wrong:
 
@@ -368,17 +453,21 @@ Easy to get wrong:
   went. What a script ran (`exec`, the code mode) has only items; the script is not shown. An
   older file has what the model asked for and was answered, which is converted; there a script is
   shown, since nothing else says what it did.
+- Before 0.160 the item of a command that paused has only what it said after that, live and in
+  the file, and the item of a refused one has nothing (live in 0.180, too). What the model
+  was answered has it all, so the longer one counts where it ends in the other (`has_more`). The
+  driver settles the chat at the end of each turn with a command of such a Codex or a refused
+  one, and a saved result gets the rest.
+- `file::READ_AS` counts up when more is read from a file than before: a chat that was settled
+  under an earlier count is settled whole once more.
 - Going back: before 0.155 a `thread_rolled_back {num_turns}` in the same file. Since then a
   new file, `rollout-<time>-<thread>_<own id>.jsonl`, whose `session_meta.history_base` names
   the earlier file and the byte up to which it counts, or which has none when the thread went
   back to its first message. A fork that goes back to before it began builds on the original's
   file, not on its own. So what was left is found by comparing the new file's conversation
-  with that of every earlier file of the thread (`left_behind`). `thread/reverted` comes for our own going back too, so the same
-  turns are taken back twice: `go_back` leaves a chat alone whose end is already before that
-  point.
-- A fork copies the history (old) or names it (`history_base`, new). `CodexFile` reads both as
-  one file; what it builds on is read in parts (`Record::rest`), and the chat is not past the
-  first line before it has all of them. Our own fork copies our chat (`ForkedChat::Of`).
+  with that of every earlier file of the thread, and of those it was forked from.
+- A fork copies the history (old) or names it (`history_base`, new). `Conversation` reads both as
+  one thread, a part at a time. Our own fork copies our chat (`ForkedChat::Of`).
 - A compaction (`compacted`) replaces what the model has, not the chat. It adds one item.
 - A driver that joins a running turn takes only whole messages until one begins before its
   eyes, and none that the catch-up read from the file (`codex/messages.rs`).
@@ -386,16 +475,31 @@ Easy to get wrong:
   it left (`left`), so the tailer does not follow that.
 - With `local_thread_store_compression` (off by default in 0.180) Codex turns a rollout that was
   not used for some time into `.jsonl.zst`, and back as it resumes the thread. Only a chat that
-  is not there or not whole looks for those (`Unpacking`), in a folder that goes afterwards, or at the next start after a crash. One that
-  unpacks to more than 2 GB is refused, with the reason.
+  is not there or not whole looks for its own among those (`Unpacking`), and every one that is
+  settled for what its own builds on. They go to a folder that goes afterwards, or at the next
+  start after a crash. One that unpacks to more than 2 GB is refused, with the reason. A fork
+  whose beginning is in one that cannot be unpacked has only its own words until it can: it is
+  told as failed, and tried again. A whole chat does not hear of a turn that was taken back in
+  another terminal if its own rollout was compressed before anybody opened it: it has that once
+  the thread goes on.
 - Codex moves files to `archived_sessions/`. A subagent has a thread and a file of its own that
   names its parent (`source.subagent.thread_spawn`).
 
 What is not covered:
 
-- Before 0.142, turns heard live and then taken back outside of Workspacer can stay in the
-  chat.
-- If a file that another builds on is gone, only the later part is there.
+- If a file that another builds on is gone, an import has only the later part. A chat that had
+  the rest keeps it. What a chat took in while a file of it was away can have a second mark of
+  the same compaction, and a piece of an answer that Codex gave up, or a message it never took,
+  can stand in another place. Where a model counts its calls, a late result can stand with a
+  later call of the same id, and a call that was cut off can be there twice.
+- A rollout that is cut exactly behind a line looks whole. The chat loses nothing by it, but if
+  a turn is heard meanwhile, a turn that was cut off and is not in the chat stays out. So it is
+  with one that is cut before the end of its first line of the conversation, if the chat is new.
+- Codex does not resume a thread while a file that it builds on is missing. A headless session
+  then keeps the messages it is sent, says so in the chat, and asks again with each message and
+  while one waits (`codex/rejoin.rs`). What waits is lost if the engine goes.
+- Where the chat of a terminal is read from the rollout as it runs (the app-server could not be
+  joined), a command of a Codex before 0.160 has only its end until the chat is next settled.
 - A call that did not come to run (bad arguments, a picture that is not there) is only in the
   file. Before 0.155, web searches are not read from it, a patch in a shell command is the
   command there, and the end of a command that outlived its turn is not in it.
@@ -405,9 +509,15 @@ What is not covered:
   (`goes_on_elsewhere`): Codex names the threads that begin or work to every connection.
 - A message that Claude or Codex did not get yet is on no record: one sent with a launch or
   a resume is lost when the engine goes before the agent is up (Codex: has its thread).
+- If `chats.db` is lost, the transcripts of a Claude session are read one after the other:
+  a conversation that was gone back to stands in one piece.
 - Which transcripts a Claude session went through is known only for a `/clear` that an engine
   with `earlier_transcripts` heard. The files themselves do not name the one before them, so
-  an older session still has what its row names, and a resume goes on from its own id.
+  an older session has its first one and what its row names, and the chat does not say what it
+  lacks. A terminal that runs through the update in a conversation that is a session of its own
+  goes on in that session's chat until it is resumed.
+- An error that the chat lacks for an earlier turn than its last one stays out of it where the
+  driver had heard the record.
 - A message sent into a running turn less than half a second before the engine is killed can
   stand at the end of that turn, after ones sent later:
   until then only Codex has it. Calls that run side by side stand in the order they ended.

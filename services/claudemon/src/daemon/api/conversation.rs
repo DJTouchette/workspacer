@@ -973,6 +973,7 @@ mod tests {
             requested_selection: None,
             transcript_path: Some(path),
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1037,6 +1038,7 @@ mod tests {
                 requested_selection: None,
                 transcript_path: path.map(|p| p.to_string_lossy().into_owned()),
                 earlier_transcripts: Vec::new(),
+                may_be_anothers: false,
                 config_root: root.map(|r| r.to_string_lossy().into_owned()),
                 provider: None,
                 transport: Some("stream".into()),
@@ -1095,6 +1097,7 @@ mod tests {
             requested_selection: None,
             transcript_path: Some(path),
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -1352,6 +1355,7 @@ mod tests {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),
@@ -1395,6 +1399,7 @@ mod tests {
             requested_selection: None,
             transcript_path: None,
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: Some(profile.to_string_lossy().into_owned()),
             provider: Some("claude".into()),
             transport: Some("stream".into()),
@@ -2205,7 +2210,9 @@ mod tests {
     async fn the_idle_memo_is_bounded() {
         let state = test_state();
         for i in 0..3000 {
-            state.conv.note_read(&format!("s-{i}"), "/nowhere".as_ref());
+            state
+                .conv
+                .note_read(&format!("s-{i}"), &["/nowhere".into()]);
         }
         assert!(state.conv.idle_memo_len() <= 1024);
     }

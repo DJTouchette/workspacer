@@ -8,7 +8,7 @@
 //! chat ([`CodexFile`]), and mode, usage and plan through the [`AgentUpdate`]s
 //! the app-server driver emits too.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -603,10 +603,7 @@ impl Unpacking {
     /// Why the rollout of `session_id`, last known to be `recorded`, could not
     /// be unpacked.
     pub(crate) fn problem(&self, session_id: &str, recorded: Option<&Path>) -> Option<String> {
-        let thread = thread_for(session_id).or_else(|| thread_in(recorded?))?;
-        let all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
-        let found = all.2.iter().find(|(name, _)| name.contains(&thread));
-        found.map(|(_, why)| why.clone())
+        not_unpacked(&thread_for(session_id).or_else(|| thread_in(recorded?))?)
     }
 
     fn unpacked(is_it: &impl Fn(&str) -> bool) -> Option<PathBuf> {
@@ -646,6 +643,14 @@ impl Drop for Unpacking {
     }
 }
 
+/// Why the rollout with `id` in its name could not be unpacked, if that was
+/// tried while there is an [`Unpacking`].
+pub(crate) fn not_unpacked(id: &str) -> Option<String> {
+    let all = UNPACKING.lock().unwrap_or_else(|p| p.into_inner());
+    let found = all.2.iter().find(|(name, _)| name.contains(id));
+    found.map(|(_, why)| why.clone())
+}
+
 fn unpack(packed: &Path, into: &Path, limit: u64) -> anyhow::Result<()> {
     std::fs::create_dir_all(into.parent().context("a folder")?)?;
     let packed = std::io::BufReader::new(std::fs::File::open(packed)?);
@@ -666,11 +671,13 @@ pub fn rollout_for_thread(thread_id: &str) -> Option<PathBuf> {
     newest_rollout(of_thread(thread_id))
 }
 
-/// Every rollout of the thread, the oldest first, but for compressed ones.
+/// Every rollout of the thread, the oldest first, but for compressed ones. Of
+/// one that is there twice it is the one that [`rollout_for_thread`] takes.
 pub fn rollouts_of_thread(thread_id: &str) -> Vec<PathBuf> {
     let mut all = files_with_name(&of_thread(thread_id), false);
     all.sort();
-    all.into_iter().map(|(_, path)| path).collect()
+    let all: BTreeMap<_, _> = all.into_iter().collect();
+    all.into_values().collect()
 }
 
 fn of_thread(thread_id: &str) -> impl Fn(&str) -> bool {
@@ -685,6 +692,17 @@ pub fn rollout_by_id(id: &str) -> Option<PathBuf> {
         let before = name.strip_suffix(id);
         before.is_some_and(|before| before.ends_with(['-', '_']))
     })
+}
+
+/// Every rollout that is named by one of `ids`, compressed ones too.
+pub(crate) fn rollouts_named(ids: &[String]) -> Vec<PathBuf> {
+    let named = |id: &String| {
+        let (of_thread, last) = (of_thread(id), format!("_{id}"));
+        let is_it = move |name: &str| of_thread(name) || name.ends_with(&last);
+        [false, true].map(|packed| files_with_name(&is_it, packed))
+    };
+    let all = ids.iter().flat_map(named).flatten();
+    all.map(|(_, path)| path).collect()
 }
 
 /// Whether `path` is in a folder Codex keeps rollouts in.
@@ -973,7 +991,7 @@ async fn tail(
                 .unwrap_or(path);
             let mut following = match following.filter(|following| following.path() == path) {
                 Some(following) => following,
-                None => owner.follow(&id, &path, Box::new(CodexFile::new(false)))?,
+                None => owner.follow(&id, &path, || Box::new(CodexFile::new(false)))?,
             };
             let mut rows = Vec::new();
             let news = following.read(|line, held| {
@@ -1090,6 +1108,29 @@ pub(crate) fn forget_thread(session_id: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Somebody put a backup back, say. Read twice, the chat would lose what
+    /// only it has.
+    #[test]
+    fn a_rollout_that_is_there_twice_counts_once() {
+        const THREAD: &str = "01a2cc97-58bf-7bd1-854f-653d2e1a9207";
+        let dir = crate::session::conversation::tests::Scratch::new();
+        let _home = HomeInUse::new(&dir.0);
+        let names = [
+            format!("rollout-2026-12-31T10-00-01-{THREAD}.jsonl"),
+            format!("rollout-2026-12-31T10-00-02-{THREAD}_01a2.jsonl"),
+        ];
+        let paths = ["archived_sessions", "sessions"].map(|folder| {
+            let folder = dir.0.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            names.each_ref().map(|name| {
+                std::fs::write(folder.join(name), "{}\n").unwrap();
+                folder.join(name)
+            })
+        });
+        assert_eq!(rollouts_of_thread(THREAD), paths[1]);
+        assert_eq!(rollout_for_thread(THREAD).as_ref(), paths[1].last());
+    }
 
     /// A few kilobytes can unpack to more than the disk has.
     #[test]

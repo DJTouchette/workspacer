@@ -276,7 +276,7 @@ pub async fn handle(
             // for this session must not run beside it.
             store.warm.discard(Some(&source), None);
             restore_history_transcript(&db, &source).await;
-            if let Some(now) = claude_conversation(&store, &db, &source).await {
+            if let Some(now) = resumed_conversation(&store, &conv, &db, &source).await {
                 for arg in &mut payload.argv {
                     if *arg == source {
                         *arg = now.clone();
@@ -295,7 +295,8 @@ pub async fn handle(
         store.last_driver_over(&session_id).await;
         used_again(&conv, &session_id).await;
         let state = store.get(&session_id);
-        let _ = super::chat_import::bring_up_whole(&conv, &db, &session_id, state).await;
+        let provider = payload.rollout_provider.as_deref().unwrap_or_default();
+        super::chat_import::bring_up_to_go_on(&conv, &db, (&session_id, provider), state).await;
     }
     match store.engines.start_pty(
         &store,
@@ -942,8 +943,8 @@ async fn restore_history_transcript(db: &crate::store::Db, session_id: &str) {
 }
 
 /// The transcripts of the session `id` that went on in another after a
-/// `/clear`, the latest first, as far as they are there and say anything; none
-/// for any other session.
+/// `/clear`, the one it was in last first, as far as they are there and say
+/// anything; none for any other session.
 pub(crate) async fn claude_transcripts(
     store: &SessionStore,
     db: &crate::store::Db,
@@ -952,21 +953,38 @@ pub(crate) async fn claude_transcripts(
     let (known, db, id) = (store.get(id), db.clone(), id.to_owned());
     let found = tokio::task::spawn_blocking(move || {
         let known = match known.filter(|state| state.transcript_path.is_some()) {
-            Some(state) => Some((state.transcript_path, state.earlier_transcripts)),
-            None => (db.history_row(&id).ok().flatten())
-                .map(|row| (row.transcript_path, row.earlier_transcripts)),
+            Some(state) => Some((
+                state.transport,
+                state.transcript_path.filter(|_| !state.may_be_anothers),
+                state.earlier_transcripts,
+            )),
+            None => (db.history_row(&id).ok().flatten()).map(|row| {
+                (
+                    crate::session::Transport::from(row.transport()),
+                    row.transcript_path.filter(|_| !row.may_be_anothers),
+                    row.earlier_transcripts,
+                )
+            }),
         };
-        let (latest, earlier) = known.unwrap_or_default();
-        if earlier.is_empty() {
+        let Some((transport, latest, mut all)) = known.filter(|known| !known.2.is_empty()) else {
             return Vec::new();
-        }
-        let says = |path: &String| {
-            let path = std::path::Path::new(path);
+        };
+        all.extend(latest.clone());
+        let says = |path: &std::path::PathBuf| {
             crate::session::transcript::path_is_allowed(path)
                 && crate::session::conversation::claude_says_anything(path).unwrap_or(false)
         };
-        let all = latest.into_iter().chain(earlier.into_iter().rev());
-        all.filter(says).collect()
+        let all = all.into_iter().map(Into::into).filter(says);
+        let mut all: Vec<std::path::PathBuf> = all.collect();
+        crate::session::conversation::by_last_words(&mut all);
+        let path = |path: &std::path::PathBuf| path.to_string_lossy().into_owned();
+        let mut all: Vec<String> = all.iter().rev().map(path).collect();
+        // A terminal's hooks tell of a `/resume`. An older engine that drives
+        // one does not keep which it went on in: something was said there last.
+        if transport == crate::session::Transport::Pty {
+            all.sort_by_key(|path| Some(path) != latest.as_ref());
+        }
+        all
     });
     found.await.unwrap_or_default()
 }
@@ -978,9 +996,57 @@ pub(crate) async fn claude_conversation(
     id: &str,
 ) -> Option<String> {
     let transcripts = claude_transcripts(store, db, id).await;
-    let conversation = crate::session::state::transcript_id(transcripts.first()?)?;
+    conversation_in(transcripts.first()?, id)
+}
+
+fn conversation_in(transcript: &str, id: &str) -> Option<String> {
+    let conversation = crate::session::state::transcript_id(transcript)?;
     let other = conversation != id && crate::daemon::api::valid_session_id(conversation);
     other.then(|| conversation.to_owned())
+}
+
+/// [`claude_conversation`] of a session that is about to be resumed in it.
+async fn resumed_conversation(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &crate::store::Db,
+    id: &str,
+) -> Option<String> {
+    let state = store.get(id);
+    let (path, its, in_doubt) = match &state {
+        Some(state) if state.transcript_path.is_some() => (
+            state.transcript_path.clone(),
+            state.earlier_transcripts.clone(),
+            state.may_be_anothers,
+        ),
+        _ => {
+            let row = db.history_row(id).ok().flatten()?;
+            (
+                row.transcript_path,
+                row.earlier_transcripts,
+                row.may_be_anothers,
+            )
+        }
+    };
+    if let Some(path) = path.filter(|_| in_doubt) {
+        // What its chat has of that one comes before all that is said now.
+        super::chat_import::bring_up_to_go_on(conv, db, (id, "claude"), state).await;
+        let (conv, db, key) = (conv.clone(), db.clone(), id.to_owned());
+        let left = tokio::task::spawn_blocking(move || {
+            if db.is_anothers(&key, &path)? {
+                let its: Vec<_> = its.iter().map(Into::into).collect();
+                conv.leave(&key, path.as_ref(), &its)?;
+            }
+            anyhow::Ok(())
+        });
+        if let Ok(Err(err)) = left.await {
+            tracing::warn!(session = %id, ?err, "a chat keeps what it has of another session");
+        }
+    }
+    let latest = claude_transcripts(store, db, id).await.into_iter().next()?;
+    // An older engine may have gone on in one of the others.
+    store.resumes_in(id, &latest);
+    conversation_in(&latest, id)
 }
 
 /// The session a Claude PTY argv resumes: `--resume <id>` or `--resume=<id>`.
@@ -1100,7 +1166,7 @@ pub async fn handle_managed(
     if let Some(source) = (payload.resume.as_deref())
         .filter(|_| payload.provider == Provider::Claude && !payload.fork)
     {
-        payload.conversation = claude_conversation(&store, &db, source).await;
+        payload.conversation = resumed_conversation(&store, &conv, &db, source).await;
     }
     if let Some(outside) = payload
         .outside
@@ -1201,11 +1267,8 @@ pub async fn handle_managed(
             });
             let state = Some(state);
             used_again(&conv, &session_id).await;
-            if let Err(why) =
-                super::chat_import::bring_up_whole(&conv, &db, &session_id, state).await
-            {
-                tracing::warn!(%session_id, %why, "a session goes on without all of its history");
-            }
+            let chat = (session_id.as_str(), payload.provider.as_str());
+            super::chat_import::bring_up_to_go_on(&conv, &db, chat, state).await;
         }
         let (conv, id) = (conv.clone(), session_id.clone());
         payload.saved_chat = tokio::task::spawn_blocking(move || conv.load_chat(&id))
@@ -2323,6 +2386,7 @@ mod tests {
             requested_selection: None,
             transcript_path: Some(path),
             earlier_transcripts: Vec::new(),
+            may_be_anothers: false,
             config_root: None,
             provider: None,
             transport: None,
@@ -2353,6 +2417,58 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_resume_keeps_what_the_chat_has_of_anothers_transcript_before_what_comes() {
+        let row = |id: &str, hour: u8| {
+            serde_json::json!({ "type": "user", "uuid": id, "parentUuid": null,
+                "timestamp": format!("2026-01-01T{hour:02}:00:00.000Z"),
+                "message": { "role": "user", "content": id } })
+        };
+        let (dir, others) =
+            crate::session::conversation::tests::transcript_fixture(&[row("theirs", 2)]);
+        let first = std::path::Path::new(&others).with_file_name("s.jsonl");
+        std::fs::write(&first, format!("{}\n", row("first", 1))).unwrap();
+        for (is_loaded, is_told) in [(true, false), (false, false), (true, true), (false, true)] {
+            let store = SessionStore::new();
+            let conv = ConversationStore::new();
+            let db =
+                crate::store::Db::open(dir.0.join(format!("{is_loaded}{is_told}.db"))).unwrap();
+            conv.save_chats_in(&crate::testtmp::db_path("resume-chats"), &db);
+            let mut state = crate::session::SessionState::new("s".into(), Some("/work".into()));
+            state.mode = crate::session::SessionMode::Stopped;
+            state.user_prompts = 2;
+            state.transcript_path = Some(others.clone());
+            state.earlier_transcripts = vec![first.to_string_lossy().into_owned()];
+            state.may_be_anothers = true;
+            let facts = crate::store::history::HistoryFacts::from_state(&state);
+            db.record_history(&[(facts, true)]).unwrap();
+            if is_told {
+                let mut other = crate::session::SessionState::new("o".into(), None);
+                other.transcript_path = Some(others.clone());
+                let facts = crate::store::history::HistoryFacts::from_state(&other);
+                db.record_history(&[(facts, true)]).unwrap();
+            }
+            if is_loaded {
+                store.hydrate(db.load_recent_sessions(10).unwrap());
+            }
+            assert_eq!(resumed_conversation(&store, &conv, &db, "s").await, None);
+            let chat = conv.whole_chat("s").unwrap().unwrap();
+            let said: Vec<_> = chat
+                .items
+                .iter()
+                .map(|item| serde_json::json!(item)["text"].clone())
+                .collect();
+            // What something says is another session's goes.
+            let wanted = if is_told {
+                &["first"][..]
+            } else {
+                &["first", "theirs"]
+            };
+            assert_eq!(said, wanted);
+            assert!(store.get("s").is_none_or(|state| !state.may_be_anothers));
+        }
     }
 
     #[tokio::test]

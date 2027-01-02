@@ -236,7 +236,7 @@ pub(crate) const HISTORY_COLUMNS: &[(&str, &str)] = &[
     ("plan", "TEXT"),
     // Its subagents (`SubagentInfo` JSON, an array).
     ("subagents", "TEXT"),
-    // `SessionState::earlier_transcripts`, a JSON array.
+    // `HistoryFacts::transcripts`, a JSON array.
     ("earlier_transcripts", "TEXT"),
 ];
 

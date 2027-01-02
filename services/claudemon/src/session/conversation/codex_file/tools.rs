@@ -9,41 +9,160 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use super::super::ConversationItem;
+use super::super::{file::record_id, ConversationItem};
 use crate::providers::codex::{command_as_written, translate_item};
 use crate::providers::AgentUpdate;
 
+/// Which calls a file tells of, and which of their results, each by its
+/// [`call_key`].
+#[derive(Debug, Clone, Default)]
+pub struct Told {
+    pub begun: HashSet<u64>,
+    pub over: HashSet<u64>,
+    /// The message or thought at the end of the chat that the file does not have
+    /// yet.
+    pub writing: Option<String>,
+}
+
+impl Told {
+    pub fn add(&mut self, other: &Told) {
+        self.begun.extend(&other.begun);
+        self.over.extend(&other.over);
+    }
+
+    /// The user said `text` in `turn`, as what nobody knows.
+    pub(super) fn sent(&mut self, turn: &str, text: &str) {
+        self.begun.insert(call_key(turn, text.trim()));
+    }
+
+    /// Whether the chat has this message from the file, under another id.
+    pub fn is_sent(&self, turn: &str, text: &str) -> bool {
+        self.begun.contains(&call_key(turn, text.trim()))
+    }
+
+    /// The conversation was compacted in `turn`, which the item `id` says if
+    /// the file has those.
+    pub(super) fn compacted(&mut self, turn: &str, id: Option<&str>) {
+        let any = id.map_or("compacted", |_| "");
+        let id = id.map(|id| call_key(turn, id));
+        self.over
+            .extend(id.into_iter().chain([call_key(turn, any)]));
+    }
+
+    /// Whether the chat has the compaction that a driver is told of in `turn`,
+    /// by the item `id` or as an older Codex does: a newer one says the same in
+    /// both ways.
+    pub fn is_compacted(&self, turn: &str, id: Option<&str>) -> bool {
+        let keys = [
+            call_key(turn, "compacted"),
+            call_key(turn, id.unwrap_or("")),
+        ];
+        keys.iter().any(|key| self.over.contains(key))
+    }
+
+    /// A driver took that in.
+    pub fn heard_compacted(&mut self, turn: &str) {
+        self.over.insert(call_key(turn, ""));
+    }
+}
+
+/// The name of the call `id` of `turn`: a model may use the id again in the
+/// next one.
+pub fn call_key(turn: &str, id: &str) -> u64 {
+    record_id(&format!("{turn} {id}"))
+}
+
 /// What is known of the calls so far.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Tools {
     /// The file has the app-server's items.
     pub(super) has_items: bool,
+    pub(super) told: Told,
     /// Calls that are not shown, whose outputs come later.
     unshown: HashSet<String>,
-    /// Shown calls without an output yet, with whether their item came.
-    open: HashMap<String, bool>,
+    /// Shown calls without a result yet.
+    open: HashSet<u64>,
+    done: HashMap<u64, Done>,
+    /// The ones of those that are not over.
+    halves: Vec<u64>,
     /// Calls to Codex's own tools for subagents: which, and for which agents.
     agents: HashMap<String, (&'static str, Vec<String>)>,
     /// Commands that go on after their call was answered, by Codex's number
     /// for them: the call, and what they said so far.
-    running: BTreeMap<u64, (String, String)>,
+    running: BTreeMap<u64, Running>,
     /// The calls that ask one of those for more.
     polls: HashMap<String, u64>,
 }
 
+#[derive(Clone)]
+struct Running {
+    call: String,
+    key: u64,
+    said: String,
+}
+
+/// A call with a result, on the line that ends there. Until its turn ends the
+/// other half of it can come: what the model was answered, or the app-server's
+/// item.
+#[derive(Clone)]
+enum Done {
+    Output(u64, String),
+    /// With what a command said, as the item has it.
+    Item(u64, Option<String>),
+    Over,
+}
+
+/// Where what a call says comes from.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// It is not shown, or was.
+    Nothing,
+    Output,
+    /// It takes more than the output to tell: this is the app-server's item.
+    Item(Value),
+    /// The item on the line that ends there lacks some of this.
+    More(u64, String),
+}
+
+/// Whether `all` is what `part` says, with more before it. Before 0.160 the item
+/// of a command that paused has only what it said after that, and the one of a
+/// command that was refused has nothing.
+pub(in super::super) fn has_more(all: &str, part: &str) -> bool {
+    let (all, part) = (all.trim_end(), part.trim_end());
+    all.len() > part.len() && all.ends_with(part)
+}
+
+/// What the app-server's item of a call comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ItemSays {
+    /// The call, which is not shown yet, and its result.
+    All,
+    Result,
+    /// Its result, instead of the output on the line that ends here.
+    Instead(u64),
+    /// Nothing: a command that was interrupted has its result by then, and ends
+    /// later all the same.
+    Nothing,
+}
+
 impl Tools {
-    /// Take in a call. `false` for one that is not shown.
-    pub(super) fn call(&mut self, id: &str, name: &str, namespace: &str, arguments: &str) -> bool {
+    /// Take in a call of `turn`. `false` for one that is not shown.
+    pub(super) fn call(
+        &mut self,
+        (turn, id): (&str, &str),
+        name: &str,
+        namespace: &str,
+        arguments: &str,
+    ) -> bool {
         let input = || parsed(arguments).unwrap_or_default();
         let shown = match name {
             _ if TOLD_OTHERWISE.contains(&name) => false,
-            "write_stdin" if self.has_items => false,
             "write_stdin" => {
                 let command = input()["session_id"].as_u64();
                 let command = command.filter(|command| self.running.contains_key(command));
                 self.polls
                     .extend(command.map(|command| (id.to_owned(), command)));
-                command.is_none()
+                command.is_none() && !self.has_items
             }
             // A script, whose input is not JSON, and the call that waits for the
             // rest of one. What it ran has items.
@@ -55,29 +174,77 @@ impl Tools {
         };
         if !shown {
             self.unshown.insert(id.to_owned());
-        } else if self.has_items {
-            self.open.insert(id.to_owned(), false);
-        } else if let Some(tool) = agents_tool(name, namespace) {
+            return false;
+        }
+        let key = call_key(turn, id);
+        self.told.begun.insert(key);
+        self.done.remove(&key);
+        self.open.insert(key);
+        if self.has_items {
+            return true;
+        }
+        if let Some(tool) = agents_tool(name, namespace) {
             self.agents
                 .insert(id.to_owned(), (tool, agents_of(&input())));
         }
         shown
     }
 
-    /// Take in an item: whether its call is not shown yet.
-    pub(super) fn item(&mut self, id: &str) -> bool {
-        match self.open.get_mut(id) {
-            Some(came) => {
-                *came = true;
-                false
+    /// Take in the item of a call of `turn` on the line that ends at `end`, and
+    /// what it has of what a command said. That again if all of it is known.
+    pub(super) fn item(
+        &mut self,
+        (turn, id): (&str, &str),
+        said: Option<String>,
+        end: u64,
+    ) -> (ItemSays, Option<String>) {
+        let key = call_key(turn, id);
+        let was_open = self.open.remove(&key);
+        self.told.begun.insert(key);
+        self.told.over.insert(key);
+        let running = self.running.values().find(|ran| ran.key == key);
+        let mut all = running.map(|ran| ran.said.clone());
+        let says = match self.done.remove(&key) {
+            Some(Done::Output(line, output)) => {
+                all = Some(output);
+                ItemSays::Instead(line)
             }
-            None => true,
+            Some(_) => ItemSays::Nothing,
+            None if was_open => ItemSays::Result,
+            None => ItemSays::All,
+        };
+        let has_more = |all: &String| said.as_ref().is_some_and(|said| has_more(all, said));
+        let all = all.filter(has_more);
+        self.done.insert(key, Done::Item(end, said));
+        self.halves.push(key);
+        (says, all)
+    }
+
+    /// Whether the call is one of this file, or of one it builds on.
+    pub(super) fn knows(&self, turn: &str, id: &str) -> bool {
+        self.told.begun.contains(&call_key(turn, id))
+    }
+
+    fn answer(&mut self, key: u64, done: Done) {
+        self.open.remove(&key);
+        self.told.over.insert(key);
+        self.done.insert(key, done);
+        self.halves.push(key);
+    }
+
+    /// All that a command said, if its item lacks some of it.
+    fn rest_of(&self, key: u64, all: &str) -> Answer {
+        match self.done.get(&key) {
+            Some(Done::Item(line, Some(said))) if has_more(all, said) => {
+                Answer::More(*line, all.to_owned())
+            }
+            _ => Answer::Nothing,
         }
     }
 
-    /// Take in a call's output, a JSON value. `Err` for one that is not shown,
-    /// and the app-server's item where it takes more than the output to tell.
-    pub(super) fn output(&mut self, id: &str, output: &str) -> Result<Option<Value>, ()> {
+    /// Take in the output, a JSON value on the line ending at `end`, of a call
+    /// of `turn`.
+    pub(super) fn output(&mut self, (turn, id): (&str, &str), output: &str, end: u64) -> Answer {
         let text = || serde_json::from_str::<String>(output).unwrap_or_default();
         let goes_on = || {
             let goes_on = memchr::memmem::find(output.as_bytes(), RUNNING.as_bytes()).is_some();
@@ -88,50 +255,68 @@ impl Tools {
         };
         if self.unshown.remove(id) {
             let polled = self.polls.remove(id);
-            let item = polled.and_then(|command| self.more(command, &text()));
-            return item.map(Some).ok_or(());
+            return polled.map_or(Answer::Nothing, |command| self.more(command, &text()));
         }
-        if self.has_items {
-            // Without an item it did not come to run.
-            return match self.open.get(id) {
-                Some(false) if goes_on().is_some() => Err(()),
-                came => {
-                    let came = came == Some(&true);
-                    self.open.remove(id);
-                    (!came).then_some(None).ok_or(())
-                }
-            };
+        let key = call_key(turn, id);
+        if self.has_items && self.done.contains_key(&key) {
+            return self.rest_of(key, &said_in(output));
         }
         if let Some((tool, agents)) = self.agents.remove(id) {
-            return Ok(answered(id, tool, &agents, &text()));
+            self.answer(key, Done::Over);
+            return answered(id, tool, &agents, &text()).map_or(Answer::Output, Answer::Item);
         }
-        let Some(text) = goes_on() else {
-            return Ok(None);
+        let is_open = !self.has_items || self.open.contains(&key);
+        let goes_on = goes_on().filter(|_| is_open);
+        let Some((text, command)) = goes_on.and_then(|text| {
+            let said = ran(&text)?;
+            Some((said.text.to_owned(), said.goes_on?))
+        }) else {
+            // It did not come to run, was interrupted, or its item is late.
+            let done = match self.has_items {
+                true => Done::Output(end, said_in(output)),
+                false => Done::Over,
+            };
+            self.answer(key, done);
+            return Answer::Output;
         };
-        let said = ran(&text).ok_or(())?;
-        let command = said.goes_on.ok_or(())?;
-        self.running
-            .insert(command, (id.to_owned(), said.text.to_owned()));
-        Err(())
+        let (call, said) = (id.to_owned(), text);
+        self.running.insert(command, Running { call, key, said });
+        Answer::Nothing
     }
 
     /// What the commands said that go on as the turn ends. What they say later
     /// is shown where it is asked for.
     pub(super) fn turn_ended(&mut self) -> Vec<Value> {
-        let left = std::mem::take(&mut self.running).into_values();
-        left.map(|(call, said)| json!({"type": "commandExecution", "id": call, "aggregatedOutput": said}))
-            .collect()
+        for key in std::mem::take(&mut self.halves) {
+            self.done.entry(key).and_modify(|done| *done = Done::Over);
+        }
+        let mut left: Vec<_> = std::mem::take(&mut self.running).into_values().collect();
+        // Their items come once they end.
+        left.retain(|_| !self.has_items);
+        left.iter().for_each(|ran| self.answer(ran.key, Done::Over));
+        let left = left.into_iter();
+        left.map(
+            |ran| json!({"type": "commandExecution", "id": ran.call, "aggregatedOutput": ran.said}),
+        )
+        .collect()
     }
 
     /// Take in what a running command said since: its item, once it has ended.
-    fn more(&mut self, command: u64, output: &str) -> Option<Value> {
-        let said = ran(output)?;
-        let (_, all) = self.running.get_mut(&command)?;
-        all.push_str(said.text);
-        let code = said.code?;
-        let (call, all) = self.running.remove(&command)?;
-        Some(
-            json!({"type": "commandExecution", "id": call, "aggregatedOutput": all,
+    fn more(&mut self, command: u64, output: &str) -> Answer {
+        let Some((said, running)) = ran(output).zip(self.running.get_mut(&command)) else {
+            return Answer::Nothing;
+        };
+        running.said.push_str(said.text);
+        let Some(code) = said.code else {
+            return Answer::Nothing;
+        };
+        let ran = self.running.remove(&command).expect("just found");
+        if self.has_items {
+            return self.rest_of(ran.key, &ran.said);
+        }
+        self.answer(ran.key, Done::Over);
+        Answer::Item(
+            json!({"type": "commandExecution", "id": ran.call, "aggregatedOutput": ran.said,
             "exitCode": code}),
         )
     }
@@ -325,6 +510,15 @@ fn ran(output: &str) -> Option<Ran<'_>> {
     }
 }
 
+/// What an output, a JSON value, says itself.
+fn said_in(output: &str) -> String {
+    let output: Value = serde_json::from_str(output).unwrap_or_default();
+    match output.as_str().and_then(ran) {
+        Some(said) => said.text.to_owned(),
+        None => output_text(&output).0,
+    }
+}
+
 /// What the app-server's `item` shows at `method`.
 pub(super) fn shown(
     method: &str,
@@ -445,6 +639,12 @@ fn patch_input(patch: &str) -> Value {
     input
 }
 
+/// Whether Codex could not run the command, or was not allowed to.
+fn did_not_run(said: &str) -> bool {
+    let why = said.strip_prefix("exec_command failed");
+    why.is_some_and(|why| why.starts_with(": ") || why.starts_with(" for `"))
+}
+
 /// A tool's output as text, and whether it says that the tool failed: a
 /// string, an object with `content`/`output`/`text` and a success flag, or
 /// that object in a string.
@@ -488,7 +688,7 @@ fn output_text(output: &Value) -> (String, bool) {
                         (text, code != 0)
                     }
                     Some(said) => (said.text.to_owned(), false),
-                    None => (text.clone(), false),
+                    None => (text.clone(), did_not_run(text)),
                 },
             }
         }

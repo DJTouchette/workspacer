@@ -2675,6 +2675,16 @@ pub(crate) fn register_tooltip_mouse_handlers(
     check_is_hovered_during_prepaint: Rc<dyn Fn(&Window) -> bool>,
     window: &mut Window,
 ) {
+    // Workspacer patch: painted over (a menu opened) or moved from under a still pointer since the
+    // wait began. No mouse move may come to cancel it, and once shown nothing asks what is on top.
+    let waiting = matches!(
+        active_tooltip.borrow().as_ref(),
+        Some(ActiveTooltip::WaitingForShow { .. })
+    );
+    if waiting && !check_is_hovered(window) {
+        active_tooltip.borrow_mut().take();
+    }
+
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
         let build_tooltip = build_tooltip.clone();
