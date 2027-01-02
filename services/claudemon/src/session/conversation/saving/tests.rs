@@ -362,6 +362,103 @@ fn a_long_chat_is_paged_through_memory_and_store_without_gap_or_repeat() {
     check(&conv);
 }
 
+fn notice(text: &str) -> ConversationItem {
+    ConversationItem::AssistantNotice {
+        text: text.into(),
+        notice: true,
+        timestamp: None,
+    }
+}
+
+/// The ids of what a read of some `kinds` gives.
+fn of_kinds(
+    conv: &ConversationStore,
+    kinds: &str,
+    (since, before): (Option<u64>, Option<u64>),
+    limit: Option<usize>,
+) -> Vec<u64> {
+    let kinds = Kinds::parse(kinds);
+    let window = conv.read_window("s", since, before, limit, kinds.as_ref());
+    let window = window.unwrap().unwrap();
+    let last = conv.snapshot_window("s", None, None, Some(0)).unwrap();
+    assert_eq!((window.seq, window.first_seq), (last.seq, last.first_seq));
+    // Nothing streams here: an item's id is its sequence.
+    assert_eq!(window.window_first_seq, window.item_ids.first().copied());
+    assert_eq!(window.items.len(), window.item_ids.len());
+    window.item_ids
+}
+
+/// In the log, in the store, and where a page needs both.
+#[test]
+fn a_read_of_some_kinds_is_as_if_there_were_no_others() {
+    const ITEMS: u64 = 12_000;
+    const ALL: (Option<u64>, Option<u64>) = (None, None);
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    // Every 1000th is a notice, and the one behind it what the agent says.
+    let item = |n: u64| match n % 1000 {
+        0 => notice(&n.to_string()),
+        1 => says(&n.to_string()),
+        _ => tool(&n.to_string()),
+    };
+    for start in (0..ITEMS).step_by(500) {
+        conv.push("s", (start + 1..=start + 500).map(item).collect());
+    }
+    assert!(conv.flush_chats(LONG));
+    let held = conv.snapshot("s").unwrap().1.len() as u64;
+    assert!(held < ITEMS - 4000, "some are in the store only: {held}");
+    let notices: Vec<u64> = (1..=12).map(|n| n * 1000).collect();
+
+    let check = |conv: &ConversationStore| {
+        let read = |kinds: &str, at, limit| of_kinds(conv, kinds, at, limit);
+        assert_eq!(read("assistant_notice", ALL, None), notices);
+        for limit in 1..=13 {
+            let end = &notices[12usize.saturating_sub(limit)..];
+            assert_eq!(read("assistant_notice", ALL, Some(limit)), end, "{limit}");
+            // Back from the end, as a client pages.
+            let (mut paged, mut before) = (Vec::new(), None);
+            loop {
+                let page = read("assistant_notice", (None, before), Some(limit));
+                let Some(first) = page.first() else { break };
+                before = Some(*first);
+                paged.splice(0..0, page);
+            }
+            assert_eq!(paged, notices, "{limit}");
+        }
+        for since in [0, 999, 1000, 1001, 6999, 7000, 11_500, 12_000] {
+            let after: Vec<u64> = notices.iter().copied().filter(|n| *n > since).collect();
+            let at = (Some(since), None);
+            assert_eq!(read("assistant_notice", at, Some(99)), after, "{since}");
+        }
+        let between = (Some(3000), Some(6000));
+        assert_eq!(read("assistant_notice", between, None), [4000, 5000]);
+        // Both go out as `assistant_text`, and are two kinds.
+        assert_eq!(read("assistant_text", ALL, Some(2)), [10_001, 11_001]);
+        let both = "assistant_text, assistant_notice";
+        assert_eq!(read(both, ALL, Some(3)), [11_000, 11_001, 12_000]);
+        assert!(read("hologram", ALL, None).is_empty());
+        assert_eq!(read("hologram,assistant_notice", ALL, Some(1)), [12_000]);
+    };
+    check(&conv);
+    // No log, then one that took up the end of the chat.
+    let conv = engine(&path);
+    check(&conv);
+    open(&conv, "s");
+    check(&conv);
+}
+
+#[test]
+fn a_log_that_is_not_saved_is_read_by_kind_too() {
+    let conv = ConversationStore::new();
+    conv.push("s", vec![user("one"), tool("t"), notice("n"), says("two")]);
+    let all = (None, None);
+    assert_eq!(of_kinds(&conv, "tool_use,user_message", all, None), [1, 2]);
+    assert_eq!(of_kinds(&conv, "assistant_text", all, Some(5)), [4]);
+    assert!(of_kinds(&conv, "board", all, None).is_empty());
+    assert_eq!(Kinds::parse(" , "), None, "no names are no filter");
+}
+
 #[test]
 fn paging_and_cursors_work_around_a_message_that_streamed_over_many_sequences() {
     let path = file();
@@ -915,7 +1012,7 @@ fn one_damaged_page_costs_one_chat_and_is_said() {
         assert_eq!(all(&conv, "a").len(), 200);
         assert!(conv.has_saved("b"), "it is there");
         assert!(conv.whole_chat("b").is_err(), "and not empty");
-        assert!(conv.read_window("b", None, None, None).is_err());
+        assert!(conv.read_window("b", None, None, None, None).is_err());
         assert!(conv.summary_source("b").is_err());
         let problem = conv.chats_problem().unwrap();
         assert!(problem.contains("damaged"), "{problem}");

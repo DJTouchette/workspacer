@@ -85,9 +85,9 @@ impl DraftWriter for crate::services::shell::provider_utilities::Service {
 
 /// Links a session to the pull request `pr.create` opened or found (see
 /// `Sessions::link_opened_pull_request`): `{ok, pullRequest}` or
-/// `{ok: false, error}`.
+/// `{ok: false, error}`. The last argument: it was opened just now, not found.
 pub(crate) type OpenedLinker = Arc<
-    dyn Fn(String, PullRequest, Source) -> Pin<Box<dyn Future<Output = Result<Value>> + Send>>
+    dyn Fn(String, PullRequest, Source, bool) -> Pin<Box<dyn Future<Output = Result<Value>> + Send>>
         + Send
         + Sync,
 >;
@@ -840,7 +840,10 @@ pub(crate) async fn create(service: &Service, cwd: &Path, request: Request<'_>) 
     if let Some(session) = request.session.map(str::trim).filter(|s| !s.is_empty()) {
         let linked = match service.opened_linker.get() {
             None => Err(anyhow!("sessions are not available on this hub")),
-            Some(link) => link(session.to_owned(), pull_request, request.source).await,
+            Some(link) => {
+                let created = reply["created"] == true;
+                link(session.to_owned(), pull_request, request.source, created).await
+            }
         };
         match linked {
             Ok(value) if value["ok"] == true => reply["link"] = value["pullRequest"].clone(),

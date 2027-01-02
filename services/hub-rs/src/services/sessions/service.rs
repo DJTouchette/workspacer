@@ -91,6 +91,8 @@ struct Sessions {
     turn_ends: watch::TurnEnds,
     /// Sessions to move to Done once their pull request is merged.
     finishing: finishing::Finishing,
+    /// What is done to a session, in its chat (see `chat_items`).
+    chat_items: Arc<crate::services::sessions::chat_items::ChatItems>,
 }
 
 /// What of a session's messages and its row says that it is still needed.
@@ -177,6 +179,7 @@ pub(crate) async fn install(
         ticket_proposals: services.ticket_proposals.clone(),
         references: services.session_references(),
         titles: title_offers,
+        chat_items: services.chat_items.clone(),
         workflow_artifacts: services.fleet_hooks.workflow_artifacts(),
         dismissals: Default::default(),
         confirmed: services.confirmed_controls.clone(),
@@ -290,14 +293,14 @@ pub(crate) async fn install(
                 tokio::spawn(async move { service.pull_request_changed(&session).await });
             }
         }));
-        pull_requests.set_opened_linker(Arc::new(move |session, pull_request, source| {
+        pull_requests.set_opened_linker(Arc::new(move |session, pull_request, source, created| {
             let weak = weak.clone();
             Box::pin(async move {
                 let service = weak
                     .upgrade()
                     .ok_or_else(|| anyhow!("the session service has stopped"))?;
                 service
-                    .link_opened_pull_request(session, pull_request, source)
+                    .link_opened_pull_request(session, pull_request, source, created)
                     .await
             })
         }));
@@ -444,7 +447,7 @@ impl Drop for DeferredHistory {
     }
 }
 
-fn segment(raw: &str) -> Result<&str> {
+pub(super) fn segment(raw: &str) -> Result<&str> {
     if raw.is_empty()
         || raw == "."
         || raw == ".."
@@ -1577,6 +1580,7 @@ mod projection_tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         });
         let http = reqwest::Client::new();
         for (id, event) in [("worker", "SessionStart"), ("worker", "UserPromptSubmit")] {
@@ -1710,6 +1714,7 @@ mod projection_tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         });
         reqwest::Client::new()
             .post(format!("http://{}/hook", ready.hook_addr))
@@ -1813,6 +1818,7 @@ mod projection_tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         });
         let (updates, receiver) = broadcast::channel(16);
         for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
@@ -1932,6 +1938,7 @@ mod projection_tests {
                 usage_pending: Default::default(),
                 turn_ends: Default::default(),
                 finishing: Default::default(),
+                chat_items: Default::default(),
             }))
         };
         let ids = |rows: &Value| -> std::collections::BTreeSet<String> {
@@ -2102,6 +2109,7 @@ mod projection_tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         });
         let now = time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)?;
@@ -2297,6 +2305,7 @@ mod projection_tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         });
         service
             .evicted
@@ -2371,6 +2380,16 @@ mod projection_tests {
         );
         let references =
             Arc::new(crate::services::sessions::session_references::SessionReferences::default());
+        let (chat_items, mut kept) = crate::services::sessions::chat_items::ChatItems::kept(
+            None,
+            Some(pull_requests.clone()),
+        );
+        let mut said = || {
+            let (session, item) = kept.try_recv().ok()?;
+            let part = |key: &str| item[key].as_str().unwrap_or("-").to_owned();
+            let who = item["by"]["who"].as_str().unwrap().to_owned();
+            Some([session, part("id"), part("action"), who, part("title")].join(" "))
+        };
         let service = Arc::new(Sessions {
             pull_requests: Some(pull_requests.clone()),
             ticket_proposals: None,
@@ -2403,6 +2422,7 @@ mod projection_tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items,
         });
         let pr = |number: u64| -> PullRequest {
             serde_json::from_value(json!({
@@ -2413,21 +2433,23 @@ mod projection_tests {
             .unwrap()
         };
         let error = service
-            .link_opened_pull_request("missing".into(), pr(1), Source::Agent)
+            .link_opened_pull_request("missing".into(), pr(1), Source::Agent, true)
             .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("unknown session"), "{error}");
         let error = service
-            .link_opened_pull_request("remote".into(), pr(1), Source::Agent)
+            .link_opened_pull_request("remote".into(), pr(1), Source::Agent, true)
             .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("owning hub"), "{error}");
 
+        assert_eq!(said(), None, "neither chat is here");
+
         // The agent links its own session; the details come along.
         let linked = service
-            .link_opened_pull_request("local".into(), pr(1), Source::Agent)
+            .link_opened_pull_request("local".into(), pr(1), Source::Agent, true)
             .await?;
         assert_eq!(linked["ok"], true);
         assert_eq!(
@@ -2443,13 +2465,18 @@ mod projection_tests {
             Some(1)
         );
 
+        assert_eq!(
+            said().unwrap(),
+            "local github.com/o/r#1 created agent Add login"
+        );
+
         // A pull request the user chose is never replaced by the agent's.
         pull_requests.links.set(
             "local",
             Link::new("https://github.com/o/r/pull/5".into(), Source::User, None),
         )?;
         let refused = service
-            .link_opened_pull_request("local".into(), pr(2), Source::Agent)
+            .link_opened_pull_request("local".into(), pr(2), Source::Agent, true)
             .await?;
         assert_eq!(refused["ok"], false);
         assert!(
@@ -2462,11 +2489,26 @@ mod projection_tests {
             pull_requests.links.get("local").and_then(|l| l.url),
             Some("https://github.com/o/r/pull/5".into())
         );
+        // It was made all the same.
+        assert_eq!(
+            said().unwrap(),
+            "local github.com/o/r#2 created agent Add login"
+        );
+        // One that was there already is not attached where it is refused.
+        let refused = service
+            .link_opened_pull_request("local".into(), pr(2), Source::Agent, false)
+            .await?;
+        assert_eq!(refused["ok"], false);
+        assert_eq!(said(), None);
         // The user may replace their own choice.
         let moved = service
-            .link_opened_pull_request("local".into(), pr(2), Source::User)
+            .link_opened_pull_request("local".into(), pr(2), Source::User, false)
             .await?;
         assert_eq!(moved["ok"], true);
+        assert_eq!(
+            said().unwrap(),
+            "local github.com/o/r#2 attached user Add login"
+        );
 
         // Tickets, pull requests and links attach alongside, several at once.
         fn parse<P: serde::de::DeserializeOwned>(v: Value) -> P {
@@ -2558,6 +2600,20 @@ mod projection_tests {
             pull_requests.links.get("fresh").and_then(|l| l.url),
             Some("https://github.com/o/r/pull/9".into())
         );
+        // Neither key above says where its page is.
+        let attached = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match said() {
+                    Some(said) => break said,
+                    None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                }
+            }
+        });
+        assert_eq!(
+            attached.await?,
+            "fresh github.com/o/r#9 attached user -",
+            "its provider did not answer"
+        );
         service
             .clone()
             .attach_reference(
@@ -2570,6 +2626,30 @@ mod projection_tests {
             pull_requests.links.get("local").and_then(|l| l.url),
             Some("https://github.com/o/r/pull/2".into())
         );
+        assert_eq!(said().unwrap(), "local github.com/o/r#9 attached user -");
+        // The one it is linked to already has a title; asked for twice, it is
+        // said twice, and the engine keeps one.
+        for asked in [
+            json!({"sessionId":"local","url":"https://github.com/o/r/pull/2","source":"agent"}),
+            json!({"sessionId":"local","url":"https://github.com/o/r/pull/2","source":"agent"}),
+        ] {
+            service
+                .clone()
+                .attach_reference(parse(asked), false)
+                .await?;
+            assert_eq!(
+                said().unwrap(),
+                "local github.com/o/r#2 attached agent Add login"
+            );
+        }
+        let refused = service
+            .clone()
+            .link_pull_request(parse(
+                json!({"sessionId":"local","url":"https://github.com/o/r/pull/3","source":"agent"}),
+            ))
+            .await?;
+        assert_eq!(refused["ok"], false);
+        assert_eq!(said(), None, "nothing was attached");
         hub.shutdown()?;
         engine.shutdown().await?;
         Ok(())

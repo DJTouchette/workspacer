@@ -230,6 +230,16 @@ async fn run(root: PathBuf) {
         .filter(|i| i["kind"] == "user_message")
         .collect();
     assert_eq!(users.len(), 1, "{conversation:?}");
+    // Only the kinds that were asked for, filtered by the engine.
+    let page = client
+        .call(
+            "sessions.conversation",
+            json!({"sessionId":id,"kinds":["user_message","board"],"limit":1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page["kinds"], json!(["user_message", "board"]), "{page}");
+    assert_eq!(page["items"], json!([users[0]]), "{page}");
     let uuid = users[0]["uuid"]
         .as_str()
         .expect("user item uuid")

@@ -340,6 +340,7 @@ impl ConversationStore {
                 before: None,
                 below: Some(first),
                 limit: usize::MAX,
+                kinds: None,
             };
             let part = saver.part(key, select).map_err(std::io::Error::other)?;
             let mut part = part.map(|(_, part)| part).unwrap_or_default();
@@ -413,14 +414,15 @@ impl ConversationStore {
         items.append(&mut later);
         were.append(&mut were_later);
         let before = &since.items[..same];
+        let from = since.ids.get(same).copied();
         let last = since.items.iter().rposition(beside::is_streamed);
         let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
         let writes = last.filter(|_| is_writing).map(|at| since.ids[at]);
         let new = (&mut items, &mut were);
-        let ends = self.derive_new(key, before, new, ends, writes);
+        let ends = self.derive_new(key, before, new, from, ends, writes);
         let of_over = if over > same { ends } else { 0 };
         Changes {
-            from: since.ids.get(same).copied(),
+            from,
             items,
             were,
             as_was,

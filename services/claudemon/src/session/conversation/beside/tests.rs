@@ -36,6 +36,9 @@ const SOME: Derive = Derive {
         vec![linked(&format!("{id}={content}"), "tool", Some(id))]
     },
     of_message: |_, message| {
+        if matches!(message, ConversationItem::SlashCommand { .. }) {
+            return Vec::new();
+        }
         let (ConversationItem::AssistantText { text, .. }
         | ConversationItem::UserMessage { text, .. }) = message
         else {

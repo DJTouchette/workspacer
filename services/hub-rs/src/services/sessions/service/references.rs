@@ -9,6 +9,8 @@
 use super::Sessions;
 use super::handlers::{Target, session};
 use crate::runtime::params::lenient;
+use crate::services::sessions::chat_items;
+use crate::services::sessions::row::SessionRow;
 use crate::services::sessions::session_references::{
     Attached, Detached, Draft, Kind, SessionReferences, Source, admit,
 };
@@ -18,7 +20,7 @@ use crate::services::workspace::{
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use workspacer_kernel::{SessionId, methods};
 
 /// `sessions.attachReference`.
@@ -115,6 +117,18 @@ impl Sessions {
             let (store, id, reference) = (store.clone(), id.clone(), reference.clone());
             tokio::task::spawn_blocking(move || store.attach(&id, reference)).await??
         };
+        // As it is kept: an earlier attach may have brought its address or title.
+        let mut kept = store
+            .get(&id)
+            .into_iter()
+            .find(|r| r.kind == reference.kind && r.key.eq_ignore_ascii_case(&reference.key))
+            .unwrap_or_else(|| reference.clone());
+        let by = chat_items::by(source == Source::Agent);
+        let cwd = {
+            let rows = self.rows.read().unwrap();
+            let row = rows.get(&*id).map(SessionRow::new);
+            row.and_then(|row| row.cwd().map(PathBuf::from))
+        };
         // A pull request attached to a session with no linked one, or whose
         // linked one has ended, becomes its link too, so the hub watches it.
         if reference.kind == Kind::PullRequest
@@ -130,11 +144,29 @@ impl Sessions {
                     Source::Agent => LinkSource::Agent,
                 },
             );
+            let session = id.clone();
             tokio::spawn(async move {
-                if let Err(error) = service.link_pull_request(params).await {
-                    tracing::debug!(%error, "attached pull request was not linked");
+                match service.link_named(&params).await {
+                    // Its provider's title, which the agent or user seldom gives.
+                    Ok((_, linked)) => {
+                        kept.title = linked.and_then(|linked| linked.title).or(kept.title)
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "attached pull request was not linked")
+                    }
                 }
+                let chat = &service.chat_items;
+                chat.attached(&session, &kept, cwd.as_deref(), by);
             });
+        } else {
+            // The title of the one it is linked to is known already.
+            if let Some(prs) = &self.pull_requests
+                && let Some(linked) = prs.links.get(&id).and_then(|link| link.pull_request)
+                && kept.url.as_deref() == Some(&linked.url)
+            {
+                kept.title = Some(linked.title);
+            }
+            self.chat_items.attached(&id, &kept, cwd.as_deref(), by);
         }
         if outcome != Attached::Unchanged {
             self.pull_request_changed(&id).await;

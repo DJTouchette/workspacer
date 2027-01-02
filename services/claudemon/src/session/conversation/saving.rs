@@ -32,6 +32,8 @@ use dashmap::DashMap;
 use time::OffsetDateTime;
 
 use super::decisions::time_of;
+use super::linked::Via;
+use super::links::StoredNames;
 use super::search::Index;
 use super::source::Cursor;
 use super::{
@@ -42,7 +44,9 @@ use crate::providers::adapter::managed_adapter;
 use crate::session::summary_source::{project, SummarySource};
 use crate::session::{SessionMode, SessionState};
 use crate::store::chats::index::{is_index_damage, PiecesLeft};
-use crate::store::chats::{is_damage, owner, About, Batch, ChatDb, Head, Select, Writer, Written};
+use crate::store::chats::{
+    is_damage, owner, About, Batch, ChatDb, Head, Kinds, Select, Writer, Written,
+};
 use crate::store::{history::HistoryFacts, Db};
 
 #[cfg(test)]
@@ -83,6 +87,8 @@ pub(super) struct Saved {
     cutting: Option<u64>,
     /// Items that changed where they stand, by id: they are written again.
     pub(super) changed: Vec<u64>,
+    /// What the items name that are only in the store.
+    pub(super) named: StoredNames,
     /// Waiting for the writer already.
     queued: bool,
     /// The session ended: the log goes once it is written.
@@ -174,6 +180,7 @@ impl Saved {
 
     pub(super) fn cut_from(&mut self, id: u64) {
         self.cut = Some(self.cut.map_or(id, |cut| cut.min(id)));
+        self.named = StoredNames::default();
     }
 
     /// What the store has from this id on is not to be read: it is deleted, or
@@ -819,6 +826,28 @@ impl Saver {
         Ok(Some((head, part)))
     }
 
+    /// The items of these `kinds` with their ids in `ids`, of the chat `key`;
+    /// `None` if it cannot be read.
+    pub(super) fn of_kinds(
+        &self,
+        key: &str,
+        kinds: &[&str],
+        ids: std::ops::Range<u64>,
+    ) -> Option<Vec<ConversationItem>> {
+        let (session_id, agent_id) = owner(key);
+        let found = self.db.of_kinds(session_id, agent_id, kinds, ids);
+        let found = found.inspect_err(|err| {
+            tracing::error!(session = %session_id, ?err, "a saved chat could not be read");
+            self.note_damage(err);
+        });
+        let found = found.ok()?.into_iter();
+        Some(
+            found
+                .filter_map(|(kind, body)| stored::decode(&kind, &body).ok())
+                .collect(),
+        )
+    }
+
     /// Give every chat whose session is not in History a row there again. The
     /// row went with a `state.db` that was lost or put back from a copy: a
     /// delete notes the session, and `noted` ones are left out.
@@ -1117,6 +1146,7 @@ impl ConversationStore {
             before: None,
             below: None,
             limit,
+            kinds: None,
         };
         let (head, end) = saver.part(session_id, select).ok()??;
         let facts = || -> anyhow::Result<_> {
@@ -1189,6 +1219,7 @@ impl ConversationStore {
         if !anew {
             saver.is_deleted(owner);
         }
+        let mut put = Vec::new();
         let delta = {
             let mut entry = self.logs.entry(session_id.to_string()).or_default();
             let log = &mut *entry;
@@ -1196,7 +1227,16 @@ impl ConversationStore {
             // the store may not have yet; any other is not this chat's.
             let held = (log.saved.as_ref()).is_some_and(|saved| saved.given_up.is_none());
             if !held {
+                // But what the Hub put there: a terminal's chat is only opened
+                // once its file is known.
+                put = std::mem::take(&mut log.items);
+                put.retain(|item| item.linked().is_some_and(|linked| linked.via == Via::Hub));
+                put.append(&mut log.beside.waiting);
                 *log = self.log_to_append_to(session_id);
+            }
+            if importing {
+                // For when the chat is there.
+                log.beside.waiting.append(&mut put);
             }
             log.most = self.most;
             log.opened = true;
@@ -1225,6 +1265,9 @@ impl ConversationStore {
                     saved.cursor = chat.cursor;
                     saved.messages = chat.messages;
                     saved.messages_before_life = chat.messages_before_life;
+                } else if saved.cursor.is_none() {
+                    // Something was added to the chat while nobody ran it.
+                    saved.cursor = chat.cursor;
                 }
                 // What the log holds already is as new or newer, and what it
                 // took back may still be in the store.
@@ -1264,8 +1307,15 @@ impl ConversationStore {
                 reactions: None,
             })
         };
-        if let Some(delta) = delta.filter(|_| !importing) {
+        if importing {
+            return;
+        }
+        if let Some(delta) = delta {
             let _ = self.tx.send(delta);
+        }
+        self.know_names(session_id);
+        if !put.is_empty() {
+            self.put_beside(session_id, put);
         }
     }
 
@@ -1407,6 +1457,11 @@ impl ConversationStore {
             .is_some_and(|head| head.first_seq.is_some())
     }
 
+    /// Whether anything of `session_id` can be read, live or saved.
+    pub fn has_chat(&self, session_id: &str) -> bool {
+        self.seq(session_id) > 0 || self.has_saved(session_id)
+    }
+
     /// The name of what the store has of `session_id` now: the same as an
     /// earlier read's [`ConversationWindow::idle_epoch`] only when that read
     /// served what one now would.
@@ -1431,6 +1486,8 @@ impl ConversationStore {
     /// Of a saved chat, items the log no longer retains (all of them, with no
     /// log) are read from the store: that blocks, see
     /// [`Self::window_in_memory`]. `None` when there is neither.
+    /// With `kinds`, as if the chat had no other items: `limit` counts these.
+    /// `seq` and `first_seq` are the chat's own all the same.
     /// A saved chat that cannot be read is an error, unless the log has some
     /// of what was asked for: then that is all there is to see.
     pub fn read_window(
@@ -1439,13 +1496,14 @@ impl ConversationStore {
         since: Option<u64>,
         before: Option<u64>,
         limit: Option<usize>,
+        kinds: Option<&Kinds>,
     ) -> anyhow::Result<Option<ConversationWindow>> {
         let read = |select| match self.saver() {
             Some(saver) => saver.part(session_id, select),
             None => Ok(None),
         };
         Ok(
-            match self.window_in_memory(session_id, since, before, limit) {
+            match self.window_in_memory(session_id, since, before, limit, kinds) {
                 Memory::Whole(window) => Some(window),
                 Memory::Ends(window, missing) => {
                     let older = match read(missing) {
@@ -1474,6 +1532,7 @@ impl ConversationStore {
                         before,
                         below: None,
                         limit: limit.unwrap_or(MAX_CONVERSATION_ITEMS),
+                        kinds: kinds.cloned(),
                     };
                     let Some((head, part)) = read(select)? else {
                         return Ok(None);
@@ -1492,7 +1551,8 @@ impl ConversationStore {
         )
     }
 
-    /// [`Self::read_window`], of a chat that cannot be read as of none.
+    /// [`Self::read_window`] of every kind, of a chat that cannot be read as of
+    /// none.
     pub fn snapshot_window(
         &self,
         session_id: &str,
@@ -1500,7 +1560,7 @@ impl ConversationStore {
         before: Option<u64>,
         limit: Option<usize>,
     ) -> Option<ConversationWindow> {
-        self.read_window(session_id, since, before, limit)
+        self.read_window(session_id, since, before, limit, None)
             .ok()
             .flatten()
     }
@@ -1513,6 +1573,7 @@ impl ConversationStore {
         since: Option<u64>,
         before: Option<u64>,
         limit: Option<usize>,
+        kinds: Option<&Kinds>,
     ) -> Memory {
         let Some(l) = self.logs.get(session_id).filter(|log| log.begun()) else {
             return Memory::None;
@@ -1521,23 +1582,26 @@ impl ConversationStore {
             l.item_seqs.partition_point(|seq| *seq < before)
         });
         let start = since.map_or(0, |since| l.item_seqs.partition_point(|seq| *seq <= since));
-        let start = match limit {
-            Some(limit) => start.max(end.saturating_sub(limit)),
-            None => start,
-        }
-        .min(end);
+        let start = start.min(end);
+        let asked = |at: &usize| kinds.is_none_or(|k| k.has(stored::stored_name(&l.items[*at])));
+        let mut found: Vec<usize> = (start..end)
+            .rev()
+            .filter(asked)
+            .take(limit.unwrap_or(usize::MAX))
+            .collect();
+        found.reverse();
         let window = ConversationWindow {
             seq: l.seq,
             epoch: Some(l.epoch.0),
             idle_epoch: None,
             first_seq: l.first_seq(),
-            window_first_seq: (start < end).then(|| l.item_seqs[start]),
-            items: l.items[start..end].to_vec(),
-            item_ids: l.item_ids[start..end].to_vec(),
+            window_first_seq: found.first().map(|at| l.item_seqs[*at]),
+            items: found.iter().map(|at| l.items[*at].clone()).collect(),
+            item_ids: found.iter().map(|at| l.item_ids[*at]).collect(),
         };
         let missing = limit
             .unwrap_or(MAX_CONVERSATION_ITEMS)
-            .saturating_sub(end - start);
+            .saturating_sub(found.len());
         let older = l.saved.as_ref().is_some_and(|saved| saved.older.is_some());
         // The sequence before the log's first item: `since` may lie past it.
         let ends_at = l.held_from() - 1;
@@ -1551,6 +1615,7 @@ impl ConversationStore {
                 before,
                 below: Some(ends_at + 1),
                 limit: missing,
+                kinds: kinds.cloned(),
             },
         )
     }
@@ -1592,6 +1657,7 @@ impl ConversationStore {
             before: None,
             below,
             limit: usize::MAX,
+            kinds: None,
         };
         let read = match self.saver() {
             Some(saver) => saver.part(session_id, select),
@@ -1642,6 +1708,7 @@ impl ConversationStore {
             before: None,
             below: None,
             limit: MAX_CONVERSATION_ITEMS,
+            kinds: None,
         };
         let read = match self.saver() {
             Some(saver) => saver.part(session_id, select)?,

@@ -2,7 +2,8 @@
 //!
 //! Searched is what the user and the agents said to each other: messages, the
 //! questions an agent asked with what was answered, the note to a refusal and
-//! commands the user typed. Not what tools were given or answered, notices,
+//! commands the user typed; and the boards, pull requests, tickets and agents a
+//! chat links to, by their names. Not what tools were given or answered, notices,
 //! thinking, or what Workspacer or a provider wrote as the user.
 //! [`said`] decides.
 //!
@@ -26,6 +27,8 @@ use workspacer_kernel::search_text::{fold, rank, Words, BEST_MATCH};
 use workspacer_kernel::user_request::{beginning, is_generated};
 
 use super::decisions;
+use super::linked::Who;
+use super::links;
 use super::saving::{Saved, Saver};
 use super::{stored, ConversationItem, ConversationStore, TailLog};
 use crate::store::chats::index::{is_index_damage, Pieces, Reader, SaidItem, Searched, Snapshot};
@@ -72,6 +75,16 @@ pub(crate) fn said(item: &ConversationItem) -> Option<(&'static str, String)> {
             ("user", format!("/{name} {args}").trim_end().to_owned())
         }
         ConversationItem::Decision(decision) => ("user", decision.words()),
+        ConversationItem::Board { linked, .. }
+        | ConversationItem::PullRequest { linked, .. }
+        | ConversationItem::Ticket { linked, .. }
+        | ConversationItem::Agent { linked, .. } => {
+            let who = match linked.by.who {
+                Who::User => "user",
+                Who::Agent | Who::Workspacer => "assistant",
+            };
+            (who, links::words(item)?)
+        }
         _ => return None,
     };
     (!text.trim().is_empty()).then_some((who, text))
@@ -277,7 +290,7 @@ impl Looking<'_> {
     fn hit(&self, message: Message<'_>, chat_at: f64) -> Option<(Hit, f64)> {
         let (kind, text) = said(&message.item)?;
         let folded = fold(&text);
-        if !self.words.all_in(&folded) {
+        if !self.words.all_in(&folded) || links::is_told_by_message(&message.item, self.words) {
             return None;
         }
         let at = decisions::at(message.at.as_ref());
@@ -295,7 +308,8 @@ impl Looking<'_> {
             seq: message.seq,
             rank: rank(quality, (self.now - at) / DAY_MS),
             more: false,
-            opening: (agent.is_empty() && kind == "user").then(|| beginning(&text)),
+            opening: (agent.is_empty() && kind == "user" && message.item.linked().is_none())
+                .then(|| beginning(&text)),
             cursor: String::new(),
             chat: message.chat,
         };
@@ -628,6 +642,10 @@ impl TailLog {
                         | AssistantQuestions { .. }
                         | SlashCommand { .. }
                         | Decision(_)
+                        | Board { .. }
+                        | PullRequest { .. }
+                        | Ticket { .. }
+                        | Agent { .. }
                 )
             })
             .map(|((item, id), seq)| (*id, *seq, item.clone()))

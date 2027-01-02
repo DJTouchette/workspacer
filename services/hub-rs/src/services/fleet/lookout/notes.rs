@@ -130,6 +130,8 @@ pub fn words(text: &str) -> Vec<String> {
 pub const JSON_FILE: &str = "lookout-notes.json";
 
 const INDEX: &str = "lookout_index";
+/// Where the ids of notes that [`trim`] dropped are kept.
+const GONE: &str = "trimmed lookout notes";
 const COLUMNS: &str = "id, kind, key, text, at, session_id, provider, model, supersedes, project, forgotten_at, origin";
 /// Neither forgotten nor superseded by a note that is not forgotten.
 const LIVE: &str = "forgotten_at IS NULL AND NOT EXISTS (SELECT 1 FROM lookout_notes later
@@ -223,13 +225,14 @@ fn trim(conn: &Connection) -> Result<()> {
     if excess <= 0 {
         return Ok(());
     }
-    let oldest: Vec<i64> = conn
+    let oldest: Vec<(i64, String)> = conn
         .prepare_cached(&format!(
-            "SELECT n FROM lookout_notes WHERE NOT ({LIVE}) ORDER BY at, id LIMIT ?1"
+            "SELECT n, id FROM lookout_notes WHERE NOT ({LIVE}) ORDER BY at, id LIMIT ?1"
         ))?
-        .query_map([excess], |r| r.get(0))?
+        .query_map([excess], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    for n in oldest {
+    for (n, id) in oldest {
+        files::gone(conn, GONE, &id)?;
         memory_db::unindex(conn, INDEX, n)?;
         conn.prepare_cached("DELETE FROM lookout_notes WHERE n = ?1")?
             .execute([n])?;
@@ -272,7 +275,50 @@ const JSON: files::Reader = files::Reader {
         }
         Ok(changed)
     }),
+    restore,
 };
+
+/// Add the notes of the backup `from`. One that was forgotten there comes too:
+/// it says so, and what it replaced stays replaced.
+fn restore(
+    conn: &Connection,
+    from: &Connection,
+    restored: &mut memory_db::backup::Restored,
+) -> Result<()> {
+    let live: BTreeSet<String> = select(from, LIVE, [])?
+        .into_iter()
+        .map(|note| note.id)
+        .collect();
+    let mut gone = files::seen(conn, JSON_FILE)?.ever;
+    gone.extend(files::seen(conn, GONE)?.ever);
+    let mut kept = live_count(conn)?;
+    // Newest first, so what replaced a note is there before it.
+    for note in select(from, "TRUE", [])? {
+        let counts = u64::from(live.contains(&note.id));
+        let known = conn
+            .prepare_cached("SELECT 1 FROM lookout_notes WHERE id = ?1")?
+            .exists([&note.id])?;
+        // Without what replaced it, it would be taken for what holds now.
+        let is_outdated = counts == 0
+            && note.forgotten_at.is_none()
+            && !conn
+                .prepare_cached(
+                    "SELECT 1 FROM lookout_notes WHERE supersedes = ?1 AND forgotten_at IS NULL",
+                )?
+                .exists([&note.id])?;
+        if known || gone.contains(&note.id) {
+            restored.there += counts;
+        } else if is_outdated {
+        } else if counts > 0 && kept >= MAX_LIVE as i64 {
+            restored.left_out += 1;
+        } else {
+            insert(conn, &note)?;
+            restored.added += counts;
+            kept += counts as i64;
+        }
+    }
+    trim(conn)
+}
 
 fn read_note(note: &Value) -> Option<Note> {
     Note::deserialize(note)
@@ -1007,5 +1053,61 @@ mod tests {
             assert_eq!(live(&notes), set(&["a", "e", "f"]));
             assert_eq!(notes.to_value()["notes"].as_array().unwrap().len(), 6);
         }
+    }
+
+    #[test]
+    fn a_backup_brings_back_nothing_outdated_or_dropped() {
+        let (lost, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let db = MemoryDb::at(lost.path());
+        let notes = Notes::open(db.clone());
+        let add = |notes: &Notes, id: &str, supersedes: Option<&str>, at| {
+            let mut input = input("fact", None, id);
+            input.supersedes = supersedes.map(str::to_owned);
+            notes.add(&input, by("l", "claude"), id.into(), at).unwrap();
+        };
+        add(&notes, "a", None, 1);
+        add(&notes, "b", Some("a"), 2);
+        add(&notes, "c", Some("b"), 3);
+        add(&notes, "x", None, 4);
+        let folder = tempfile::tempdir().unwrap();
+        let made = db.back_up(folder.path()).unwrap().unwrap();
+
+        // Dropped for good, tombstone and all.
+        notes.forget(Some("x"), None, None, 5).unwrap();
+        db.write(|conn| {
+            conn.execute("DELETE FROM lookout_notes WHERE id = 'x'", [])?;
+            files::gone(conn, GONE, "x")
+        })
+        .unwrap();
+        assert_eq!(db.restore(&made.path).unwrap().added, 0);
+        assert_eq!(notes.live().len(), 1);
+
+        // As many as can be but one: what was replaced does not come instead.
+        let db = MemoryDb::at(here.path());
+        let notes = Notes::open(db.clone());
+        db.write(|conn| {
+            for n in 1..MAX_LIVE {
+                let note = Note {
+                    id: format!("n{n}"),
+                    kind: "fact".into(),
+                    key: None,
+                    text: "here".into(),
+                    at: 1,
+                    by: by("l", "claude"),
+                    supersedes: None,
+                    project: None,
+                    forgotten_at: None,
+                    origin: None,
+                };
+                insert(conn, &note)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let restored = db.restore(&made.path).unwrap();
+        assert_eq!((restored.added, restored.left_out), (1, 1));
+        let live: BTreeSet<String> = notes.live().into_iter().map(|note| note.id).collect();
+        assert_eq!(live.len(), MAX_LIVE);
+        assert!(live.contains("x") && ["a", "b", "c"].iter().all(|id| !live.contains(*id)));
     }
 }

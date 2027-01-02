@@ -69,6 +69,7 @@ impl ConversationStore {
             let mut were = vec![0; items.len()];
             items.extend_from_slice(&since.items[at..]);
             were.extend_from_slice(&since.ids[at..]);
+            self.keep_news_of(key, Some(since.ids[at]), (&mut items, &mut were), 0);
             let changes = Changes {
                 from: Some(since.ids[at]),
                 items,

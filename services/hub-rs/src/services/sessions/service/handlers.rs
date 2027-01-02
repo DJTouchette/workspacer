@@ -449,7 +449,7 @@ fn chat_view(transcript: Value, known: Option<&str>) -> Value {
     Value::Object(transcript)
 }
 
-/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid?, reactions? }`.
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid?, reactions?, kinds? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Conversation {
@@ -471,6 +471,27 @@ struct Conversation {
     message_uuid: Option<String>,
     #[serde(deserialize_with = "lenient")]
     reactions: Option<String>,
+    /// Not lenient: taken for none, it would answer with every kind.
+    kinds: Option<Vec<String>>,
+}
+
+/// claudemon's `kinds` parameter: only items of these kinds, by the names in
+/// `contracts/schemas/chat-item.schema.json`. `limit` then counts those, and
+/// the reply names them (`kinds`); one that does not is of an engine that
+/// predates it, and has every kind. A name that is none is refused: left out,
+/// it would answer with more than was asked for.
+fn kinds_query(kinds: &Option<Vec<String>>) -> Result<Option<String>> {
+    let Some(kinds) = kinds.as_ref().filter(|kinds| !kinds.is_empty()) else {
+        return Ok(None);
+    };
+    let is_name = |kind: &String| {
+        (1..=64).contains(&kind.len())
+            && (kind.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    if kinds.len() > 64 || !kinds.iter().all(is_name) {
+        bail!("invalid kinds");
+    }
+    Ok(Some(format!("kinds={}", kinds.join(","))))
 }
 
 impl Conversation {
@@ -488,8 +509,9 @@ impl Conversation {
     /// cannot be said. `reactions` is the version of the reactions the caller
     /// holds: the reply carries them (`reactions: {version, items}`) only
     /// when they are others.
-    fn query(&self) -> String {
-        query([
+    fn query(&self) -> Result<String> {
+        Ok(query([
+            kinds_query(&self.kinds)?,
             self.since_seq.map(|since| format!("since={since}")),
             self.limit
                 .filter(|limit| *limit > 0)
@@ -514,11 +536,11 @@ impl Conversation {
                 .as_deref()
                 .filter(|held| held.bytes().all(|b| b.is_ascii_hexdigit()) && !held.is_empty())
                 .map(|held| format!("reactions={held}")),
-        ])
+        ]))
     }
 }
 
-/// `sessions.subagentConversation { sessionId, agentId, sinceSeq?, beforeSeq?, limit?, resultChars?, known? }`.
+/// `sessions.subagentConversation { sessionId, agentId, sinceSeq?, beforeSeq?, limit?, resultChars?, known?, kinds? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SubagentConversation {
@@ -544,6 +566,8 @@ struct SubagentConversation {
     /// Absent: a plain reply, without a hash.
     #[serde(deserialize_with = "lenient")]
     known: Option<String>,
+    /// As in [`Conversation`].
+    kinds: Option<Vec<String>>,
 }
 
 /// A sub-agent's conversation for a caller on a slow link, which reads it
@@ -1050,7 +1074,7 @@ impl Sessions {
 
     async fn conversation(self: Arc<Self>, params: Conversation) -> Result<Value> {
         let root = root(session(&params.session_id)?);
-        let path = format!("{root}/conversation{}", params.query());
+        let path = format!("{root}/conversation{}", params.query()?);
         self.request("GET", path, None).await
     }
 
@@ -1064,6 +1088,7 @@ impl Sessions {
                 .limit
                 .filter(|limit| *limit > 0)
                 .map(|limit| format!("limit={limit}")),
+            kinds_query(&params.kinds)?,
         ]);
         let path = format!("{root}/subagents/{agent}/conversation{query}");
         let reply = self.request("GET", path, None).await?;
@@ -2167,6 +2192,7 @@ mod tests {
             usage_pending: Default::default(),
             turn_ends: Default::default(),
             finishing: Default::default(),
+            chat_items: Default::default(),
         })
     }
 
@@ -2742,9 +2768,28 @@ mod tests {
 
     #[test]
     fn forwards_since_and_limit() {
-        let conversation_query =
-            |params: &Value| parse::<Conversation>(params.clone()).unwrap().query();
+        let conversation_query = |params: &Value| {
+            parse::<Conversation>(params.clone())
+                .unwrap()
+                .query()
+                .unwrap()
+        };
         assert_eq!(conversation_query(&json!({})), "");
+        assert_eq!(
+            conversation_query(&json!({"kinds":["board","file"],"limit":50})),
+            "?kinds=board,file&limit=50"
+        );
+        assert_eq!(conversation_query(&json!({"kinds":[]})), "");
+        for odd in [json!(["a&limit=1"]), json!([""]), json!(["board", "A"])] {
+            let params = parse::<Conversation>(json!({"kinds":odd})).unwrap();
+            assert!(params.query().is_err());
+        }
+        for odd in [json!("plan"), json!(["plan", 1])] {
+            let params = json!({"sessionId":"s","kinds":odd});
+            assert!(parse::<Conversation>(params.clone()).is_err());
+            assert!(parse::<SubagentConversation>(params).is_err());
+        }
+        assert_eq!(conversation_query(&json!({"kinds":null})), "");
         assert_eq!(conversation_query(&json!({"sinceSeq":4})), "?since=4");
         assert_eq!(conversation_query(&json!({"limit":200})), "?limit=200");
         assert_eq!(
