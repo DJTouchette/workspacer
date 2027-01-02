@@ -832,7 +832,7 @@ async fn shared_memory_replaces_the_providers_own_only_where_it_is_given() {
         instructions: String::new(),
         memory,
     };
-    let given = facade(Some(Memory::open(file.clone(), tokens.clone(), || true)));
+    let given = facade(Some(Memory::open(dir.path(), tokens.clone(), || true)));
     let resolve = |params: serde_json::Value, on: serde_json::Value| {
         let mut params = params;
         params["cwd"] = json!(dir.path());
@@ -884,8 +884,13 @@ async fn shared_memory_replaces_the_providers_own_only_where_it_is_given() {
         );
         without.push(("a terminal", launch(&given, terminal).await));
         // Notes that cannot be had leave the Provider's own memory on.
-        std::fs::write(&file, r#"{"version":9,"notes":[]}"#).unwrap();
-        let broken = facade(Some(Memory::open(file.clone(), tokens.clone(), || true)));
+        let unknown = tempfile::tempdir().unwrap();
+        std::fs::write(
+            unknown.path().join("project-memory.json"),
+            r#"{"version":9,"notes":[]}"#,
+        )
+        .unwrap();
+        let broken = facade(Some(Memory::open(unknown.path(), tokens.clone(), || true)));
         without.push(("unreadable", launch(&broken, plan(json!(true))).await));
         for (why, (request, access)) in without {
             assert!(!request.contains(off), "{provider}, {why}: {request}");

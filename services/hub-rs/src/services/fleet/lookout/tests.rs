@@ -783,9 +783,11 @@ fn forgetting_notes_rolls_back_when_the_save_fails() {
         .unwrap();
     let note = json!({"kind": "fact", "text": "keep me", "callerSessionId": "lookout-1"});
     lookout.note(&caller(true, false), note).unwrap();
-    // The notes file cannot be replaced: a directory stands in its place.
-    std::fs::remove_file(dir.path().join(NOTES_FILE)).unwrap();
-    std::fs::create_dir(dir.path().join(NOTES_FILE)).unwrap();
+    // The database takes no change.
+    lookout
+        .memory_db
+        .read(|conn| Ok(conn.pragma_update(None, "query_only", "ON")?))
+        .unwrap();
     let forget = Forget {
         by_session: Some("lookout-1".into()),
         caller_session_id: Some("lookout-1".into()),
@@ -3992,7 +3994,7 @@ async fn a_reset_captures_only_what_the_user_and_the_lookout_said() {
     assert!(prompt.contains("reply-length"));
     let notes = j.lookout.notes.lock().unwrap();
     let live = notes.live();
-    let captured: Vec<&&notes::Note> = live
+    let captured: Vec<&notes::Note> = live
         .iter()
         .filter(|n| n.origin.as_deref() == Some(notes::CAPTURED_AT_RESET))
         .collect();
