@@ -57,7 +57,7 @@ use crate::services::sessions::session_seen::says_noted;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
-use workspacer_kernel::chat_item::ends_reply;
+use workspacer_kernel::chat_item::{Pieces, ends_reply};
 
 pub const MEMORY_FILE: &str = "lookout-memory.json";
 /// Recaps kept, newest first.
@@ -358,8 +358,11 @@ pub fn own_exchanges(items: &[Value], heard: &BTreeSet<String>) -> Vec<Exchange>
     let mut out = Vec::new();
     let mut current: Option<Exchange> = None;
     let mut in_run = false;
+    let mut pieces = Pieces::default();
     for item in items {
-        match item["kind"].as_str().unwrap_or("") {
+        let kind = item["kind"].as_str().unwrap_or("");
+        let is_more = pieces.is_more(kind, item["message_id"].as_str());
+        match kind {
             "user_message" => {
                 if let Some(exchange) = current.take() {
                     out.push(exchange);
@@ -391,7 +394,9 @@ pub fn own_exchanges(items: &[Value], heard: &BTreeSet<String>) -> Vec<Exchange>
                     continue;
                 }
                 if in_run {
-                    exchange.reply.push_str("\n\n");
+                    if !is_more {
+                        exchange.reply.push_str("\n\n");
+                    }
                     exchange.reply.push_str(text);
                 } else {
                     exchange.reply = text.to_owned();

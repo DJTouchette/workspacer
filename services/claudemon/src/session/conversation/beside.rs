@@ -20,7 +20,9 @@
 //! are worked out when somebody asks.
 
 use super::reactions::is_error;
-use super::{goes_on, ConversationDelta, ConversationItem, ConversationStore, Linked, TailLog};
+use super::{goes_on, ConversationDelta, ConversationItem, ConversationStore, TailLog};
+use crate::session::{SessionMode, SessionStore};
+use crate::store::chats::owner;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -51,12 +53,12 @@ impl Default for Derive {
 #[derive(Default)]
 pub(super) struct Beside {
     /// The log's last message or thought may go on.
-    writing: bool,
+    pub(super) writing: bool,
     /// A driver tells again what the chat has: whether it ends in the middle of
     /// a message is known only after that.
     replaying: bool,
     /// What goes behind it then.
-    waiting: Vec<ConversationItem>,
+    pub(super) waiting: Vec<ConversationItem>,
 }
 
 impl Beside {
@@ -67,8 +69,10 @@ impl Beside {
     }
 
     /// An agent begins, or goes on, to say what the chat has.
-    pub(super) fn replays(&mut self) {
+    pub(super) fn replays(&mut self, chat: &[ConversationItem]) {
         self.replaying = true;
+        // One that says nothing twice may have ended its message unheard.
+        self.writing = last_said(chat).is_some_and(is_streamed);
     }
 }
 
@@ -115,6 +119,29 @@ fn message_in<'a>(before: impl Iterator<Item = &'a ConversationItem>) -> Option<
     Some(message)
 }
 
+/// Whether `item` was said, by whomever.
+fn is_spoken(item: &ConversationItem) -> bool {
+    is_streamed(item) || matches!(item, ConversationItem::UserMessage { .. })
+}
+
+/// Whether what follows from a message is not among `items`, those around it:
+/// a message may be looked at again.
+fn no_link_in<'a>(
+    items: impl Iterator<Item = &'a ConversationItem>,
+) -> impl FnMut(&ConversationItem) -> bool {
+    let links = items.filter_map(ConversationItem::linked);
+    let links: Vec<_> = links
+        .map(|linked| (linked.via, linked.id.clone()))
+        .collect();
+    move |new| {
+        new.linked().is_none_or(|new| {
+            !links
+                .iter()
+                .any(|(via, id)| (*via, id) == (new.via, &new.id))
+        })
+    }
+}
+
 impl ConversationStore {
     /// Put `items` into the chat of `session_id`, where nobody said them: now,
     /// or once the message that is being written is over.
@@ -153,11 +180,28 @@ impl ConversationStore {
         self.end_message(session_id, true);
     }
 
-    /// The sessions with something that [waits](self).
-    pub(super) fn waiting(&self) -> Vec<String> {
-        let waits = |log: &TailLog| !log.beside.waiting.is_empty() && !log.beside.replaying;
-        let logs = self.logs.iter().filter(|log| waits(log));
+    /// The logs that are as `is` says.
+    pub(super) fn unfinished(&self, is: impl Fn(&Beside) -> bool) -> Vec<String> {
+        let logs = self.logs.iter().filter(|log| is(&log.beside));
         logs.map(|log| log.key().clone()).collect()
+    }
+
+    /// End the messages whose agent rests, though its driver did not say so.
+    /// The state of a session says nothing of its subagents until it is over.
+    pub(super) fn end_what_rests(&self, sessions: &SessionStore) {
+        let may_rest =
+            |beside: &Beside| !beside.replaying && (beside.writing || !beside.waiting.is_empty());
+        for key in self.unfinished(may_rest) {
+            let (session_id, subagent) = owner(&key);
+            let rests = match sessions.get(session_id).map(|state| state.mode) {
+                None | Some(SessionMode::Stopped) => true,
+                Some(SessionMode::Input) => subagent.is_empty(),
+                Some(_) => false,
+            };
+            if rests {
+                self.end_message(&key, true);
+            }
+        }
     }
 
     /// Put in what waits, whatever is being written. `is_whole`: that is over.
@@ -279,10 +323,13 @@ impl ConversationStore {
         new: &[ConversationItem],
     ) -> Vec<ConversationItem> {
         let before = new.iter().rev().chain(log.items.iter().rev());
-        let message = message_in(before);
-        message.map_or_else(Vec::new, |message| {
-            self.derived(session_id, &message, [].iter())
-        })
+        let Some(message) = message_in(before.clone()) else {
+            return Vec::new();
+        };
+        let mut links = self.derived(session_id, &message, [].iter());
+        let behind = before.take_while(|item| !is_streamed(item));
+        links.retain(no_link_in(behind));
+        links
     }
 
     /// What follows from `item`, a whole one, with what is `before` it, newest
@@ -334,45 +381,97 @@ impl ConversationStore {
         all
     }
 
-    /// The same where only some are new: `were` has 0 for those, and gets one
-    /// for everything that is added. They go behind both parts of `before`.
-    /// `had`: all that the chat has there.
+    /// The same for `items` that are about to enter the live `log` from a file,
+    /// and what the message before them lacks, which is over then.
+    pub(super) fn add_whole(
+        &self,
+        key: &str,
+        log: &mut TailLog,
+        mut items: Vec<ConversationItem>,
+    ) -> Vec<ConversationItem> {
+        let mut first = Vec::new();
+        let goes_on = match (log.items.last(), items.first()) {
+            (Some(last), Some(item)) => goes_on(last, item),
+            _ => false,
+        };
+        if goes_on {
+            first.push(items.remove(0));
+        }
+        if goes_on || log.beside.writing {
+            let mut links = self.of_last_message(key, log, &first);
+            first.append(&mut links);
+        }
+        log.beside.writing = false;
+        first.append(&mut log.beside.waiting);
+        first.append(&mut self.with_derived(key, &log.items, items));
+        first
+    }
+
+    /// The same where only some of `items` are new: `were` has 0 for those, and
+    /// gets one for everything that is added. What of it the chat has already
+    /// stays as it is: a result the file tells otherwise, or a message it has
+    /// whole, is there instead of the one that was heard, whose links are kept.
+    /// Gives the number of items that the first `ends` are then.
     pub(super) fn derive_new(
         &self,
         key: &str,
-        before: [&[ConversationItem]; 2],
+        before: &[ConversationItem],
         (items, were): (&mut Vec<ConversationItem>, &mut Vec<u64>),
-        had: &[ConversationItem],
-    ) {
+        mut ends: usize,
+    ) -> usize {
         if self.is_importing(key) || !were.contains(&0) {
-            return;
+            return ends;
         }
-        // A result that the file tells otherwise, or a message it has whole,
-        // is there instead of the one that was heard, whose links stay.
-        let known: Vec<_> = had.iter().filter_map(ConversationItem::linked).collect();
-        let is_known = |new: &ConversationItem| {
-            let new = new.linked();
-            new.is_some_and(|new| {
-                let same = |had: &&Linked| match &new.by.tool_use_id {
-                    Some(call) => had.by.tool_use_id.as_ref() == Some(call),
-                    None => had.via == new.via && had.id == new.id,
-                };
-                known.iter().any(same)
-            })
-        };
         let (mut all, mut all_were) = (Vec::with_capacity(items.len()), Vec::new());
-        for (item, was) in items.drain(..).zip(were.drain(..)) {
-            let mut follows = Vec::new();
-            if was == 0 {
-                let before = before.iter().rev().flat_map(|part| part.iter().rev());
-                follows = self.derived(key, &item, all.iter().rev().chain(before));
-                follows.retain(|item| !is_known(item));
+        // What is put behind the message that was being written says it is over.
+        let is_writing = self.logs.get(key).is_some_and(|log| log.beside.writing);
+        let last = last_said(before).filter(|last| is_writing && is_streamed(last));
+        let mut new = items.iter().zip(&*were).filter(|(_, was)| **was == 0);
+        if last.is_some() && new.any(|(item, _)| is_next(last, item)) {
+            if let Some(message) = message_in(before.iter().rev()) {
+                let mut links = self.derived(key, &message, [].iter());
+                let behind = before.iter().rev().take_while(|item| !is_streamed(item));
+                links.retain(no_link_in(behind));
+                links.retain(no_link_in(items.iter().take_while(|item| !is_spoken(item))));
+                all.append(&mut links);
             }
-            all.push(item);
-            all_were.push(was);
+        }
+        all_were.resize(all.len(), 0);
+        let first_ends = ends;
+        ends += all.len();
+        for (at, was) in were.iter().enumerate() {
+            let item = &items[at];
+            let mut follows = Vec::new();
+            if *was == 0 {
+                let earlier = all.iter().rev().chain(before.iter().rev());
+                follows = self.derived(key, item, earlier.clone());
+                if let ConversationItem::ToolResult { tool_use_id, .. } = item {
+                    // Only of this call: another one may have the same id.
+                    let is_other = |item: &&ConversationItem| !matches!(item, ConversationItem::ToolUse { id, .. } if id == tool_use_id);
+                    let mut of_call = earlier
+                        .take_while(is_other)
+                        .chain(items[at..].iter().take_while(is_other))
+                        .filter_map(ConversationItem::linked);
+                    if of_call.any(|linked| linked.by.tool_use_id.as_ref() == Some(tool_use_id)) {
+                        follows.clear();
+                    }
+                } else {
+                    follows.retain(no_link_in(
+                        earlier.take_while(|item| item.linked().is_some()),
+                    ));
+                    let behind = items[at + 1..].iter().take_while(|item| !is_spoken(item));
+                    follows.retain(no_link_in(behind));
+                }
+            }
+            if at < first_ends {
+                ends += follows.len();
+            }
+            all.push(item.clone());
+            all_were.push(*was);
             all_were.resize(all_were.len() + follows.len(), 0);
             all.append(&mut follows);
         }
         (*items, *were) = (all, all_were);
+        ends
     }
 }

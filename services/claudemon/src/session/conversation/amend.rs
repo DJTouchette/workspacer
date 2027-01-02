@@ -152,8 +152,12 @@ impl ConversationStore {
                 over: None,
                 writing: None,
             };
+            let ends_earlier = !changes.as_was;
             let place = self.saved_place(key).unwrap_or_default();
             if self.change(key, &since, changes, &place) {
+                if let Some(mut log) = self.logs.get_mut(key).filter(|_| ends_earlier) {
+                    log.beside.cut();
+                }
                 return;
             }
         }

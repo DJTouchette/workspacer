@@ -158,20 +158,31 @@ fn where_every_call_has_the_same_id_one_is_known_by_what_it_says() {
     assert_eq!(settled(&chat, &[begun]), "| 0 1 +call_0 +call_0 2 3");
 }
 
-#[test]
-fn what_follows_from_what_was_missed_comes_with_it_once() {
-    use crate::session::conversation::beside::tests::{result, that_derives, words};
+/// The chat after `heard` was said in it and then put in order with a file that
+/// has `all`, and after the agent rested then: see `beside::tests::words`.
+fn settled_with_links(heard: Vec<Vec<ConversationItem>>, all: &[ConversationItem]) -> String {
+    use crate::session::conversation::beside::tests::{that_derives, words};
     let conv = that_derives(ConversationStore::new());
-    let heard = [
-        vec![sent("u")],
-        vec![tool("a")],
-        vec![result("a", "1")],
-        vec![said("m", "On o/r#2")],
-        vec![tool("b")],
-    ];
     for items in heard {
         conv.push("s", items);
     }
+    let since = conv.since("s", 0).unwrap();
+    let turns = [turn(all, true)];
+    let history = History::default();
+    let changes = conv.changes("s", &since, &turns, &history, (true, true));
+    assert_eq!(changes.items.len(), changes.were.len());
+    if let Some(over) = changes.over {
+        assert!(over <= since.seq + changes.items.len() as u64);
+    }
+    assert!(conv.change("s", &since, changes, &Place::default()));
+    conv.message_over("s");
+    let (_, items) = conv.snapshot("s").unwrap();
+    words(&items).join(" ")
+}
+
+#[test]
+fn what_follows_from_what_was_missed_comes_with_it_once() {
+    use crate::session::conversation::beside::tests::result;
     let all = [
         sent("u"),
         tool("a"),
@@ -181,19 +192,59 @@ fn what_follows_from_what_was_missed_comes_with_it_once() {
         result("b", "2"),
         said("n", "And o/r#4"),
     ];
-    let since = conv.since("s", 0).unwrap();
-    let turns = [turn(&all, true)];
-    let history = History::default();
-    let changes = conv.changes("s", &since, &turns, &history, (true, true));
-    assert_eq!(changes.items.len(), changes.were.len());
-    assert!(conv.change("s", &since, changes, &Place::default()));
-    let (_, items) = conv.snapshot("s").unwrap();
-    let words = words(&items);
-    let links = words.iter().filter(|word| word.starts_with('@'));
-    let links: Vec<_> = links.map(String::as_str).collect();
+    let heard = vec![
+        vec![sent("u")],
+        vec![tool("a")],
+        vec![result("a", "1")],
+        vec![said("m", "On o/r#2")],
+        vec![tool("b")],
+    ];
+    let settled = settled_with_links(heard, &all);
+    for link in ["@a=1", "@o/r#2", "@o/r#3", "@b=2", "@o/r#4"] {
+        assert_eq!(settled.matches(link).count(), 1, "{link}: {settled}");
+    }
+}
+
+#[test]
+fn a_message_that_was_being_written_has_its_links_once_its_turn_is_in_order() {
+    use crate::session::conversation::beside::tests::result;
+    let start = || vec![sent("u")];
+    // The file has it whole.
+    let all = [sent("u"), said("m", "On o/r#2 not o/r#3")];
+    let heard = vec![start(), vec![said("m", "On o/r#2")]];
     assert_eq!(
-        links,
-        ["@a=1", "@o/r#3", "@o/r#2", "@b=2", "@o/r#4"],
-        "{words:?}"
+        settled_with_links(heard, &all),
+        ">u \"On o/r#2 not o/r#3 @o/r#2 @o/r#3"
     );
+    // All of it was heard, and not what came behind it.
+    let all = [
+        sent("u"),
+        said("m", "On o/r#2"),
+        tool("b"),
+        result("b", "2"),
+    ];
+    let heard = || vec![start(), vec![said("m", "On o/")], vec![said("m", "r#2")]];
+    let whole = ">u \"On o/r#2 @o/r#2 !b =b @b=2";
+    assert_eq!(settled_with_links(heard(), &all), whole);
+    assert_eq!(
+        settled_with_links(heard(), &all[..2]),
+        ">u \"On o/r#2 @o/r#2"
+    );
+}
+
+#[test]
+fn a_call_with_the_id_of_another_has_what_follows_from_it() {
+    use crate::session::conversation::beside::tests::result;
+    let all = [
+        sent("u"),
+        tool("a"),
+        result("a", "1"),
+        tool("a"),
+        result("a", "2"),
+    ];
+    let heard = vec![vec![sent("u")], vec![tool("a")], vec![result("a", "1")]];
+    let settled = settled_with_links(heard, &all);
+    assert_eq!(settled.matches("@a=1").count(), 1, "{settled}");
+    assert_eq!(settled.matches('!').count(), 2, "{settled}");
+    assert_eq!(settled.matches("@a=2").count(), 1, "{settled}");
 }

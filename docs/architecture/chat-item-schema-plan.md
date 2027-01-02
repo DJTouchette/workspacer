@@ -191,9 +191,11 @@ For 2 and 3:
 
 - Both functions are in `beside::Derive` and return nothing yet. 2 fills `of_result`, 3
   `of_message`. Neither is told the session's folder: add it when it is needed.
-- A message that was heard in part and is then replaced by the whole one from Codex's file is
-  given to `of_message` again. What the first part already gave, by `id` and `via`, is not added
-  twice.
+- `of_message` can be given the same message again, and must then return the same ids. What the
+  chat already has behind that message, by `id` and `via`, is not added twice.
+- What `put_beside` is given while a message streams is only in memory until that is over. An
+  engine that is killed then loses it. The chat of a subagent gets what belongs to its last
+  message only when the session is over.
 - "One item per pull request or ticket per chat" is not enforced by the hooks. 3 has to look at
   the chat, saved part included.
 - A link at the very end of an interrupted message may be cut short.

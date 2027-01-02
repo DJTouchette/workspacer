@@ -3,7 +3,7 @@
   "$id": "https://workspacer.dev/contracts/chat-item.schema.json",
   "title": "ChatItem",
   "description": "One item of a chat (`ConversationItem` in services/claudemon/src/session/conversation/mod.rs), as GET /sessions/:id/conversation, its stream and `sessions.conversation` give it. `$defs` has one schema for each kind, under the name it is stored by in chats.db; `x-kinds` lists them. Two stored kinds go out as `assistant_text`.",
-  "$comment": "Rules. Readers: pass over a kind you do not know, and do not take it for the end of a message; ignore a field you do not know. Writers: a field that is unknown is left out, never null. Only ever add: what is written stays readable. Apps in use read a whole page into one struct and lose all of it over one field of another type, so a name that one kind has keeps its type in every other: `id`, `summary` and `content` are strings. Do not raise `user_version` of chats.db for a new kind: an older engine keeps a row it cannot read, and hides it, but refuses a file of a higher version.",
+  "$comment": "`x-readers` names who does something with the kind: juno is what the Lookout reads of other chats, mcp the short answers of `get_conversation` (it passes on every kind otherwise), wakes the report of a worker that is done. Rules. Readers: pass over a kind you do not know, and do not take it for the end of a message; ignore a field you do not know. Writers: a field that is unknown is left out, never null. Only ever add: what is written stays readable. Apps in use read a whole page into one struct and lose all of it over one field of another type, so a name that one kind has keeps its type in every other: `id`, `summary` and `content` are strings. They also take `type` for `kind`, `updatedAt` for `timestamp` and `contextWindow` for `context_window`, and fail on an item with both: never add `type` or `contextWindow`, nor `updatedAt` beside `timestamp`. Do not raise `user_version` of chats.db for a new kind: an older engine keeps a row it cannot read, and hides it, but refuses a file of a higher version.",
   "x-kinds": [
     "user_message",
     "assistant_text",
@@ -122,7 +122,7 @@
       "x-stored": "assistant_notice",
       "x-wire": "assistant_text",
       "x-writers": "Engine: drivers, hooks",
-      "x-readers": ["desktop", "m-next", "tui"],
+      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp", "search"],
       "type": "object",
       "required": ["kind", "text", "notice"],
       "properties": {
@@ -147,7 +147,7 @@
       "x-stored": "tool_use",
       "x-wire": "tool_use",
       "x-writers": "Engine: each driver and file reader",
-      "x-readers": ["desktop", "m-next", "tui", "juno", "mcp", "search", "handoff"],
+      "x-readers": ["desktop", "m-next", "tui", "juno", "search", "handoff"],
       "type": "object",
       "required": ["kind", "id", "name", "input"],
       "properties": {
@@ -174,7 +174,7 @@
       "x-stored": "tool_result",
       "x-wire": "tool_result",
       "x-writers": "Engine: each driver and file reader",
-      "x-readers": ["desktop", "m-next", "tui", "search"],
+      "x-readers": ["desktop", "m-next", "tui", "juno", "search", "handoff"],
       "type": "object",
       "required": ["kind", "tool_use_id", "content", "is_error"],
       "properties": {
@@ -201,7 +201,7 @@
       "x-stored": "plan",
       "x-wire": "plan",
       "x-writers": "Engine: `TodoWrite`, `update_plan` and the like",
-      "x-readers": ["desktop", "m-next", "tui", "handoff"],
+      "x-readers": ["desktop", "m-next", "tui", "juno", "handoff"],
       "type": "object",
       "required": ["kind", "steps"],
       "properties": {
@@ -235,8 +235,8 @@
       "x-why": "It is no message to the agent, and what it prints is no answer.",
       "x-stored": "slash_command",
       "x-wire": "slash_command",
-      "x-writers": "Engine: Claude, Codex and ACP drivers, Claude's file",
-      "x-readers": ["desktop", "m-next", "tui", "search", "handoff"],
+      "x-writers": "Engine: Claude and ACP drivers, Claude's file",
+      "x-readers": ["desktop", "m-next", "tui", "juno", "search", "handoff"],
       "type": "object",
       "required": ["kind", "name"],
       "properties": {
@@ -275,11 +275,11 @@
     },
     "reasoning": {
       "description": "What the provider shows of the agent's thinking.",
-      "x-why": "Shown apart: it is no answer, and nobody else is told.",
+      "x-why": "Shown apart: it is no answer.",
       "x-stored": "reasoning",
       "x-wire": "reasoning",
       "x-writers": "Engine: each driver, a piece at a time",
-      "x-readers": ["desktop"],
+      "x-readers": ["desktop", "juno"],
       "type": "object",
       "required": ["kind", "item_id", "text"],
       "properties": {
@@ -323,7 +323,7 @@
       "x-stored": "decision",
       "x-wire": "decision",
       "x-writers": "Engine: the card that was answered, and refusals by rule",
-      "x-readers": ["desktop", "m-next", "search"],
+      "x-readers": ["desktop", "m-next"],
       "type": "object",
       "required": ["kind", "subject", "outcome"],
       "properties": {
@@ -371,7 +371,7 @@
       "x-why": "The agent no longer knows what was said before it word for word.",
       "x-stored": "compaction",
       "x-wire": "compaction",
-      "x-writers": "Engine: Claude, Codex",
+      "x-writers": "Engine: Claude, Codex and ACP",
       "x-readers": ["desktop"],
       "type": "object",
       "required": ["kind"],

@@ -411,6 +411,39 @@ fn what_the_hub_puts_there_during_a_replay_waits_until_it_is_known_where() {
     }
 }
 
+#[test]
+fn a_message_the_last_engine_heard_to_its_end_has_its_links_without_a_replay() {
+    let path = file();
+    let (conv, source) = engine_on(&path);
+    source.push("s", vec![says("On o/r#1")]);
+    assert!(conv.flush_chats(LONG));
+    conv.close_chats_as_killed();
+    drop((conv, source));
+    // Codex and OpenCode say nothing twice.
+    let (conv, source) = engine_on(&path);
+    source.caught_up();
+    conv.put_beside("s", vec![board("b")]);
+    assert_eq!(chat(&conv), ["\"On o/r#1"]);
+    let sessions = crate::session::SessionStore::new();
+    conv.end_what_rests(&sessions);
+    conv.end_what_rests(&sessions);
+    conv.message_over("s");
+    assert_eq!(chat(&conv), ["\"On o/r#1", "@o/r#1", "@b"]);
+}
+
+#[test]
+fn what_waits_in_a_replay_is_kept_when_the_engine_stops_in_it() {
+    let path = file();
+    let (conv, source) = engine_on(&path);
+    play(&source, &[Does::Says(vec![says("Hel")])]);
+    conv.close_chats(true, LONG);
+    drop((conv, source));
+    let (conv, _source) = engine_on(&path);
+    conv.put_beside("s", vec![board("b")]);
+    conv.close_chats(true, LONG);
+    assert_eq!(chat(&engine(&path)), ["\"Hel", "@b"]);
+}
+
 // ── A chat that is read from a file ──────────────────────────────────────
 
 fn transcript() -> (Transcript, [&'static str; 7]) {
@@ -453,6 +486,54 @@ fn what_is_read_as_it_is_written_has_what_follows_too_and_an_import_has_not() {
     assert_eq!(chat(&conv), said.collect::<Vec<_>>());
 }
 
+#[test]
+fn a_message_that_a_file_ends_has_the_links_of_all_of_it() {
+    let named = |text: &str| ConversationItem::AssistantText {
+        text: text.into(),
+        message_id: Some("m".into()),
+        timestamp: None,
+        error: None,
+    };
+    for rest in [
+        vec![named("r#1"), tool("t1"), result("t1", "a")],
+        vec![tool("t1"), result("t1", "a")],
+    ] {
+        let conv = that_derives(engine(&file()));
+        open(&conv, "s");
+        let start = if rest.len() == 3 { "On o/" } else { "On o/r#1" };
+        conv.push("s", vec![named(start)]);
+        conv.put_beside("s", vec![board("b")]);
+        conv.add("s", rest, &History::default(), false);
+        conv.message_over("s");
+        let all = ["\"On o/r#1", "@o/r#1", "@b", "!t1", "=t1", "@t1=a"];
+        assert_eq!(chat(&conv), all);
+    }
+}
+
+#[test]
+fn what_waits_goes_with_a_turn_that_a_file_takes_back() {
+    let conv = that_derives(engine(&file()));
+    open(&conv, "s");
+    conv.push("s", vec![user("go"), says("Done")]);
+    let asked = ConversationItem::UserMessage {
+        text: "again".into(),
+        uuid: Some("u".into()),
+        receipt_uuid: None,
+        message_id: None,
+        timestamp: None,
+    };
+    conv.push("s", vec![tool("t1"), asked, says("No")]);
+    conv.put_beside("s", vec![board("b")]);
+    let back = crate::session::conversation::file::TakenBack {
+        uuid: "u".into(),
+        at: None,
+        with: None,
+    };
+    conv.go_back("s", &back, &Default::default());
+    conv.message_over("s");
+    assert_eq!(chat(&conv), [">go", "\"Done", "!t1"]);
+}
+
 // ── What is beside, and what an app shows ────────────────────────────────
 
 /// The engine's own log after the streams that all readers are tried with.
@@ -478,6 +559,7 @@ fn nothing_beside_changes_what_was_said() {
             let said = items.iter().filter_map(|item| match item {
                 ConversationItem::UserMessage { text, .. } => Some(("user", text)),
                 ConversationItem::AssistantText { text, .. } => Some(("agent", text)),
+                ConversationItem::AssistantQuestions { text, .. } => Some(("agent", text)),
                 _ => None,
             });
             let said: Vec<_> = said

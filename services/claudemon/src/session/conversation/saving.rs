@@ -913,7 +913,7 @@ impl ConversationStore {
     pub fn close_chats(&self, agents_stay: bool, timeout: Duration) {
         let Some(saver) = self.saver() else { return };
         self.imports_stop();
-        for session in self.waiting() {
+        for session in self.unfinished(|beside| !beside.waiting.is_empty()) {
             self.end_message(&session, false);
         }
         if !agents_stay {

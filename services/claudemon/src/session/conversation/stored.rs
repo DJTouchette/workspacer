@@ -471,6 +471,10 @@ mod tests {
         let mut seen = std::collections::HashMap::new();
         for kind in schema["x-kinds"].as_array().unwrap() {
             let of = &schema["$defs"][kind.as_str().unwrap()];
+            // Names that go for another one there: an item with both fails.
+            let has = |name: &str| of["properties"].get(name).is_some();
+            assert!(!has("type") && !has("contextWindow"), "{kind}");
+            assert!(!(has("timestamp") && has("updatedAt")), "{kind}");
             for (name, field) in of["properties"].as_object().unwrap() {
                 let first = seen.entry(name.clone()).or_insert_with(|| type_of(field));
                 assert_eq!(*first, type_of(field), "{kind}: {name}");

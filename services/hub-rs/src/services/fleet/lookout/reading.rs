@@ -9,7 +9,10 @@ pub use crate::services::sessions::user_request::is_user_request;
 use crate::{client::Client, services::sessions::live_controls::summary::redact};
 use serde_json::{Value, json};
 use std::time::Duration;
-use workspacer_kernel::{chat_item::ends_reply, methods};
+use workspacer_kernel::{
+    chat_item::{Pieces, ends_reply},
+    methods,
+};
 
 /// Files one member's reading lists at most; the rest are counted.
 pub const SUMMARY_FILES: usize = 20;
@@ -196,8 +199,11 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
     let mut current: Option<Exchange> = None;
     // The assistant text since the last other item: one reply in fragments.
     let mut in_run = false;
+    let mut pieces = Pieces::default();
     for item in items {
-        match item["kind"].as_str().unwrap_or("") {
+        let kind = item["kind"].as_str().unwrap_or("");
+        let is_more = pieces.is_more(kind, item["message_id"].as_str());
+        match kind {
             "user_message" => {
                 let text = item["text"].as_str().unwrap_or("").trim();
                 if is_user_request(text) {
@@ -222,7 +228,9 @@ pub fn reading(items: &[Value], seq: u64, exchanges: usize) -> Reading {
                 }
                 let exchange = current.get_or_insert_with(Exchange::default);
                 if in_run {
-                    exchange.reply.push_str("\n\n");
+                    if !is_more {
+                        exchange.reply.push_str("\n\n");
+                    }
                     exchange.reply.push_str(text);
                 } else {
                     exchange.reply = text.to_owned();
@@ -282,7 +290,8 @@ fn slim(window: &Value) -> Vec<Value> {
             let kind = item["kind"].as_str().unwrap_or("");
             match kind {
                 "user_message" | "assistant_text" => {
-                    json!({"kind": kind, "text": item["text"], "notice": item["notice"]})
+                    json!({"kind": kind, "text": item["text"], "notice": item["notice"],
+                        "message_id": item["message_id"]})
                 }
                 "tool_use" => json!({"kind": kind, "files": files_of(item)}),
                 _ => json!({"kind": kind}),

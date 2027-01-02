@@ -385,6 +385,8 @@ pub struct Row {
     pub message_id: String,
     /// The reactions its message carries.
     pub reactions: Vec<Reaction>,
+    /// An error the engine marked as one: whole, nothing goes on it.
+    pub is_error: bool,
 }
 
 impl Row {
@@ -812,6 +814,7 @@ impl Transcript {
             return false;
         };
         let same = last.role == role
+            && !last.is_error
             && match role {
                 "Assistant" => last.message_id == item.message_id.as_deref().unwrap_or_default(),
                 "Thinking" => last.item_id == item_id,
@@ -1091,7 +1094,7 @@ impl Transcript {
             && let Some(last) = self
                 .rows
                 .back_mut()
-                .filter(|r| r.role == role && r.message_id == message_id)
+                .filter(|r| r.role == role && r.message_id == message_id && !r.is_error)
         {
             self.bytes -= last.bytes();
             let last = Arc::make_mut(last);
@@ -1128,6 +1131,7 @@ impl Transcript {
                 decision,
                 reactions: self.reactions.on(&message_id),
                 message_id,
+                is_error,
             };
             self.bytes += row.bytes();
             self.rows.push_back(Arc::new(row));
@@ -1238,7 +1242,9 @@ mod tests {
                 );
                 for transcript in [live, read] {
                     let rows = transcript.rows.iter();
-                    let rows: Vec<_> = rows.map(|row| (row.role, row.text.clone())).collect();
+                    let rows: Vec<_> = rows
+                        .map(|row| (row.role.as_str(), row.text.clone()))
+                        .collect();
                     assert_eq!(rows, says, "{} {}", stream["name"], beside["kind"]);
                 }
             }

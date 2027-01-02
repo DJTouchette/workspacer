@@ -189,7 +189,7 @@ impl ConversationStore {
                         saved.life_from = cursor.from;
                         // The agent goes on with what it was saying.
                         log.sealed = false;
-                        log.beside.replays();
+                        log.beside.replays(&log.items);
                     }
                     before => {
                         place.now.files =

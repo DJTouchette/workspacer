@@ -1,5 +1,9 @@
 use serde_json::{Value, json};
-use workspacer_kernel::{chat_item::ends_reply, methods, turn::TurnEnd};
+use workspacer_kernel::{
+    chat_item::{Pieces, ends_reply},
+    methods,
+    turn::TurnEnd,
+};
 
 use crate::client::Client;
 
@@ -34,14 +38,19 @@ pub(crate) fn reduce(
         _ => return value,
     };
     if last_message {
-        let mut blocks = Vec::new();
+        let (mut blocks, mut pieces) = (Vec::<String>::new(), Pieces::default());
         for item in items.iter().rev() {
-            match item["kind"].as_str().unwrap_or("") {
+            let kind = item["kind"].as_str().unwrap_or("");
+            let is_more = pieces.is_more(kind, item["message_id"].as_str());
+            match kind {
                 // Workspacer's notices are not the agent's words.
                 "assistant_text" if item["notice"] == true => (),
                 "assistant_text" => {
                     if let Some(text) = item["text"].as_str().filter(|s| !s.is_empty()) {
-                        blocks.push(text);
+                        match blocks.last_mut().filter(|_| is_more) {
+                            Some(rest) => rest.insert_str(0, text),
+                            None => blocks.push(text.to_owned()),
+                        }
                     }
                 }
                 kind if ends_reply(kind) => break,
@@ -78,15 +87,19 @@ pub(crate) fn reduce(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::fleet::lookout::{
-        memory::{own_exchanges, said_hash},
-        reading::reading,
+    use crate::services::fleet::{
+        lookout::{
+            memory::{own_exchanges, said_hash},
+            reading::reading,
+        },
+        wakes::final_turn,
     };
+    use crate::services::sessions::service::titles::opening;
 
     /// The streams of `contracts/schemas/chat-item-cases.json`, each with every
-    /// item that can be beside what was said where it has a `*`, and what the
-    /// agent said after the user's last message, without the spaces.
-    fn streams() -> Vec<(String, Vec<Value>, String)> {
+    /// item that can be beside what was said where it has a `*`, and the messages
+    /// of the agent's after the user's last one.
+    fn streams() -> Vec<(String, Vec<Value>, Vec<String>)> {
         let cases = include_str!("../../../../contracts/schemas/chat-item-cases.json");
         let cases: Value = serde_json::from_str(cases).unwrap();
         let items = cases["cases"].as_array().unwrap().iter();
@@ -101,19 +114,23 @@ mod tests {
             let says = stream["says"].as_array().unwrap();
             let asked = says.iter().rposition(|said| said["by"] == "user").unwrap();
             let last = says[asked + 1..].iter();
-            let last: String = last.map(|said| said["text"].as_str().unwrap()).collect();
+            let last: Vec<_> = last
+                .map(|said| said["text"].as_str().unwrap().to_owned())
+                .collect();
             for beside in &beside {
                 let items = stream["items"].as_array().unwrap().iter();
                 let items = items.map(|item| if item["kind"] == "*" { beside } else { item });
                 let name = format!("{} {}", stream["name"], beside["kind"]);
-                all.push((name, items.cloned().collect(), tight(&last)));
+                all.push((name, items.cloned().collect(), last.clone()));
             }
         }
         all
     }
 
-    fn tight(text: &str) -> String {
-        text.split_whitespace().collect()
+    /// Its lines, without the spaces around them.
+    fn lines(text: &str) -> Vec<&str> {
+        let lines = text.lines().map(str::trim);
+        lines.filter(|line| !line.is_empty()).collect()
     }
 
     #[test]
@@ -122,14 +139,21 @@ mod tests {
             let chat = json!({"seq": items.len(), "items": items});
             let reply = reduce(chat, true, false, None);
             let reply = reply["lastMessage"].as_str().unwrap_or("");
-            assert_eq!(tight(reply), last, "lastMessage: {name}");
+            let all = last.join("\n\n");
+            assert_eq!(lines(reply), lines(&all), "lastMessage: {name}");
             let read = reading(&items, 1, 5);
             assert_eq!(read.exchanges.len(), 1, "{name}");
-            assert_eq!(tight(&read.exchanges[0].reply), last, "digest: {name}");
+            let digest = &read.exchanges[0].reply;
+            assert_eq!(lines(digest), lines(&all), "digest: {name}");
             let heard = items[0]["text"].as_str().unwrap();
             let heard = [said_hash(heard)].into();
             let own = own_exchanges(&items, &heard);
-            assert_eq!(tight(&own[0].reply), last, "memory: {name}");
+            assert_eq!(lines(&own[0].reply), lines(&all), "memory: {name}");
+            let chat = json!({"seq": items.len(), "items": items});
+            let (_, report) = final_turn(Ok(chat.clone()));
+            assert_eq!(Some(&report), last.last(), "report: {name}");
+            let (_, first) = opening(&chat["items"]);
+            assert_eq!(first.as_deref(), Some(last[0].trim()), "title: {name}");
         }
     }
 

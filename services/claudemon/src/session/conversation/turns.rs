@@ -394,18 +394,17 @@ impl ConversationStore {
             for at in super::decisions::place(&mut later, &missing) {
                 were_later.insert(at, 0);
             }
-            let had = &since.items;
-            self.derive_new(key, [&had[..same], &[]], (&mut items, &mut were), had);
-            let before = [&had[..same], &items[..]];
-            self.derive_new(key, before, (&mut later, &mut were_later), had);
         }
+        let ends = items.len();
+        items.append(&mut later);
+        were.append(&mut were_later);
+        let before = &since.items[..same];
+        let ends = self.derive_new(key, before, (&mut items, &mut were), ends);
         let over = match over {
             0 => None,
             over if over <= same => Some(since.ids[over - 1]),
-            _ => Some(since.seq + items.len() as u64),
+            _ => Some(since.seq + ends as u64),
         };
-        items.append(&mut later);
-        were.append(&mut were_later);
         Changes {
             from: since.ids.get(same).copied(),
             items,
@@ -470,6 +469,7 @@ impl ConversationStore {
             log.extend_bounded(items.iter().cloned(), first_of);
             // What an agent writes goes on behind what was last before.
             log.sealed = sealed || !as_was;
+            log.beside.writing &= as_was;
             self.save_soon(key, &mut log, Some(&items));
             let changed = from.is_some();
             (changed || added > 0).then(|| ConversationDelta {

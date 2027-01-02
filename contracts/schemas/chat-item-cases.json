@@ -466,6 +466,37 @@
         {"by": "agent", "text": "⚠️ Error: still\n"},
         {"by": "agent", "text": "Done"}
       ]
+    },
+    {
+      "name": "nothing goes on an error",
+      "items": [
+        {"kind": "user_message", "text": "Go", "message_id": "u1"},
+        {
+          "kind": "assistant_text",
+          "text": "⚠️ Error: rate limited\n",
+          "error": {"id": "e1", "scope": "turn", "message": "rate limited", "by": {"who": "agent"}}
+        },
+        {"kind": "assistant_text", "text": "⚠️ Error: in the old form\n"},
+        {
+          "kind": "assistant_text",
+          "text": "⚠️ Error: rate limited\n",
+          "error": {"id": "e1", "scope": "turn", "message": "rate limited", "by": {"who": "agent"}}
+        },
+        {
+          "kind": "assistant_text",
+          "text": "Which one?",
+          "questions": [{"title": "Which one?", "options": ["a", "b"]}],
+          "async": true,
+          "item_id": "i1"
+        }
+      ],
+      "says": [
+        {"by": "user", "text": "Go"},
+        {"by": "agent", "text": "⚠️ Error: rate limited\n"},
+        {"by": "agent", "text": "⚠️ Error: in the old form\n"},
+        {"by": "agent", "text": "⚠️ Error: rate limited\n"},
+        {"by": "agent", "text": "Which one?"}
+      ]
     }
   ]
 }

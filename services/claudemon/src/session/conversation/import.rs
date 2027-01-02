@@ -735,7 +735,13 @@ impl ConversationStore {
         }
     }
 
-    fn add(&self, key: &str, mut items: Vec<ConversationItem>, history: &History, fresh: bool) {
+    pub(super) fn add(
+        &self,
+        key: &str,
+        mut items: Vec<ConversationItem>,
+        history: &History,
+        fresh: bool,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -748,7 +754,7 @@ impl ConversationStore {
                 .entry(key.to_string())
                 .or_insert_with(|| self.log_to_append_to(key));
             if !log.is_importing() {
-                items = self.with_derived(key, &log.items, items);
+                items = self.add_whole(key, &mut log, items);
             }
             let reset = log.seq == 0;
             let first_of = log.seq + 1;
