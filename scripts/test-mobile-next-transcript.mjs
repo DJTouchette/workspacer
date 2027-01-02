@@ -370,6 +370,11 @@ for (const no of ['', '#here', 'javascript:alert(1)', 'data:text/html,x', 'vscod
     }
   }
   for (const b of both([user, spawn, started, { ...done('sp', 'no room for it'), is_error: true }])) assert.ok(b.join('').includes('>Failed<'), 'a failed start says so: ' + b.join(''));
+  // The hub's word comes before the receipt, and names no call.
+  const early = { ...agent, by: { who: 'agent' }, label: 'Worker' };
+  for (const b of both([user, spawn, early])) assert.equal(count(b.join(''), 'data-open="5b1c"'), 1, b.join(''));
+  for (const b of both([user, spawn, early])) assert.equal(count(b.join(''), 'class="toolcard'), 1, b.join(''));
+  for (const b of both([user, spawn, { ...done('sp', 'no'), is_error: true }, { ...spawn, id: 'sp2' }, early, done('sp2', '{"sessionId":"5b1c"}')])) assert.equal(count(b.join(''), 'data-open="5b1c"'), 1, b.join(''));
   // A question's receipt stands in place of its call, not of what came of it.
   const answered = (id) => ({ kind: 'decision', subject: 'question', outcome: 'answered', tool_use_id: id, questions: [{ question: 'Q?', answer: 'a' }] });
   for (const b of both([user, spawn, answered('sp'), started, done('sp', '{"sessionId":"5b1c"}')])) assert.equal(count(b.join(''), 'data-open="5b1c"'), 1, b.join(''));

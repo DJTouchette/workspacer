@@ -438,7 +438,10 @@ function madeIn(turns) {
     if ((!spawn && !board) || isReceipt(tc.decision)) continue;
     const id = spawn ? spawnedId(tc) : board.id, all = made.filter((m) => m.kind === (spawn ? 'agent' : 'board'));
     const m = all.find((x) => x.call && x.call === tc.id)
-      || all.find((x) => (spawn ? x.id === id : x.id.replace(/-/g, '').toLowerCase() === id && x.revision === board.version));
+      || all.find((x) => (spawn ? x.id === id : x.id.replace(/-/g, '').toLowerCase() === id && x.revision === board.version))
+      // The hub names no call, and its word can come before the receipt.
+      || (spawn && !id && /spawn_agent$/.test(String(tc.name)) && tc.status !== 'failed' && !denied(tc.decision)
+        && all.find((x) => !taken.has(x) && !x.call && x.label && x.label === (tc.input || {}).label));
     if (!m) continue;
     at.set(tc, board && taken.has(m) ? null : m);
     taken.add(m);
