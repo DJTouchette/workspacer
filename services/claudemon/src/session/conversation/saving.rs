@@ -1137,6 +1137,10 @@ impl ConversationStore {
                 put.append(&mut log.beside.waiting);
                 *log = self.log_to_append_to(session_id);
             }
+            if importing {
+                // For when the chat is there.
+                log.beside.waiting.append(&mut put);
+            }
             log.most = self.most;
             log.opened = true;
             log.sealed = true;

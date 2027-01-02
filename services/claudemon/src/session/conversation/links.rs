@@ -199,21 +199,27 @@ fn hosted_commands(command: &str, depth: u8, all: &mut Vec<Option<Kind>>) {
                 continue;
             }
         }
-        // `GH_TOKEN=x`, `env`, `then` and the like may come first.
-        let Some(at) = words
-            .iter()
-            .take(6)
-            .position(|word| matches!(program(word), "gh" | "glab"))
-        else {
-            continue;
+        // `GH_TOKEN=x`, `then` and the like may come first.
+        let mut rest = words.iter().skip_while(|word| {
+            let name = word.split('=').next().unwrap_or(word);
+            let is_set = name.len() < word.len()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            is_set || BEFORE.contains(&word.as_str())
+        });
+        let (kind, noun) = match rest.next().map(|word| program(word)) {
+            Some("gh") => (Kind::Github, "pr"),
+            Some("glab") => (Kind::Gitlab, "mr"),
+            _ => continue,
         };
-        let (kind, noun) = match program(&words[at]) {
-            "gh" => (Kind::Github, "pr"),
-            _ => (Kind::Gitlab, "mr"),
-        };
-        all.push(makes_one(&words[at + 1..], noun).then_some(kind));
+        all.push(makes_one(rest, noun).then_some(kind));
     }
 }
+
+/// What a command may begin with.
+const BEFORE: [&str; 13] = [
+    "if", "then", "else", "elif", "while", "until", "do", "!", "{", "env", "time", "exec",
+    "command",
+];
 
 fn program(word: &str) -> &str {
     let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
@@ -221,12 +227,12 @@ fn program(word: &str) -> &str {
 }
 
 /// Whether `gh` or `glab` with `words` makes a pull request.
-fn makes_one(words: &[String], noun: &str) -> bool {
-    let (mut said, mut words) = (Vec::new(), words.iter().map(String::as_str));
+fn makes_one<'a>(mut words: impl Iterator<Item = &'a String>, noun: &str) -> bool {
+    let mut said = Vec::new();
     while let Some(word) = words.next() {
-        match word {
+        match word.as_str() {
             // It only says what it would do, or leaves it to the browser.
-            "--dry-run" | "--web" | "-w" => return false,
+            "--dry-run" | "--dry-run=true" | "--web" | "--web=true" | "-w" => return false,
             // Before or behind either word.
             "-R" | "--repo" => drop(words.next()),
             word if !word.starts_with('-') => said.push(word),
@@ -248,13 +254,18 @@ fn without_heredocs(command: &str) -> String {
             continue;
         };
         let end = rest.trim_start_matches('-').trim_start();
-        let end = end.trim_start_matches(['\'', '"', '\\']);
-        let end: String = { end.chars() }
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        // `<<<` is no such text.
-        if !end.is_empty() && !rest.starts_with('<') {
-            lines.by_ref().find(|line| line.trim() == end);
+        let end = match end.chars().next() {
+            Some(quote @ ('\'' | '"')) => end[1..].split(quote).next(),
+            _ => end
+                .trim_start_matches('\\')
+                .split(|c: char| c.is_whitespace() || ";|&()<>".contains(c))
+                .next(),
+        };
+        // It may be something else: `1 << 2`, or a word of a text.
+        let end = end.filter(|end| !end.is_empty());
+        let mut behind = lines.clone();
+        if end.is_some_and(|end| behind.any(|line| line.trim() == end)) {
+            lines = behind;
         }
     }
     all
@@ -289,6 +300,11 @@ fn simple_commands(command: &str) -> Vec<Vec<String>> {
                 all.push(std::mem::take(&mut words));
             }
             (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, '#') if word.is_none() => {
+                // A comment.
+                chars.by_ref().find(|c| *c == '\n');
+                all.push(std::mem::take(&mut words));
+            }
             (None, c) => word.get_or_insert_default().push(c),
         }
     }

@@ -2459,6 +2459,12 @@ mod projection_tests {
             said().unwrap(),
             "local github.com/o/r#2 created agent Add login"
         );
+        // One that was there already is not attached where it is refused.
+        let refused = service
+            .link_opened_pull_request("local".into(), pr(2), Source::Agent, false)
+            .await?;
+        assert_eq!(refused["ok"], false);
+        assert_eq!(said(), None);
         // The user may replace their own choice.
         let moved = service
             .link_opened_pull_request("local".into(), pr(2), Source::User, false)

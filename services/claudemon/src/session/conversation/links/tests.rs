@@ -144,6 +144,10 @@ fn a_command_that_makes_a_pull_request_says_which() {
         "gh \\\n  pr create -f",
         "gh pr create -F - <<'E'\nIt's \"done\"; gh pr view\nE",
         "if true; then GH_TOKEN=x gh pr create -f; fi",
+        "# Let's open the PR with gh\ngh pr create -f # gh pr view",
+        "command -v gh >/dev/null && cd ~/src/gh && gh pr create -f",
+        "git commit -m 'a << b'\ngh pr create -f",
+        "git commit -F - <<'END-MSG'\ngh pr view\nEND-MSG\ngh pr create -f",
     ] {
         assert_eq!(made(json!(command), &more), is, "{command}");
     }
@@ -155,6 +159,8 @@ fn a_command_that_makes_a_pull_request_says_which() {
         ("gh pr list --json url # create", &printed),
         ("gh issue create", &printed),
         ("gh pr create --dry-run", &printed),
+        ("# gh pr create printed this\ncat url.txt", &printed),
+        ("echo gh pr create; cat url.txt", &printed),
         ("echo done", &printed),
         // Which of them printed it?
         ("gh pr view --json url -q .url 2>/dev/null || gh pr create -f", &printed),

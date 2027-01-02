@@ -174,11 +174,16 @@ fn is_public_forge(host: &str) -> bool {
 
 /// What an address in a message names, if it is a pull request or a ticket.
 pub fn web_ref(address: &str) -> Option<WebRef> {
+    // As bots write it, so that GitHub does not tell the other side.
+    let direct = address.replacen("://redirect.github.com/", "://github.com/", 1);
+    let address = direct.as_str();
     let pr = parse_pull_request(address, None).or_else(|| {
         // GitHub on a company's own server: nobody else writes `/pull/12`.
         let url = Url::parse(address).ok()?;
         let mut path = url.path_segments()?.skip(2);
         let is_github = path.next() == Some("pull") && path.next().is_some_and(digits);
+        // An address with a port would lose it.
+        let is_github = is_github && url.port().is_none();
         is_github.then(|| parse_pull_request(address, Some(Kind::Github)))?
     });
     if let Some(pr) = pr {
@@ -271,6 +276,10 @@ mod tests {
                 "pr github.acme.com/o/r#12",
             ),
             (
+                "https://redirect.github.com/o/r/pull/12",
+                "pr github.com/o/r#12",
+            ),
+            (
                 "https://issues.acme.com/browse/PROJ-7",
                 "ticket issues.acme.com/PROJ-7",
             ),
@@ -320,6 +329,7 @@ mod tests {
             "https://example.com/browse/shoes-40/red",
             "https://example.com/browse/shoes-40",
             "https://example.com/o/r/pull/request",
+            "http://localhost:3000/o/r/pull/12",
             "http http:// https:// httpshttps://",
             "github.com/o/r/pull/12",
         ] {

@@ -1052,14 +1052,15 @@ impl ConversationStore {
             let Some((kept, _)) = end.find(|(_, item)| is_it(item)) else {
                 return false;
             };
-            // A link stays with what it follows from.
-            let mut moves = false;
+            // A link stays with the message of the user's that it follows from.
+            // Right behind the one being written it would split that.
+            let mut stays = false;
             let end = log.items[kept..].iter().cloned();
             let (results, behind): (Vec<_>, Vec<_>) = end.partition(|item| {
                 if item.linked().is_none() {
-                    moves = is_result(item);
+                    stays = waits(item);
                 }
-                moves
+                !stays && is_result(item)
             });
             if results.is_empty() && items.is_empty() {
                 return true;

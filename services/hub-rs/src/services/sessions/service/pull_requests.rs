@@ -264,7 +264,8 @@ impl Sessions {
     /// open for the branch), with `sessions.linkPullRequest`'s checks: an
     /// unknown or remote session is refused, and an agent's link never
     /// replaces one the user chose. The details are already known. The chat
-    /// says that it was made (`opened`) even when its link is refused.
+    /// says that it was made (`opened`) even when its link is refused, and that
+    /// one is attached only when it is.
     pub(crate) async fn link_opened_pull_request(
         &self,
         session: String,
@@ -275,13 +276,19 @@ impl Sessions {
         let id = Some(SessionId::new(session.as_str()));
         // An error: a session that is not known here.
         let admitted = self.admit_link(&id, source, &pull_request.url).await?;
-        if let Some(pr) = parse_pull_request(&pull_request.url, Some(pull_request.provider)) {
+        let pr = parse_pull_request(&pull_request.url, Some(pull_request.provider));
+        let item = pr.map(|pr| {
             let action = if opened { "created" } else { "attached" };
             let by = chat_items::by(source == Source::Agent);
-            let title = Some(pull_request.title.as_str());
-            self.chat_items
-                .put(&session, chat_items::pull_request(&pr, title, action, by));
-        }
+            chat_items::pull_request(&pr, Some(&pull_request.title), action, by)
+        });
+        let say = |item: Option<Value>| {
+            if let Some(item) = item {
+                self.chat_items.put(&session, item);
+            }
+        };
+        let (made, attached) = if opened { (item, None) } else { (None, item) };
+        say(made);
         let (service, id, existing) = match admitted {
             Ok(admitted) => admitted,
             Err(refusal) => return Ok(refusal),
@@ -291,6 +298,7 @@ impl Sessions {
         // Opened from here, whoever pressed the button.
         link.expect_news(created.as_deref(), self.began(&id));
         let wire = self.store_link(&service, &id, link, existing).await?;
+        say(attached);
         Ok(json!({"ok": true, "pullRequest": wire}))
     }
 

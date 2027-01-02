@@ -37,6 +37,9 @@ const QUEUE: usize = 512;
 /// may not be known yet.
 const RETRIES: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
 
+/// How long the hub's stop waits for what is queued.
+const CLOSING: Duration = Duration::from_secs(2);
+
 type Post = Box<dyn Fn(String, Value) -> BoxFuture<'static, Result<Value>> + Send>;
 type Queued = (String, Value);
 
@@ -112,8 +115,18 @@ impl ChatItems {
         *self.worker.lock().unwrap() = Some(tokio::spawn(deliver(waiting, post)));
     }
 
-    pub(crate) fn close(&self) {
-        if let Some(worker) = self.worker.lock().unwrap().take() {
+    /// What waits still gets in, as far as that is quick.
+    pub(crate) async fn close(&self) {
+        let worker = self.worker.lock().unwrap().take();
+        let (Some(queue), Some(mut worker)) = (&self.queue, worker) else {
+            return;
+        };
+        // No session has this name: the worker ends at it.
+        let all_in = async {
+            let _ = queue.send((String::new(), Value::Null)).await;
+            let _ = (&mut worker).await;
+        };
+        if tokio::time::timeout(CLOSING, all_in).await.is_err() {
             worker.abort();
         }
     }
@@ -202,7 +215,9 @@ impl ChatItems {
 }
 
 async fn deliver(mut waiting: mpsc::Receiver<Queued>, post: Post) {
-    while let Some((session, item)) = waiting.recv().await {
+    while let Some((session, item)) = waiting.recv().await
+        && !session.is_empty()
+    {
         let path = format!("/sessions/{session}/items");
         let body = json!({"items": [item]});
         let mut waits = RETRIES.iter();
@@ -502,6 +517,9 @@ mod tests {
             order.push(item.as_u64().unwrap());
         }
         assert_eq!(order, [0, 0, 1, 1, 1, 2, 3]);
-        items.close();
+        // What was said last is told before the hub stops.
+        items.put("fine", json!(4));
+        items.close().await;
+        assert_eq!(heard.try_recv().unwrap().1, 4);
     }
 }
