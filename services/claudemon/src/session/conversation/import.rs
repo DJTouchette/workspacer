@@ -377,6 +377,13 @@ impl ConversationStore {
         self.saved_place(key).is_some_and(|place| !is_whole(&place))
     }
 
+    /// The names of other files that the chat `key` was put together from
+    /// (blocking).
+    pub fn is_also_from(&self, key: &str) -> Vec<String> {
+        let others = self.saved_place(key).and_then(|place| place.settled_with);
+        others.map_or_else(Vec::new, |others| others.names().to_vec())
+    }
+
     /// How much of its files the chat `key` holds.
     pub(super) fn saved_place(&self, key: &str) -> Option<Place> {
         let held = self.logs.get(key).and_then(|log| {

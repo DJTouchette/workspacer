@@ -29,6 +29,12 @@ pub enum AppMsg {
         session_id: SessionId,
         runs: Vec<crate::runs::WorkflowRun>,
     },
+    /// The files the agent changed, as the engine says them; `None` when it
+    /// did not.
+    ChangedFiles {
+        session_id: SessionId,
+        answer: Option<Box<crate::changes::Answer>>,
+    },
     /// One `conversation.delta` frame from claudemon's SSE feed.
     ConvDelta(Box<crate::claudemon::ConvDelta>),
     Toast(String),
@@ -564,8 +570,33 @@ impl QuestionFlow {
 /// What a docked side pane is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SideKind {
-    /// The files the agent changed, from the transcript. Read-only.
+    /// The files the agent changed ([`crate::changes`]). Read-only.
     Changes,
+}
+
+/// What the engine was asked of the files of a chat.
+#[derive(Debug)]
+pub struct FilesAsked {
+    /// Where the chat ended then ([`crate::types::ConvFold::seq`]).
+    pub(in crate::app) seq: u64,
+    pub(in crate::app) at: std::time::Instant,
+    pub(in crate::app) waits: bool,
+    /// How often it was asked again with nothing new in the chat.
+    pub(in crate::app) again: usize,
+    pub answer: Option<crate::changes::Answer>,
+}
+
+#[cfg(test)]
+impl FilesAsked {
+    pub fn answered(answer: crate::changes::Answer) -> Self {
+        Self {
+            seq: 0,
+            at: std::time::Instant::now(),
+            waits: false,
+            again: 0,
+            answer: Some(answer),
+        }
+    }
 }
 
 /// A pane docked to the right of (or below) the agent tiles.

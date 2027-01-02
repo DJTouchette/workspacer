@@ -1539,7 +1539,7 @@ pub mod shim {
     }
 
     #[cfg(windows)]
-    fn process_alive(pid: u32) -> bool {
+    pub(crate) fn process_alive(pid: u32) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1559,7 +1559,7 @@ pub mod shim {
     }
 
     #[cfg(unix)]
-    fn process_alive(pid: u32) -> bool {
+    pub(crate) fn process_alive(pid: u32) -> bool {
         use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
         matches!(
             kill(Pid::from_raw(pid as i32), None),

@@ -399,7 +399,7 @@
       "x-stored": "board",
       "x-wire": "board",
       "x-writers": "Hub, as it is published: `POST /sessions/:id/items`",
-      "x-readers": ["search"],
+      "x-readers": ["m-next", "tui", "search"],
       "type": "object",
       "required": ["kind", "id", "title", "revision", "link", "by", "via"],
       "properties": {
@@ -434,7 +434,7 @@
       "x-stored": "pull_request",
       "x-wire": "pull_request",
       "x-writers": "Hub, where it makes or attaches one (`POST /sessions/:id/items`); engine, for the addresses in messages and what `gh pr create` or `glab mr create` prints",
-      "x-readers": ["search"],
+      "x-readers": ["m-next", "tui", "search"],
       "type": "object",
       "required": ["kind", "id", "repo", "number", "action", "link", "by", "via"],
       "properties": {
@@ -470,7 +470,7 @@
       "x-stored": "ticket",
       "x-wire": "ticket",
       "x-writers": "Hub, where one is attached (`POST /sessions/:id/items`); engine, for the addresses in messages",
-      "x-readers": ["search"],
+      "x-readers": ["m-next", "tui", "search"],
       "type": "object",
       "required": ["kind", "id", "key", "action", "link", "by", "via"],
       "properties": {
@@ -504,7 +504,7 @@
       "x-stored": "file",
       "x-wire": "file",
       "x-writers": "Engine: from tool calls, and from the folder after a turn",
-      "x-readers": ["juno", "handoff"],
+      "x-readers": ["m-next", "tui", "juno", "handoff"],
       "type": "object",
       "required": ["kind", "id", "path", "change", "link", "by", "via"],
       "properties": {
@@ -540,7 +540,7 @@
       "x-stored": "agent",
       "x-wire": "agent",
       "x-writers": "Hub, as it starts one: `POST /sessions/:id/items`",
-      "x-readers": ["search"],
+      "x-readers": ["m-next", "tui", "search"],
       "type": "object",
       "required": ["kind", "id", "label", "provider", "link", "by", "via"],
       "properties": {

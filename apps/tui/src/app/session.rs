@@ -112,6 +112,14 @@ impl App {
             .and_then(|f| f.pending_text())
     }
 
+    /// The items drawn behind that text until it is committed.
+    pub fn held_items(&self) -> &[crate::types::ItemLine] {
+        self.chat_session_id()
+            .and_then(|sid| self.folds.get(sid.as_str()))
+            .map(|f| f.held_items())
+            .unwrap_or(&[])
+    }
+
     /// A session's current plan, if it has published one. Rides the conversation
     /// stream as last-write-wins session state, so it's whatever the fold last
     /// saw — no separate fetch.

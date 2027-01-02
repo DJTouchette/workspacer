@@ -10,6 +10,7 @@
 mod alerts;
 mod app;
 mod bus;
+mod changes;
 mod claudemon;
 mod composer;
 mod config;

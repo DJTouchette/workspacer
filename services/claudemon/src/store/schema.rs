@@ -142,6 +142,17 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         UNIQUE (session_id, message_id, reactor)
     )",
     )?;
+    // The messages for Claude and Codex that their agents may not have yet (see
+    // `session::unsent`), in the order they came. Unversioned like the above:
+    // an older engine leaves them where they are.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS unsent (
+        nth INTEGER PRIMARY KEY, session_id TEXT NOT NULL, id TEXT NOT NULL,
+        sent_at INTEGER NOT NULL, text TEXT NOT NULL,
+        step INTEGER NOT NULL, stint TEXT,
+        UNIQUE (session_id, id)
+    )",
+    )?;
     // Every session deleted from History, until its saved chat is deleted too
     // (`chats.db`, see `store::chats`): a crash in between is finished at the
     // next start. A trigger, so an older engine, which knows neither the table

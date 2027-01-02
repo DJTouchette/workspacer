@@ -252,6 +252,7 @@ pub(super) async fn forget_session(
         crate::session::store::Forget::Live => return live(),
     };
     store.checkpoints().close(&id);
+    store.unsent().forget(&id).await;
     // Now, as the id can be started again while the rest is deleted: that is a
     // new chat.
     let had_chat = conv.has_saved(&id);
