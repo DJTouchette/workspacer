@@ -258,6 +258,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn kinds_of_another_shape_are_not_taken_for_none() {
+        for method in ["sessions.conversation", "sessions.subagentConversation"] {
+            for odd in [json!("plan"), json!(["plan", 1])] {
+                assert!(validate(method, &mut json!({"sessionId":"s","kinds":odd})).is_err());
+            }
+            let mut params = json!({"sessionId":"s","kinds":["plan"]});
+            assert!(validate(method, &mut params).is_ok());
+        }
+    }
+    #[test]
     fn send_message_delivery_is_steer_now_or_absent() {
         for ok in [
             json!({"sessionId":"s","text":"hi"}),

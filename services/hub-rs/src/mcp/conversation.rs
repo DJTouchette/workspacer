@@ -94,19 +94,21 @@ impl OfKinds {
         let window = &value["window_first_seq"];
         let whole = window.is_u64() && value["first_seq"] == *window;
         let from = window.as_u64().or(value["first_seq"].as_u64());
-        let ignored = !filtered && self.before.is_some() && !value["before"].is_u64();
-        if ignored && !items.is_empty() {
-            reply["note"] = "this session's machine runs an older Workspacer, which cannot page here: this is not limited to what came before beforeSeq, and there is nothing older to ask for.".into();
+        // An engine without `item_ids` sends its newest items whatever it is
+        // asked, and one that does not name `before` took no notice of that.
+        let pages = filtered
+            || value["item_ids"].is_array() && (self.before.is_none() || value["before"].is_u64());
+        let older = from.filter(|from| *from > 1 && !whole);
+        if !pages {
+            if self.before.is_some() || older.is_some() || value["older_omitted"] == true {
+                reply["note"] = "this session's machine runs an older Workspacer, which sent the newest part of this chat whatever beforeSeq says: older items can be missing. Ask without beforeSeq, and with a larger limit for more of that part.".into();
+            }
         } else if items.len() == limit
-            && !whole
-            // Nothing is before the first.
-            && let Some(from) = from.filter(|from| {
-                *from > 1 && self.before.is_none_or(|before| *from < before)
-            })
+            && let Some(from) = older.filter(|from| self.before.is_none_or(|before| *from < before))
         {
             reply["olderBeforeSeq"] = from.into();
             if !filtered {
-                reply["note"] = "this session's machine runs an older Workspacer, which cannot look for kinds: only its newest items were looked through. Go on with beforeSeq set to olderBeforeSeq.".into();
+                reply["note"] = "this session's machine runs an older Workspacer, which cannot look for kinds: only this page of the chat was looked through. Go on with beforeSeq set to olderBeforeSeq.".into();
             }
         }
         reply
@@ -254,13 +256,12 @@ mod tests {
         let two = asked(json!({"kinds":["plan"],"limit":2}));
         assert!(two.answer(page.clone())["olderBeforeSeq"].is_null());
         let mut first = page;
-        first["window_first_seq"] = json!(1);
+        first["first_seq"] = json!(8);
         assert!(one.answer(first)["olderBeforeSeq"].is_null());
-        let gone =
-            json!({"seq":0,"first_seq":0,"kinds":["plan"],"items":[],"item_ids":[],"deleted":true});
+        let gone = json!({"seq":0,"first_seq":0,"kinds":["plan"],"items":[],"item_ids":[],"deleted":true,"never_written":true});
         assert_eq!(
             one.answer(gone),
-            json!({"seq":0,"items":[],"deleted":true}),
+            json!({"seq":0,"items":[],"deleted":true,"never_written":true}),
             "no chat is not a chat without one"
         );
     }
@@ -288,13 +289,31 @@ mod tests {
             two.answer(all.clone()),
             json!({"seq":4,"items":[plan(3), plan(4)],"omittedOlder":1})
         );
-        // As many as were asked for, by chance.
+        // As many as were asked for, by chance: of the whole chat, or of one
+        // that began before what was sent.
         let four = asked(json!({"kinds":["plan"],"limit":4}));
         let once = four.answer(all.clone());
         assert!(once["olderBeforeSeq"].is_null() && once["note"].is_null());
-        let back = asked(json!({"kinds":["plan"],"beforeSeq":3})).answer(all);
+        let mut cut = all.clone();
+        cut["first_seq"] = json!(501);
+        let once = four.answer(cut);
+        assert!(once["olderBeforeSeq"].is_null());
+        assert!(once["note"].as_str().unwrap().contains("can be missing"));
+        // Nothing is said to be out of reach that a larger limit gives.
+        let back = asked(json!({"kinds":["plan"],"limit":2,"beforeSeq":9})).answer(all);
+        assert_eq!(back["omittedOlder"], 1);
         assert!(back["olderBeforeSeq"].is_null());
-        assert!(back["note"].as_str().unwrap().contains("cannot page"));
+        assert!(back["note"].as_str().unwrap().contains("larger limit"));
+    }
+
+    #[test]
+    fn a_note_is_put_behind_another() {
+        let mut reply = json!({"note":"one."});
+        add_note(&mut reply, "two.");
+        assert_eq!(reply["note"], "one. two.");
+        let mut reply = json!({});
+        add_note(&mut reply, "two.");
+        assert_eq!(reply["note"], "two.");
     }
 
     /// The streams of `contracts/schemas/chat-item-cases.json`, each with every

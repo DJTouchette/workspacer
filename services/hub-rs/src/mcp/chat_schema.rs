@@ -137,7 +137,14 @@ mod tests {
         assert!(all.len() <= 3 * 1024, "{} bytes:\n{all}", all.len());
         assert_eq!(all.lines().count(), 1 + kinds().count());
         for kind in kinds() {
-            assert!(all.contains(&format!("\n{kind}: ")), "{kind}");
+            let line = all.lines().find(|l| l.starts_with(&format!("{kind}: ")));
+            let line = line.unwrap_or_else(|| panic!("no {kind}"));
+            let writers = text(&schema()["$defs"][kind]["x-writers"]);
+            assert_eq!(
+                line.contains("not saved by"),
+                writers.starts_with("Nothing yet"),
+                "{line}"
+            );
             let one = render(Some(kind)).unwrap();
             assert!(one.len() <= 1536, "{kind} is {} bytes:\n{one}", one.len());
         }
