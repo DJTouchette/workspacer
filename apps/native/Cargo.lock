@@ -1308,6 +1308,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "two-face",
+ "unicode-normalization",
  "uuid",
  "vt100",
  "windows-sys 0.61.2",

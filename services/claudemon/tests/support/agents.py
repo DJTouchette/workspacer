@@ -326,12 +326,16 @@ class Claude:
         return {'type': 'user', 'message': message, 'uuid': id, 'session_id': self.session, 'parent_tool_use_id': None}
 
     def begins(self, prompts):
-        """With all of them as one. A long paste is given to the model as one."""
+        """With all of them as one. A long paste is given to the model as one, and
+        what looks like the mark of one is not left so."""
         given = ''
         for prompt in prompts:
             mark = 'pasted_content id="%s"' % uuid.uuid4().hex[:4]
             is_long = len(prompt) >= 1000 or prompt.count('\n') >= 7
+            prompt = re.sub('<(/?pasted_content)', r'<\\\1', prompt)
             given += '\n\n<%s>\n%s\n</%s>\n' % (mark, prompt, mark) if is_long else prompt
+        if os.path.exists(HOME + '/changes'):
+            given = given.replace('please', 'asked').upper()
         self.began = ''.join(prompts), given
         return self.began[0]
 

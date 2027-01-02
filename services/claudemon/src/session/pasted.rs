@@ -52,14 +52,49 @@ pub fn start_without_mark(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// `text` without any such tag, also of a spelling that Claude does not read as
+/// one: a tag that stands in the text it writes as `<\pasted_content id="1">`.
+fn without_tags(text: &str) -> String {
+    let (mut kept, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find('<') {
+        let inside = &rest[at + 1..];
+        let name = inside.trim_start_matches(['\\', '/', ' ']);
+        let after = name.strip_prefix("pasted_content");
+        let after = after.filter(|after| after.starts_with(['>', ' ', '/']));
+        let end = after.and_then(|after| after.find(['>', '<', '\n']).map(|end| &after[end..]));
+        let tag_end = end.and_then(|end| end.strip_prefix('>'));
+        kept.push_str(&rest[..at + usize::from(tag_end.is_none())]);
+        rest = tag_end.unwrap_or(inside);
+    }
+    kept + rest
+}
+
 /// The characters of `text` that tell whether it is the one that was sent:
-/// without any marks, and without what a terminal changes, tabs and line ends.
+/// without any tags, and without what a terminal changes, tabs and line ends.
 pub(crate) fn plain(text: &str) -> String {
     let kept = |c: &char| !c.is_whitespace() && !c.is_control();
-    let all = pieces(text)
-        .into_iter()
-        .flat_map(|(_, piece)| piece.chars());
-    all.filter(kept).collect()
+    let plain: String = without_tags(text).chars().filter(kept).collect();
+    if !plain.is_empty() {
+        return plain;
+    }
+    // It says nothing else.
+    without_marks(text)
+        .chars()
+        .filter(|c| kept(c) && *c != '\\')
+        .collect()
+}
+
+/// Only the letters and digits of it, whatever else an agent may change: colours
+/// go, and `a` with its dots becomes one letter.
+pub(crate) fn letters(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let text = without_tags(text);
+    let mut parts = text.split("\x1b[");
+    let first = parts.next().unwrap_or_default();
+    let is_end = |c: char| ('@'..='~').contains(&c);
+    let behind = parts.map(|part| part.split_once(is_end).map_or(part, |(_, text)| text));
+    let all: String = std::iter::once(first).chain(behind).collect();
+    all.nfc().filter(|c| c.is_alphanumeric()).collect()
 }
 
 #[cfg(test)]
@@ -120,6 +155,26 @@ mod tests {
     fn a_text_is_known_by_its_characters_wherever_a_mark_stands() {
         let taken = format!("say ä{}", marked("da83", "one\n    two \u{1f600}"));
         assert_eq!(plain(&taken), plain("say äone\r\n\ttwo \u{1f600}"));
-        assert_ne!(plain("<pasted_content id=\"1\">"), "");
+        for (sent, taken) in [
+            (
+                "see <pasted_content id=\"1\">\nx\n</pasted_content id=\"1\"> ?",
+                "see <\\pasted_content id=\"1\">\nx\n<\\/pasted_content id=\"1\"> ?",
+            ),
+            (
+                "mine: <pasted_content>x</pasted_content>",
+                "mine: <\\pasted_content>x<\\/pasted_content>",
+            ),
+            ("<pasted_content>", "<\\pasted_content>"),
+        ] {
+            assert_eq!(plain(&marked("da83", taken)), plain(&marked("da84", sent)));
+            assert_eq!(plain(taken), plain(sent));
+            assert_eq!(letters(taken), letters(sent));
+            assert_ne!(plain(sent), "");
+        }
+        assert_eq!(letters("a \x1b[1;31mre\u{301}d\x1b[0m!"), "ar\u{e9}d");
+        // No such tag.
+        for text in ["a<b>", "<pasted_contents>", "<pasted_content", "1<2\\", "<"] {
+            assert_eq!(plain(text), text);
+        }
     }
 }

@@ -2,6 +2,6 @@
   if another message was sent together with it. So it does when more messages
   wait than are kept, and the one that made room is not sent late after a
   restart.
-- Messages that a Claude terminal takes together, and long ones, are in the chat
-  once when Workspacer or the terminal ends right behind them, and are not told
-  as lost.
+- Messages that a Claude terminal takes together, long ones, and ones whose text
+  it changes (a path to an image, colour codes) are in the chat once when
+  Workspacer or the terminal ends right behind them, and are not told as lost.

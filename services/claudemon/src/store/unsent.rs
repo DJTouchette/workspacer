@@ -50,7 +50,7 @@ impl Db {
             session_id,
             "INSERT INTO unsent (session_id, id, sent_at, text, step, stint)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (session_id, id) DO UPDATE SET step = ?5, stint = ?6",
+             ON CONFLICT (session_id, id) DO UPDATE SET sent_at = ?3, step = ?5, stint = ?6",
             params![session_id, id, at, text, *step as i64, stint],
         );
     }

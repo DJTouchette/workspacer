@@ -790,7 +790,7 @@ async fn sent_after_an_interrupt() -> (SessionStore, mpsc::UnboundedReceiver<Wra
     let store = SessionStore::new();
     let (h, mut rx) = handle_with_rx();
     store.register_wrapper("s1", "/w", h.clone());
-    store.composer_begins("s1");
+    store.composer_begins("s1", true);
     store.write_message("s1", &h, "go on", b"go on");
     assert_eq!(next_input(&mut rx), b"go on");
     store.composer_sent("s1", "go on");
@@ -807,7 +807,7 @@ async fn a_long_message_that_claude_put_back_is_known_by_its_words() {
     let store = SessionStore::new();
     let (h, mut rx) = handle_with_rx();
     store.register_wrapper("s1", "/w", h.clone());
-    store.composer_begins("s1");
+    store.composer_begins("s1", true);
     store.write_message("s1", &h, "one\n\ttwo", b"pasted");
     next_input(&mut rx);
     let mut hooks = store.subscribe_hooks();

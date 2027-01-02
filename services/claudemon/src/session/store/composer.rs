@@ -37,8 +37,11 @@ pub(super) enum Composer {
     Unknown(String),
     /// They typed `/compact` and pressed Enter, and nothing since.
     Compacts,
-    /// This message was typed here last.
-    Typed(String),
+    /// Nobody typed here yet.
+    Untouched,
+    /// This message was typed here last, and whether nobody else typed since
+    /// Claude began with the one before.
+    Typed(String, bool),
     /// Claude began with just that message: nothing else stood there.
     Begun,
     /// Claude put it back.
@@ -77,9 +80,22 @@ impl Composer {
 
 impl SessionStore {
     /// A Claude terminal is launched here, or taken over from an earlier engine.
-    pub(crate) fn composer_begins(&self, session_id: &str) {
-        let unknown = Composer::default();
-        self.pty.composers.insert(session_id.to_owned(), unknown);
+    pub(crate) fn composer_begins(&self, session_id: &str, is_launched: bool) {
+        let composer = match is_launched {
+            true => Composer::Untouched,
+            false => Composer::default(),
+        };
+        self.pty.composers.insert(session_id.to_owned(), composer);
+    }
+
+    /// Whether what Claude begins with now is only what this engine typed.
+    pub(super) fn composer_is_ours(&self, session_id: &str) -> bool {
+        let composer = self.pty.composers.get(session_id);
+        let composer = composer.as_deref();
+        matches!(
+            composer,
+            Some(Composer::Typed(_, true) | Composer::Untouched)
+        )
     }
 
     /// Write what a client sent to the terminal (keystrokes, answers to what
@@ -124,7 +140,11 @@ impl SessionStore {
     ) -> bool {
         let mut composer = self.pty.composers.get_mut(session_id);
         if let Some(composer) = composer.as_deref_mut() {
-            *composer = Composer::Typed(message.to_owned());
+            let is_ours = matches!(
+                composer,
+                Composer::Untouched | Composer::Begun | Composer::Typed(_, true)
+            );
+            *composer = Composer::Typed(message.to_owned(), is_ours);
         }
         let bytes = B64.encode(bytes);
         handle.tx.send(WrapperMessage::Input { bytes }).is_ok()
@@ -136,9 +156,11 @@ impl SessionStore {
             return;
         };
         *composer = match std::mem::take(&mut *composer) {
-            Composer::Typed(message) if plain(&message) == plain(prompt) => Composer::Begun,
+            Composer::Typed(message, _) if plain(&message) == plain(prompt) => Composer::Begun,
             // It waits behind this one, or stands in one message with a draft.
-            Composer::Typed(message) => Composer::Typed(message),
+            typed @ Composer::Typed(..) => typed,
+            // With what it was launched with.
+            Composer::Untouched => Composer::Untouched,
             // The word alone is nothing of theirs that could be lost.
             Composer::Compacts if prompt.trim() == "/compact" => Composer::Begun,
             by_a_person @ (Composer::Compacts | Composer::Unknown(_)) => by_a_person,
@@ -180,7 +202,10 @@ impl SessionStore {
         }
         if let Some(mut composer) = self.pty.composers.get_mut(session_id) {
             if matches!(*composer, Composer::Clearing) {
-                *composer = Composer::default();
+                *composer = match drawn {
+                    true => Composer::Untouched,
+                    false => Composer::default(),
+                };
             }
         }
     }
@@ -314,7 +339,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let handle = WrapperHandle { tx };
         store.register_wrapper("a", "/work", handle.clone());
-        store.composer_begins("a");
+        store.composer_begins("a", true);
         for step in steps {
             match step.split_at(1) {
                 (">", message) => assert!(store.write_message("a", &handle, message, b"")),

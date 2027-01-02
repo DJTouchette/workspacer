@@ -2963,8 +2963,17 @@ async fn messages_taken_as_one(then: Then) {
     let short = |n: usize| format!("please {n}");
     let long = |n: usize| format!("please {n}: {LINES}that is {n}");
     let mixed = |n: usize| if n == 3 { long(n) } else { short(n) };
-    let texts: [&dyn Fn(usize) -> String; 3] = [&short, &long, &mixed];
-    for (count, text) in [(2, texts[0]), (3, texts[1]), (3, texts[2])] {
+    // As it stood in a chat, from where somebody took it.
+    let tagged = |n: usize| {
+        let tag = format!("please {n}: <pasted_content>x</pasted_content>");
+        if n == 3 {
+            long(n) + &tag
+        } else {
+            tag
+        }
+    };
+    let texts: [&dyn Fn(usize) -> String; 4] = [&short, &long, &mixed, &tagged];
+    for (count, text) in [(2, texts[0]), (3, texts[1]), (3, texts[2]), (2, texts[3])] {
         let Some((shim, tmp)) = agents() else { return };
         let home = tmp.path();
         let hold = home.join("hold");
@@ -3012,7 +3021,8 @@ async fn messages_taken_as_one(then: Then) {
             "{asked:?}"
         );
         for text in &sent {
-            let times = asked.concat().matches(text.as_str()).count();
+            let said = asked.concat().replace("<\\", "<");
+            let times = said.matches(text.as_str()).count();
             assert_eq!(times, 1, "{then:?}: {text:?} in {asked:?}");
         }
         engine.kill();
@@ -3037,6 +3047,55 @@ async fn messages_that_a_claude_terminal_took_as_one_are_there_once_when_it_is_e
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_that_a_claude_terminal_died_with_are_each_told() {
     messages_taken_as_one(Then::ClaudeDies).await;
+}
+
+/// A text that Claude changes is known for the message by its turn, unless a
+/// person typed there too: that is told as in doubt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_a_claude_terminal_changed_is_in_the_chat_once() {
+    let changed = "ASKED 2: A B";
+    let sent = ["please 1", changed];
+    for (then, types) in [(Then::Kill, false), (Then::End, false), (Then::Kill, true)] {
+        let Some((shim, tmp)) = agents() else { return };
+        let home = tmp.path();
+        let mut engine = Engine::start(home, &shim).await;
+        engine.launch(TERMINAL, home, false, "please 1").await;
+        shows(&engine, &format!("t1-b{HALF}")).await;
+        engine.at_its_prompt().await;
+        std::fs::write(home.join("changes"), "").unwrap();
+        if types {
+            let input = json!({ "text": "x", "newline": false });
+            engine.session("/input", input).await;
+        }
+        sends(&engine, "please 2: a b").await;
+        engine
+            .until("Claude has it", async |_| turns_run(home) == 2)
+            .await;
+        // The hook is heard before the turn, and its row is written behind it.
+        if then == Then::Kill {
+            engine.kill();
+            engine = Engine::start(home, &shim).await;
+            shows(&engine, &format!("t2-b{HALF}")).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            engine.stop().await;
+        }
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        let chat = engine.chat().await;
+        let told = chat.iter().filter(|item| item.1.contains("have got"));
+        let (asked, told) = (sorted_out(&chat).1, told.count());
+        if types {
+            let all = ["please 1", "XASKED 2: A B", "please 2: a b"];
+            assert_eq!((asked, told), (all.map(String::from).to_vec(), 1));
+        } else {
+            assert_eq!(
+                (asked, told),
+                (sent.map(String::from).to_vec(), 0),
+                "{then:?}"
+            );
+        }
+        engine.kill();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

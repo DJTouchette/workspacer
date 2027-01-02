@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::session::pasted::without_marks;
+use crate::session::unsent::Prompt;
 
 impl SessionStore {
     pub fn set_gate(&self, session_id: &str, on: bool) {
@@ -258,7 +259,12 @@ impl SessionStore {
             "UserPromptSubmit" => {
                 let prompt = text("prompt").unwrap_or_default();
                 let way = self.unsent.of(&event.session_id);
-                let last = way.begun(prompt, state.user_prompts);
+                let last = way.begun(&Prompt {
+                    text: prompt,
+                    nth: state.user_prompts,
+                    is_ours: self.composer_is_ours(&event.session_id),
+                    rested_at: state.previous_turn_ended_at,
+                });
                 self.composer_sent(&event.session_id, last.as_deref().unwrap_or(prompt));
             }
             "PreCompact" if text("trigger") == Some("manual") => {

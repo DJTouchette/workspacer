@@ -451,7 +451,7 @@ pub fn start_native_pty(
         resume_from_argv(&payload.argv).is_none() && !tails_rollout(&payload),
     );
     if runs_kept_agent(&payload) {
-        store.composer_begins(&session_id);
+        store.composer_begins(&session_id, true);
     }
     if let Err(response) = wire_native_pty(store, &session_id, &payload, pty_handle, Vec::new()) {
         return response;
@@ -721,7 +721,7 @@ pub fn reattach_native_pty(
         let size = handle.shim_size();
         crate::session::transcript::allow_spawn_env(&payload.env);
         if runs_kept_agent(&payload) {
-            store.composer_begins(&session_id);
+            store.composer_begins(&session_id, false);
         }
         if wire_native_pty(
             &store,

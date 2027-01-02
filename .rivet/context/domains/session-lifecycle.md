@@ -164,8 +164,18 @@ prompt with nothing between them, each with its own marks. So it is in the hook'
 nothing else stands beside them: where text comes in (the hook in `ingest`, the
 transcript in `conversation/rows.rs`) and where what older engines saved is read
 (`conversation/stored.rs`, `first_prompt` in `store/history.rs`), so what is saved
-is not written again. `session/unsent.rs` knows a prompt for the messages that are
-open and together exactly that (`run_of`), never for a part of it.
+is not written again. A headless message that is nothing but such a block loses its two
+marks when it is shown after a start.
+
+Claude changes more than that: it composes letters, drops colours, puts
+`[Image #3]` for a path, and takes some texts for a command or for its own. So
+`session/unsent.rs` goes by the count first. If nobody else typed in the terminal
+(`composer_is_ours`), the prompt that Claude begins with is the message that is
+open, whatever it says; of several it is all, unless it is clearly shorter. That
+is on record (`Step::Begun`), and the message is done when the transcript has a
+row from then on. Where somebody typed, or after a restart before the hook, the
+texts are compared (`run_of`): a prompt is the messages that are together exactly
+that, never a part of it, and then by letters and digits alone.
 
 ## Pending decisions: feed ownership and request ownership
 
