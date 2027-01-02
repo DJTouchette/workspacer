@@ -248,6 +248,8 @@ async fn no_job_is_saved_that_speaks_for_the_user() {
         "tickets.comment",
         "tickets.transition",
         "tickets.create",
+        "chats.setRetention",
+        "chats.importBackup",
     ] {
         let step = json!({"kind":"call","call":{"method":method,"params":{}}});
         for action in [

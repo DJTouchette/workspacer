@@ -11,6 +11,7 @@ use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
 mod browser;
 mod catalog;
+mod saved_chats;
 mod tickets;
 
 type Socket = WebSocketStream<TcpStream>;
