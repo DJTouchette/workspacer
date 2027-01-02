@@ -126,10 +126,13 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        // The hub's provider-readiness probe (`codex login status`, run when
-        // the client reads `queue.targets` on connect) shares this fake
-        // binary; only `exec` invocations are titling calls.
-        .filter(|call| call["argv"][0] != "login")
+        // This fake binary also answers `codex login status`, which readiness
+        // is asked with, and the lists that the hub reads before it gives a
+        // titling call no tools. Only `exec` asks a model.
+        .filter(|call| {
+            let argv = call["argv"].as_array().unwrap();
+            argv.iter().any(|arg| arg == "exec")
+        })
         .collect();
     assert_eq!(calls.len(), 1);
     assert!(
