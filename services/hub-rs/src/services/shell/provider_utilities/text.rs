@@ -120,8 +120,10 @@ pub const TITLE_PROVIDERS: &[&str] = &[
 /// Which harness writes a title, and with which model.
 ///
 /// `agents.autoTitle.provider` names a fixed harness; blank (the default) is
-/// the titled agent's own provider, or the Lookout's where that one (a custom
-/// ACP agent) writes no text for us: the Lookout reads the session anyway.
+/// the titled agent's own provider, or the one the user set for the Lookout
+/// where that one (a custom ACP agent) writes no text for us: the Lookout reads
+/// the session anyway. With none set nothing is written: no chat goes to a
+/// provider that nobody chose for it.
 /// The model is `autoTitle.models[harness]` — an explicit per-harness choice
 /// that is passed EXACTLY, never swapped for another: if the CLI rejects it the
 /// call fails and the caller records that, rather than a title quietly written
@@ -146,7 +148,7 @@ pub fn title_target(config: &Value, agent_provider: &str) -> TitleTarget {
         .filter(|s| !s.is_empty())
         .or(own)
         .or(lookout.filter(writes))
-        .unwrap_or("claude")
+        .unwrap_or(agent_provider)
         .to_owned();
     let chosen = auto["models"][provider.as_str()]
         .as_str()

@@ -209,12 +209,10 @@ async fn configuration_change_and_shutdown_cancel_owned_readiness_and_hide_old_f
 async fn no_owned_engine_never_borrows_account_readiness_and_titles_degrade() {
     let root = tempfile::tempdir().unwrap();
     let config = Arc::new(Config::open(root.path().join("config.yaml")));
-    let nobody = json!({"agents":{"autoTitle":{"provider":"unknown"}}});
-    config.save(nobody, true).unwrap();
     let service = Service::new(config, root.path().into(), None);
     assert_eq!(service.check("codex").await, json!({"state":"unsupported"}));
     let degraded = service
-        .suggest("claude", "# Repair login\nbody", "", false)
+        .suggest("unknown", "# Repair login\nbody", "", false)
         .await;
     assert_eq!(degraded.title.as_deref(), Some("Repair login"));
     assert_eq!(degraded.source, "fallback");
@@ -226,15 +224,12 @@ async fn startup_check_is_inert_until_first_readiness_request_and_runs_only_once
     let (_root, service, ping) = fixture();
     service
         .config
-        .save(
-            json!({"agents":{"checkProviderOnStartup":true,"autoTitle":{"provider":"unknown"}}}),
-            true,
-        )
+        .save(json!({"agents":{"checkProviderOnStartup":true}}), true)
         .unwrap();
     let task = tokio::spawn(service.clone().run());
     assert_eq!(
         service
-            .suggest("claude", "Repair startup", "", false)
+            .suggest("unknown", "Repair startup", "", false)
             .await
             .title
             .as_deref(),
@@ -568,7 +563,7 @@ async fn handoff_summaries_use_the_title_target_and_report_failures_by_reason() 
 async fn an_agent_that_writes_no_text_for_us_is_titled_and_summed_up_by_the_lookouts_provider() {
     for (lookout, agent, by) in [
         (json!({}), "pi", "pi"),
-        (json!({}), "acp", "claude"),
+        (json!({}), "acp", "acp"),
         (json!({"provider": "codex"}), "acp", "codex"),
     ] {
         let config = json!({"agents": {"lookout": lookout}});
