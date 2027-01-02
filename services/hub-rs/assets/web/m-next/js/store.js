@@ -1496,10 +1496,11 @@ export function loadOlder(id) {
 /** How many turns a wider window added in front of the ones already held. */
 function prependedTurns(before, after) {
   if (!before.length) return 0;
-  const head = before[0];
+  // What only held items may have gone: they hang on a turn before them now.
+  const from = Math.max(0, before.findIndex((t) => !t.holder)), head = before[from];
   const same = (t) => t.role === head.role && t.content === head.content && (t.timestamp || 0) === (head.timestamp || 0);
   const at = after.findIndex(same);
-  return at >= 0 ? at : Math.max(0, after.length - before.length);
+  return Math.max(0, at >= 0 ? at - from : after.length - before.length);
 }
 const tsOf = (it) => {
   const raw = it.timestamp || it.updatedAt || it.ts;
@@ -1522,6 +1523,32 @@ function decisionOf(it, at) {
     })),
   };
 }
+const MADE = new Set(['board', 'pull_request', 'ticket', 'agent', 'file']);
+/** What an agent made or touched (contracts/schemas/chat-item.schema.json), as
+ *  the page keeps it, or null when it names nothing. `key`: the same one told
+ *  again; `call`: the tool call it came from; `url`: a web address or ''. */
+function madeOf(kind, it) {
+  const text = (v, max = 400) => (typeof v === 'string' ? v.slice(0, max).trim() : ''), part = (v) => (v && typeof v === 'object' ? v : {});
+  const count = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
+  const id = text(it.id, 4096), link = part(it.link), to = link.open === 'url' ? text(link.target, 4096) : '', call = text(part(it.by).tool_use_id);
+  if (!id) return null;
+  const made = { kind, id, call, title: text(it.title, 300), url: /^https?:\/\//i.test(to) ? to : '' };
+  let as = [];
+  if (kind === 'board') as = [made.revision = count(it.revision) || 1];
+  else if (kind === 'file') {
+    Object.assign(made, { path: text(it.path, 4096) || id, oldPath: text(it.old_path, 4096), change: text(it.change), via: text(it.via), shared: it.shared === true, more: count(it.more) });
+    as = [made.change, made.via, call, it.timestamp];
+  } else if (kind !== 'agent') as = [made.action = text(it.action)];
+  if (kind === 'board') made.summary = text(it.summary);
+  if (kind === 'pull_request') Object.assign(made, { repo: text(it.repo), number: count(it.number) });
+  if (kind === 'ticket') made.ticket = text(it.key) || id;
+  if (kind === 'agent') Object.assign(made, { label: text(it.label), provider: text(it.provider, 40) });
+  made.key = JSON.stringify([kind, id, ...as]);
+  return made;
+}
+/** What is known of an error, or true when it does not say. */
+const errorOf = (e) => (typeof e.message === 'string' && e.message.trim()
+  ? { scope: e.scope, message: e.message.trim().slice(0, 4000) } : true);
 /** Your reaction was saved: show it now. The version held stays, so the next
  *  read brings the list as the hub has it. */
 export function noteReaction(id, messageId, emoji) {
@@ -1546,6 +1573,7 @@ export function applyItems(st, items, s) {
     const near = st.turns.slice(role === 'assistant' ? Math.max(from, st.turns.findLastIndex((t) => t.role === 'user')) : from).filter((t) => t.role === role && t.content === content);
     return near.find((t) => messageId && t.messageId === messageId) || near.find((t) => at && (!t.timestamp || t.timestamp === at));
   };
+  let keys = null;   // of what was made, once some is told of
   for (const it of items) {
     const kind = it.kind || it.type;
     const at = tsOf(it);
@@ -1567,13 +1595,13 @@ export function applyItems(st, items, s) {
       if (!text) continue;
       const last = st.turns[st.turns.length - 1], messageId = it.message_id || '';
       // Another message is a turn of its own, reacted to on its own.
-      if (streaming && last && !last.notice && it.notice !== true && !last.error && !it.error && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
+      if (streaming && last && !last.holder && !last.notice && it.notice !== true && !last.error && !it.error && last.role === 'assistant' && last.messageId === messageId && !last.decision && !(last.toolCalls && last.toolCalls.length)) {
         if (last.content && text.startsWith(last.content)) last.content = text;
         else last.content += text;
         if (at) { last.begunAt = last.begunAt || last.timestamp; last.timestamp = at; }
       } else {
-        const same = told('assistant', text, at, messageId);
-        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }), ...(it.error && { error: true }) });
+        const error = it.error && errorOf(it.error), same = told('assistant', text, at, messageId);
+        if (!same) st.turns.push({ role: 'assistant', content: text, timestamp: at, messageId, ...(it.notice === true && { notice: true }), ...(error && { error }) });
         else if (at) same.timestamp = at;
       }
     } else if (kind === 'tool_use') {
@@ -1583,8 +1611,10 @@ export function applyItems(st, items, s) {
       if (tid) st.tools.set(tid, tc);
       // A terminal agent writes a call down only after it was allowed.
       const early = tid ? st.turns.findLastIndex((t) => t.decision && t.decision.toolUseId === tid) : -1;
-      if (early >= 0) tc.decision = st.turns.splice(early, 1)[0].decision;
+      const [asked] = early >= 0 ? st.turns.splice(early, 1) : [];
+      if (asked) tc.decision = asked.decision;
       st.turns.push({ role: 'assistant', content: '', timestamp: at, toolCalls: [tc] });
+      if (asked && asked.made) { const on = st.turns[Math.max(0, early - 1)]; on.made = [...(on.made || []), ...asked.made]; }
     } else if (kind === 'tool_result') {
       const tc = st.tools.get(it.tool_use_id);
       if (tc) {
@@ -1611,6 +1641,16 @@ export function applyItems(st, items, s) {
       }
     } else if (kind === 'plan') {
       st.plan = { steps: Array.isArray(it.steps) ? it.steps : [], at };
+    } else if (MADE.has(kind)) {
+      // It hangs on the turn it came after, so it splits no message; with none
+      // yet, on one of no words. Told twice, it shows once.
+      const made = madeOf(kind, it);
+      keys ||= new Set(st.turns.flatMap((t) => (t.made || []).map((m) => m.key)));
+      if (!made || keys.has(made.key)) continue;
+      keys.add(made.key);
+      if (!st.turns.length) st.turns.push({ role: 'assistant', content: '', timestamp: at, holder: true });
+      const on = st.turns.at(-1);
+      on.made = [...(on.made || []), made];
     }
   }
   // Bound the client copy: the phone can stay open for days.
@@ -1648,7 +1688,7 @@ async function readEarlier(s, st) {
   try {
     const parts = [];
     for (const id of st.ids) {
-      const own = sessions.get(id) || { sessionId: id, cwd: s.cwd, transport: 'stream' };
+      const own = sessions.get(id) || { sessionId: id, cwd: s.cwd, transport: 'stream', ...(hubOf(s) && { hub: hubOf(s) }) };
       const r = await call(qualify(s.sessionId, 'sessions.conversation'), { sessionId: id, resultChars: MAX_RESULT, limit: EARLIER_ITEMS });
       const fold = { turns: [], tools: new Map() };
       applyItems(fold, (r && Array.isArray(r.items) && r.items) || [], own);

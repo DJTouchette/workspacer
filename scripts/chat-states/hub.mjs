@@ -37,7 +37,7 @@ async function answer(ws, method, p = {}) {
   switch (method) {
     case 'sessions.snapshots': {
       // Only the state on show: a sidebar with every state in it would differ between runs.
-      const rows = [...states.values()].filter((x) => !ws.data.only || x.id === ws.data.only).map(session).concat(ws.data.only && ws.data.only !== 'other-fleet' ? [] : workers);
+      const rows = [...states.values()].filter((x) => !ws.data.only || x.id === ws.data.only).map(session).concat(ws.data.only && ws.data.only !== 'other-fleet' && !(states.get(ws.data.only) || {}).workers ? [] : workers);
       return ws.data.phone ? { rows, same: [], hashes: {} } : rows;
     }
     case 'sessions.conversation':

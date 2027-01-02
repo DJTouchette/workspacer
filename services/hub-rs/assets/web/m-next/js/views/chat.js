@@ -148,7 +148,7 @@ export function mount(root, ctx, sessionId, params = new URLSearchParams()) {
       await act.react(sessionId, t.dataset.react, t.dataset.emoji);
       return;
     }
-    if (t.dataset.open) { ctx.go('#/s/' + encodeURIComponent(t.dataset.open)); return; }
+    if (t.dataset.open) { ctx.go(chatHash(t.dataset.open, t.dataset.on)); return; }
     if (t.dataset.childOpen) { ctx.go(childHash(t.dataset.childOpen, t.dataset.agent, on)); return; }
     if (t.dataset.mention) { setDraft((input.value ? input.value + ' ' : '') + `session:${t.dataset.mention} `); return; }
     if (t.dataset.copy !== undefined && t.dataset.copy) { notice((await copyText(t.dataset.copy)) ? 'Copied' : 'Copy failed'); return; }

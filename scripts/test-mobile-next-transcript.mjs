@@ -278,13 +278,135 @@ for (const no of ['', '#here', 'javascript:alert(1)', 'data:text/html,x', 'vscod
   const id = '0123456789abcdef0123456789abcdef';
   const publish = (output, more) => ({ ...call('bd', 'mcp__workspacer__publish_board', { summary: ' Two layouts. ', body: '<b>x</b>' }, 'complete'), output, ...more });
   const said = `published version 2\nid: ${id}\ntitle: Where the button goes <x>\n`;
-  assert.deepEqual(boardOf(publish(said)), { title: 'Where the button goes <x>', summary: 'Two layouts.', version: 2 });
+  assert.deepEqual(boardOf(publish(said)), { id, title: 'Where the button goes <x>', summary: 'Two layouts.', version: 2 });
   assert.equal(boardOf(publish(JSON.stringify([{ type: 'text', text: said }]))).version, 2);
   assert.equal(boardOf(publish(`Wall time: 1 s\nOutput:\n${said}`)).title, 'Where the button goes <x>');
   for (const no of [publish('published\nid: ../../x\ntitle: t'), publish('could not publish'), publish(said, { status: 'error' }), publish(said, { name: 'Bash' })]) assert.equal(boardOf(no), null);
   const blocks = render([user, says('', read), says('', publish(said)), says('See the board.')]);
   const card = blocks.find((b) => b.includes('board'));
   assert.ok(lines(blocks).length === 1 && card && card.includes('Where the button goes &lt;x&gt;') && card.includes('Open it on your computer') && !card.includes('<x>'), blocks.join(''));
+}
+
+// What the chat itself says was made, attached or started, and its errors.
+{
+  const { sessions } = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/store.js')).href);
+  const named = (name) => cases.cases.find((c) => c.name === name).item;
+  const user = { kind: 'user_message', text: 'Go', message_id: 'u1' }, hel = { kind: 'assistant_text', text: 'Hel', message_id: 'm1' }, lo = { ...hel, text: 'lo' };
+  const count = (html, what) => html.split(what).length - 1;
+  const both = (items, more) => [true, false].map((simple) => render(fold(items), { simple, ...more }));
+  const same = (blocks) => blocks.map((b) => b.replace(/^(<\w+ class="meta-line").*/s, '$1'));
+  const shows = {
+    board: ['Load test', 'Board · version 2', 'Open it on your computer.'],
+    pull_request: ['o/r #12', 'Created', 'href="https://github.com/o/r/pull/12" target="_blank" rel="noopener noreferrer"'],
+    ticket: ['PROJ-7', 'Attached', 'href="https://acme.atlassian.net/browse/PROJ-7" target="_blank" rel="noopener noreferrer"'],
+    agent: ['Review', 'Agent · Codex', 'data-open="5b1c"', 'b-openai'],
+  };
+  const without = both([user, hel, lo]);
+  for (const { name, item } of cases.cases.filter((c) => c.item.link)) {
+    both([user, hel, item, lo]).forEach((blocks, i) => {
+      const want = shows[item.kind], rest = blocks.filter((b) => !b.includes('class="toolcard'));
+      assert.deepEqual(same(rest), same(without[i]), `${name}: nothing else changes`);
+      assert.equal(blocks.length - rest.length, want ? 1 : 0, name);
+      for (const part of want || []) assert.ok(blocks.join('').includes(part), `${name}: ${part} in ${blocks.join('')}`);
+    });
+    assert.equal(fold([user, item, item, hel, lo, item]).flatMap((t) => t.made || []).length, 1, `${name}: told again`);
+    // Only mentioned, or done in a way this page does not know: no trace.
+    if (!item.action) continue;
+    for (const action of ['mentioned', 'merged', undefined]) both([user, hel, { ...item, action }, lo]).forEach((blocks, i) => assert.deepEqual(blocks, without[i], `${name}: ${action}`));
+  }
+  assert.ok(both([named('pull_request')])[0].join('').includes('Faster start') && both([named('ticket')])[0].join('').includes('Slow start'), 'before anything was said');
+  for (const other of cases.unknown) both([user, hel, other, lo]).forEach((blocks, i) => assert.deepEqual(blocks, without[i]));
+
+  // A stronger action is another card, in the order it happened.
+  const pr = named('pull_request'), ticket = named('ticket'), agent = named('agent'), board = named('board');
+  const order = (items, ...words) => { for (const blocks of both(items)) { const at = words.map((w) => blocks.findIndex((b) => b.includes(w))); assert.deepEqual(at, [...at].sort((a, b) => a - b), at.join()); assert.ok(at[0] >= 0); } };
+  order([user, ticket, hel, { ...pr, action: 'mentioned' }, { ...pr, action: 'attached' }, { ...hel, message_id: 'm2', text: 'Two' }, pr], '>Go<', 'PROJ-7', 'Hel', 'Attached</span></span><span class="mu"><span>o/r', 'Two', 'Created');
+  // The time of a plain reply stays over the reply.
+  const timed = (it, s) => ({ ...it, timestamp: stamp(s) });
+  const plainReply = render(fold([timed(user, 1), timed(ticket, 2), timed(hel, 5)]));
+  assert.ok(plainReply[1].includes('PROJ-7') && plainReply[2].startsWith('<div class="workline') && plainReply[3].includes('Hel'), plainReply.join('\n'));
+
+  // Folded work keeps one line and every card.
+  const tool = (id, name = 'Bash', input = { command: 'ls' }) => ({ kind: 'tool_use', id, name, input, timestamp: stamp(1) });
+  const done = (id, content = 'ok') => ({ kind: 'tool_result', tool_use_id: id, content, timestamp: stamp(2) });
+  const busy = [user, tool('a'), done('a'), board, { kind: 'assistant_text', text: 'Now the rest.' }, pr, tool('b'), ticket, done('b'), agent, named('file'), { kind: 'assistant_text', text: 'All set.', message_id: 'm9' }];
+  const closed = render(fold(busy));
+  assert.equal(lines(closed).length, 1);
+  assert.equal(closed.length, 7, closed.join('\n'));
+  assert.ok(!closed.join('').includes('Now the rest.') && closed.at(-1).includes('All set.'));
+  assert.equal(count(render(fold(busy), { open: new Set(['s:t:a']) }).join(''), 'class="toolcard'), 4);
+  // The rows the day and unseen lines go by are still one for each turn, and a card ends a run of work.
+  const { chatRows } = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/views/transcript.js')).href);
+  const run = (...between) => chatRows(fold([user, tool('a'), done('a'), ...between, tool('b'), done('b')]), { simple: false }).map((r) => r.joined);
+  assert.deepEqual([run(), run({ ...pr, action: 'mentioned' }), run(named('file')), run(pr)], [[false, false, true], [false, false, true], [false, false, true], [false, false, false]]);
+  // A turn that only reacted stays quiet, with its card.
+  const reacting = render(fold([user, ticket, tool('x', 'mcp__workspacer__react', {}), done('x')]), { reactions: new Map([['u1', { agent: '👍' }]]) });
+  assert.ok(reacting.length === 2 && reacting[1].includes('PROJ-7'), reacting.join('\n'));
+  // A terminal agent's decision, moved onto its call, leaves what came after it.
+  const moved = fold([user, { kind: 'decision', subject: 'approval', outcome: 'allowed', tool_use_id: 't9' }, pr, tool('t9')]);
+  assert.ok(moved.length === 2 && moved.some((t) => (t.made || []).length === 1));
+
+  // One card for a board and for an agent, from the call's words and the chat's.
+  const hex = '0123456789abcdef0123456789abcdef', dashed = '01234567-89AB-cdef-0123-456789abcdef';
+  const publish = tool('p', 'mcp__workspacer__publish_board', { summary: 'From the call' }), receipt = done('p', `published version 2\nid: ${hex}\ntitle: The call’s\n`);
+  const late = [{ kind: 'assistant_text', text: 'It is up.', message_id: 'm3' }, tool('q'), done('q')];
+  for (const id of [hex, dashed]) for (const items of [[publish, receipt, { ...board, id }], [publish, { ...board, id }, receipt], [publish, receipt, ...late, { ...board, id }]]) {
+    for (const html of both([user, ...items]).map((b) => b.join(''))) {
+      assert.ok(count(html, 'toolcard board') === 1 && html.includes('Load test') && html.includes('p95 by route') && !html.includes('The call’s'), html);
+    }
+  }
+  const boards = (...items) => both([user, publish, receipt, ...items]).map((b) => count(b.join(''), 'toolcard board'));
+  assert.deepEqual(boards(), [1, 1], 'an old chat');
+  assert.deepEqual(boards({ ...board, id: hex, revision: 3 }), [2, 2], 'another version');
+  assert.deepEqual(boards({ ...board, by: { who: 'agent', tool_use_id: 'p' } }), [1, 1], 'the call names it');
+  assert.deepEqual(boards({ ...board, id: hex }, { ...publish, id: 'p2' }, { ...receipt, tool_use_id: 'p2' }), [1, 1], 'published once more, the same');
+
+  sessions.set('5b1c', { sessionId: '5b1c', label: 'Reviewer <b>', cwd: '/p', provider: 'codex', status: 'active', mode: 'responding' });
+  const spawn = tool('sp', 'mcp__workspacer__spawn_agent', { label: 'Worker', prompt: 'Read it all' });
+  const started = { ...agent, by: { who: 'agent', tool_use_id: 'sp' } };
+  for (const items of [[spawn, started, done('sp', 'no room for it')], [spawn, done('sp', '{"sessionId":"5b1c"}'), ...late, agent]]) {
+    for (const html of both([user, ...items]).map((b) => b.join(''))) {
+      assert.ok(count(html, 'class="toolcard') === 1 && count(html, 'data-open="5b1c"') === 1 && html.includes('Read it all') === !html.includes('class="workline"') && html.includes('Reviewer &lt;b&gt;'), html);
+    }
+  }
+  const alone = render(fold([user, agent])).join('');
+  assert.ok(alone.includes('Reviewer &lt;b&gt;') && alone.includes('Working') && !alone.includes('Review<'), 'a known session by its own name and state: ' + alone);
+  sessions.clear();
+  const away = render(fold([user, agent, spawn, { ...started, id: 'else' }]), { s: { sessionId: 's', cwd: '/p', hub: 'mac' } }).join('');
+  assert.ok(away.includes('data-open="5b1c" data-on="mac"') && away.includes('data-open="else" data-on="mac"'), away);
+
+  // Nothing in an item becomes markup, and only web addresses are links.
+  const evil = '"><img src=x onerror=alert(1)>';
+  for (const target of ['javascript:alert(1)', ' javascript:alert(1)', 'JAVASCRIPT:alert(1)//https://x', 'data:text/html,x', '//x.example', 'file:///etc/passwd', '', 7, null, {}]) {
+    const html = render(fold([user, { ...pr, link: { open: 'url', target } }, { ...ticket, link: { open: 'url', target } }])).join('');
+    assert.ok(!html.includes('<a ') && !html.includes('javascript') && count(html, 'class="toolcard made"') === 2, String(target));
+  }
+  assert.ok(!render(fold([user, { ...pr, link: { open: 'portal', target: 'https://x.example' } }])).join('').includes('<a '));
+  const hostile = [user, ...[board, pr, ticket, agent].map((it) => ({ ...it, id: it.id + evil, title: evil, summary: evil, repo: evil, key: evil, label: evil, provider: evil, link: { ...it.link, target: 'https://x/' + evil } })),
+    { ...named('error'), error: { ...named('error').error, message: evil, scope: evil } }];
+  for (const html of both(hostile).map((b) => b.join(''))) assert.ok(!html.includes('<img') && count(html, '&lt;img') >= 5, html);
+  // Of a wrong shape: no card or a plain one, never a broken page.
+  for (const it of [board, pr, ticket, agent, named('file')]) {
+    for (const bad of [null, 7, {}, [], '']) {
+      for (const field of [...Object.keys(it), 'label', 'key']) if (field !== 'kind') both([user, { ...it, [field]: bad }, hel]);
+      both([user, { ...Object.fromEntries(Object.keys(it).map((k) => [k, bad])), kind: it.kind }]);
+    }
+    both([user, { kind: it.kind }]);
+  }
+  assert.ok(render(fold([user, { ...pr, repo: undefined, number: 'x' }])).join('').includes('github.com/o/r#12'));
+
+  // An error is a card of its own words, in view whatever folds; one that does not say reads as before.
+  for (const scope of ['turn', 'session', 'galaxy']) {
+    const error = { ...named('error'), error: { ...named('error').error, scope } };
+    for (const blocks of both([user, tool('a'), done('a'), error, error, tool('b'), done('b'), { ...error, text: 'still', error: { ...error.error, id: 'e2', message: 'Still <b>' } }, hel])) {
+      const cards = blocks.filter((b) => b.includes('errcard'));
+      assert.ok(cards.length === 2 && cards[0].includes('rate limited') && cards[1].includes('Still &lt;b&gt;') && !blocks.join('').includes('⚠️'), blocks.join('\n'));
+      assert.ok(cards[0].includes({ turn: 'Turn failed', session: 'Session error', galaxy: '>Error<' }[scope]));
+    }
+  }
+  for (const error of [true, {}, { message: '' }, { message: 7 }, 'x', undefined]) {
+    for (const html of both([user, { ...named('error'), error }]).map((b) => b.join(''))) assert.ok(html.includes('⚠️ Error: rate limited') && !html.includes('errcard'), html);
+  }
 }
 
 // A session that switched provider: its instructions are the divider's to tell.
@@ -295,4 +417,4 @@ for (const no of ['', '#here', 'javascript:alert(1)', 'data:text/html,x', 'vscod
   assert.match(switchHtml({ provider: 'codex', settings: { model: '<gpt>' } }), /Switched to Codex · .*&lt;gpt&gt;/);
 }
 
-console.log('test-mobile-next-transcript: Simplified chat folds work and nothing else, settled cards read as chips, lines and receipts');
+console.log('test-mobile-next-transcript: Simplified chat folds work and nothing else, settled cards read as chips, lines and receipts, and what was made has one card each');

@@ -44,6 +44,8 @@ export function mount(root, ctx, parentId, agentId, params) {
   root.addEventListener('click', (e) => {
     const t = e.target.closest('[data-toggle]');
     if (t) { open.has(t.dataset.toggle) ? open.delete(t.dataset.toggle) : open.add(t.dataset.toggle); render(); return; }
+    const o = e.target.closest('[data-open]');
+    if (o) { ctx.go(chatHash(o.dataset.open, o.dataset.on)); return; }
     const p = e.target.closest('[data-goparent]');
     if (p) goParent();
   });
@@ -61,7 +63,7 @@ export function mount(root, ctx, parentId, agentId, params) {
       ? `<div class="toolcard"><div class="overline">Task from parent</div><div class="quote big">${esc(child.prompt || child.description)}</div></div>` : '<div hidden></div>';
     const shape = { working: child && childActive(child) && st.tone !== 'warning', waiting: st.tone === 'warning', simple: simpleChat() };
     const today = dayOf(Date.now()), marks = [];
-    const body = transcriptBlocks(conv.turns, { ...shape, s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd }, open, marks, said: match.wanted, editedByKey: new Map(), lines: chatLines(chatRows(conv.turns, shape), { today }), today });
+    const body = transcriptBlocks(conv.turns, { ...shape, s: { sessionId: parentId + '/' + agentId, cwd: parent && parent.cwd, hub: parent && parent.hub }, open, marks, said: match.wanted, editedByKey: new Map(), lines: chatLines(chatRows(conv.turns, shape), { today }), today });
     if (!body.length) body.push(conv.loaded ? `<div class="empty"><p>${esc(conv.error || 'Nothing to show yet.')}</p></div>` : `<div class="empty">${spinner()}<p>Loading…</p></div>`);
     patchBlocks(tx, [crumb, task, ...body]);
     tickWorked(tx);
