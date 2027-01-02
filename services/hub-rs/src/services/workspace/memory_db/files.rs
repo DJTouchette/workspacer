@@ -67,11 +67,13 @@ pub struct Reader {
     /// Take out of the file, all of which was taken in, what the database
     /// forgot; whether anything was. `None` where nothing is ever forgotten.
     pub settle: Option<fn(&Connection, &mut Value, &Seen) -> Result<bool>>,
+    /// Put in the database (the first) what a backup of it has and it lacks.
+    pub restore: fn(&Connection, &Connection, &mut super::backup::Restored) -> Result<()>,
 }
 
 pub struct Source {
     pub name: String,
-    reader: Reader,
+    pub(super) reader: Reader,
     stands: Stands,
 }
 
@@ -317,7 +319,7 @@ fn settled(conn: &mut Connection, dir: &Path, name: &str, reader: &Reader) -> Re
     Ok(true)
 }
 
-fn seen(conn: &Connection, file: &str) -> Result<Seen> {
+pub(in crate::services::workspace) fn seen(conn: &Connection, file: &str) -> Result<Seen> {
     let mut seen = Seen::default();
     let mut ids = conn.prepare_cached("SELECT id, there FROM file_ids WHERE file = ?1")?;
     let mut ids = ids.query([file])?;

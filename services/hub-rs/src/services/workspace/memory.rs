@@ -237,7 +237,50 @@ const JSON: files::Reader = files::Reader {
         *notes = kept;
         Ok(notes.len() != before)
     }),
+    restore,
 };
+
+/// Add the notes of the backup `from`, as [`memory_db::backup`] says.
+fn restore(
+    conn: &Connection,
+    from: &Connection,
+    restored: &mut memory_db::backup::Restored,
+) -> Result<()> {
+    let mut here: BTreeMap<(Option<String>, String), Vec<Note>> = BTreeMap::new();
+    let mut kept: BTreeMap<Option<String>, usize> = BTreeMap::new();
+    for note in select(conn, "TRUE", [])? {
+        *kept.entry(note.project.clone()).or_default() += 1;
+        let topic = (note.project.clone(), note.key.clone());
+        here.entry(topic).or_default().push(note);
+    }
+    let seen = files::seen(conn, JSON_FILE)?;
+    // Oldest first, as they were saved.
+    for mut note in select(from, "TRUE", [])?.into_iter().rev() {
+        let id_is_used = exists(conn, &note.id)?;
+        let same_topic = here.get(&(note.project.clone(), note.key.clone()));
+        let is_here = same_topic
+            .into_iter()
+            .flatten()
+            .any(|known| known.text == note.text || known.at > note.at || known.id == note.id);
+        // One that came from a file and is not here was deleted here.
+        if is_here || !id_is_used && seen.ever.contains(&note.id) {
+            restored.there += 1;
+            continue;
+        }
+        let kept = kept.entry(note.project.clone()).or_default();
+        if *kept >= MAX_NOTES {
+            restored.left_out += 1;
+            continue;
+        }
+        *kept += 1;
+        if id_is_used {
+            note.id = new_id(conn)?;
+        }
+        insert(conn, &note)?;
+        restored.added += 1;
+    }
+    Ok(())
+}
 
 /// Whether `note` is there, under whichever id.
 fn is_kept(conn: &Connection, note: &Note) -> Result<bool> {
@@ -338,6 +381,11 @@ impl Memory {
             tokens,
             enabled: Box::new(enabled),
         })
+    }
+
+    /// Where it is kept, with the Lookout's.
+    pub(crate) fn db(&self) -> &Arc<MemoryDb> {
+        &self.db
     }
 
     fn read<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {

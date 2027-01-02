@@ -272,7 +272,39 @@ const JSON: files::Reader = files::Reader {
         }
         Ok(changed)
     }),
+    restore,
 };
+
+/// Add the notes of the backup `from`. One that was forgotten there comes too:
+/// it says so, and what it replaced stays replaced.
+fn restore(
+    conn: &Connection,
+    from: &Connection,
+    restored: &mut memory_db::backup::Restored,
+) -> Result<()> {
+    let live: BTreeSet<String> = select(from, LIVE, [])?
+        .into_iter()
+        .map(|note| note.id)
+        .collect();
+    let mut kept = live_count(conn)?;
+    // Oldest first.
+    for note in select(from, "TRUE", [])?.into_iter().rev() {
+        let counts = u64::from(live.contains(&note.id));
+        let known = conn
+            .prepare_cached("SELECT 1 FROM lookout_notes WHERE id = ?1")?
+            .exists([&note.id])?;
+        if known {
+            restored.there += counts;
+        } else if counts > 0 && kept >= MAX_LIVE as i64 {
+            restored.left_out += 1;
+        } else {
+            insert(conn, &note)?;
+            restored.added += counts;
+            kept += counts as i64;
+        }
+    }
+    trim(conn)
+}
 
 fn read_note(note: &Value) -> Option<Note> {
     Note::deserialize(note)

@@ -642,3 +642,82 @@ async fn worktrees_and_subfolders_of_a_repository_are_one_project() {
     std::fs::write(dir.path().join("tree/.git"), "gitdir: /nowhere").unwrap();
     assert!(project(&dir.path().join("tree")).await.is_err());
 }
+
+#[test]
+fn a_backup_brings_back_what_is_gone_and_doubles_nothing() {
+    let lost = Fixture::new();
+    lost.save("a", "user", "tone", "short answers", "").unwrap();
+    let old = lost.note("a", "port", "it listens on 4000", "").unwrap();
+    lost.note("c", "build", "use the other script", "").unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let made = lost.memory.db().back_up(folder.path()).unwrap().unwrap();
+    assert_eq!(made.notes, 3);
+    // Nothing else is left in the folder, and it can be used as it is.
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    assert!(memory_db::backup::is_one(&made.path));
+    assert!(!memory_db::backup::is_one(&lost.json()));
+
+    // Another computer, which has a note of its own.
+    let here = Fixture::new();
+    here.note("a", "lint", "run it twice", "").unwrap();
+    let counts = |f: &Fixture| {
+        let restored = f.memory.db().restore(&made.path).unwrap();
+        (restored.added, restored.there, restored.left_out)
+    };
+    assert_eq!(counts(&here), (3, 0, 0));
+    assert_eq!(counts(&here), (0, 3, 0));
+    assert_eq!(here.found("b", "listens"), ["it listens on 4000"]);
+    assert_eq!(here.found("c", "script"), ["use the other script"]);
+    assert_eq!(here.found("c", "listens"), [""; 0]);
+    assert_eq!(here.found("b", "").len(), 3);
+
+    // What was replaced since does not come back beside what replaced it.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let id = old["id"].as_str().unwrap();
+    lost.note("b", "port", "it listens on 5000", id).unwrap();
+    assert_eq!(counts(&lost), (0, 3, 0));
+    assert_eq!(lost.found("a", "listens"), ["it listens on 5000"]);
+}
+
+#[test]
+fn no_more_notes_come_back_than_a_project_may_have() {
+    let f = Fixture::new();
+    f.note("a", "old", "the one of the backup", "").unwrap();
+    f.save("a", "user", "tone", "short answers", "").unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let made = f.memory.db().back_up(folder.path()).unwrap().unwrap();
+    let full = Fixture::new();
+    for n in 0..MAX_NOTES {
+        full.note("a", &format!("k{n}"), "text", "").unwrap();
+    }
+    let restored = full.memory.db().restore(&made.path).unwrap();
+    assert_eq!((restored.added, restored.left_out), (1, 1));
+}
+
+#[test]
+fn a_backup_that_cannot_be_written_or_read_changes_nothing() {
+    let f = Fixture::new();
+    let folder = tempfile::tempdir().unwrap();
+    let db = f.memory.db();
+    assert_eq!(db.back_up(folder.path()).unwrap(), None, "nothing is kept");
+    f.note("a", "port", &"it listens on 4000 ".repeat(20), "")
+        .unwrap();
+    assert!(db.back_up(&folder.path().join("gone")).is_err());
+    let made = db.back_up(folder.path()).unwrap().unwrap().path;
+    let whole = std::fs::read(&made).unwrap();
+    let other = Fixture::new();
+    for cut in [whole.len() / 2, 4096, 100] {
+        std::fs::write(&made, &whole[..cut]).unwrap();
+        assert!(other.memory.db().restore(&made).is_err(), "{cut}");
+    }
+    let later = rusqlite::Connection::open(&made);
+    std::fs::write(&made, &whole).unwrap();
+    later
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    let why = other.memory.db().restore(&made).unwrap_err().to_string();
+    assert!(why.contains("newer version"), "{why}");
+    assert_eq!(other.found("a", ""), [""; 0]);
+    assert_eq!(db.problem(&[]), None);
+}
