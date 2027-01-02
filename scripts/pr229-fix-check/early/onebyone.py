@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """N short messages that Claude takes as one prompt; the engine is killed (-9) the moment the first of their records is gone from state.db (its unsent table is
-polled without a pause). After the start each is in the chat once, and nothing says that one is missing.   onebyone.py [N=8] [tries=15] [equal] [at=1: when so many are gone]"""
+polled without a pause). After the start each is in the chat once, and nothing says that one is missing.   onebyone.py [N=8] [tries=15] [equal] [at=1: when so many are gone] [begun: when the first is marked as begun, and 0 to 50 ms after]"""
 from lib import *
-nums = [int(x) for x in sys.argv[1:] if x.isdigit()]; N = (nums + [8])[0]; tries = (nums + [8, 15])[1] if len(nums) > 1 else 15; equal = 'equal' in sys.argv; gone = int(next((x[3:] for x in sys.argv if x.startswith('at=')), 1))
-rig = ERig('onebyone-%d%s-%d' % (N, '-equal' * equal, gone), retries=3)
+nums = [int(x) for x in sys.argv[1:] if x.isdigit()]; N = (nums + [8])[0]; tries = (nums + [8, 15])[1] if len(nums) > 1 else 15; equal = 'equal' in sys.argv; begun = 'begun' in sys.argv; gone = int(next((x[3:] for x in sys.argv if x.startswith('at=')), 1))
+rig = ERig('onebyone-%d%s%s-%d' % (N, '-equal' * equal, '-begun' * begun, gone), retries=3)
 try:
     rig.start(); s = S(rig, 'aa', 'pty').begin(); rig.watch(s.id); s.turn(check=False); time.sleep(1); hit = 0; cols = None
     for n in range(tries):
@@ -11,8 +11,12 @@ try:
         c0 = [str(x) for k, x in rig.chat(s.id) if 'user' in k]
         for x in texts: rig.say(s.id, x)
         db = sqlite3.connect('file:%s/data/state.db?mode=ro' % rig.root, uri=True, isolation_level=None); q = lambda: db.execute('select count(*) from unsent where session_id=?', (s.id,)).fetchone()[0]
-        full = q(); end = time.time() + 25; seen = []
-        while time.time() < end:
+        steps = lambda: dict(db.execute('select step, count(*) from unsent where session_id=? group by step', (s.id,)).fetchall()); full = q(); end = time.time() + 25; seen = []
+        while begun and time.time() < end:
+            k = steps()
+            if not seen or seen[-1] != k: seen.append(k)
+            if k.get(3): time.sleep((0, 0, .002, .005, .01, .02, .05)[n % 7]); break
+        while not begun and time.time() < end:
             k = q()
             if not seen or seen[-1] != k: seen.append(k)
             if k <= full - gone: break

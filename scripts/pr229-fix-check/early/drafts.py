@@ -17,7 +17,7 @@ CASES = {
     'history': 'rest up .3 say', 'history-text': 'text 3 esc rest up .3 say', 'history-first': 'turn 3 esc rest up up up up up .3 say', 'history-back': 'turn 3 esc rest up up up down .3 say', 'history-compact': 'compact 4 esc rest up up .3 say',
     'mine': 'mine 3 esc rest say', 'mine-args': 'mineargs 3 esc rest say', 'esc-twice': 'turn 3 esc .2 esc rest say', 'text': 'text 3 esc rest say', 'shell': 'shell 1 turn 3 esc rest say', 'shell-idle': 'shell 1 esc 2 say', 'long': 'longturn 3 esc rest say', 'many': 'manyturn 3 esc rest say',
     **{'race%d' % ms: 'turn 3 esc rest say@%d' % ms for ms in (0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 130, 160, 180, 200, 210, 220, 230, 240, 250, 260, 270, 280, 300, 320, 350, 400)}, **{'burst%d' % ms: 'turn 3 esc rest burst@%d' % ms for ms in (0, 60, 100, 140, 180, 220, 260, 300)},
-    'slow-typed': 'turn 3 esc rest slow@.5', 'slow-typed2': 'turn 3 esc rest slow@2', 'slow-none': 'turn 3 esc rest slow@none',
+    'slow-typed': 'turn 3 esc rest slow@.5', 'slow-typed2': 'turn 3 esc rest slow@2', 'slow-none': 'turn 3 esc rest slow@none', 'stall-half': 'turn 3 esc rest stall@0.5', 'stall3': 'turn 3 esc rest stall@3', 'stall35': 'turn 3 esc rest stall@35', 'stall35-two': 'turn 3 esc rest stall2@35',
     'alt-enter': 'turn 2 =dra alt-enter =fta .5 esc rest say', 'alt-enter-after': 'turn 3 esc rest =dra alt-enter =fta .5 say', 'alt-enter-only': 'turn 3 esc rest alt-enter .5 say', 'backslash': 'turn 3 esc rest =dra\\ enter .3 =fta .5 say',
     'person': 'person 3 esc rest say', 'person-compact': 'pcompact 3 esc rest say', 'person-queued': 'turn 2 person 1 esc 1 esc rest say', 'glued': 'rest =abc .3 sayslow 3 esc rest say', 'up-old': 'turn 3 esc rest up up up up up up .3 say', 'up-person': 'person0 2 turn 3 esc rest up up up up up up .3 say',
     'size8': 'size8 3 esc rest say', 'size200': 'size200 3 esc rest say', 'size1100': 'size1100 3 esc rest say', 'size950': 'size950 3 esc rest say', 'tabs': 'tabs 3 esc rest say', 'compact-words': 'compactwords 4 esc rest say', 'compact-long': 'compactlong 4 esc rest say', **{'early%d' % ms: 'turn 3 esc rest early@%d' % ms for ms in (5, 30, 80)}}
@@ -38,6 +38,13 @@ def claude():
 def read(f):
     try: return open(f, 'rb').read()
     except OSError: return b''
+def stall(at, two=False):
+    """Claude stands still for `at` seconds from the message on (and a second message comes meanwhile)."""
+    pids = claude(); [os.kill(p, 19) for p in pids]; told = message(); t0 = time.time()
+    if two: time.sleep(1); print('  the second', rig.say(s.id, 'and-a-second one\nSAY second-done'))
+    time.sleep(max(0, at - time.time() + t0)); [os.kill(p, 18) for p in pids]; rig.note('Claude goes on'); time.sleep(3)
+    if two: until(lambda: 'second-done' in str(rig.requests()[-2:]), 20); print('  the second is at the model %d times, in the chat %d' % (sum('and-a-second' in str(r['turns'][-1:]) for r in rig.requests()), sum('and-a-second' in str(x) for k, x in rig.chat(s.id) if 'user' in k)))
+    return told
 def slow(at):
     """Claude stands still for 3 s from the message on; `q` is typed so many seconds after it."""
     pids = claude(); [os.kill(p, 19) for p in pids]; told = message(); t0 = time.time()
@@ -69,6 +76,7 @@ try:
         elif step.startswith('say@'): draft += 'q'; told = message(ms=int(step[4:]))
         elif step.startswith('burst@'): draft += 'qwertyuiop'; th = threading.Thread(target=burst, args=(int(step[6:]),)); th.start(); told = message(); th.join()
         elif step.startswith('slow@'): draft += 'q' * (step != 'slow@none'); told = slow(step[5:])
+        elif step.startswith('stall'): told = stall(float(step.split('@')[1]), step.startswith('stall2'))
         elif step == 'alt-enter': rig.raw(s.id, b'\x1b\r'); draft += '\n' if draft else ''; time.sleep(.1)
         elif step in ('person', 'person0', 'pcompact'):
             lines = {'person': 'ask-person\nWAIT 20\nSAY said-person', 'person0': 'ask-person\nSAY said-person', 'pcompact': '/compact'}[step]; step == 'pcompact' and rig.compacts(wait=20); [(rig.raw(s.id, c.encode() if c != '\n' else b'\x1b\r'), time.sleep(.015)) for c in lines]; time.sleep(.3); rig.raw(s.id, b'\r'); draft = 'ask-person' if step == 'person' else '/compact' if step == 'pcompact' else ''; rig.note('a person sent ' + repr(lines))
