@@ -94,11 +94,15 @@ impl OfKinds {
         let window = &value["window_first_seq"];
         let whole = window.is_u64() && value["first_seq"] == *window;
         let from = window.as_u64().or(value["first_seq"].as_u64());
-        let pages = items.len() <= limit && (self.before.is_none() || value["before"].is_u64());
-        if items.len() == limit
-            && pages
+        let ignored = !filtered && self.before.is_some() && !value["before"].is_u64();
+        if ignored && !items.is_empty() {
+            reply["note"] = "this session's machine runs an older Workspacer, which cannot page here: this is not limited to what came before beforeSeq, and there is nothing older to ask for.".into();
+        } else if items.len() == limit
             && !whole
-            && let Some(from) = from.filter(|from| self.before.is_none_or(|before| *from < before))
+            // Nothing is before the first.
+            && let Some(from) = from.filter(|from| {
+                *from > 1 && self.before.is_none_or(|before| *from < before)
+            })
         {
             reply["olderBeforeSeq"] = from.into();
             if !filtered {
@@ -284,12 +288,13 @@ mod tests {
             two.answer(all.clone()),
             json!({"seq":4,"items":[plan(3), plan(4)],"omittedOlder":1})
         );
-        // As many as were asked for, by chance: one more read, and no third.
-        let four = json!({"kinds":["plan"],"limit":4});
-        assert_eq!(asked(four.clone()).answer(all.clone())["olderBeforeSeq"], 1);
-        let mut again = four;
-        again["beforeSeq"] = json!(1);
-        assert!(asked(again).answer(all)["olderBeforeSeq"].is_null());
+        // As many as were asked for, by chance.
+        let four = asked(json!({"kinds":["plan"],"limit":4}));
+        let once = four.answer(all.clone());
+        assert!(once["olderBeforeSeq"].is_null() && once["note"].is_null());
+        let back = asked(json!({"kinds":["plan"],"beforeSeq":3})).answer(all);
+        assert!(back["olderBeforeSeq"].is_null());
+        assert!(back["note"].as_str().unwrap().contains("cannot page"));
     }
 
     /// The streams of `contracts/schemas/chat-item-cases.json`, each with every

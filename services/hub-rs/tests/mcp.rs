@@ -589,6 +589,10 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
         .handler("sessions.conversation", |_,params| async move {
             let since = params["sinceSeq"].as_u64();
             if params["kinds"].is_array() {
+                anyhow::ensure!(
+                    matches!(params["limit"].as_u64(), Some(1 | 50)) && params.as_object().unwrap().len() == 3,
+                    "not what the engine takes: {params}"
+                );
                 let page = json!({"seq":9,"first_seq":1,"window_first_seq":7,"kinds":params["kinds"],"items":[{"kind":"board","id":"b"}]});
                 return Ok(page);
             }
