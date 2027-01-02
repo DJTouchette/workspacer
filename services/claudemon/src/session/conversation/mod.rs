@@ -781,6 +781,18 @@ impl ConversationStore {
             .map(|l| (l.seq, l.items.clone()))
     }
 
+    /// Look at what [`Self::snapshot`] has, from the last item back for as long
+    /// as `goes_on` says.
+    pub(crate) fn look_back(
+        &self,
+        session_id: &str,
+        goes_on: impl FnMut(&ConversationItem) -> bool,
+    ) {
+        if let Some(log) = self.logs.get(session_id).filter(|log| log.begun()) {
+            let _ = log.items.iter().rev().all(goes_on);
+        }
+    }
+
     /// The agent's last message, when nothing but its own notes came after the
     /// last thing the user said. Of its present life: an earlier one's was
     /// noted then.

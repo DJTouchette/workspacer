@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use super::{CachedStatements, Db};
+use crate::session::pasted::start_without_mark;
 use crate::session::state::{transcript_id, SubagentInfo};
 use crate::session::{
     windows::{restore_persisted_model_selection, PersistedModelSelection},
@@ -334,7 +335,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         ended_at: int(14)?,
         tool_calls: int(15)?.unwrap_or(0).max(0) as u64,
         user_prompts: int(16)?.unwrap_or(0).max(0) as u64,
-        first_prompt: text(17)?,
+        first_prompt: text(17)?.map(|prompt| start_without_mark(&prompt).into_owned()),
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
         stop_reason: text(19)?,
         had_turn: r.get(20)?,
@@ -764,6 +765,7 @@ impl Db {
             "reactions",
             "execution_leases",
             "begun_deletes",
+            "unsent",
         ] {
             tx.execute_cached(&format!("DELETE FROM {table} WHERE session_id = ?1"), [id])?;
         }

@@ -246,7 +246,9 @@ async fn old_chats_of_every_provider_go_as_from_history_and_no_other() {
 #[tokio::test]
 async fn whoever_is_used_stays() {
     let engine = Engine::new();
-    let ids = ["resting", "touched", "logged", "failed", "free", "new"];
+    let ids = [
+        "resting", "touched", "logged", "failed", "free", "new", "unsent",
+    ];
     for id in ids {
         engine.chat(id, Provider::OpenCode, if id == "new" { 1 } else { 99 });
     }
@@ -259,14 +261,21 @@ async fn whoever_is_used_stays() {
         )
         .unwrap();
     me.conv.keeper().touch("touched");
+    let way = me.store.unsent().of("unsent");
+    way.begins(false);
+    way.add(Some("message".into()), "not in the chat yet", || None);
     let chat = me.conv.load_chat("logged");
     me.conv.open_chat("logged", "opencode", Some("/work"), chat);
     me.conv
         .note_import("failed", Some(ImportNote::Failed("unreadable".into())));
     engine.agree(keep(30)).await;
     assert!(me.pass(true).await.unwrap());
-    let left = ["failed", "logged", "new", "resting", "touched"];
+    let left = ["failed", "logged", "new", "resting", "touched", "unsent"];
     assert_eq!(engine.saved(), left);
+    assert!(!may_go(&me.store, &me.conv, &me.db, "unsent", now_ms()).unwrap());
+    way.got("message");
+    assert!(me.pass(true).await.unwrap());
+    assert_eq!(engine.saved(), left[..5]);
 }
 
 /// A hub that has the settings.

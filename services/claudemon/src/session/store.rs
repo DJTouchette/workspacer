@@ -37,6 +37,7 @@ use crate::protocol::WrapperMessage;
 
 mod account_usage;
 mod channels;
+mod composer;
 mod hooks;
 mod lifecycle;
 mod messages;
@@ -153,6 +154,8 @@ pub struct SessionStore {
     /// after spawn reliable instead of racing a raw PTY write against the TUI's
     /// cold-start render (the "typed but not sent" bug).
     pending_messages: Arc<DashMap<String, Vec<PendingMessage>>>,
+    /// Claude's and Codex's messages on their way to the agent.
+    unsent: super::unsent::Unsent,
     /// The message each session was spawned with, for as long as the session
     /// lives. Its driver records it in the conversation only once it has
     /// started, so until then this is all there is of the conversation (see
@@ -252,6 +255,7 @@ impl SessionStore {
             decisions: Arc::new(DashMap::new()),
             aliases: Arc::new(DashMap::new()),
             pending_messages: Arc::new(DashMap::new()),
+            unsent: Default::default(),
             first_messages: Arc::new(DashMap::new()),
             input_since: Arc::new(DashMap::new()),
             flush_epochs: Arc::new(DashMap::new()),
@@ -276,6 +280,9 @@ impl SessionStore {
     /// The turn checkpoint service (see [`super::checkpoints`]).
     pub fn checkpoints(&self) -> &super::checkpoints::Checkpoints {
         &self.checkpoints
+    }
+    pub(crate) fn unsent(&self) -> &super::unsent::Unsent {
+        &self.unsent
     }
     /// The pid-proof retries in flight for this store's sessions.
     pub(crate) fn proof_retries(&self) -> &super::background_tasks::ProofRetries {

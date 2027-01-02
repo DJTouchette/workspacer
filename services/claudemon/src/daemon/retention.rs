@@ -141,6 +141,12 @@ fn last_used(store: &SessionStore, row: Option<LastUsed>, id: &str) -> Option<La
     }
 }
 
+/// Whether a message for `id` waits that no agent may have, which its chat does
+/// not tell yet.
+fn has_message(store: &SessionStore, id: &str) -> bool {
+    store.first_message(id).is_some() || !store.unsent().of(id).left().is_empty()
+}
+
 /// Whether `id` may still be deleted for its age: nobody began to use it since
 /// that was decided (blocking).
 pub(super) fn may_go(
@@ -155,7 +161,7 @@ pub(super) fn may_go(
         rests: row.stop_reason.is_some(),
     });
     let used = last_used(store, row, id);
-    if used.is_some_and(|used| used.rests) || store.first_message(id).is_some() {
+    if used.is_some_and(|used| used.rests) || has_message(store, id) {
         return Ok(false);
     }
     conv.may_go(id, used_at, used.map(|used| used.at))
@@ -271,7 +277,7 @@ impl Retention {
             state.mode != SessionMode::Stopped || state.stop_reason.is_some()
         };
         self.store.get(id).is_some_and(runs)
-            || self.store.first_message(id).is_some()
+            || has_message(&self.store, id)
             || self.store.has_pending_decision(id)
             || !self.conv.is_left(id)
             || !self.conv.is_served(id)

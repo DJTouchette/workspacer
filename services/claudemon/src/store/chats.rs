@@ -359,7 +359,8 @@ impl ChatDb {
         let mut chats = chats.query([])?;
         while let Some(row) = chats.next()? {
             let provider: Option<String> = row.get(1)?;
-            if provider.is_some_and(|provider| !saved(&provider)) {
+            // An empty one is not known.
+            if provider.is_some_and(|provider| !provider.is_empty() && !saved(&provider)) {
                 let session: String = row.get(0)?;
                 self.heads.remove(&session);
                 self.left_alone.insert(session, ());
@@ -752,9 +753,10 @@ impl Writer<'_> {
             let chat: i64 = tx
                 .prepare_cached(
                     "INSERT INTO chats (session_id, provider, seq, revision, cursor, created_at, updated_at, agent_id, cwd)
-                     VALUES (?1, ?2, ?3, 1, ?4, ?5, COALESCE(?8, ?5), ?7, ?9)
+                     VALUES (?1, NULLIF(?2, ''), ?3, 1, ?4, ?5, COALESCE(?8, ?5), ?7, NULLIF(?9, ''))
                      ON CONFLICT (session_id, agent_id) DO UPDATE SET
-                        provider = COALESCE(?2, provider), cwd = COALESCE(?9, cwd),
+                        provider = COALESCE(excluded.provider, provider),
+                        cwd = COALESCE(excluded.cwd, cwd),
                         seq = ?3, revision = revision + ?6,
                         cursor = COALESCE(?4, cursor),
                         updated_at = CASE WHEN ?6 THEN MAX(updated_at, COALESCE(?8, ?5)) ELSE updated_at END

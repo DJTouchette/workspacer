@@ -243,7 +243,7 @@ fn last_rate_limited_event(path: &Path) -> Option<Value> {
 }
 
 /// The last `budget` bytes of a file as UTF-8, lossily. `None` if unreadable.
-fn read_tail(path: &Path, budget: u64) -> Option<String> {
+pub(crate) fn read_tail(path: &Path, budget: u64) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let from = len.saturating_sub(budget);

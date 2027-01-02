@@ -446,6 +446,31 @@ fn named(uuid: &str, text: &str) -> ConversationItem {
 
 /// An import adds, takes back and leaves out like anybody who writes, though it
 /// dates a chat to when something was said in it.
+/// As an engine saved and indexed it that did not know of Claude's mark.
+#[test]
+fn a_message_saved_with_claudes_mark_is_found_by_its_words_alone() {
+    let path = file();
+    let conv = engine(&path);
+    open(&conv, "s");
+    conv.push("s", vec![named("u1", "one")]);
+    written(&conv);
+    let marked =
+        "\n\n<pasted_content id=\"da83\">\nmend the fence\n</pasted_content id=\"da83\">\n";
+    let body = json!({ "text": marked, "uuid": "u1" });
+    sql(&path, &format!("UPDATE items SET body = '{body}'"));
+    let raw = |_: &str, body: &str| {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        Some(body["text"].as_str().unwrap().to_owned())
+    };
+    let db = &conv.saver().unwrap().db;
+    let chat = db.reader().unwrap().behind().unwrap()[0].0;
+    let part = db.reader().unwrap().next_part(chat, true, raw).unwrap();
+    db.writer().index(&part.unwrap()).unwrap();
+    assert!(db.reader().unwrap().behind().unwrap().is_empty());
+    assert_eq!(finds(&conv, "fence mend"), ["mend the fence"]);
+    assert!(finds(&conv, "pasted").is_empty());
+}
+
 #[test]
 fn what_an_import_adds_is_found_and_what_it_takes_back_is_not() {
     let path = file();

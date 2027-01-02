@@ -275,6 +275,7 @@ mod tests {
             "looked_at",
             "live_subagents",
             "parent_turn_ended",
+            "heard_at",
             "model_selection_epoch",
             "model_telemetry_epoch",
             "context_telemetry_epoch",

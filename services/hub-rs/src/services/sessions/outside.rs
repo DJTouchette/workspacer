@@ -640,6 +640,7 @@ fn claude_head(mut reader: impl BufRead, folder: &str, id: &str) -> Option<Head>
                 let text = said(&row["message"]["content"]);
                 let text =
                     claudemon::session::launch_preamble::strip_guarded(id, &text).unwrap_or(&text);
+                let text = &*claudemon::session::pasted::without_marks(text);
                 if text.trim().is_empty() {
                 } else if !claude_wrote(text) {
                     words.get_or_insert_with(|| title(text));
@@ -776,6 +777,11 @@ mod tests {
             claude(&[init, json!({"type":"assistant"})]).unwrap().title,
             "/init fast"
         );
+        // So Claude's terminal marks a long message.
+        let paste = user(
+            "\n\n<pasted_content id=\"da83\">\nFix this:\nit fails\n</pasted_content id=\"da83\">\n",
+        );
+        assert_eq!(claude(&[paste]).unwrap().title, "Fix this: it fails");
     }
 
     #[test]

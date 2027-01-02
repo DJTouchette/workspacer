@@ -30,6 +30,7 @@ use crate::session::store::{
     ManagedSessionControl, ManagedTaskControl, ManagedTaskStop, MessageSender,
     SessionControlAction,
 };
+use crate::session::unsent;
 use crate::session::{ConversationStore, SessionStore};
 
 /// One caller waiting on a live switch that may take more than one control
@@ -162,6 +163,9 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
             store.note_exit(&session_id, generation, how);
         }
         note_failed_start(&store, &cfg, generation, result).await;
+        if store.owns_generation(&session_id, generation) {
+            unsent::settle(&store, &conv, &session_id).await;
+        }
         // Child gone → a Stopped, resumable row (same lifecycle as PTY spawns).
         // Both drops belong to this lifetime or to neither. Forgetting the
         // conversation unconditionally was the hole left beside the guarded
@@ -757,6 +761,14 @@ pub(super) async fn drive(
         let _ = stdin.shutdown().await;
     });
 
+    let generation = store.spawn_generation(&session_id);
+    let way = store.unsent().of(&session_id);
+    let (stint, stint_before) = (group.stint(), group.stint_before());
+    if reattach.is_none() {
+        way.runs_as(stint.clone());
+    }
+    // What an earlier engine still had to send goes before what comes now.
+    let mut left: VecDeque<ManagedPrompt> = VecDeque::new();
     // Store-facing channels: prompts, approvals, answers, model switches,
     // permission modes, interrupts.
     let (tx, mut rx) = mpsc::unbounded_channel::<ManagedPrompt>();
@@ -916,6 +928,25 @@ pub(super) async fn drive(
                 PendingControl::Initialize(startup),
             );
         }
+        let mut doubted = Vec::new();
+        for message in way.goes_on(stint, stint_before) {
+            let id = &message.id;
+            if totals.protocol.sent_by_us(id) {
+                // The CLI may still have it queued.
+                way.hand_over(id);
+            } else if message.step == unsent::Step::Waiting || !stdin_unjournaled {
+                left.push_back(ManagedPrompt {
+                    text: message.text,
+                    delivery: crate::session::Delivery::Steer,
+                    sender: crate::session::MessageSender::Human,
+                    uuid: Some(message.id),
+                    images: Vec::new(),
+                });
+            } else {
+                doubted.push(message);
+            }
+        }
+        unsent::doubt(conv, &way, "Claude", &doubted).await;
         if let Some(replayed) = replayed {
             let _ = replayed.send(());
         }
@@ -950,7 +981,7 @@ pub(super) async fn drive(
                 }
                 Err(err) => return Err(err.into()),
             },
-            msg = rx.recv() => match msg {
+            msg = next_prompt(&mut left, &mut rx) => match msg {
                 Some(ManagedPrompt { text, delivery, sender, uuid, images }) => {
                     // The caller's uuid when it named one (so it can match
                     // this message's receipts), else a fresh one: the frame,
@@ -958,8 +989,13 @@ pub(super) async fn drive(
                     // back to the hub are always this same value.
                     let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                     let steering = mid_turn(cur_mode);
+                    // One that an earlier engine had may be there already.
+                    let is_shown = way.is_shown(conv, &uuid);
+                    way.hand_over(&uuid);
                     conv.begin(Step::Sent);
-                    conv.push(&session_id, vec![echo_of(&text, &uuid, steering, &acc)]);
+                    if !is_shown {
+                        conv.push(&session_id, vec![echo_of(&text, &uuid, steering, &acc)]);
+                    }
                     conv.end();
                     // Busy only decides the older-CLI fallback (interrupt, then
                     // send). Every send of ours flips the mode to Responding
@@ -1122,6 +1158,11 @@ pub(super) async fn drive(
         }
     }
 
+    // What comes now is refused, and what came is told about.
+    rx.close();
+    if store.owns_generation(&session_id, generation) {
+        unsent::settle(store, conv, &session_id).await;
+    }
     // Closing stdin is the CLI's own wind-down signal: it flushes its
     // transcript (what a later resume reads) and stops its MCP servers. Then
     // the group goes, so nothing it started outlives the session. What it says
@@ -1165,6 +1206,7 @@ pub fn reattach_session(
             return done;
         }
     };
+    store.unsent().of(&cfg.session_id).begins(false);
     tokio::spawn(async move {
         let session_id = cfg.session_id.clone();
         store.register_managed_as(
@@ -1206,6 +1248,9 @@ pub fn reattach_session(
             Err(err) => {
                 tracing::warn!(?err, session = %session_id, "claude stream reattach ended with error")
             }
+        }
+        if store.owns_generation(&session_id, generation) {
+            unsent::settle(&store, &conv, &session_id).await;
         }
         if store.deregister_managed(&session_id, generation) {
             conv.forget(&session_id);
@@ -1534,6 +1579,16 @@ pub(super) fn replay_journal(
         }
     }
     initialized
+}
+
+async fn next_prompt(
+    left: &mut VecDeque<ManagedPrompt>,
+    rx: &mut mpsc::UnboundedReceiver<ManagedPrompt>,
+) -> Option<ManagedPrompt> {
+    match left.pop_front() {
+        Some(prompt) => Some(prompt),
+        None => rx.recv().await,
+    }
 }
 
 /// A line of the CLI's output, if it is one of its frames.

@@ -23,6 +23,7 @@ related_paths:
   - "services/claudemon/src/session/conversation/amend.rs"
   - "services/claudemon/src/session/conversation/doubles.rs"
   - "services/claudemon/src/session/conversation/tail.rs"
+  - "services/claudemon/src/session/unsent.rs"
   - "services/claudemon/src/daemon/chat_import.rs"
   - "services/claudemon/src/providers/adapter.rs"
   - "services/claudemon/src/providers/acp/driver.rs"
@@ -72,7 +73,8 @@ The file can hold chats of a provider this version does not save: a later versio
 it and was taken back. `save_chats_in` sets them aside (`ChatDb::leave_alone`): no reader
 or writer finds them, so the session is shown from the provider's files as before, and the
 later version goes on where it was. Only a delete from History takes them out. They never
-expire, but are in a backup.
+expire, but are in a backup. An empty provider is not known, which is no reason to set a
+chat aside, and is never saved.
 
 A driver that replays or recites anything on a reattach uses a source (below), or every
 reattach saves the replay again.
@@ -200,10 +202,19 @@ never will be. What the agent does not have yet is on record for the next engine
 | OpenCode | `unsent` in the server's engine record (`opencode/outbox.rs`) | before it is sent |
 | Pi terminal | `sent` in the TUI's engine record (`pi/typed.rs`), marked before it is typed | once Pi wrote it into its file |
 | Copilot | `history.jsonl` | see below |
+| Claude, Codex, and terminals with them | the `unsent` table (`session/unsent.rs`), before the API answers | once the agent is known to have it |
+
+What Claude's CLI was sent is in its shim's journal: the next engine sends what is not. For
+Codex the rollout or a turn tells that it has a message, for a terminal its transcript. A
+prompt hook only says that Claude began with it: if it dies before it writes that down, the
+chat tells the message as in doubt. What was on its way to these two (`Step::Handed`, `Typed`) when the engine went
+is not sent again: if nothing tells that they have it, the chat says so. What waits for a
+terminal's turn waits for its `Stop` hook, or for what stands in for a missed one
+(`session/missed_ends.rs`, see session-lifecycle).
 
 After a power cut the chat tells what is on record as not got. What OpenCode had been sent
 and not begun to answer (`unread` there) it "may not have got": it can have come to that
-without an engine.
+without an engine. So can Claude and Codex with what was on its way to them.
 
 An engine sends what is on record only when the engine right before it wrote that
 (`AgentProcess::stint_before`: how many engines have been with this agent, by the shim's
@@ -515,8 +526,9 @@ What is not covered:
   cut off: both are saved as they come, but an import cannot know them.
 - `/new` or `/resume` typed into Codex's own terminal is not followed. The chat gets a notice
   (`goes_on_elsewhere`): Codex names the threads that begin or work to every connection.
-- A message that Claude or Codex did not get yet is on no record: one sent with a launch or
-  a resume is lost when the engine goes before the agent is up (Codex: has its thread).
+- `/` and `!` commands typed into Claude's terminal are on no record from then on: nothing
+  tells for sure that it ran them. An image sent to Claude or Codex goes as its path after a
+  restart.
 - If `chats.db` is lost, the transcripts of a Claude session are read one after the other:
   a conversation that was gone back to stands in one piece.
 - Which transcripts a Claude session went through is known only for a `/clear` that an engine
